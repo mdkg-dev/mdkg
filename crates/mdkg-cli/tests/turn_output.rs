@@ -9,9 +9,9 @@ mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use mdkg_run::Harness;
-use mdkg_run::turn::journal;
 use mdkg_run::turn::live::{Parser, Stream};
+use mdkg_session::Harness;
+use mdkg_session::journal;
 use serde_json::{Value, json};
 
 fn schema() -> Value {
@@ -99,8 +99,23 @@ fn data_that_breaks_its_type_does_not_conform() {
             "data": data,
         })
     };
+    // Every part present, null where the harness can't give it, and why.
+    let breakdown = json!({"input_tokens": "reported", "output_tokens": "unknown",
+        "cache_read_tokens": "unknown", "cache_creation_tokens": "unknown",
+        "total_tokens": "unreported", "cost_usd": "derived", "session_cost_usd": "reported",
+        "session_total_tokens": "unreported", "session_id": "reported"});
     let usage = json!({"input_tokens": 1, "output_tokens": null, "cache_read_tokens": null,
-        "total_tokens": null, "cost_usd": -0.5});
+        "cache_creation_tokens": null, "total_tokens": null, "cost_usd": -0.5,
+        "session_cost_usd": 2.5, "session_total_tokens": null, "session_id": "s-1",
+        "breakdown": breakdown.clone(), "limit": null,
+        "limit_reason": "the harness reports no limit"});
+    let limited = json!({"input_tokens": null, "output_tokens": null, "cache_read_tokens": null,
+        "cache_creation_tokens": null, "session_cost_usd": null, "session_total_tokens": null,
+        "session_id": null, "breakdown": breakdown,
+        "total_tokens": null, "cost_usd": null, "limit_reason": null,
+        "limit": {"window": "weekly", "used_pct": 100.0, "reset_at": "2026-11-10T06:00:00.000Z",
+            "status": "rejected", "reason": null, "windows": [{"window": "five_hour",
+            "used_pct": 13.0, "reset_at": null, "status": "allowed"}]}});
     for (kind, data) in [
         ("text", json!({"text": "hi"})),
         (
@@ -121,6 +136,7 @@ fn data_that_breaks_its_type_does_not_conform() {
             json!({"class": "shell", "name": "Bash", "call_id": null, "ok": true}),
         ),
         ("usage", usage.clone()),
+        ("usage", limited.clone()),
         ("turn.started", json!({"turn_id": "t", "number": 1})),
         (
             "turn.ended",
@@ -140,8 +156,34 @@ fn data_that_breaks_its_type_does_not_conform() {
         let found = errors(&schema, &event(kind, data.clone()));
         assert!(found.is_empty(), "{kind} {data}: {found:?}");
     }
-    let mut no_cost = usage;
+    let mut no_cost = usage.clone();
     no_cost.as_object_mut().expect("usage").remove("cost_usd");
+    // The limit is null with a reason, never left out.
+    let mut no_limit = usage.clone();
+    no_limit.as_object_mut().expect("usage").remove("limit");
+    // A per-turn part, the session's id and the breakdown are never left out.
+    let mut no_cache_creation = usage.clone();
+    no_cache_creation
+        .as_object_mut()
+        .expect("usage")
+        .remove("cache_creation_tokens");
+    let mut no_session = usage.clone();
+    no_session
+        .as_object_mut()
+        .expect("usage")
+        .remove("session_id");
+    let mut no_breakdown = usage.clone();
+    no_breakdown
+        .as_object_mut()
+        .expect("usage")
+        .remove("breakdown");
+    let mut partial_breakdown = usage;
+    partial_breakdown["breakdown"]
+        .as_object_mut()
+        .expect("breakdown")
+        .remove("cost_usd");
+    let mut bad_pct = limited;
+    bad_pct["limit"]["used_pct"] = json!(-1);
     for (kind, data) in [
         ("text", json!({})),
         ("status", json!({"text": 3})),
@@ -156,6 +198,12 @@ fn data_that_breaks_its_type_does_not_conform() {
             json!({"class": "edit", "name": "Edit", "ok": "yes"}),
         ),
         ("usage", no_cost),
+        ("usage", no_limit),
+        ("usage", bad_pct),
+        ("usage", no_cache_creation),
+        ("usage", no_session),
+        ("usage", no_breakdown),
+        ("usage", partial_breakdown),
         ("turn.started", json!({"turn_id": "t", "number": -1})),
         (
             "turn.ended",

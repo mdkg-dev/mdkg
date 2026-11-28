@@ -425,8 +425,15 @@ impl Receipt {
     }
 }
 
-/// Validates the graph at `root`.
+/// Validates the graph at `root`, whose checkout is `root`'s worktree
+/// (in ref mode, [`validate_at`] names the checkout).
 pub fn validate(root: &Path, config: &Config) -> Result<Receipt, GraphError> {
+    validate_at(root, root, config)
+}
+
+/// Validates the graph at `root`, reading its sources (`.` and the source
+/// cache) from the checkout `top`.
+pub fn validate_at(root: &Path, top: &Path, config: &Config) -> Result<Receipt, GraphError> {
     let tpl = templates::load(root, config)?;
     let documents = discovery::discover(root, config)?;
     let mut errors: Vec<Diagnostic> = Vec::new();
@@ -471,6 +478,7 @@ pub fn validate(root: &Path, config: &Config) -> Result<Receipt, GraphError> {
     let mut first_uuids: HashMap<Uuid7, String> = HashMap::new();
 
     let mut nodes: Vec<IndexNode> = Vec::new();
+    let mut source_uses: Vec<crate::source::Use> = Vec::new();
     let mut checked = 0;
     // Workspaces in sorted alias order, as the reference iterates them.
     let mut template_recommended: HashMap<String, Vec<String>> = HashMap::new();
@@ -589,6 +597,15 @@ pub fn validate(root: &Path, config: &Config) -> Result<Receipt, GraphError> {
                 }
             }
             warnings.extend(raw_content_warnings(&node_ref, &node));
+            if let Some(refused) = source_refusal(&node_ref, &node) {
+                errors.push(refused);
+            } else if let Some(source) = mdkg_format::source::read(&node.frontmatter) {
+                source_uses.push(crate::source::Use {
+                    path: rel.clone(),
+                    qid: qid.clone(),
+                    source,
+                });
+            }
             warnings.extend(manifest_compat_warnings(&node_ref, file, &node));
             if v07 {
                 warnings.extend(v07_node_warnings(&node_ref, &node));
@@ -654,12 +671,32 @@ pub fn validate(root: &Path, config: &Config) -> Result<Receipt, GraphError> {
         warnings.extend(graph_checks::absent_pointers(&index, node));
     }
     warnings.extend(skill_mirror_warnings(root, config));
+    let (source_errors, source_warnings) =
+        crate::source::check(root, top, config.source_limits, &source_uses);
+    errors.extend(source_errors);
+    warnings.extend(source_warnings);
 
     Ok(Receipt {
         checked,
         errors: dedupe(errors),
         warnings: dedupe(warnings),
     })
+}
+
+/// The error for source keys (`x-mdkg.source.*`) on a node that can't
+/// carry them: a rule, an accepted dec, or a type that isn't a knowledge
+/// type.
+fn source_refusal(node_ref: &NodeRef<'_>, node: &mdkg_format::Node) -> Option<Diagnostic> {
+    if !mdkg_format::source::has_source(&node.frontmatter) {
+        return None;
+    }
+    let (code, message) = mdkg_format::source::refusal(&node.node_type, node.status.as_deref())?;
+    Some(
+        Diagnostic::error(code, message)
+            .at(node_ref.path.to_string(), None)
+            .for_node(node_ref.qid.to_string())
+            .with_hint("put the source on an edd or prd, and link it from this node"),
+    )
 }
 
 /// Format 0.7 warnings about one node: a stale type in its own id, a

@@ -92,7 +92,19 @@ struct Fixture {
 }
 impl Fixture {
     fn new(spec: &Value) -> Self {
-        let dir = common::temp::dir("mdkg-cli-watch");
+        Self::new_in(spec, common::temp::short("mdkg-cli-watch"))
+    }
+
+    /// Under `/tmp`, where the doorbell's socket paths fit beside the
+    /// store, unlike in macOS's temporary folder.
+    fn short(spec: &Value) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir =
+            common::temp::create_in(Path::new("/tmp"), "mdkg-bell", &NEXT).expect("fixture value");
+        Self::new_in(spec, fs::canonicalize(dir).expect("fixture value"))
+    }
+
+    fn new_in(spec: &Value, dir: PathBuf) -> Self {
         let repo = dir.join("repo");
         let home = dir.join("home");
         fs::create_dir_all(repo.join(".mdkg")).expect("fixture value");
@@ -177,7 +189,7 @@ impl Fixture {
         command
     }
     fn cli(&self, actor: &str, args: &[String]) -> (i32, Value) {
-        let out = bounded_output(self.command(actor, args), Duration::from_secs(10))
+        let out = bounded_output(self.command(actor, args), WAIT_BUDGET)
             .expect("one-shot fixture command completed");
         let value: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
             panic!(
@@ -405,6 +417,13 @@ fn wire_frames(
     })
 }
 
+/// How long a stream may go without a frame, or a one-shot fixture command
+/// may run, before its test fails. A loaded machine (a full check runs every
+/// test binary at once) can take several seconds to start a child and let
+/// it emit, so this is long; it stays finite and below the test runner's own
+/// timeout, so a hang still fails, and a stream that ends fails at once.
+const WAIT_BUDGET: Duration = Duration::from_secs(60);
+
 struct Stream {
     reject_extensions: bool,
     child: Child,
@@ -435,13 +454,32 @@ impl Stream {
         }
     }
     fn next(&self) -> Value {
-        let value = self
-            .lines
-            .recv_timeout(Duration::from_secs(10))
-            .expect("stream made progress")
-            .expect("stream JSON");
-        validate_event(&value);
-        value
+        self.next_within(WAIT_BUDGET)
+    }
+    /// The next frame other than a heartbeat, failing at once if the stream
+    /// ends first, and at `budget` if the child neither writes one nor ends.
+    /// A watch run with `--heartbeat-secs` beats when it has nothing else to
+    /// send, which a loaded machine can reach between two operations;
+    /// heartbeats don't extend the budget, so a stream that only beats
+    /// still fails.
+    fn next_within(&self, budget: Duration) -> Value {
+        let until = std::time::Instant::now() + budget;
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            let value = match self.lines.recv_timeout(left) {
+                Ok(parsed) => parsed.expect("stream JSON"),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("the stream ended before its next frame")
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("the stream wrote no frame and didn't end within {budget:?}")
+                }
+            };
+            validate_event(&value);
+            if value["type"] != "mdkg.stream.heartbeat" {
+                return value;
+            }
+        }
     }
     /// The next frame other than the head event each stream sends when it
     /// starts (and on each move).
@@ -504,7 +542,10 @@ fn validate_event(event: &Value) {
     let mut errors = Vec::new();
     common::api_schema::check_emitted(&schema, &schema, event, "$", &mut errors);
     assert!(errors.is_empty(), "event schema: {errors:?}: {event}");
-    assert!(mdkg_log::record::parse_ts(event["time"].as_str().expect("fixture string")).is_some());
+    assert!(
+        mdkg_format::time::parse_rfc3339_ms(event["time"].as_str().expect("fixture string"))
+            .is_some()
+    );
     if event["durable"] == true {
         assert!(mdkg_log::record::valid_hash(
             event["id"].as_str().expect("fixture string")
@@ -764,7 +805,19 @@ fn direct_and_channel_threads_return_a_cursor_that_resumes_their_snapshot() {
             .expect("thread event_cursor");
         assert!(snapshot["data"].get("eventCursor").is_none());
         assert!(snapshot["data"]["cursor"].is_u64());
-        assert_eq!(cursor, fixture.head());
+        // The cursor is the snapshot's: the only records after it are the
+        // read's own first showing of what it listed (`msg.shown`).
+        let at: u64 = cursor.split('.').nth(3).unwrap().parse().unwrap();
+        let after: Vec<String> = fixture
+            .records()
+            .into_iter()
+            .filter(|(seq, _, _)| *seq > at)
+            .map(|(_, _, text)| text)
+            .collect();
+        assert!(
+            after.iter().all(|r| r.contains("\"kind\":\"msg.shown\"")),
+            "{after:?}"
+        );
         operation["args"]["id"] = format!("thread-follow-{index}").into();
         fixture.op(&operation, &mut bindings);
         let stream = fixture.watch(Some(cursor), &["--types", "mdkg.message.sent"]);
@@ -952,6 +1005,164 @@ fn a_watch_in_an_unborn_checkout_starts_null_and_announces_each_change() {
     );
 }
 
+/// MSGWATCHIDLE R1-R4 (CUT075's idle hour): an idle `msg watch` with its
+/// defaults, selecting the head's events, writes nothing for a minute,
+/// starts no process (none the OS sees, however started, nor one mdkg's
+/// spawn tally counts, nor a `git` shim first on its PATH logs) and takes
+/// no timed wake: no heartbeat, no safety poll, no stop
+/// look. A head moved by plain git (no mdkg write, so no store ring) is
+/// still announced, by the head's folder watch, and so is one moved
+/// through mdkg (`done` commits the node).
+#[test]
+fn an_idle_watch_takes_no_timed_wake_and_starts_no_process() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = case("03-list-then-watch");
+    let fixture = Fixture::new(&case["fixture"]);
+    let graph = case["fixture"]["graph_id"]
+        .as_str()
+        .expect("graph id")
+        .to_owned();
+    let real_git = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .expect("git on PATH");
+    let shim = fixture.dir.join("shim");
+    fs::create_dir(&shim).expect("shim folder");
+    let log = fixture.dir.join("git-starts.log");
+    fs::write(
+        shim.join("git"),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            real_git.display()
+        ),
+    )
+    .expect("shim");
+    fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755)).expect("shim mode");
+    let path = std::env::join_paths(std::iter::once(shim.clone()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").expect("PATH"),
+    )))
+    .expect("PATH");
+    // A task for `done` to commit later, committed before the watch.
+    fs::create_dir_all(fixture.repo.join(".mdkg/work")).expect("work folder");
+    fs::write(
+        fixture.repo.join(".mdkg/work/task-1-fix-login.md"),
+        "---\nid: task-0190a000-0000-7000-8000-000000000001\ntype: task\ntitle: Fix login\nstatus: todo\npriority: 1\n\
+         tags: []\nlinks: []\nartifacts: []\nrefs: []\naliases: []\ncreated: 2026-10-18\n\
+         updated: 2026-10-18\n---\n# Overview\n\nBody text.\n",
+    )
+    .expect("task node");
+    fixture.git(&["add", "."]);
+    fixture.git(&["commit", "-q", "-m", "a task"]);
+    let counts = fixture.dir.join("watch-counts.json");
+    let tally = fixture.dir.join("watch.tally");
+    fs::write(&tally, b"").expect("tally");
+    let mut command = fixture.command("a", &["msg".into(), "watch".into()]);
+    command
+        .env("PATH", path)
+        .env("MDKG_TEST_WATCH_COUNTS", &counts)
+        .env("MDKG_SPAWN_TALLY", &tally)
+        .env_remove("MDKG_WAKE_SAFETY_MS");
+    let mut stream = Stream::new(command, fixture.reject_extensions);
+    let start = fixture.git_head();
+    assert_eq!(head_event(&stream, &graph)["data"]["head"], start.as_str());
+    let started = fs::read_to_string(&log).unwrap_or_default();
+    let tallied = fs::read(&tally).expect("tally");
+    common::children::assert_counted();
+    let before = common::children::of(stream.child.id());
+    assert_eq!(before.live, Vec::<u32>::new(), "a child at the start");
+    // The idle minute: no frame at all, heartbeat included.
+    let idle = stream.lines.recv_timeout(Duration::from_secs(60));
+    assert!(
+        matches!(idle, Err(mpsc::RecvTimeoutError::Timeout)),
+        "an idle watch wrote {idle:?}"
+    );
+    assert_eq!(
+        common::children::of(stream.child.id()),
+        before,
+        "the idle watch started a child"
+    );
+    assert_eq!(
+        fs::read(&tally).expect("tally"),
+        tallied,
+        "mdkg's spawn tally moved"
+    );
+    assert_eq!(
+        fs::read_to_string(&log).unwrap_or_default(),
+        started,
+        "the idle watch started git"
+    );
+    // A plain git commit (the test's own git, not the shim) moves the head.
+    fixture.git(&["commit", "-q", "--allow-empty", "-m", "moved"]);
+    assert_eq!(
+        head_event(&stream, &graph)["data"]["head"],
+        fixture.git_head().as_str()
+    );
+    // A head moved through mdkg: `done` commits the task's node.
+    let moved = fixture.git_head();
+    let task = "task-0190a000-0000-7000-8000-000000000001";
+    for args in [["claim", task], ["done", task]] {
+        let (code, out) = fixture.cli("b", &args.map(String::from));
+        assert_eq!(code, 0, "{args:?}: {out}");
+    }
+    let done = fixture.git_head();
+    assert_ne!(done, moved, "done committed nothing");
+    // The claim's and done's own store events come first; the head's
+    // event names done's commit.
+    loop {
+        let event = stream
+            .lines
+            .recv_timeout(Duration::from_secs(60))
+            .expect("a head_changed event for done's commit")
+            .expect("stream JSON");
+        if event["type"] == "mdkg.graph.head_changed" {
+            assert_eq!(event["data"]["graph"], graph.as_str(), "{event}");
+            if event["data"]["head"] == done.as_str() {
+                break;
+            }
+        }
+    }
+    assert_eq!(stream.stop(rustix::process::Signal::TERM), 0);
+    let counts: Value =
+        serde_json::from_str(&fs::read_to_string(&counts).expect("the watch's counts"))
+            .expect("counts JSON");
+    for timed in ["safety_polls", "deadlines", "stop_looks"] {
+        assert_eq!(counts[timed], 0, "{timed}: {counts}");
+    }
+    assert!(counts["rings"].as_u64() >= Some(1), "{counts}");
+}
+
+/// The heartbeat is opt-in (`--heartbeat-secs`): set, an idle watch beats
+/// with the cursor it has read; 0 is no heartbeat, as is no flag.
+#[test]
+fn a_heartbeat_is_sent_only_when_asked_for() {
+    let case = case("03-list-then-watch");
+    let fixture = Fixture::new(&case["fixture"]);
+    let baseline = fixture.head();
+    let filters = ["--types", "mdkg.message.sent"];
+    let beating = fixture.watch(
+        Some(&baseline),
+        &[filters[0], filters[1], "--heartbeat-secs", "1"],
+    );
+    let beat = beating
+        .lines
+        .recv_timeout(WAIT_BUDGET)
+        .expect("a heartbeat")
+        .expect("stream JSON");
+    validate_event(&beat);
+    assert_eq!(beat["type"], "mdkg.stream.heartbeat", "{beat}");
+    assert_eq!(beat["data"]["head"], baseline.as_str());
+    let off = fixture.watch(
+        Some(&baseline),
+        &[filters[0], filters[1], "--heartbeat-secs", "0"],
+    );
+    let quiet = off.lines.recv_timeout(Duration::from_secs(3));
+    assert!(
+        matches!(quiet, Err(mpsc::RecvTimeoutError::Timeout)),
+        "{quiet:?}"
+    );
+}
+
 #[test]
 fn default_watch_includes_other_actors_mail_and_filters_are_explicit() {
     let case = case("03-list-then-watch");
@@ -1004,22 +1215,152 @@ fn default_watch_includes_other_actors_mail_and_filters_are_explicit() {
     );
     let marker = case["operations"][3].clone();
     fixture.op(&marker, &mut bindings);
+    let frame = mailbox.next();
     assert_eq!(
-        mailbox.next()["data"]["message"]["messageId"],
-        marker["args"]["id"]
+        frame["data"]["message"]["messageId"], marker["args"]["id"],
+        "{frame}"
     );
+    let frame = channel.next();
     assert_eq!(
-        channel.next()["data"]["message"]["messageId"],
-        marker["args"]["id"]
+        frame["data"]["message"]["messageId"], marker["args"]["id"],
+        "{frame}"
     );
 }
 
+/// A question's first showing, its ack and its answer each reach the event
+/// stream with their latency: `msg.shown` and `msg.answered` as appended
+/// records, the ack's time since send on the acked event.
+#[test]
+fn shows_acks_and_answers_stream_with_their_latency() {
+    let fixture = Fixture::new(&json!({
+        "format_version": "0.7",
+        "graph_id": "01a185ac-560e-76e0-91af-2c49dfc29b81",
+        "files": {}
+    }));
+    let at = |now: &str, actor: &str, args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let mut command = fixture.command(actor, &args);
+        command.env("MDKG_NOW_MS", now);
+        let out = bounded_output(command, Duration::from_secs(10)).expect("command completed");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    at(
+        "1000",
+        "a",
+        &[
+            "msg",
+            "send",
+            "--to",
+            "b",
+            "--kind",
+            "question",
+            "--id",
+            "q1",
+            "--text",
+            "SYNTHETIC_BODY",
+        ],
+    );
+    at("2500", "b", &["msg", "inbox"]);
+    at("4000", "b", &["msg", "ack", "q1"]);
+    at(
+        "6000",
+        "b",
+        &[
+            "msg",
+            "send",
+            "--to",
+            "a",
+            "--kind",
+            "note",
+            "--id",
+            "r1",
+            "--reply-to",
+            "q1",
+            "--text",
+            "SYNTHETIC_BODY",
+        ],
+    );
+    // A second reply answers nothing new.
+    at(
+        "7000",
+        "b",
+        &[
+            "msg",
+            "send",
+            "--to",
+            "a",
+            "--kind",
+            "note",
+            "--id",
+            "r2",
+            "--reply-to",
+            "q1",
+            "--text",
+            "SYNTHETIC_BODY",
+        ],
+    );
+    let stream = fixture.watch(
+        Some("start"),
+        &["--types", "mdkg.message.acked,mdkg.record.appended"],
+    );
+    let (mut shown, mut acked, mut answered) = (Vec::new(), Vec::new(), Vec::new());
+    while answered.is_empty() || shown.is_empty() || acked.is_empty() {
+        let event = stream.next_but_head();
+        match (event["type"].as_str(), event["data"]["kind"].as_str()) {
+            (Some("mdkg.message.acked"), _) => acked.push(event),
+            (_, Some("msg.shown")) => shown.push(event),
+            (_, Some("msg.answered")) => answered.push(event),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        shown[0]["data"]["record"]["body"]["shown"],
+        json!([{"message_id": "q1", "mailbox": "b", "age_ms": 1500}])
+    );
+    assert_eq!(acked[0]["data"]["acked"][0]["age_ms"], 3000, "{}", acked[0]);
+    let record = &answered[0]["data"]["record"];
+    assert_eq!(
+        record["body"],
+        json!({"question": "q1", "answer": "r1", "kind": "question", "by": "b", "age_ms": 5000})
+    );
+    assert_eq!(record["actor"], "b");
+    // Exactly one answer record in the whole log.
+    let answers = fixture
+        .records()
+        .iter()
+        .filter(|(_, _, text)| text.contains("\"kind\":\"msg.answered\""))
+        .count();
+    assert_eq!(answers, 1);
+}
+
+/// A store damaged under a running watch ends the stream with one bare error
+/// frame. Run twice: waiting on the doorbell, and polling (`MDKG_WAKE=poll`).
 #[test]
 fn midstream_store_error_is_a_final_bare_event() {
     let case = case("03-list-then-watch");
-    let fixture = Fixture::new(&case["fixture"]);
-    let mut stream = fixture.watch(Some("start"), &[]);
+    midstream_store_error_ends_the_stream(Fixture::new(&case["fixture"]), false);
+    midstream_store_error_ends_the_stream(Fixture::new(&case["fixture"]), true);
+}
+
+fn midstream_store_error_ends_the_stream(fixture: Fixture, poll: bool) {
+    let args = ["msg", "watch", "--after", "start"].map(String::from);
+    let mut command = fixture.command("a", &args);
+    if poll {
+        command.env("MDKG_WAKE", "poll");
+    } else {
+        command.env_remove("MDKG_WAKE");
+    }
+    let mut stream = Stream::new(command, fixture.reject_extensions);
     let first = stream.next();
+    // The watch arms before its first read of the store, so by its first
+    // frame an armed run has bound its socket and a polling run never will.
+    let sockets = fs::read_dir(mdkg_coord_sqlite::wake::folder(&fixture.store_path()))
+        .map_or(0, |d| d.count());
+    if poll {
+        assert_eq!(sockets, 0, "the polling run bound a doorbell socket");
+    } else {
+        assert_eq!(sockets, 1, "the armed run has no doorbell socket");
+    }
     let head = fixture.head();
     let connection = rusqlite::Connection::open(fixture.store_path()).expect("fixture value");
     connection
@@ -1029,6 +1370,10 @@ fn midstream_store_error_is_a_final_bare_event() {
         )
         .expect("fixture value");
     drop(connection);
+    // A connection opened outside the store layer has no commit hook, so
+    // it rings no one, and a watch on the doorbell would see the damage only
+    // at its safety poll (30 s). Ring as every store write does.
+    mdkg_coord_sqlite::wake::ring(&fixture.store_path());
     let final_event = stream.next_but_head();
     assert_eq!(final_event["type"], "mdkg.stream.error");
     assert!(
@@ -1042,15 +1387,100 @@ fn midstream_store_error_is_a_final_bare_event() {
         final_event["data"]["diagnostics"][0]["code"],
         "coord.store_failed"
     );
-    let until = std::time::Instant::now() + Duration::from_secs(5);
+    let until = std::time::Instant::now() + WAIT_BUDGET;
     loop {
         if let Some(status) = stream.child.try_wait().expect("fixture value") {
             assert_eq!(status.code(), Some(4));
             break;
         }
-        assert!(std::time::Instant::now() < until);
+        assert!(
+            std::time::Instant::now() < until,
+            "the watch didn't exit after its final frame"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// A watch run with `--heartbeat-secs` beats when it has nothing to send.
+/// The stream helper skips those heartbeats without letting them extend its
+/// budget, so an idle watch still fails it, and the frame after the beats
+/// still arrives.
+#[test]
+fn the_stream_helper_skips_heartbeats_within_its_budget() {
+    let case = case("03-list-then-watch");
+    let fixture = Fixture::new(&case["fixture"]);
+    let mut bindings = Bindings::new();
+    fixture.op(&case["operations"][0], &mut bindings);
+    let baseline = fixture.head();
+    fixture.op(&case["operations"][1], &mut bindings);
+    let stream = fixture.watch_as(
+        "b",
+        Some(&baseline),
+        &["--types", "mdkg.message.sent", "--heartbeat-secs", "5"],
+    );
+    assert_eq!(
+        stream.next()["data"]["message"]["messageId"],
+        case["operations"][1]["args"]["id"]
+    );
+    // Longer than one heartbeat: a helper that returned beats would return
+    // one here instead of failing.
+    let budget = Duration::from_secs(12);
+    let started = std::time::Instant::now();
+    let idle =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stream.next_within(budget)));
+    assert!(idle.is_err(), "an idle watch passed: {idle:?}");
+    assert!(started.elapsed() >= budget);
+    let marker = case["operations"][2].clone();
+    fixture.op(&marker, &mut bindings);
+    assert_eq!(
+        stream.next()["data"]["message"]["messageId"],
+        marker["args"]["id"]
+    );
+}
+
+/// The stream helper never turns a hang into a pass: a watch stopped before
+/// its next frame fails at the helper's budget, and one that ends fails at
+/// once, well inside the budget.
+#[test]
+fn the_stream_helper_fails_a_stopped_or_ended_watch() {
+    use rustix::process::{Pid, Signal, kill_process};
+    // The frames the watch wrote before the signal, then the failure.
+    fn failure(stream: &Stream, budget: Duration) -> (String, Duration) {
+        for _ in 0..20 {
+            let started = std::time::Instant::now();
+            let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                stream.next_within(budget)
+            }));
+            if let Err(payload) = attempt {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                return (message, started.elapsed());
+            }
+        }
+        panic!("the signalled watch kept writing frames");
+    }
+    let case = case("03-list-then-watch");
+    let fixture = Fixture::new(&case["fixture"]);
+    let args = ["msg", "watch", "--after", "start"].map(String::from);
+
+    let stopped = Stream::new(fixture.command("a", &args), fixture.reject_extensions);
+    let pid = Pid::from_raw(stopped.child.id() as i32).expect("fixture value");
+    kill_process(pid, Signal::STOP).expect("fixture value");
+    let budget = Duration::from_secs(2);
+    let (message, waited) = failure(&stopped, budget);
+    assert!(message.contains("wrote no frame"), "{message}");
+    assert!(waited >= budget, "{waited:?}");
+    drop(stopped);
+
+    let ended = Stream::new(fixture.command("a", &args), fixture.reject_extensions);
+    let pid = Pid::from_raw(ended.child.id() as i32).expect("fixture value");
+    kill_process(pid, Signal::KILL).expect("fixture value");
+    let (message, waited) = failure(&ended, WAIT_BUDGET);
+    assert!(message.contains("ended before its next frame"), "{message}");
+    assert!(waited < WAIT_BUDGET / 2, "{waited:?}");
 }
 
 #[test]
@@ -1500,7 +1930,9 @@ fn api_audit_metadata_extensions_never_relax_authorization_decoding() {
         "graphConfigPath":".mdkg/config.json","messageId":"fixture-decision",
         "outsideAgentTurn":true,"sentAtMs":1000,"bodyDigest":"fixture-body-digest"
     });
-    assert!(serde_json::from_value::<mdkg_run::approval::Provenance>(provenance.clone()).is_ok());
+    assert!(
+        serde_json::from_value::<mdkg_session::approval::Provenance>(provenance.clone()).is_ok()
+    );
     provenance["future_audit_field"] = json!({"state":"future_state"});
     let mut errors = Vec::new();
     common::api_schema::check(
@@ -1527,7 +1959,7 @@ fn api_audit_metadata_extensions_never_relax_authorization_decoding() {
         "undeclared audit fields must fail producer conformance"
     );
     assert!(
-        serde_json::from_value::<mdkg_run::approval::Provenance>(provenance).is_err(),
+        serde_json::from_value::<mdkg_session::approval::Provenance>(provenance).is_err(),
         "audit extensions must not weaken the launcher's strict authorization input"
     );
 }
@@ -1626,4 +2058,211 @@ fn known_cli_write_parts_keep_their_validated_shapes() {
         .map(|part| part["kind"].as_str().expect("known kind"))
         .collect();
     assert_eq!(kinds, ["text", "data", "url"]);
+}
+
+/// R3, the doorbell: a following watch frames a send within 100 ms of
+/// its commit at p99 over 100 sends, timed from just before the commit
+/// (made here, through the store's hooks) to the frame. Its store poll and
+/// safety poll are stretched to 30 s, so only a ring explains a frame under
+/// a second. The suite asserts p99 under 1 s, since a loaded machine slows
+/// a pipe; the measured figures are printed. Its frames are unchanged.
+#[test]
+fn a_watch_wakes_on_the_doorbell_at_p99_within_100_ms() {
+    use mdkg_coord_sqlite::mail::{Outgoing, Retention, To};
+    let case = case("03-list-then-watch");
+    let fixture = Fixture::short(&case["fixture"]);
+    let baseline = fixture.head();
+    let mut command = fixture.command(
+        "outsider",
+        &[
+            "msg".into(),
+            "watch".into(),
+            "--after".into(),
+            baseline,
+            "--types".into(),
+            "mdkg.message.sent".into(),
+        ],
+    );
+    command
+        .env("MDKG_WAIT_POLL_MS", "30000")
+        .env("MDKG_WAKE_SAFETY_MS", "30000");
+    let stream = Stream::new(command, fixture.reject_extensions);
+    let bell = mdkg_coord_sqlite::wake::folder(&fixture.store_path());
+    let started = std::time::Instant::now();
+    while fs::read_dir(&bell).map_or(0, |d| d.count()) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(20), "never armed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut store = mdkg_coord_sqlite::Store::open_with(
+        &fixture.store_path(),
+        60_000,
+        mdkg_coord_sqlite::Upgrade::Allow,
+    )
+    .expect("fixture value");
+    let mut send = |id: &str| {
+        let sent = std::time::Instant::now();
+        store
+            .send(&Outgoing {
+                message_id: id.into(),
+                context_id: None,
+                kind: "note".into(),
+                sender: "a".into(),
+                via: None,
+                sender_mailboxes: vec![],
+                to: To::Mailboxes(vec!["b".into()]),
+                reference_ids: vec![],
+                parts: json!([{"kind": "text", "text": "ring"}]),
+                retention: Retention::Durable,
+                human_hold_days: 7,
+                now_ms: 2,
+            })
+            .expect("send");
+        sent
+    };
+    let mut late = Vec::new();
+    for round in 0..100 {
+        let id = format!("bell-{round}");
+        let sent = send(&id);
+        let event = stream.next();
+        late.push(sent.elapsed());
+        assert_eq!(event["type"], "mdkg.message.sent");
+        assert_eq!(event["data"]["message"]["messageId"], id.as_str());
+    }
+    late.sort();
+    eprintln!(
+        "msg watch wake latency over {} sends: p50 {:?}, p99 {:?}, max {:?}",
+        late.len(),
+        late[49],
+        late[98],
+        late[99]
+    );
+    assert!(late[98] < Duration::from_secs(1), "{late:?}");
+}
+
+/// A watch ends promptly on SIGTERM even while commits keep ringing it.
+#[test]
+fn a_watch_stops_promptly_while_rings_keep_coming() {
+    let case = case("03-list-then-watch");
+    let fixture = Fixture::short(&case["fixture"]);
+    let baseline = fixture.head();
+    let mut command = fixture.command(
+        "outsider",
+        &["msg".into(), "watch".into(), "--after".into(), baseline],
+    );
+    command.env("MDKG_WAKE_SAFETY_MS", "30000");
+    let mut stream = Stream::new(command, fixture.reject_extensions);
+    let bell = mdkg_coord_sqlite::wake::folder(&fixture.store_path());
+    let started = std::time::Instant::now();
+    while fs::read_dir(&bell).map_or(0, |d| d.count()) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(20), "never armed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let store = fixture.store_path();
+    let ringing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let ringer = {
+        let ringing = ringing.clone();
+        std::thread::spawn(move || {
+            while ringing.load(std::sync::atomic::Ordering::Relaxed) {
+                mdkg_coord_sqlite::wake::ring(&store);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    let pid = stream.child.id().to_string();
+    let signalled = std::time::Instant::now();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .expect("kill")
+            .success()
+    );
+    let status = loop {
+        if let Some(status) = stream.child.try_wait().expect("watch status") {
+            break status;
+        }
+        assert!(
+            signalled.elapsed() < Duration::from_secs(5),
+            "watch didn't stop"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    ringing.store(false, std::sync::atomic::Ordering::Relaxed);
+    ringer.join().expect("ringer");
+    eprintln!("stopped {:?} after SIGTERM", signalled.elapsed());
+    assert_eq!(status.code(), Some(0));
+    assert!(signalled.elapsed() < Duration::from_secs(1));
+}
+
+/// A watch whose open passes over a saved replay state (one in another
+/// replay format) says so on stderr before it waits, even when its filter
+/// selects nothing yet (KM2b slice 3 V5 F1).
+#[test]
+fn an_idle_watch_notes_a_passed_over_replay_state_before_it_waits() {
+    let case = case("03-list-then-watch");
+    let fixture = Fixture::short(&case["fixture"]);
+    let mut store =
+        mdkg_coord_sqlite::Store::open(&fixture.store_path(), 1000).expect("fixture value");
+    for id in ["m0", "m1", "m2"] {
+        store
+            .send(&mdkg_coord_sqlite::mail::Outgoing {
+                message_id: id.into(),
+                context_id: None,
+                kind: "note".into(),
+                sender: "lane-b".into(),
+                via: None,
+                sender_mailboxes: vec!["lane-b".into()],
+                to: mdkg_coord_sqlite::mail::To::Mailboxes(vec!["lane-a".into()]),
+                reference_ids: vec![],
+                parts: json!([{"kind": "text", "text": "hello"}]),
+                retention: mdkg_coord_sqlite::mail::Retention::PurgeOnAck,
+                human_hold_days: 2,
+                now_ms: 1,
+            })
+            .expect("fixture value");
+    }
+    drop(store);
+    let after = fixture.head();
+    let conn = rusqlite::Connection::open(fixture.store_path()).expect("fixture value");
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS event_checkpoints (version TEXT NOT NULL, \
+         seq INTEGER NOT NULL, hash TEXT NOT NULL, replay TEXT NOT NULL, \
+         PRIMARY KEY (version, seq)) WITHOUT ROWID; \
+         DELETE FROM event_checkpoints; \
+         INSERT INTO event_checkpoints VALUES ('format-1', 1, 'sha256:0', '{}');",
+    )
+    .expect("fixture value");
+    drop(conn);
+    let mut stream = fixture.watch(Some(&after), &["--types", "mdkg.message.acked"]);
+    let stderr = stream.child.stderr.take().expect("stderr");
+    let (tx, lines) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let until = std::time::Instant::now() + WAIT_BUDGET;
+    let note = loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        match lines.recv_timeout(left) {
+            Ok(line) if line.contains("passed over a saved replay state") => break line,
+            Ok(_) => {}
+            Err(e) => panic!("no passed-over note on stderr before any event: {e:?}"),
+        }
+    };
+    assert!(note.contains("replay format 1"), "{note}");
+    // Nothing selected came: the note didn't wait for a frame.
+    assert!(
+        matches!(
+            stream.lines.recv_timeout(Duration::from_millis(200)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ),
+        "the filter selects nothing"
+    );
+    assert_eq!(stream.stop(rustix::process::Signal::TERM), 0);
+    reader.join().ok();
 }

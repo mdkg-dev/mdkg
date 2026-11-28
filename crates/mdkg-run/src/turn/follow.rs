@@ -4,7 +4,8 @@
 //! counts. Read-only: nothing here fetches, pushes, merges or moves any
 //! ref. The opt-in merge (`follow: "merge"`) follows by notes and says so.
 
-use super::{Pinned, full_ref, git_pinned, short_ref};
+use super::{Pinned, git_pinned};
+use mdkg_session::launcher_git::{full_ref, short_ref};
 
 /// How the launcher follows `mainRef` for one agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +36,7 @@ pub(crate) fn follow(pin: &Pinned, follow: &Follow) -> Vec<String> {
         "your branch is {behind} commit{} behind {name} and {ahead} ahead; merge it when it \
          suits the work (`git merge {}`)",
         plural(behind),
-        shell_word(&main)
+        mdkg_format::shell::quote_posix(&main)
     )];
     if follow.merge {
         notes.push(
@@ -51,14 +52,14 @@ pub(crate) fn follow(pin: &Pinned, follow: &Follow) -> Vec<String> {
 /// the full ref, and the commits it's ahead and behind. `None` when
 /// either can't be read.
 pub fn lag(pin: &Pinned, main_ref: &str) -> Option<(String, u64, u64)> {
+    // In-process where it can be: `agents status` reads one per worker,
+    // and starts no `git` for it.
+    if let Some(lag) = mdkg_git::history::lag(&pin.git_dir, main_ref) {
+        return lag;
+    }
     let main = full_ref(&pin.git_dir, main_ref).ok().flatten()?;
     let (ahead, behind) = ahead_behind(pin, &main)?;
     Some((main, ahead, behind))
-}
-
-/// `s` as one word for a POSIX shell.
-fn shell_word(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 fn plural(n: u64) -> &'static str {
@@ -211,15 +212,6 @@ mod tests {
             "{notes:?}"
         );
         assert_eq!(f.head(), head, "nothing merged");
-    }
-
-    #[test]
-    fn a_ref_is_quoted_as_one_shell_word() {
-        assert_eq!(shell_word("refs/heads/main"), "'refs/heads/main'");
-        assert_eq!(
-            shell_word("refs/heads/a$(x)'b"),
-            r#"'refs/heads/a$(x)'\''b'"#
-        );
     }
 
     #[test]

@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use mdkg_coord::{Command, Error, LeaseId, Outcome, Scope};
 use mdkg_coord_sqlite::{Store, StoreError, Upgrade};
 
-/// Opens a store as an installed build does: test binaries run from a
-/// Cargo build folder, which refuses upgrades by default.
+/// Opens a store with an explicit allow, as a host's activation or
+/// `--allow-store-upgrade` does: one that upgrades even a managed store.
 fn allowing(path: &std::path::Path, ttl: u64) -> Result<Store, StoreError> {
     Store::open_with(path, ttl, Upgrade::Allow)
 }
@@ -455,7 +455,7 @@ fn a_schema_1_store_upgrades_in_place_and_others_are_refused() {
     store.execute(&claim("x", "w/a", 0)).unwrap();
     let before = store.coordinator().unwrap();
     drop(store);
-    assert_eq!(schema_of(&dir.db()), "5");
+    assert_eq!(schema_of(&dir.db()), "7");
 
     // A store as a pre-mode binary left it: schema "1", leases without a
     // mode field.
@@ -500,12 +500,12 @@ fn a_schema_1_store_upgrades_in_place_and_others_are_refused() {
     assert_eq!(store.coordinator().unwrap(), before);
     store.verify().unwrap();
     drop(store);
-    assert_eq!(schema_of(&dir.db()), "5", "upgraded in place");
+    assert_eq!(schema_of(&dir.db()), "7", "upgraded in place");
 
-    set_schema(&dir.db(), "6");
+    set_schema(&dir.db(), "8");
     assert!(matches!(
         allowing(&dir.db(), 100),
-        Err(StoreError::Schema(v)) if v == "6"
+        Err(StoreError::Schema(v)) if v == "8"
     ));
     // Review round 3 of 1bca39d: a value no build wrote is damage, not a
     // newer build's store.
@@ -525,10 +525,10 @@ fn a_handle_opened_before_an_upgrade_refuses_to_write() {
     let dir = Scratch::new("schema-race");
     let mut store = allowing(&dir.db(), 100).unwrap();
     store.execute(&register("w/a")).unwrap();
-    set_schema(&dir.db(), "6");
+    set_schema(&dir.db(), "8");
     assert!(matches!(
         store.execute(&claim("x", "w/a", 0)),
-        Err(StoreError::Schema(v)) if v == "6"
+        Err(StoreError::Schema(v)) if v == "8"
     ));
     assert!(matches!(store.coordinator(), Err(StoreError::Schema(_))));
     assert!(matches!(store.rebuild(), Err(StoreError::Schema(_))));
@@ -540,7 +540,7 @@ fn a_handle_opened_before_an_upgrade_refuses_to_write() {
 /// before branches left it, upgrades in place, copied first. Its leases
 /// name no branch, so they keep holding on every branch, and its chain
 /// goes on. A build that refuses upgrades leaves it alone, and an older
-/// build meets a "5" store as one past its own schema (the refusal
+/// build meets a newer store as one past its own schema (the refusal
 /// `a_handle_opened_before_an_upgrade_refuses_to_write` and the ledger's
 /// `a_store_past_this_builds_schema_is_refused_as_newer` show).
 #[test]
@@ -553,7 +553,7 @@ fn a_schema_4_store_upgrades_to_5_and_its_leases_hold_on_every_branch() {
     set_schema(&dir.db(), "4");
     match Store::open_with(&dir.db(), 100, Upgrade::Refuse) {
         Err(StoreError::UpgradeRefused { from, to }) => {
-            assert_eq!((from.as_str(), to.as_str()), ("4+msg5", "5+msg5"));
+            assert_eq!((from.as_str(), to.as_str()), ("4+msg5", "7+msg5"));
         }
         Err(other) => panic!("refused for another reason: {other}"),
         Ok(_) => panic!("a refusing build upgraded the store"),
@@ -562,10 +562,10 @@ fn a_schema_4_store_upgrades_to_5_and_its_leases_hold_on_every_branch() {
     assert!(copies_of(&dir.db()).is_empty());
 
     let mut store = allowing(&dir.db(), 100).unwrap();
-    assert_eq!(schema_of(&dir.db()), "5");
+    assert_eq!(schema_of(&dir.db()), "7");
     assert_eq!(
         copies_of(&dir.db()),
-        ["coord.sqlite.pre-4+msg5-to-5+msg5.sqlite"]
+        ["coord.sqlite.pre-4+msg5-to-7+msg5.sqlite"]
     );
     assert_eq!(store.coordinator().unwrap(), before);
     store.verify_log().expect("the chain goes on");
@@ -584,6 +584,164 @@ fn a_schema_4_store_upgrades_to_5_and_its_leases_hold_on_every_branch() {
         Outcome::Refused {
             error: Error::Held(_)
         }
+    ));
+}
+
+/// Leases may be held by a session since schema "6": a "5" store, as a
+/// build before sessions left it, upgrades in place, copied first. Its
+/// leases keep their TTL, its chain goes on, and a lease held for a
+/// session after the upgrade keeps its holder and its unbounded deadline
+/// across a reopen (the state a "5" build would have saved without them).
+#[test]
+fn a_schema_5_store_upgrades_to_6_and_a_session_lease_survives_a_reopen() {
+    let dir = Scratch::new("schema-6");
+    let mut store = allowing(&dir.db(), 100).unwrap();
+    store.execute(&claim("x", "src/lib.rs", 0)).unwrap();
+    let before = store.coordinator().unwrap();
+    drop(store);
+    set_schema(&dir.db(), "5");
+    match Store::open_with(&dir.db(), 100, Upgrade::Refuse) {
+        Err(StoreError::UpgradeRefused { from, to }) => {
+            assert_eq!((from.as_str(), to.as_str()), ("5+msg5", "7+msg5"));
+        }
+        Err(other) => panic!("refused for another reason: {other}"),
+        Ok(_) => panic!("a refusing build upgraded the store"),
+    }
+    assert_eq!(schema_of(&dir.db()), "5");
+    assert!(copies_of(&dir.db()).is_empty());
+
+    let mut store = allowing(&dir.db(), 100).unwrap();
+    assert_eq!(schema_of(&dir.db()), "7");
+    assert_eq!(
+        copies_of(&dir.db()),
+        ["coord.sqlite.pre-5+msg5-to-7+msg5.sqlite"]
+    );
+    assert_eq!(store.coordinator().unwrap(), before);
+    store.verify_log().expect("the chain goes on");
+    let ttl_lease = before.leases().next().expect("lease").clone();
+    assert_eq!(ttl_lease.session, None);
+    assert_eq!(ttl_lease.deadline, 100);
+
+    // Held for a session: no TTL, and the holder is saved with the state.
+    let Outcome::Lease { lease } = store.execute(&claim("x", "src/main.rs", 10)).unwrap() else {
+        panic!("claimed");
+    };
+    let held = store
+        .execute(&Command::Hold {
+            owner: "x".into(),
+            lease: lease.clone(),
+            session: "s-1".into(),
+        })
+        .unwrap();
+    assert_eq!(held, Outcome::Done);
+    drop(store);
+    let mut store = allowing(&dir.db(), 100).unwrap();
+    let state = store.coordinator().unwrap();
+    let l = state.lease(&lease).expect("held lease");
+    assert_eq!(l.session.as_deref(), Some("s-1"));
+    assert_eq!(l.deadline, mdkg_coord::HELD_BY_SESSION);
+    assert_eq!(l.granted, Some(10));
+    // Expiry passes it by; renewing it changes nothing.
+    let Outcome::Expired { leases } = store
+        .execute(&Command::ExpireDue { now: 1_000_000 })
+        .unwrap()
+    else {
+        panic!("expired");
+    };
+    assert_eq!(leases, vec![ttl_lease.id]);
+    assert_eq!(
+        store
+            .execute(&Command::Heartbeat {
+                owner: "x".into(),
+                lease: lease.clone(),
+                now: 1_000_000,
+            })
+            .unwrap(),
+        Outcome::Deadline {
+            deadline: mdkg_coord::HELD_BY_SESSION
+        }
+    );
+    // Another session can't take it over.
+    assert!(matches!(
+        store
+            .execute(&Command::Hold {
+                owner: "x".into(),
+                lease,
+                session: "s-2".into(),
+            })
+            .unwrap(),
+        Outcome::Refused {
+            error: Error::HeldBySession(_)
+        }
+    ));
+    store.verify().expect("the journal replays to the state");
+}
+
+/// A round can be withdrawn since schema "7" (REVIEWWITHDRAW): a "6"
+/// store, as a build before withdrawals left it, upgrades in place, copied
+/// first, and a build that refuses upgrades leaves it alone. Its review
+/// rounds read as they were written: a round a "6" build opened carries no
+/// `routing` mark (so only a coordinator's checked repair can withdraw
+/// it), and its chain goes on. The fence is the version itself: a "6"
+/// build meets the upgraded store as one past its own schema, which it
+/// refuses before any read or write (as `a_handle_opened_before_an_
+/// upgrade_refuses_to_write` shows for a handle open across the upgrade).
+#[test]
+fn a_schema_6_store_upgrades_to_7_and_keeps_its_rounds_unmarked() {
+    let dir = Scratch::new("schema-7");
+    let mut store = allowing(&dir.db(), 100).unwrap();
+    store.execute(&claim("x", "src/lib.rs", 0)).unwrap();
+    let before = store.coordinator().unwrap();
+    drop(store);
+    // A round as a "6" build opened it: requested, its request's sole
+    // recipient a mailbox, no routing mark.
+    let data = serde_json::json!({
+        "node": "task-r", "opened": {"by": "worker", "at": 1},
+        "range": {"base": "a".repeat(40), "sha": "b".repeat(40)},
+        "reviewers": ["omni"], "completed": [], "request": "rr-old",
+        "tasks": [], "anchored": "main", "graph": false,
+    });
+    rusqlite::Connection::open(dir.db())
+        .unwrap()
+        .execute(
+            "INSERT INTO entries (node_uuid, entry_id, kind, state, severity, slot, blocking,
+                                  title, text, data, opened_ms, updated_ms)
+             VALUES ('u-1', 'V1', 'review', 'requested', NULL, NULL, 0, 'review', NULL, ?1, 1, 1)",
+            [data.to_string()],
+        )
+        .unwrap();
+    set_schema(&dir.db(), "6");
+    match Store::open_with(&dir.db(), 100, Upgrade::Refuse) {
+        Err(StoreError::UpgradeRefused { from, to }) => {
+            assert_eq!((from.as_str(), to.as_str()), ("6+msg5", "7+msg5"));
+        }
+        Err(other) => panic!("refused for another reason: {other}"),
+        Ok(_) => panic!("a refusing build upgraded the store"),
+    }
+    assert_eq!(schema_of(&dir.db()), "6");
+    assert!(copies_of(&dir.db()).is_empty());
+
+    let store = allowing(&dir.db(), 100).unwrap();
+    assert_eq!(schema_of(&dir.db()), "7");
+    assert_eq!(
+        copies_of(&dir.db()),
+        ["coord.sqlite.pre-6+msg5-to-7+msg5.sqlite"]
+    );
+    assert_eq!(store.coordinator().unwrap(), before);
+    store.verify_log().expect("the chain goes on");
+    let round = store.entry("u-1", "V1").unwrap().expect("the round");
+    assert_eq!(round.state, "requested");
+    assert_eq!(round.data, *data.as_object().unwrap(), "read as written");
+    assert!(
+        !round.data.contains_key("routing"),
+        "a pre-7 round is unmarked"
+    );
+    drop(store);
+    // A "6" build reads the schema first and refuses any other version.
+    set_schema(&dir.db(), "8");
+    assert!(matches!(
+        allowing(&dir.db(), 100),
+        Err(StoreError::Schema(v)) if v == "8"
     ));
 }
 
@@ -615,7 +773,7 @@ fn an_upgrade_copies_the_store_first_or_not_at_all() {
     let before = schema_1_store(&dir);
     let copy = dir
         .db()
-        .with_file_name("coord.sqlite.pre-1+msg5-to-5+msg5.sqlite");
+        .with_file_name("coord.sqlite.pre-1+msg5-to-7+msg5.sqlite");
 
     // The copy can't be written (its folder takes no new files, while a
     // held connection keeps the WAL the store itself writes to): nothing
@@ -642,7 +800,7 @@ fn an_upgrade_copies_the_store_first_or_not_at_all() {
     assert_eq!(store.backup(), Some(copy.as_path()));
     assert_eq!(store.coordinator().unwrap(), before);
     drop(store);
-    assert_eq!(schema_of(&dir.db()), "5");
+    assert_eq!(schema_of(&dir.db()), "7");
     assert_eq!(schema_of(&copy), "1", "the copy is the store as it was");
     assert_eq!(
         meta_of(&copy, "backup_of").as_deref(),
@@ -679,7 +837,7 @@ fn a_restore_lands_whole_and_refuses_what_it_cant_trust() {
         "{refused:?}"
     );
     drop(held);
-    assert_eq!(schema_of(&dir.db()), "5");
+    assert_eq!(schema_of(&dir.db()), "7");
 
     // A WAL left behind with a write in it, and nothing holding it.
     let db = dir.db();
@@ -705,7 +863,7 @@ fn a_restore_lands_whole_and_refuses_what_it_cant_trust() {
     let restored = mdkg_coord_sqlite::restore(&dir.db(), &copy).unwrap();
     assert_eq!(
         (restored.replaced.as_str(), restored.restored.as_str()),
-        ("5+msg5", "1+msg5")
+        ("7+msg5", "1+msg5")
     );
     assert!(!wal.exists(), "no WAL left behind");
     assert_eq!(schema_of(&dir.db()), "1");
@@ -746,7 +904,7 @@ fn a_restore_lands_whole_and_refuses_what_it_cant_trust() {
         matches!(&refused, Err(StoreError::Restore(m)) if m.contains("isn't a copy")),
         "{refused:?}"
     );
-    assert_eq!(schema_of(&dir.db()), "5", "none of them changed the store");
+    assert_eq!(schema_of(&dir.db()), "7", "none of them changed the store");
 }
 
 fn copies_of(db: &std::path::Path) -> Vec<String> {
@@ -777,7 +935,7 @@ fn every_upgrade_copies_and_a_failed_one_leaves_nothing() {
     assert!(
         store
             .backup()
-            .is_some_and(|b| b.ends_with("coord.sqlite.pre-5+msg2-to-5+msg5.sqlite")),
+            .is_some_and(|b| b.ends_with("coord.sqlite.pre-7+msg2-to-7+msg5.sqlite")),
         "{:?}",
         store.backup()
     );
@@ -807,7 +965,7 @@ fn every_upgrade_copies_and_a_failed_one_leaves_nothing() {
     assert!(
         store
             .backup()
-            .is_some_and(|b| b.ends_with("coord.sqlite.pre-5-to-5+msg5.sqlite")),
+            .is_some_and(|b| b.ends_with("coord.sqlite.pre-7-to-7+msg5.sqlite")),
         "{:?}",
         store.backup()
     );
@@ -815,10 +973,10 @@ fn every_upgrade_copies_and_a_failed_one_leaves_nothing() {
     // Listing reads a copy without leaving a WAL beside it.
     let listed = mdkg_coord_sqlite::backups(&dir.db()).unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].schema.as_deref(), Some("5"));
+    assert_eq!(listed[0].schema.as_deref(), Some("7"));
     assert_eq!(
         copies_of(&dir.db()),
-        vec!["coord.sqlite.pre-5-to-5+msg5.sqlite"]
+        vec!["coord.sqlite.pre-7-to-7+msg5.sqlite"]
     );
 
     // The upgrade fails after the copy (a damaged ttl): nothing is left,
@@ -914,27 +1072,37 @@ fn a_moved_store_restores_its_copies_and_damage_is_refused() {
     );
 }
 
-/// task-39, the 10-22 incident: a build running from a Cargo build folder
-/// (as this test does) refuses to upgrade an existing store, changing and
-/// copying nothing, while it still creates new stores; an installed build,
-/// or one told to, upgrades.
+/// task-39, the 10-22 incident, and P2PARAMS: whether a process upgrades
+/// an existing store is the store's marker's call, never where the binary
+/// is. This test binary sits in a Cargo build folder and is standalone
+/// all the same: it upgrades an unmarked store, and refuses one whose
+/// machine-local config marks it managed, changing and copying nothing,
+/// while it still creates new stores; an explicit allow upgrades either.
 #[test]
-fn a_build_folder_binary_refuses_to_upgrade_a_store() {
-    let exe = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
-    assert!(mdkg_coord_sqlite::in_build_folder(&exe), "{exe:?}");
-    assert_eq!(Upgrade::for_this_process(), Upgrade::Refuse);
+fn a_managed_store_refuses_a_standalone_upgrade() {
+    assert_eq!(Upgrade::for_this_process(), Upgrade::Standalone);
+    let managed = |dir: &Scratch| {
+        std::fs::write(
+            dir.db().with_file_name("config.local.json"),
+            r#"{"coordination": {"store": {"managed": true}}}"#,
+        )
+        .unwrap();
+    };
 
-    // A new store is no upgrade.
+    // A new store is no upgrade, managed or not.
     let fresh = Scratch::new("guard-new");
+    std::fs::create_dir_all(fresh.db().parent().unwrap()).unwrap();
+    managed(&fresh);
     drop(Store::open(&fresh.db(), 100).expect("a new store"));
-    assert_eq!(schema_of(&fresh.db()), "5");
+    assert_eq!(schema_of(&fresh.db()), "7");
 
     let dir = Scratch::new("guard");
     let before = schema_1_store(&dir);
+    managed(&dir);
     for _ in 0..2 {
         match Store::open(&dir.db(), 100) {
-            Err(StoreError::UpgradeRefused { from, to }) => {
-                assert_eq!((from.as_str(), to.as_str()), ("1+msg5", "5+msg5"));
+            Err(StoreError::UpgradeManaged { from, to }) => {
+                assert_eq!((from.as_str(), to.as_str()), ("1+msg5", "7+msg5"));
             }
             other => panic!("not refused: {other:?}"),
         }
@@ -949,6 +1117,11 @@ fn a_build_folder_binary_refuses_to_upgrade_a_store() {
         .unwrap()
         .execute("UPDATE meta SET value = '2' WHERE key = 'msg_schema'", [])
         .unwrap();
+    managed(&mail);
+    assert!(matches!(
+        Store::open(&mail.db(), 100),
+        Err(StoreError::UpgradeManaged { .. })
+    ));
     assert!(matches!(
         Store::open_with(&mail.db(), 100, Upgrade::Refuse),
         Err(StoreError::UpgradeRefused { .. })
@@ -962,52 +1135,15 @@ fn a_build_folder_binary_refuses_to_upgrade_a_store() {
     drop(store);
     // At this build's schema there's nothing to refuse.
     drop(Store::open(&dir.db(), 100).expect("current schema opens"));
-}
 
-/// What counts as a Cargo build folder: one this crate was built in, or
-/// one whose root carries cargo's `CACHEDIR.TAG` or `.rustc_info.json`,
-/// up to four folders above the binary; anything else (an install folder,
-/// another tool's cache tag) is an installed binary. (Scratch folders sit
-/// outside this workspace and its target folder.)
-#[test]
-fn build_folders_are_found_by_cargos_markers() {
-    use mdkg_coord_sqlite::in_build_folder;
-    let dir = Scratch::new("markers");
-    let tag = "Signature: 8a477f597d28d172789f06886806bc55\n\
-               # This file is a cache directory tag created by cargo.\n";
-    let target = dir.0.join("target");
-    std::fs::create_dir_all(target.join("aarch64-apple-darwin/release/deps")).unwrap();
-    std::fs::write(target.join("CACHEDIR.TAG"), tag).unwrap();
-    assert!(in_build_folder(&target.join("debug/mdkg")));
-    assert!(in_build_folder(&target.join("debug/deps/store-0123")));
-    assert!(in_build_folder(
-        &target.join("aarch64-apple-darwin/release/deps/x")
-    ));
-    assert!(!in_build_folder(&target.join("a/b/c/d/mdkg")), "too deep");
-
-    let other = dir.0.join("rustc");
-    std::fs::create_dir_all(other.join("debug")).unwrap();
-    std::fs::write(other.join(".rustc_info.json"), "{}").unwrap();
-    assert!(in_build_folder(&other.join("debug/mdkg")));
-
-    let cache = dir.0.join("cache");
-    std::fs::create_dir_all(cache.join("bin")).unwrap();
-    std::fs::write(
-        cache.join("CACHEDIR.TAG"),
-        "Signature: 8a477f597d28d172789f06886806bc55\n# created by borg\n",
-    )
-    .unwrap();
-    assert!(!in_build_folder(&cache.join("bin/mdkg")));
-    assert!(!in_build_folder(&dir.0.join("bin/mdkg")));
-
-    // Review of 9a2e736: markers alone don't make an install a build, and
-    // a folder's name doesn't either.
-    use mdkg_coord_sqlite::has_cargo_markers;
-    let install = dir.0.join("opt");
-    assert!(!has_cargo_markers(&install.join("release/mdkg")));
-    assert!(!in_build_folder(&install.join("release/mdkg")));
-    assert!(!in_build_folder(&install.join("debug/mdkg")));
-    assert!(has_cargo_markers(&target.join("debug/mdkg")));
+    // Unmarked, the same standalone process upgrades it, copying first.
+    let open = Scratch::new("guard-open");
+    let before = schema_1_store(&open);
+    let store = Store::open(&open.db(), 100).expect("upgraded");
+    assert!(store.backup().is_some());
+    assert_eq!(store.coordinator().unwrap(), before);
+    drop(store);
+    assert_eq!(schema_of(&open.db()), "7");
 }
 
 /// Review of e427c19: a refusal doesn't checkpoint a WAL that a crashed

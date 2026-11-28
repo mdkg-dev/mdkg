@@ -1,0 +1,15 @@
+# `mdkg guard`'s clippy-lints check (KERNELFIRST G0C): report-only. It
+# counts these lints' warnings across the workspace and reports them,
+# never failing on a count. No gate denies them yet: every gate runs
+# clippy with -D warnings, so they aren't workspace lints. Their counts
+# come from one separate run, deduplicated by span,
+#
+#   cargo clippy --workspace --all-targets --message-format=json -- \
+#     -W clippy::too_many_lines -W clippy::allow_attributes_without_reason \
+#     > clippy.json
+#   mdkg guard --clippy clippy.json
+#
+# with clippy.toml's too-many-lines-threshold. The lint enforcement
+# follow-up to the launcher migration turns both to deny once every
+# remaining site is owned and dated, and deletes this check.
+lints = ["clippy::too_many_lines", "clippy::allow_attributes_without_reason"]

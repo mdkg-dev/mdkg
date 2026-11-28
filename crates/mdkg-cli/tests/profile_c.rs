@@ -95,13 +95,6 @@ fn repo(legacy: bool, files: &[(&str, String)]) -> Scratch {
     Scratch(dir)
 }
 
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or_default())
-        .unwrap_or_default()
-}
-
 fn run(root: &Path, args: &[&str]) -> (i32, Value) {
     let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
         .arg("--root")
@@ -109,7 +102,7 @@ fn run(root: &Path, args: &[&str]) -> (i32, Value) {
         .args(["--as", "lane-a"])
         .args(args)
         .arg("--json")
-        .env("MDKG_NOW_MS", now().to_string())
+        .env("MDKG_NOW_MS", mdkg_format::time::now_ms().to_string())
         .output()
         .expect("run mdkg");
     let envelope: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {

@@ -8,26 +8,19 @@
 //! path, and each `{name}` value is decoded once, after the route is
 //! chosen (S4's routing and path parameters).
 //!
-//! Two rules hold on every listener, the Unix socket and TCP alike:
-//! - a `host`-class operation is never served: no serve listener produces
-//!   `Origin::Local`, and host-class operations run only in-process,
-//!   through the direct host CLI or MCP (orchestrator #8984);
-//! - `person approve` is served only as the remote approval path, a
-//!   request that carries an eligible person's `Present` signature; one
-//!   signed by a machine key alone, the host's included, is refused
-//!   (#8901, Terra 3 #9112).
+//! One rule holds on every listener, the Unix socket and TCP alike: a
+//! `host`-class operation is never served. No serve listener produces
+//! `Origin::Local`, and host-class operations run only in-process,
+//! through the direct host CLI or MCP (orchestrator #8984). Every other
+//! operation is the kernel's to judge: the router names no operation.
 
+use mdkg_api::ErrorKind;
 use mdkg_format::Code;
-use mdkg_graph::ErrorKind;
 use mdkg_ops::registry::{Class, Method, OpSpec};
 
-use crate::auth::Authenticated;
 use crate::enroll;
 use crate::http::RequestHead;
 use crate::refusal::Refusal;
-
-/// The operation `person approve` is registered as.
-pub const PERSON_APPROVE: &str = "person.approve";
 
 /// Where a request goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +52,7 @@ fn unsupported(reason: &'static str) -> Refusal {
 }
 
 impl Router {
-    /// Over `ops`, normally `mdkg_ops::registry::OPS`. Two routes that
+    /// Over `ops`, normally `mdkg_api::OPS`. Two routes that
     /// can match one path are a bug: a panic in a debug build, and
     /// `served_templates_never_overlap` fails on the real registry
     /// (orchestrator #9206).
@@ -137,39 +130,6 @@ impl Router {
             Fixed::PersonEnroll => Routed::PersonEnroll,
             Fixed::PersonProve => Routed::PersonProve(id()?),
         })
-    }
-
-    /// The checks that need the authenticated request, before the
-    /// operation runs: `person approve` only with a person signature that
-    /// grades `Present`, never at machine grade, never by a machine key
-    /// alone (#8901, #8835, Terra 3 #9112). The kernel decides the rest.
-    pub fn admit(&self, routed: &Routed, auth: &Authenticated) -> Result<(), Refusal> {
-        let Routed::Op { op, .. } = routed else {
-            return Ok(());
-        };
-        if op.class == Class::Host {
-            return Err(unsupported("host_class"));
-        }
-        if op.name == PERSON_APPROVE {
-            match auth.person() {
-                Some(p) if !p.machine_grade => {}
-                Some(_) => {
-                    return Err(Refusal::new(
-                        Code::ApiPersonSignatureRequired,
-                        ErrorKind::Conflict,
-                        "present_required",
-                    ));
-                }
-                None => {
-                    return Err(Refusal::new(
-                        Code::ApiPersonSignatureRequired,
-                        ErrorKind::Conflict,
-                        "person_signature",
-                    ));
-                }
-            }
-        }
-        Ok(())
     }
 }
 

@@ -10,12 +10,22 @@ const fn op(name: &'static str, method: Method, path: &'static str, class: Class
         cli: &["x"],
         mcp: &[],
         http: Some(Route { method, path }),
+        mcp_schemas: None,
         input_schema: "s",
         output_schema: "s",
         keyed: Keyed::Accepted,
         class,
         person: Person::Signed,
         remote_plan: false,
+        authority_leg: false,
+        idempotent: true,
+        store_opening: mdkg_ops::registry::StoreOpening::Checked,
+        graph_files: false,
+        needs_actor: true,
+        handler: None,
+        stream: None,
+        when: None,
+        scope: mdkg_ops::Scope::Graph,
     }
 }
 
@@ -33,12 +43,6 @@ static OPS: &[OpSpec] = &[
         Method::Post,
         "/v1/store:migrate",
         Class::Host,
-    ),
-    op(
-        PERSON_APPROVE,
-        Method::Post,
-        "/v1/persons/{id}:approve",
-        Class::Operator,
     ),
 ];
 
@@ -127,47 +131,6 @@ fn a_host_class_operation_is_refused_on_every_listener() {
         reason(r.route(&head("POST", "/v1/store:migrate"))),
         (Code::ApiUnsupported, "host_class")
     );
-}
-
-#[test]
-fn person_approve_needs_a_present_signature() {
-    // #8901, #8835, Terra 3 #9112: a machine key alone, the host's
-    // included, is refused; a machine-grade person signature is refused;
-    // a Present one is the remote approval path.
-    let r = Router::new(OPS);
-    let routed = r
-        .route(&head("POST", "/v1/persons/p1:approve"))
-        .expect("routed");
-    let machine_only = Authenticated::for_tests("m-ok");
-    assert_eq!(
-        r.admit(&routed, &machine_only)
-            .expect_err("no person")
-            .test_reason(),
-        "person_signature"
-    );
-    let grade = |machine_grade| {
-        Authenticated::for_tests_with_person(
-            "m-ok",
-            crate::auth::PersonKey {
-                key_id: "pk".into(),
-                human: "human:ann".into(),
-                machine_grade,
-            },
-        )
-    };
-    assert_eq!(
-        r.admit(&routed, &grade(true))
-            .expect_err("machine grade")
-            .test_reason(),
-        "present_required"
-    );
-    r.admit(&routed, &grade(false)).expect("Present");
-    // Other operations are the kernel's to judge.
-    let other = r
-        .route(&head("POST", "/v1/agents/a:retire"))
-        .expect("routed");
-    r.admit(&other, &machine_only)
-        .expect("not the router's call");
 }
 
 fn op_name(r: &Router, path: &str) -> &'static str {
@@ -294,7 +257,7 @@ fn each_capture_is_decoded_once() {
         Ok(Routed::Op { params, .. }) => params,
         other => panic!("{other:?}"),
     };
-    assert_eq!(param("/v1/actors/human%3Anick"), vec!["human:nick"]);
+    assert_eq!(param("/v1/actors/human%3Apeer"), vec!["human:peer"]);
     // Terra 5 #9293, orchestrator #9318: canonical paths encode `:` and
     // `/` inside identifiers; the resource's own rules judge the value.
     assert_eq!(param("/v1/actors/codex%3Apr19"), vec!["codex:pr19"]);
@@ -303,10 +266,10 @@ fn each_capture_is_decoded_once() {
         vec!["agent/serve-core"]
     );
     assert_eq!(param("/v1/actors/a%2fb"), vec!["a/b"]);
-    assert_eq!(param("/v1/actors/human%3anick"), vec!["human:nick"]);
+    assert_eq!(param("/v1/actors/human%3apeer"), vec!["human:peer"]);
     assert_eq!(param("/v1/actors/caf%C3%A9"), vec!["caf\u{e9}"]);
     // A second decode never happens: the kernel sees the literal `%3A`.
-    assert_eq!(param("/v1/actors/human%253Anick"), vec!["human%3Anick"]);
+    assert_eq!(param("/v1/actors/human%253Apeer"), vec!["human%3Apeer"]);
     let refused = |path: &str| {
         let e = r.route(&head("GET", path)).expect_err(path);
         assert_eq!(e.code, Code::UsageInvalidArguments, "{path}");
@@ -402,10 +365,38 @@ fn served_templates_never_overlap() {
     // Orchestrator #9206: no two routes of the real registry, or one and
     // a fixed route, match one path. Empty today, it keeps any entry
     // that fills it honest.
-    assert_eq!(
-        overlaps(mdkg_ops::registry::OPS),
-        Vec::<(&str, &str)>::new()
-    );
-    Router::new(mdkg_ops::registry::OPS);
+    assert_eq!(overlaps(mdkg_api::OPS), Vec::<(&str, &str)>::new());
+    Router::new(mdkg_api::OPS);
     assert!(overlaps(OPS).is_empty(), "the test registry");
+}
+
+/// R2, `serve`'s half: every served operation's route, with each capture
+/// filled, reaches that operation and no other, so a request can only
+/// run its own handler.
+#[test]
+fn every_served_route_reaches_its_own_operation() {
+    let r = Router::new(mdkg_api::OPS);
+    for op in mdkg_api::OPS {
+        let Some(route) = op.http else { continue };
+        let path = route
+            .path
+            .split('{')
+            .enumerate()
+            .map(|(i, part)| match (i, part.split_once('}')) {
+                (0, _) | (_, None) => part.to_owned(),
+                (_, Some((_, rest))) => format!("x{i}{rest}"),
+            })
+            .collect::<String>();
+        let method = match route.method {
+            Method::Get => "GET",
+            Method::Post => "POST",
+        };
+        match r.route(&head(method, &path)) {
+            Ok(Routed::Op { op: found, .. }) => {
+                assert_eq!(found.name, op.name, "{method} {path}");
+                assert_eq!(found.handler, op.handler, "{}", op.name);
+            }
+            other => panic!("{}: {method} {path} routes to {other:?}", op.name),
+        }
+    }
 }

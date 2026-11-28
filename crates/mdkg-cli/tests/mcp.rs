@@ -63,6 +63,19 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
+/// A read-only git command's output, trimmed.
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
 /// A git repository holding the g01 conformance graph.
 fn repo() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-mcp");
@@ -74,6 +87,114 @@ fn repo() -> Scratch {
     git(&dir, &["add", "."]);
     git(&dir, &["commit", "-q", "-m", "init"]);
     Scratch(fs::canonicalize(dir).expect("canonical"))
+}
+
+#[test]
+fn generated_graph_tool_uses_the_kernel_request_and_reply() {
+    let repo = repo();
+    let mut server = Server::start(&repo.0);
+    let mut validate = |arguments| {
+        server.request(
+            "tools/call",
+            json!({"name": "graph_validate", "arguments": arguments}),
+        )["result"]
+            .clone()
+    };
+    let good = validate(json!({}));
+    let body = envelope(&good);
+    assert_eq!(body["schema"], "mdkg.validate.v1", "{good}");
+    assert_eq!(body["ok"], true, "{good}");
+    assert!(body["data"]["checked"].as_u64().unwrap() > 0, "{good}");
+    assert_eq!(good["structuredContent"]["data"], body["data"]);
+
+    let bad = validate(json!({"unexpected": "SYNTHETIC_VALUE"}));
+    let body = envelope(&bad);
+    assert_eq!(
+        body["diagnostics"][0]["code"], "usage.invalid_arguments",
+        "{bad}"
+    );
+    assert!(!bad.to_string().contains("SYNTHETIC_VALUE"));
+}
+
+#[test]
+fn generated_goal_and_skill_tools_read_the_kernel() {
+    let repo = repo();
+    let mut server = Server::start(&repo.0);
+    for (tool, arguments, schema, key) in [
+        ("goal_current", json!({}), "mdkg.goal.current.v1", "goals"),
+        (
+            "skills_list",
+            json!({"tags": "stage:plan"}),
+            "mdkg.skills.list.v1",
+            "skills",
+        ),
+    ] {
+        let reply = server.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        let data = &reply["result"]["structuredContent"];
+        assert_eq!(data["schema"], schema, "{reply}");
+        assert_eq!(data["ok"], true, "{reply}");
+        assert!(data["data"][key].is_array(), "{reply}");
+    }
+}
+
+#[test]
+fn generated_ledger_and_mail_tools_use_their_kernel_contracts() {
+    let (repo, node) = ledger_repo();
+    let mut server = Server::start(&repo.0);
+    let listed = server.request("tools/list", json!({}));
+    let add = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "entry_add")
+        .unwrap();
+    let props = add["inputSchema"]["properties"].as_object().unwrap();
+    assert!(props.contains_key("title") && props.contains_key("ref"));
+    assert!(!props.contains_key("sha"));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let schema = |name: &str| {
+        &tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .expect("ledger tool")["inputSchema"]["properties"]
+    };
+    assert_eq!(schema("entry_req")["entry"]["type"], "string");
+    assert!(schema("entry_req").get("state").is_some());
+    assert!(schema("entry_complete").get("verdict").is_some());
+    assert!(schema("entry_complete").get("for").is_none());
+    let close = schema("entry_close").as_object().unwrap();
+    assert_eq!(close.len(), 2);
+    assert!(close.contains_key("node") && close.contains_key("entry"));
+    assert!(schema("entry_move").get("to").is_some());
+    assert!(schema("entry_verify").get("at").is_some());
+    let reply = server.request(
+        "tools/call",
+        json!({"name": "entry_add", "arguments": {
+            "node": node, "kind": "question", "title": "Synthetic test question",
+        }}),
+    );
+    let body = &reply["result"]["structuredContent"];
+    assert_eq!(body["schema"], "mdkg.entry.add.v1", "{reply}");
+    assert_eq!(body["ok"], false, "{reply}");
+    assert_eq!(
+        body["diagnostics"][0]["code"], "entry.not_allowed",
+        "{reply}"
+    );
+
+    let reply = server.request(
+        "tools/call",
+        json!({"name": "msg_pending", "arguments": {}}),
+    );
+    let body = &reply["result"]["structuredContent"];
+    assert_eq!(body["schema"], "mdkg.msg.pending.v1", "{reply}");
+    assert_eq!(body["ok"], true, "{reply}");
+    assert_eq!(body["data"]["messages"], json!([]), "{reply}");
+    assert!(
+        body["contentNotice"]
+            .as_str()
+            .unwrap()
+            .starts_with("UNTRUSTED DATA:")
+    );
 }
 
 #[test]
@@ -93,13 +214,68 @@ fn mdkg_namespace_cannot_start_an_mcp_writer() {
     }
 }
 
+#[test]
+fn limit_keep_is_library_only() {
+    use mdkg_api::guard::scan::{find, sources};
+
+    let names_limit_keep = |name: &str| name.contains("limit_keep") || name.contains("limit.keep");
+    let repo = repo();
+    let mut server = Server::start(&repo.0);
+    let listed = server.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    assert!(tools.iter().any(|tool| tool["name"] == "agents_list"));
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name");
+        assert!(!names_limit_keep(name), "MCP exposes {name}");
+    }
+
+    // Serve routes come from the binary's table, the kernel's rows then
+    // the launcher's. Check every registered tool alias and HTTP path as
+    // well.
+    for op in mdkg_api::OPS.iter().chain(mdkg_run::ops::OPS) {
+        for name in [op.name]
+            .into_iter()
+            .chain(op.mcp.iter().map(|tool| tool.name))
+            .chain(op.http.map(|route| route.path))
+        {
+            assert!(!names_limit_keep(name), "{} exposes {name}", op.name);
+        }
+    }
+
+    // Registry handlers erase the typed function behind a JSON adapter.
+    // Scan production references to catch a handler that wraps the writer
+    // under a different name. `find` skips the function definition.
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let product = sources(&top, &[]).expect("product Rust sources");
+    for (file, code) in product.code {
+        assert!(
+            find(&code, "limit_keep", false).is_empty(),
+            "{file} references the library-only limit_keep writer"
+        );
+        if matches!(
+            file.as_str(),
+            "crates/mdkg-run/src/agents.rs"
+                | "crates/mdkg-run/src/turn.rs"
+                | "crates/mdkg-run/src/turn/limit.rs"
+        ) {
+            continue;
+        }
+        for writer in ["keep_reading", "limit::keep"] {
+            assert!(
+                find(&code, writer, false).is_empty(),
+                "{file} references the library-only {writer} writer"
+            );
+        }
+    }
+}
+
 /// A person's mail never goes over MCP (DECISION 39, 2026-11-04): an MCP
 /// server can't run as a person, named by `--as` or by `$MDKG_ACTOR`, so
 /// no `channel_post` sends as one.
 #[test]
 fn a_person_cannot_start_an_mcp_server() {
     let repo = repo();
-    for (flag, env) in [(Some("human:nick"), None), (None, Some("human:nick"))] {
+    for (flag, env) in [(Some("human:peer"), None), (None, Some("human:peer"))] {
         let mut command = mdkg_command();
         command.arg("--root").arg(&repo.0);
         if let Some(actor) = flag {
@@ -127,6 +303,7 @@ const MAIL_TOOLS: &[&str] = &[
     "room_read",
     "inbox",
     "inbox_wait",
+    "mail_sent",
 ];
 
 struct Server {
@@ -229,7 +406,7 @@ impl Server {
             json!({ "name": tool, "arguments": arguments }),
         );
         let result = reply["result"].clone();
-        // Mail results, and any result with an untrusted-data notice, are
+        // Mail and the older tools with an untrusted-data notice are
         // text only (D1 b, audit I1), so every client sees the notice;
         // the rest carry their envelope as structuredContent too.
         let text = result["content"]
@@ -272,6 +449,248 @@ fn envelope(result: &Value) -> Value {
         "{result}"
     );
     parsed
+}
+
+/// MAINRECEIPTREAD R1's interface parity: `main receipt` is one registry
+/// operation, so the CLI, the MCP tool generated from its row, and an
+/// in-process kernel call answer a recorded wave and an unrecorded one
+/// with the same data.
+#[test]
+fn main_receipt_answers_alike_over_the_cli_mcp_and_in_process() {
+    let repo = repo();
+    let cli = |actor: &str, args: &[&str]| -> Value {
+        let out = mdkg_command()
+            .arg("--root")
+            .arg(&repo.0)
+            .args(["--as", actor])
+            .args(args)
+            .arg("--json")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("mdkg runs");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("envelope");
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        v
+    };
+    let base = git_out(&repo.0, &["rev-parse", "HEAD"]);
+    fs::write(repo.0.join("wave.txt"), "w\n").expect("write");
+    git(&repo.0, &["add", "wave.txt"]);
+    git(&repo.0, &["commit", "-q", "-m", "wave"]);
+    let head = git_out(&repo.0, &["rev-parse", "HEAD"]);
+    cli(
+        "human:peer",
+        &["main", "wave", "w1", "--base", &base, "--head", &head],
+    );
+
+    let kernel = mdkg_api::Kernel::new(mdkg_api::Options::default());
+    let graph = kernel
+        .open(&repo.0, mdkg_api::OpenOptions::default())
+        .expect("open the graph");
+    let call = graph
+        .call_via_with(
+            mdkg_api::Caller::this_process(),
+            Some("agent-x".into()),
+            mdkg_api::Transport::Library,
+            None,
+            mdkg_api::CallInputs::default(),
+        )
+        .expect("a call");
+    let op = mdkg_api::find("main.receipt").expect("the registry row");
+    let names: Vec<&str> = op.mcp.iter().map(|tool| tool.name).collect();
+    assert_eq!(names, ["main_receipt"]);
+
+    let mut server = Server::start(&repo.0);
+    server.request(
+        "initialize",
+        json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}),
+    );
+    server.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    for wave in ["w1", "w2"] {
+        let by_cli = cli("agent-x", &["main", "receipt", wave]);
+        let by_mcp = envelope(&server.call("main_receipt", json!({ "wave": wave })));
+        let in_process = call.run(
+            op.name,
+            &mdkg_api::Request {
+                op: op.name,
+                body: json!({ "wave": wave }),
+            },
+        );
+        assert_eq!(in_process.failure, None, "{:?}", in_process.diagnostics);
+        let data = in_process.data.expect("data");
+        assert_eq!(by_cli["data"], data, "{wave}: CLI and in-process");
+        assert_eq!(by_mcp, by_cli, "{wave}: MCP and the CLI");
+        assert_eq!(data["recorded"], wave == "w1", "{data}");
+    }
+    let data = &cli("agent-x", &["main", "receipt", "w1"])["data"]["receipt"];
+    assert_eq!(data["base"], base.as_str());
+    assert_eq!(data["head"], head.as_str());
+}
+
+/// An attached session's lifecycle over MCP (K4): the session and queue
+/// tools are generated from their registry rows, their arguments the CLI
+/// command's flags, and each runs the row's one handler. A session opens,
+/// starts, runs and is touched; a queued item is claimed and completed.
+#[test]
+fn an_attached_session_opens_runs_and_works_its_queue_over_mcp() {
+    let repo = repo();
+    let cli = |args: &[&str]| -> Value {
+        let out = mdkg_command()
+            .arg("--root")
+            .arg(&repo.0)
+            .args(["--as", "agent-x"])
+            .args(args)
+            .arg("--json")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("mdkg runs");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("envelope");
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        v["data"].clone()
+    };
+    let boot = cli(&["session", "boot", "--boot-id", "boot-a", "--pid", "100"]);
+    let inc = boot["incarnation"]
+        .as_u64()
+        .expect("incarnation")
+        .to_string();
+    let mut server = Server::start(&repo.0);
+    server.request(
+        "initialize",
+        json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}),
+    );
+    server.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    for key in ["k1", "k2"] {
+        let reply = server.request("tools/call", json!({
+            "name": "queue_enqueue",
+            "arguments": {"incarnation": boot["incarnation"], "key": key, "kind": "review_requested",
+                         "class": "review", "subject": "task-1", "handler": "rule", "agent": "agent-x"},
+        }));
+        let data = &reply["result"]["structuredContent"];
+        assert_eq!(data["schema"], "mdkg.queue.enqueue.v1", "{reply}");
+        assert_eq!(data["ok"], true, "{reply}");
+    }
+    let listed = server.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    let open = tools
+        .iter()
+        .find(|t| t["name"] == "session_open")
+        .expect("session_open");
+    assert_eq!(open["annotations"]["readOnlyHint"], false, "{open}");
+    assert_eq!(
+        open["inputSchema"]["required"],
+        json!(["key", "type"]),
+        "{open}"
+    );
+    assert_eq!(open["inputSchema"]["additionalProperties"], false, "{open}");
+    let touch = tools
+        .iter()
+        .find(|t| t["name"] == "session_touch")
+        .expect("session_touch");
+    assert_eq!(
+        touch["inputSchema"]["required"],
+        json!(["session"]),
+        "{touch}"
+    );
+    // Each hint is its row's: only an unnamed claim, which takes the next
+    // open items, is unsafe to retry.
+    for (name, idempotent) in [
+        ("session_open", true),
+        ("session_transition", true),
+        ("session_touch", true),
+        ("queue_claim", false),
+        ("queue_complete", true),
+        ("channel_post", false),
+        ("room_post", false),
+        ("entry_update", false),
+        ("lease_claim", true),
+    ] {
+        let tool = tools.iter().find(|t| t["name"] == name).expect(name);
+        let hints = &tool["annotations"];
+        assert_eq!(hints["idempotentHint"], idempotent, "{name}: {tool}");
+        assert_eq!(hints["destructiveHint"], false, "{name}: {tool}");
+    }
+
+    // An unknown argument is refused before any handler runs.
+    let refused = envelope(&server.call(
+        "session_open",
+        json!({ "key": "a", "type": "worker", "nope": 1 }),
+    ));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["schema"], "mdkg.session.open.v1", "{refused}");
+
+    let opened = envelope(&server.call(
+        "session_open",
+        json!({ "incarnation": inc, "key": "attach-1", "type": "attached", "harness": "claude" }),
+    ));
+    assert_eq!(opened["schema"], "mdkg.session.open.v1", "{opened}");
+    assert_eq!(opened["ok"], true, "{opened}");
+    let session = opened["data"]["session"]["session"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    // The same key opens the same session.
+    let again = envelope(&server.call(
+        "session_open",
+        json!({ "incarnation": inc, "key": "attach-1", "type": "attached", "harness": "claude" }),
+    ));
+    assert_eq!(
+        again["data"]["session"]["session"],
+        session.as_str(),
+        "{again}"
+    );
+
+    let started = envelope(&server.call(
+        "session_transition",
+        json!({ "session": session, "to": "starting", "key": "launch-1", "incarnation": inc }),
+    ));
+    assert_eq!(started["ok"], true, "{started}");
+    let running = envelope(&server.call(
+        "session_transition",
+        json!({
+            "session": session, "to": "running", "turn": "1", "pid": "4242",
+            "pid_start": "1794850000", "boot_id": "boot-a", "incarnation": inc,
+        }),
+    ));
+    assert_eq!(running["schema"], "mdkg.session.transition.v1", "{running}");
+    assert_eq!(running["ok"], true, "{running}");
+    let touched = envelope(&server.call(
+        "session_touch",
+        json!({ "session": session, "turn": "1", "incarnation": inc }),
+    ));
+    assert_eq!(touched["schema"], "mdkg.session.touch.v1", "{touched}");
+    assert_eq!(touched["ok"], true, "{touched}");
+
+    let claimed = envelope(&server.call(
+        "queue_claim",
+        json!({ "incarnation": inc, "by": "agent-x", "agent": "agent-x" }),
+    ));
+    assert_eq!(claimed["schema"], "mdkg.queue.claim.v1", "{claimed}");
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    let item = claimed["data"]["items"][0]["item"]
+        .as_str()
+        .expect("item")
+        .to_string();
+    // The same unnamed claim again takes the next item, not the first:
+    // what the claim's `idempotentHint: false` warns a client of.
+    let retried = envelope(&server.call(
+        "queue_claim",
+        json!({ "incarnation": inc, "by": "agent-x", "agent": "agent-x" }),
+    ));
+    assert_eq!(retried["ok"], true, "{retried}");
+    let second = retried["data"]["items"][0]["item"].as_str().expect("item");
+    assert_ne!(second, item, "{retried}");
+    let done = envelope(&server.call(
+        "queue_complete",
+        json!({ "item": item, "incarnation": inc, "reason": "handled" }),
+    ));
+    assert_eq!(done["schema"], "mdkg.queue.complete.v1", "{done}");
+    assert_eq!(done["ok"], true, "{done}");
+    // One implementation: the CLI reads what the tools wrote.
+    let shown = cli(&["queue", "show", &item]);
+    assert_eq!(shown["item"]["state"], "done", "{shown}");
+    let shown = cli(&["session", "show", &session]);
+    assert_eq!(shown["session"]["state"], "running", "{shown}");
 }
 
 #[test]
@@ -322,6 +741,17 @@ fn agents_list_exposes_wake_kinds_without_definition_mutation_tools() {
         fs::read(repo.0.join(".mdkg/agents/worker-a.json")).unwrap(),
         before
     );
+    // One implementation: the tool's data is the CLI's.
+    let out = mdkg_command()
+        .arg("--root")
+        .arg(&repo.0)
+        .args(["agents", "list", "--json"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("run mdkg");
+    let cli: Value = serde_json::from_slice(&out.stdout).expect("CLI JSON");
+    assert_eq!(cli["data"], result["data"], "{cli}");
 }
 
 #[test]
@@ -341,45 +771,52 @@ fn tools_return_the_cli_envelopes() {
     server.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     assert_eq!(server.request("ping", json!({}))["result"], json!({}));
 
-    let listed = server.request("tools/list", json!({}));
-    let names: Vec<&str> = listed["result"]["tools"]
-        .as_array()
-        .expect("tools")
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "agents_list",
-            "scratch_path",
-            "show",
-            "list",
-            "search",
-            "pack",
-            "next",
-            "lease_claim",
-            "lease_release",
-            "lease_request",
-            "agents_use_key",
-            "channel_post",
-            "channel_read",
-            "room_post",
-            "room_read",
-            "inbox",
-            "inbox_wait",
-            "ack",
-            "entry_list",
-            "entry_show",
-            "entry_update",
-            "req_verdict"
-        ]
-    );
+    // The lifecycle events' twin: no supervisor has run here, so the log
+    // is empty, and reading it makes none.
+    let events = envelope(&server.call("agents_events", json!({ "limit": 5 })));
+    assert_eq!(events["schema"], "mdkg.agents.events.v1", "{events}");
+    assert_eq!(events["ok"], true, "{events}");
+    assert_eq!(events["data"]["events"], json!([]), "{events}");
+    assert!(events["data"]["log_id"].is_null(), "{events}");
+    let bad = envelope(&server.call("agents_events", json!({ "after": "nonsense" })));
+    assert_eq!(bad["ok"], false, "{bad}");
 
-    // use-key's twin runs the CLI command: here no agent is configured.
+    // use-key's twin runs the command's one implementation (P2CLI-AGENTS-2):
+    // no agent here has that name.
     let keyed = envelope(&server.call("agents_use_key", json!({ "agent": "nobody" })));
     assert_eq!(keyed["schema"], "mdkg.agents.use-key.v1", "{keyed}");
     assert_eq!(keyed["ok"], false, "{keyed}");
+    assert_eq!(
+        keyed["diagnostics"][0]["code"], "run.unknown_agent",
+        "{keyed}"
+    );
+    // A server in an agent's turn is judged as its caller: the turn's mark
+    // in its environment refuses, before any agent is looked up.
+    let mut in_turn = Server::spawn_with(
+        mdkg_command()
+            .arg("--root")
+            .arg(&repo.0)
+            .args(["--as", "agent-x"]),
+        &[("MDKG_RUN_TURN", "turn-x")],
+    );
+    let refused = envelope(&in_turn.call("agents_use_key", json!({ "agent": "nobody" })));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("use-key is refused in an agent turn")),
+        "{refused}"
+    );
+
+    // The source reads run in the kernel's library: no sources here, and
+    // a node with no source keys has nothing to diff.
+    let sources = envelope(&server.call("source_status", json!({})));
+    assert_eq!(sources["schema"], "mdkg.source.status.v1", "{sources}");
+    assert_eq!(sources["ok"], true, "{sources}");
+    assert_eq!(sources["data"]["nodes"], json!([]), "{sources}");
+    let diff = envelope(&server.call("source_diff", json!({ "node": "task-1" })));
+    assert_eq!(diff["schema"], "mdkg.source.diff.v1", "{diff}");
+    assert_eq!(diff["ok"], false, "{diff}");
 
     let list = envelope(&server.call("list", json!({ "type": "task" })));
     assert_eq!(list["schema"], "mdkg.list.v1");
@@ -500,6 +937,296 @@ fn tools_return_the_cli_envelopes() {
     assert_eq!(method["error"]["code"], -32601, "{method}");
 }
 
+fn ledger_repo() -> (Scratch, &'static str) {
+    let repo = Scratch(common::temp::dir("mdkg-mcp-gate"));
+    let dir = &repo.0;
+    let node = "task-0192f3a4-0000-7000-8000-000000000002";
+    fs::create_dir_all(dir.join(".mdkg/work")).expect("graph folders");
+    fs::write(
+        dir.join(".mdkg/config.json"),
+        r#"{"schema_version":3,"format_version":"0.7","graph_id":"0192f3a0-0000-7000-8000-000000000000"}"#,
+    )
+    .expect("graph config");
+    fs::write(
+        dir.join(".mdkg/work/task-gate.md"),
+        format!(
+            "---\nid: {node}\ntype: task\ntitle: Gate\nstatus: todo\ncreated: 2026-10-29T00:00:00.000Z\nupdated: 2026-10-29T00:00:00.000Z\n---\nBody.\n"
+        ),
+    )
+    .expect("node");
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "graph"]);
+    (repo, node)
+}
+
+#[test]
+fn entry_gate_is_a_read_only_tool_with_the_gate_envelope() {
+    let (repo, node) = ledger_repo();
+    let dir = &repo.0;
+    let at = git_out(dir, &["rev-parse", "HEAD"]);
+    let mut server = Server::start(dir);
+    let listed = server.request("tools/list", json!({}));
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|t| t["name"] == "entry_gate")
+        .expect("entry gate tool");
+    assert_eq!(tool["annotations"]["readOnlyHint"], true);
+    let gate = envelope(&server.call("entry_gate", json!({ "node": node, "at": at })));
+    assert_eq!(gate["schema"], "mdkg.entry.gate.v1", "{gate}");
+    assert_eq!(gate["ok"], true, "{gate}");
+    assert_eq!(gate["data"]["at"], at, "{gate}");
+    assert_eq!(gate["data"]["node"], node, "{gate}");
+    assert!(gate["data"].get("rounds").is_none(), "{gate}");
+}
+
+#[test]
+fn moved_lease_calls_ignore_the_daemons_main_ref() {
+    // Only the main-ref override: the launcher's trust pins are the MCP
+    // server's own and still reach every call
+    // (the_launcher_s_repository_pin_reaches_every_call).
+    let poisoned = [("MDKG_MAIN_REF", "refs/heads/server-only")];
+    let mut expected = None;
+    for env in [&[][..], &poisoned[..]] {
+        let repo = repo();
+        git(&repo.0, &["branch", "-m", "main", "configured"]);
+        git(&repo.0, &["config", "mdkg.mainRef", "configured"]);
+        let mut server = Server::spawn_with(
+            mdkg_command()
+                .arg("--root")
+                .arg(&repo.0)
+                .args(["--as", "agent-x"]),
+            env,
+        );
+        let claimed = envelope(&server.call("lease_claim", json!({"target": "task-1"})));
+        assert_eq!(claimed["ok"], true, "{claimed}");
+        let lease = &claimed["data"]["lease"];
+        assert_eq!(lease["scope"], ".mdkg/work/task-1-basic.md", "{claimed}");
+        assert_eq!(lease["owner"], "agent-x", "{claimed}");
+        // Each fresh coordinator starts at the same state. Compare its
+        // result apart from the fixture path and the live call's time.
+        let stable = json!({
+            "id": lease["id"], "scope": lease["scope"], "owner": lease["owner"],
+            "mode": lease["mode"], "node": lease["node"], "branch": lease["branch"],
+            "status": lease["status"], "renewed": claimed["data"]["renewed"],
+            "sync": claimed["data"]["sync"],
+        });
+        match &expected {
+            Some(expected) => assert_eq!(&stable, expected),
+            None => expected = Some(stable),
+        }
+        let released = envelope(&server.call("lease_release", json!({"target": "task-1"})));
+        assert_eq!(released["ok"], true, "{released}");
+        // A CLI caller's explicit environment pin still selects its ref.
+        // That same absent ref would make the served claim fail if leaked.
+        let out = mdkg_command()
+            .arg("--root")
+            .arg(&repo.0)
+            .args(["--as", "agent-x", "claim", "task-1", "--json"])
+            .env("MDKG_MAIN_REF", "refs/heads/server-only")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let refused: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            refused["diagnostics"][0]["code"], "io.git_failed",
+            "{refused}"
+        );
+    }
+}
+
+/// LEASESESSION over MCP: two MCP servers of one actor, each for its own
+/// session (`MDKG_SESSION`, as Omni starts a turn's server). The node
+/// lease session A's server claimed is refused to B's server, released
+/// or claimed again, with `coord.held_by_session`; A's own server renews
+/// it by claiming again, and releases it.
+#[test]
+fn another_session_of_the_actor_cannot_release_or_take_a_session_lease_over_mcp() {
+    let repo = repo();
+    let open = |key: &str| -> String {
+        let out = mdkg_command()
+            .arg("--root")
+            .arg(&repo.0)
+            .args(["--as", "agent-x", "session", "open", "--owner", "external"])
+            .args(["--key", key, "--type", "worker", "--json"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("mdkg runs");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("envelope");
+        assert_eq!(v["ok"], true, "{v}");
+        v["data"]["session"]["session"]
+            .as_str()
+            .expect("id")
+            .to_string()
+    };
+    let (a, b) = (open("a"), open("b"));
+    let server = |session: &str| {
+        Server::spawn_with(
+            mdkg_command()
+                .arg("--root")
+                .arg(&repo.0)
+                .args(["--as", "agent-x"]),
+            &[("MDKG_SESSION", session)],
+        )
+    };
+    let (mut sa, mut sb) = (server(&a), server(&b));
+    let claimed = envelope(&sa.call("lease_claim", json!({"target": "task-1"})));
+    assert_eq!(claimed["ok"], true, "{claimed}");
+    assert_eq!(claimed["data"]["lease"]["session"], a.as_str(), "{claimed}");
+
+    for (tool, args) in [
+        ("lease_release", json!({"target": "task-1"})),
+        ("lease_claim", json!({"target": "task-1"})),
+    ] {
+        let refused = envelope(&sb.call(tool, args));
+        assert_eq!(refused["ok"], false, "{tool}: {refused}");
+        assert_eq!(
+            refused["diagnostics"][0]["code"], "coord.held_by_session",
+            "{tool}: {refused}"
+        );
+    }
+
+    let again = envelope(&sa.call("lease_claim", json!({"target": "task-1"})));
+    assert_eq!(again["ok"], true, "{again}");
+    assert_eq!(again["data"]["renewed"], true, "{again}");
+    // The node under another path (renamed in this worktree): still A's,
+    // and B is told so, not that it holds it (review 1 F6).
+    let (old, moved) = (".mdkg/work/task-1-basic.md", ".mdkg/work/task-1-moved.md");
+    fs::rename(repo.0.join(old), repo.0.join(moved)).expect("rename");
+    let refused = envelope(&sb.call("lease_claim", json!({"target": "task-1"})));
+    assert_eq!(
+        refused["diagnostics"][0]["code"], "coord.held_by_session",
+        "{refused}"
+    );
+    fs::rename(repo.0.join(moved), repo.0.join(old)).expect("rename back");
+    let released = envelope(&sa.call("lease_release", json!({"target": "task-1"})));
+    assert_eq!(released["ok"], true, "{released}");
+    assert_eq!(
+        released["data"]["lease"]["status"], "released",
+        "{released}"
+    );
+}
+
+/// LEASESESSION review 1 F1: writing a node under a lease is the lease
+/// session's alone. Session B of the same actor can't edit, or finish, a
+/// node session A holds (either would renew, commit or release A's
+/// lease), and A itself still edits it.
+#[test]
+fn another_session_of_the_actor_cannot_write_under_a_session_lease() {
+    let repo = repo();
+    let cli = |session: Option<&str>, args: &[&str]| -> (Value, i32) {
+        let mut command = mdkg_command();
+        if let Some(s) = session {
+            command.env("MDKG_SESSION", s);
+        }
+        let out = command
+            .arg("--root")
+            .arg(&repo.0)
+            .args(["--as", "agent-x"])
+            .args(args)
+            .arg("--json")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("mdkg runs");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("envelope");
+        (v, out.status.code().unwrap_or(-1))
+    };
+    let open = |key: &str| -> String {
+        let (v, _) = cli(
+            None,
+            &[
+                "session", "open", "--owner", "external", "--key", key, "--type", "worker",
+            ],
+        );
+        v["data"]["session"]["session"]
+            .as_str()
+            .expect("id")
+            .to_string()
+    };
+    let (a, b) = (open("a"), open("b"));
+    let (v, _) = cli(Some(&a), &["claim", "task-1"]);
+    assert_eq!(v["data"]["lease"]["session"], a.as_str(), "{v}");
+    for args in [&["node", "edit", "task-1"][..], &["done", "task-1"]] {
+        let (v, exit) = cli(Some(&b), args);
+        assert_eq!(
+            v["diagnostics"][0]["code"], "coord.held_by_session",
+            "{args:?}: {v}"
+        );
+        assert_eq!(exit, 5, "{args:?}: {v}");
+    }
+    let (v, _) = cli(None, &["holds", ".mdkg/work/task-1-basic.md"]);
+    assert!(v.to_string().contains(a.as_str()), "still A's: {v}");
+    let (v, exit) = cli(Some(&a), &["node", "edit", "task-1"]);
+    assert_eq!((v["ok"].as_bool(), exit), (Some(true), 0), "{v}");
+}
+
+/// LEASESESSION review 2 F7: the CLI's graph-file writers (`config set`,
+/// `skills add`, as `agents add`/`remove`) reuse a lease only of their
+/// own session: session B can't write, and so commit and end, the file
+/// lease session A holds.
+#[test]
+fn another_session_of_the_actor_cannot_write_a_graph_file_under_a_session_lease() {
+    let repo = repo();
+    let cli = |session: Option<&str>, args: &[&str]| -> (Value, i32) {
+        let mut command = mdkg_command();
+        if let Some(s) = session {
+            command.env("MDKG_SESSION", s);
+        }
+        let out = command
+            .arg("--root")
+            .arg(&repo.0)
+            .args(["--as", "agent-x"])
+            .args(args)
+            .arg("--json")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("mdkg runs");
+        let v: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{args:?}: {}", String::from_utf8_lossy(&out.stderr)));
+        (v, out.status.code().unwrap_or(-1))
+    };
+    let open = |key: &str| -> String {
+        let (v, _) = cli(
+            None,
+            &[
+                "session", "open", "--owner", "external", "--key", key, "--type", "worker",
+            ],
+        );
+        v["data"]["session"]["session"]
+            .as_str()
+            .expect("id")
+            .to_string()
+    };
+    let (a, b) = (open("a"), open("b"));
+    let config = ".mdkg/config.json";
+    let skill = ".mdkg/skills/mdkg-workflow/SKILL.md";
+    for (path, write) in [
+        (
+            config,
+            &["config", "set", "coordination.messages.ack_grace_days", "5"][..],
+        ),
+        (skill, &["skills", "add", "mdkg-workflow"]),
+    ] {
+        let (v, _) = cli(Some(&a), &["claim", "--new", path]);
+        assert_eq!(v["data"]["lease"]["session"], a.as_str(), "{path}: {v}");
+        let (v, exit) = cli(Some(&b), write);
+        assert_eq!(
+            v["diagnostics"][0]["code"], "coord.held_by_session",
+            "{write:?}: {v}"
+        );
+        assert_eq!(exit, 5, "{write:?}: {v}");
+        let (v, _) = cli(None, &["holds", path]);
+        assert!(v.to_string().contains(a.as_str()), "{path} still A's: {v}");
+    }
+}
+
 #[test]
 fn calls_in_flight_answer_after_stdin_closes() {
     let repo = repo();
@@ -515,6 +1242,24 @@ fn calls_in_flight_answer_after_stdin_closes() {
     let reply = server.read();
     assert_eq!(reply["id"], 7, "{reply}");
     assert_eq!(envelope(&reply["result"])["ok"], true);
+    assert!(server.child.wait().expect("exit").success());
+}
+
+#[test]
+fn a_pending_wait_is_cancelled_when_stdin_closes() {
+    let repo = repo();
+    let mut server = Server::start(&repo.0);
+    server.send(&json!({
+        "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": { "_meta": { "progressToken": 7 }, "name": "inbox_wait", "arguments": { "timeout": 60 } },
+    }));
+    assert_eq!(server.read()["method"], "notifications/progress");
+    drop(server.stdin.take());
+    assert_eq!(
+        server.lines.recv_timeout(Duration::from_secs(4)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+        "the server should close its output promptly without replying to the cancelled call",
+    );
     assert!(server.child.wait().expect("exit").success());
 }
 
@@ -569,6 +1314,135 @@ fn the_server_finds_the_graph_above_its_folder() {
     let mut server = Server::start_in(&sub);
     let list = envelope(&server.call("list", json!({ "type": "task" })));
     assert_eq!(list["data"]["count"], 2, "{list}");
+}
+
+/// A graph folder no git repository holds, as `init` makes one there:
+/// the graph reads answer through the MCP server, and mail refuses with
+/// the CLI's io.git_failed, never config.missing.
+#[test]
+fn graph_reads_answer_on_a_graph_no_repository_holds() {
+    let dir = common::temp::dir("mdkg-cli-mcp-nogit");
+    let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
+    copy_tree(&conformance.join("base"), &dir);
+    copy_tree(&conformance.join("cases/g01-valid-basic"), &dir);
+    fs::remove_file(dir.join("commands")).ok();
+    let root = Scratch(fs::canonicalize(dir).expect("canonical"));
+    assert!(!root.0.join(".git").exists());
+    let mut server = Server::start_in(&root.0);
+    let list = envelope(&server.call("list", json!({ "type": "task" })));
+    assert_eq!(list["data"]["count"], 2, "{list}");
+    let id = list["data"]["nodes"][0]["id"].as_str().expect("an id");
+    let show = envelope(&server.call("show", json!({ "id": id })));
+    assert_eq!(show["ok"], true, "{show}");
+    let next = envelope(&server.call("next", json!({})));
+    assert_eq!(next["ok"], true, "{next}");
+    let pack = envelope(&server.call("pack", json!({ "node": id })));
+    assert_eq!(pack["ok"], true, "{pack}");
+    let inbox = envelope(&server.call("inbox", json!({})));
+    let codes: Vec<&str> = inbox["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert_eq!(codes, ["io.git_failed"], "{inbox}");
+    // The supervisors' events live in the git folder: refused the same way.
+    let events = envelope(&server.call("agents_events", json!({})));
+    let codes: Vec<&str> = events["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert_eq!(codes, ["io.git_failed"], "{events}");
+    assert!(!root.0.join(".git").exists(), "nothing made a repository");
+}
+
+/// `graph_init` over MCP (task-01a1e913): an attached session in a
+/// folder with no graph and no actor named (the server starts there)
+/// starts one. The tool is the
+/// registry row's, with the CLI's flags (`work` among them); it runs on
+/// the host with no actor, as `init` does, and a retry is safe: the second
+/// call finds the graph and answers `already`. With `prompt_for_work`
+/// and no `work` it refuses with init.work_needed; work left out without
+/// it is local, as `init --json`'s is.
+#[test]
+fn graph_init_starts_a_graph_over_mcp_with_no_actor() {
+    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-mcp-init")).expect("canonical"));
+    assert!(!dir.0.join(".git").exists());
+    let mut server = Server::spawn(mdkg_command().current_dir(&dir.0).env_remove("MDKG_ACTOR"));
+    let listed = server.request("tools/list", json!({}));
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|t| t["name"] == "graph_init")
+        .cloned()
+        .expect("graph_init is listed");
+    assert_eq!(tool["annotations"]["readOnlyHint"], false, "{tool}");
+    assert_eq!(tool["annotations"]["idempotentHint"], true, "{tool}");
+    assert!(
+        tool["inputSchema"]["properties"]["work"].is_object(),
+        "{tool}"
+    );
+    assert_eq!(
+        tool["inputSchema"]["properties"]["prompt_for_work"]["type"], "boolean",
+        "{tool}"
+    );
+
+    // Until then, a graph tool's call says there's no graph, and the
+    // session goes on.
+    let before = envelope(&server.call("list", json!({})));
+    assert_eq!(before["ok"], false, "{before}");
+    assert_eq!(
+        before["diagnostics"][0]["code"], "config.missing",
+        "{before}"
+    );
+
+    // A caller that needs the choice asks to be refused without it: the
+    // handler's init.work_needed, with nothing written.
+    let asked = envelope(&server.call("graph_init", json!({ "prompt_for_work": true })));
+    assert_eq!(asked["ok"], false, "{asked}");
+    assert_eq!(
+        asked["diagnostics"][0]["code"], "init.work_needed",
+        "{asked}"
+    );
+    assert!(!dir.0.join(".mdkg/config.json").exists(), "nothing written");
+
+    let started = envelope(&server.call(
+        "graph_init",
+        json!({ "prompt_for_work": true, "work": "shared" }),
+    ));
+    assert_eq!(started["schema"], "mdkg.init.v1", "{started}");
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["data"]["work"], "shared", "{started}");
+    assert_eq!(started["data"]["already"], false, "{started}");
+    assert!(dir.0.join(".mdkg/config.json").is_file());
+    let graph_id = started["data"]["graph_id"].clone();
+
+    let again = envelope(&server.call("graph_init", json!({ "work": "shared" })));
+    assert_eq!(again["ok"], true, "{again}");
+    assert_eq!(again["data"]["already"], true, "{again}");
+    assert_eq!(again["data"]["graph_id"], graph_id, "{again}");
+    // The same session reads the graph it started.
+    let after = envelope(&server.call("list", json!({})));
+    assert_eq!(after["ok"], true, "{after}");
+
+    // A bad value is the handler's usage refusal, as the CLI's.
+    let bad = envelope(&server.call("graph_init", json!({ "work": "elsewhere" })));
+    assert_eq!(bad["ok"], false, "{bad}");
+    drop(server);
+
+    let plain =
+        Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-mcp-init")).expect("canonical"));
+    let mut server = Server::spawn(
+        mdkg_command()
+            .current_dir(&plain.0)
+            .env_remove("MDKG_ACTOR"),
+    );
+    let local = envelope(&server.call("graph_init", json!({})));
+    assert_eq!(local["ok"], true, "{local}");
+    assert_eq!(local["data"]["work"], "local", "{local}");
 }
 
 #[test]
@@ -730,6 +1604,32 @@ fn opencode_s_handshake_and_every_list_argument() {
     assert_eq!(usage["schema"], "mdkg.list.v1");
     assert_eq!(usage["diagnostics"][0]["code"], "usage.invalid_arguments");
     assert!(!usage.to_string().contains("sk_live"), "{usage}");
+}
+
+/// A moved mail tool's malformed argument is a usage envelope that quotes
+/// nothing the caller gave: not the value, whatever its type, since it may
+/// be a credential.
+#[test]
+fn a_moved_tool_s_bad_value_is_not_echoed() {
+    let repo = repo();
+    let mut server = Server::start_as(&repo.0, "agent-m");
+    let secret = concat!("sk_", "live_", "0123456789abcdef");
+    for args in [
+        json!({ "limit": secret }),
+        json!({ "limit": format!("{secret}, expected x") }),
+        json!({ "after": secret }),
+        json!({ "kind": [{ secret: 1 }] }),
+        json!({ "all": secret }),
+    ] {
+        let bad = server.call("inbox", args.clone());
+        assert_eq!(bad["isError"], true, "{args}: {bad}");
+        let usage = envelope(&bad);
+        assert_eq!(
+            usage["diagnostics"][0]["code"], "usage.invalid_arguments",
+            "{args}: {usage}"
+        );
+        assert!(!bad.to_string().contains("sk_live"), "{args}: {bad}");
+    }
 }
 
 #[test]
@@ -983,49 +1883,58 @@ fn case_variants_of_node_folders_are_refused_on_a_case_sensitive_disk() {
 
 #[test]
 fn a_slow_call_leaves_pings_and_cancellation_working() {
+    // `ack` runs in the server (MSGACKINPROC), so a slow one has no CLI
+    // process: it waits on the store in its worker, and a cancelled call
+    // is never answered and commits nothing (review 1 F1).
     let repo = repo();
+    for id in ["m-first", "m-slow"] {
+        cli(
+            &repo.0,
+            "agent-y",
+            &[
+                "msg", "send", "--to", "agent-x", "--kind", "note", "--id", id, "--text", "hi",
+                "--json",
+            ],
+        );
+    }
     let mut server = Server::start(&repo.0);
-    // Create the store, then hold its write lock so the next claim waits.
-    envelope(&server.call("lease_claim", json!({ "target": "task-2" })));
+    let listed = envelope(&server.call("inbox", json!({})));
+    assert!(listed.to_string().contains("m-slow"), "{listed}");
+    // The listing marks what it showed after its reply, and an ack waits
+    // for that mark: once this ack answers, the mark is in.
+    let acked = envelope(&server.call("ack", json!({ "ids": ["m-first"] })));
+    assert_eq!(acked["ok"], true, "{acked}");
+    // Hold the store's write lock so the next ack waits.
     let store = repo.0.join(".git/mdkg/coord.sqlite");
     let lock = rusqlite::Connection::open(&store).expect("open store");
     lock.execute_batch("BEGIN IMMEDIATE").expect("lock");
     server.send(&json!({
         "jsonrpc": "2.0", "id": 900, "method": "tools/call",
-        "params": { "name": "lease_claim", "arguments": { "target": "task-1" } },
+        "params": { "name": "ack", "arguments": { "ids": ["m-slow"] } },
     }));
     // The blocked call doesn't hold up a ping.
     assert_eq!(server.request("ping", json!({}))["result"], json!({}));
-    // Cancelled: the call is stopped and never answered, even once the lock
-    // is gone.
+    // The ack waits in the server's own process: it started no child.
+    let pid = server.child.id().to_string();
+    let children = Command::new("pgrep")
+        .args(["-P", &pid])
+        .stdout(Stdio::null())
+        .status()
+        .expect("pgrep");
+    assert_eq!(children.code(), Some(1), "the ack started a process");
+    // Cancelled: the call is never answered, even once the lock is gone.
     server.send(&json!({
         "jsonrpc": "2.0", "method": "notifications/cancelled",
         "params": { "requestId": 900, "reason": "test" },
     }));
     // Lines are handled in order, so this reply means the cancellation is
-    // in; then wait until the stopped CLI process is gone.
+    // in.
     assert_eq!(server.request("ping", json!({}))["result"], json!({}));
-    let pid = server.child.id().to_string();
-    let gone = (0..200).any(|_| {
-        let children = Command::new("pgrep")
-            .args(["-P", &pid])
-            .stdout(Stdio::null())
-            .status()
-            .expect("pgrep");
-        std::thread::sleep(Duration::from_millis(25));
-        // 1 is "no match"; anything but 0 or 1 means pgrep couldn't look.
-        match children.code() {
-            Some(1) => true,
-            Some(0) => false,
-            other => panic!("pgrep failed: {other:?}"),
-        }
-    });
-    assert!(gone, "the cancelled CLI process is still running");
     lock.execute_batch("ROLLBACK").expect("unlock");
     server.quiet(Duration::from_secs(2));
-    // The cancelled claim took no lease: a later claim is a fresh one.
-    let claimed = envelope(&server.call("lease_claim", json!({ "target": "task-1" })));
-    assert_eq!(claimed["data"]["renewed"], false, "{claimed}");
+    // The cancelled ack acked nothing: the message is still unacked.
+    let listed = envelope(&server.call("inbox", json!({})));
+    assert!(listed.to_string().contains("m-slow"), "{listed}");
 }
 
 /// Runs the CLI directly, for setup the MCP tools don't cover.
@@ -1044,6 +1953,104 @@ fn cli(root: &Path, actor: &str, args: &[&str]) {
     assert!(ok, "{args:?}");
 }
 
+fn mailbox_scope_repo() -> Scratch {
+    let repo = repo();
+    cli(&repo.0, "agent-w", &["claim", "role:reviewer", "--json"]);
+    for (mailbox, id, text) in [
+        ("agent-w", "m-own", "caller question"),
+        ("role:reviewer", "m-role", "role-only question"),
+        ("human:peer", "m-human", "person-only question"),
+    ] {
+        cli(
+            &repo.0,
+            "agent-x",
+            &[
+                "msg", "send", "--to", mailbox, "--id", id, "--kind", "question", "--text", text,
+                "--json",
+            ],
+        );
+    }
+    repo
+}
+
+#[test]
+fn pending_tool_reads_only_the_callers_mailbox() {
+    let repo = mailbox_scope_repo();
+    let mut server = Server::start_as(&repo.0, "agent-w");
+    let reply = server.request(
+        "tools/call",
+        json!({"name": "msg_pending", "arguments": {}}),
+    );
+    let body = &reply["result"]["structuredContent"];
+    assert_eq!(body["ok"], true, "{reply}");
+    assert_eq!(body["data"]["mailboxes"], json!(["agent-w"]), "{body}");
+    assert_eq!(
+        body["data"]["messages"].as_array().unwrap().len(),
+        1,
+        "{body}"
+    );
+    assert_eq!(body["data"]["messages"][0]["messageId"], "m-own", "{body}");
+}
+
+#[test]
+fn digest_tool_reads_only_the_callers_mailbox() {
+    let repo = mailbox_scope_repo();
+    let mut server = Server::start_as(&repo.0, "agent-w");
+    let reply = server.request("tools/call", json!({"name": "msg_digest", "arguments": {}}));
+    assert_eq!(reply["result"]["structuredContent"]["ok"], true, "{reply}");
+    let digest = reply.to_string();
+    assert!(digest.contains("caller question"), "{digest}");
+    assert!(!digest.contains("role-only question"), "{digest}");
+    for mailbox in ["role:reviewer", "human:peer"] {
+        let reply = server.request(
+            "tools/call",
+            json!({"name": "msg_digest", "arguments": {"mailbox": mailbox}}),
+        );
+        assert_eq!(
+            reply["result"]["structuredContent"]["diagnostics"][0]["code"], "msg.not_holder",
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn forward_tool_copies_and_acks_only_the_callers_mailbox() {
+    let repo = mailbox_scope_repo();
+    // A listing by each permitted reader has already marked its delivery shown.
+    cli(&repo.0, "human:peer", &["msg", "inbox", "--json"]);
+    cli(
+        &repo.0,
+        "agent-w",
+        &["msg", "inbox", "--mailbox", "role:reviewer", "--json"],
+    );
+    let mut server = Server::start_as(&repo.0, "agent-w");
+    assert_eq!(envelope(&server.call("inbox", json!({})))["ok"], true);
+    let forward = |server: &mut Server, arguments| {
+        server.request(
+            "tools/call",
+            json!({"name": "msg_forward", "arguments": arguments}),
+        )
+    };
+    for arguments in [
+        json!({"ids": "m-human", "to": "agent-x", "mailbox": "human:peer"}),
+        json!({"ids": "m-role", "to": "agent-x", "mailbox": "role:reviewer"}),
+        json!({"ids": "m-role", "to": "agent-x"}),
+    ] {
+        let reply = forward(&mut server, arguments);
+        let body = &reply["result"]["structuredContent"];
+        assert_eq!(body["diagnostics"][0]["code"], "msg.not_holder", "{reply}");
+        assert!(body.get("data").is_none(), "{reply}");
+    }
+    let reply = forward(&mut server, json!({"ids": "m-own", "to": "agent-x"}));
+    let body = &reply["result"]["structuredContent"];
+    assert_eq!(body["ok"], true, "{reply}");
+    assert_eq!(
+        body["data"]["acked"],
+        json!([{"messageId": "m-own", "mailbox": "agent-w"}]),
+        "{reply}"
+    );
+}
+
 #[test]
 fn mcp_never_posts_decisions_even_for_a_configured_delegate() {
     let repo = repo();
@@ -1055,7 +2062,7 @@ fn mcp_never_posts_decisions_even_for_a_configured_delegate() {
     fs::write(
         repo.0.join(".git/mdkg/config.local.json"),
         json!({"authority":{"delegates":{
-            "orchestrator":{"for":"human:nick","may":["decision"]}
+            "orchestrator":{"for":"human:peer","may":["decision"]}
         }}})
         .to_string(),
     )
@@ -1117,6 +2124,31 @@ fn agents_post_read_wait_and_ack_through_the_mail_tools() {
     );
     assert_eq!(mail["data"]["messages"][0]["messageId"], "m-1", "{mail}");
     let cursor = mail["data"]["cursor"].clone();
+
+    // `mail_sent` lists the caller's own sends, bodies included, and none
+    // of another's.
+    let senders = |e: &Value| -> Vec<(String, String)> {
+        e["data"]["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| {
+                let s = |k: &str| m[k].as_str().unwrap_or_default().to_string();
+                (s("messageId"), s("sender"))
+            })
+            .collect()
+    };
+    let sent = envelope(&x.call("mail_sent", json!({})));
+    let mine = senders(&sent);
+    assert!(mine.iter().any(|(id, _)| id == "m-1"), "{sent}");
+    assert!(mine.iter().all(|(_, s)| s == "agent-x"), "{sent}");
+    assert!(sent["data"]["messages"][0]["parts"].is_array(), "{sent}");
+    let theirs = envelope(&y.call("mail_sent", json!({})));
+    assert!(theirs["ok"].as_bool().unwrap_or(false), "{theirs}");
+    assert!(
+        senders(&theirs).iter().all(|(_, s)| s == "agent-y"),
+        "{theirs}"
+    );
 
     // The data part went over stdin and arrived intact.
     let parts = &mail["data"]["messages"][0]["parts"];
@@ -1328,7 +2360,7 @@ fn agents_read_only_their_own_mail_and_rooms() {
     );
     // No mail tool takes another mailbox, a human's or a role's.
     for (tool, arguments) in [
-        ("inbox", json!({ "mailbox": "human:nick" })),
+        ("inbox", json!({ "mailbox": "human:peer" })),
         ("inbox_wait", json!({ "mailbox": "agent-y", "timeout": 0 })),
         ("ack", json!({ "ids": ["m-1"], "mailbox": "role:reviewer" })),
     ] {
@@ -2050,9 +3082,11 @@ fn a_wait_reports_progress_and_wakes_on_mail() {
         "jsonrpc": "2.0", "id": 50, "method": "tools/call",
         "params": { "_meta": { "progressToken": "t-1" }, "name": "inbox_wait", "arguments": { "timeout": 30 } },
     }));
-    let progress = y.read();
-    assert_eq!(progress["method"], "notifications/progress", "{progress}");
-    assert_eq!(progress["params"]["progressToken"], "t-1");
+    for _ in 0..2 {
+        let progress = y.read();
+        assert_eq!(progress["method"], "notifications/progress", "{progress}");
+        assert_eq!(progress["params"]["progressToken"], "t-1");
+    }
     // Mail arrives mid-wait: the wait returns it, labelled.
     cli(
         &repo.0,
@@ -2066,6 +3100,8 @@ fn a_wait_reports_progress_and_wakes_on_mail() {
         if line.get("id").is_some() {
             break line;
         }
+        assert_eq!(line["method"], "notifications/progress", "{line}");
+        assert_eq!(line["params"]["progressToken"], "t-1");
     };
     assert_eq!(reply["id"], 50, "{reply}");
     let result = &reply["result"];
@@ -2083,7 +3119,9 @@ fn a_wait_reports_progress_and_wakes_on_mail() {
 }
 
 /// task-39 review: a server started with `--allow-store-upgrade` passes
-/// it to the processes its tools run, and one started without it doesn't.
+/// it to every call its tools make, in the server or in a process, and one
+/// started without it doesn't: a store marked managed (P2PARAMS) refuses
+/// it.
 #[test]
 fn the_upgrade_override_reaches_every_call() {
     let repo = repo();
@@ -2097,11 +3135,20 @@ fn the_upgrade_override_reaches_every_call() {
             .expect("schema");
     };
     old(&db);
+    std::fs::write(
+        db.with_file_name("config.local.json"),
+        r#"{"coordination": {"store": {"managed": true}}}"#,
+    )
+    .expect("marker");
 
     let mut refused = Server::start(&repo.0);
     let out = envelope(&refused.call("lease_claim", json!({ "target": "task-1" })));
     assert_eq!(out["ok"], false, "{out}");
-    assert_eq!(out["diagnostics"][0]["code"], "coord.store_failed", "{out}");
+    // The claim runs in the server, whose graph open refuses the upgrade.
+    assert_eq!(
+        out["diagnostics"][0]["code"], "store.upgrade_refused",
+        "{out}"
+    );
     drop(refused);
 
     let mut allowed = Server::spawn(mdkg_command().arg("--root").arg(&repo.0).args([
@@ -2317,4 +3364,648 @@ fn mcp_inbox_takes_several_kinds_and_ack_takes_numbers() {
         .filter_map(|m| m["messageId"].as_str())
         .collect();
     assert_eq!(got, vec!["k-n", "k-h"], "{waited}");
+}
+
+/// The `traceparent` in the body of each `lease.claim` record for
+/// `subject`, oldest first, from the store `root` exports.
+fn claim_traces(root: &Path, subject: &str) -> Vec<Option<String>> {
+    let bundle = root.join("records.jsonl");
+    cli(
+        root,
+        "agent-x",
+        &["export", "--work", "--out", bundle.to_str().expect("utf-8")],
+    );
+    let text = fs::read_to_string(&bundle).expect("bundle");
+    fs::remove_file(&bundle).ok();
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|r| r["kind"] == "lease.claim" && r["subject"].to_string().contains(subject))
+        .map(|r| r["body"]["traceparent"].as_str().map(String::from))
+        .collect()
+}
+
+/// A tool call writes its records with the session's trace: the server's
+/// `--traceparent` over the `$TRACEPARENT` the call inherits, else that
+/// variable.
+#[test]
+fn tool_calls_carry_the_server_s_traceparent() {
+    let repo = repo();
+    let from_env = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let from_flag = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    let mut flagged = Server::spawn_with(
+        mdkg_command().arg("--root").arg(&repo.0).args([
+            "--as",
+            "agent-x",
+            "--traceparent",
+            from_flag,
+        ]),
+        &[("TRACEPARENT", from_env)],
+    );
+    let got = envelope(&flagged.call("lease_claim", json!({ "target": "task-1" })));
+    assert_eq!(got["ok"], true, "{got}");
+    drop(flagged);
+    let mut inherited = Server::spawn_with(
+        mdkg_command()
+            .arg("--root")
+            .arg(&repo.0)
+            .args(["--as", "agent-y"]),
+        &[("TRACEPARENT", from_env)],
+    );
+    let got = envelope(&inherited.call("lease_claim", json!({ "target": "task-2" })));
+    assert_eq!(got["ok"], true, "{got}");
+    drop(inherited);
+    assert_eq!(claim_traces(&repo.0, "task-1"), [Some(from_flag.into())]);
+    assert_eq!(claim_traces(&repo.0, "task-2"), [Some(from_env.into())]);
+}
+
+#[test]
+fn mail_health_counts_unacked_mail_for_the_reports_to_only() {
+    let repo = repo();
+    fs::create_dir_all(repo.0.join(".mdkg/agents")).unwrap();
+    for (name, harness, reports_to) in [
+        ("worker-a", "claude", Some("lead")),
+        ("worker-b", "codex", Some("lead")),
+        ("worker-c", "opencode", None),
+    ] {
+        let mut definition = json!({"schema":"mdkg.agent.v1","harness":harness,"role":"worker"});
+        if let Some(r) = reports_to {
+            definition["reports_to"] = json!(r);
+        }
+        fs::write(
+            repo.0.join(format!(".mdkg/agents/{name}.json")),
+            definition.to_string(),
+        )
+        .unwrap();
+    }
+    git(&repo.0, &["add", ".mdkg/agents"]);
+    git(&repo.0, &["commit", "-qm", "Define workers"]);
+    cli(
+        &repo.0,
+        "lead",
+        &[
+            "msg",
+            "send",
+            "--to",
+            "worker-a",
+            "--kind",
+            "question",
+            "--text",
+            "SYNTHETIC_BODY",
+        ],
+    );
+    cli(
+        &repo.0,
+        "worker-c",
+        &[
+            "msg",
+            "send",
+            "--to",
+            "worker-a,worker-c",
+            "--kind",
+            "note",
+            "--text",
+            "SYNTHETIC_BODY",
+        ],
+    );
+
+    let mut server = Server::start_as(&repo.0, "lead");
+    let tools = server.request("tools/list", json!({}));
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "mail_health")
+        .expect("mail_health listed")
+        .clone();
+    assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
+    let out = envelope(&server.call("mail_health", json!({})));
+    assert_eq!(out["schema"], "mdkg.msg.health.v1", "{out}");
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["data"]["access"], "reports_to");
+    let agents: Vec<(&str, u64)> = out["data"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["agent"].as_str().unwrap(), a["unacked"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(agents, [("worker-a", 2), ("worker-b", 0)]);
+    assert!(!out.to_string().contains("SYNTHETIC_BODY"), "{out}");
+    let out = envelope(&server.call("mail_health", json!({"agent": ["worker-b"]})));
+    assert_eq!(out["data"]["agents"][0]["agent"], "worker-b", "{out}");
+    let out = envelope(&server.call("mail_health", json!({"agent": "worker-c"})));
+    assert_eq!(out["ok"], false, "{out}");
+    assert_eq!(
+        out["diagnostics"][0]["code"], "api.actor_not_allowed",
+        "{out}"
+    );
+    drop(server);
+
+    // An agent nobody reports to is refused.
+    let mut server = Server::start_as(&repo.0, "worker-a");
+    let out = envelope(&server.call("mail_health", json!({})));
+    assert_eq!(out["ok"], false, "{out}");
+    assert_eq!(
+        out["diagnostics"][0]["code"], "api.actor_not_allowed",
+        "{out}"
+    );
+    drop(server);
+
+    // A graph in a subfolder has its own agents: a server rooted there
+    // reads them, not the top-level graph's.
+    let sub = repo.0.join("sub");
+    fs::create_dir_all(sub.join(".mdkg/agents")).unwrap();
+    fs::copy(
+        repo.0.join(".mdkg/config.json"),
+        sub.join(".mdkg/config.json"),
+    )
+    .unwrap();
+    fs::write(
+        sub.join(".mdkg/agents/sub-worker.json"),
+        json!({"schema":"mdkg.agent.v1","harness":"codex","role":"worker","reports_to":"lead"})
+            .to_string(),
+    )
+    .unwrap();
+    git(&repo.0, &["add", "sub"]);
+    git(&repo.0, &["commit", "-qm", "Nested graph"]);
+    cli(
+        &sub,
+        "lead",
+        &[
+            "msg",
+            "send",
+            "--to",
+            "sub-worker",
+            "--kind",
+            "question",
+            "--text",
+            "SYNTHETIC_BODY",
+        ],
+    );
+    let mut server = Server::start_as(&sub, "lead");
+    let out = envelope(&server.call("mail_health", json!({})));
+    assert_eq!(out["ok"], true, "{out}");
+    let agents: Vec<(&str, u64)> = out["data"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["agent"].as_str().unwrap(), a["unacked"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(agents, [("sub-worker", 1)], "{out}");
+}
+
+/// `channel_post` to a mailbox nobody here answers to is stored with the
+/// CLI's `msg.recipient_unknown` warning; to a known one, with none.
+#[test]
+fn channel_post_warns_about_an_unknown_recipient() {
+    let repo = repo();
+    let mut x = Server::start_as(&repo.0, "agent-x");
+    let sent = envelope(&x.call(
+        "channel_post",
+        json!({"to": ["nobody"], "kind": "note", "text": "hi"}),
+    ));
+    assert_eq!(sent["ok"], true, "{sent}");
+    let codes: Vec<&str> = sent["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert_eq!(codes, ["msg.recipient_unknown"], "{sent}");
+    let sent = envelope(&x.call(
+        "channel_post",
+        json!({"to": ["human:ana"], "kind": "note", "text": "hi"}),
+    ));
+    assert_eq!(sent["ok"], true, "{sent}");
+    assert_eq!(sent["diagnostics"], json!([]), "{sent}");
+}
+
+/// `node_batch` runs the batch's registry handler in process, with the
+/// CLI's plan, and records the batch as one commit.
+#[test]
+fn node_batch_runs_the_batch_handler_with_the_clis_plan() {
+    let repo = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-mcp-batch")).expect("dir"));
+    let home = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-mcp-home")).expect("home"));
+    let dir = &repo.0;
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "t"]);
+    git(dir, &["config", "user.email", "t@example.com"]);
+    let init = mdkg_command()
+        .arg("--root")
+        .arg(dir)
+        .args(["init", "--work", "shared", "--json"])
+        .env("HOME", &home.0)
+        .env("XDG_CONFIG_HOME", home.0.join(".config"))
+        .env("XDG_DATA_HOME", home.0.join(".local/share"))
+        .env("CODEX_HOME", home.0.join(".codex"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("init");
+    assert!(init.status.success(), "{init:?}");
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "graph"]);
+    let nodes = json!([
+        {"key": "PLAN", "type": "task", "title": "Planned over MCP",
+         "body": "# Overview\n\nPlanned.\n"},
+        {"key": "NEXT", "type": "task", "title": "After it", "blocked_by": ["PLAN"]}
+    ]);
+    let file = home.0.join("batch.json");
+    fs::write(&file, json!({ "nodes": nodes }).to_string()).expect("batch file");
+    let cli = mdkg_command()
+        .arg("--root")
+        .arg(dir)
+        .args(["--as", "agent-x", "batch", "--data-file"])
+        .arg(&file)
+        .args(["--dry", "--json"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("cli");
+    let cli: Value = serde_json::from_slice(&cli.stdout).expect("cli json");
+    assert_eq!(cli["ok"], true, "{cli}");
+    let mut server = Server::start(dir);
+    let dry = envelope(&server.call(
+        "node_batch",
+        json!({ "data": { "nodes": nodes }, "dry": true }),
+    ));
+    assert_eq!(dry["schema"], "mdkg.batch.v1", "{dry}");
+    assert_eq!(dry["ok"], true, "{dry}");
+    assert_eq!(dry["data"]["plan"], cli["data"]["plan"], "{dry}");
+    let ran = envelope(&server.call("node_batch", json!({ "data": { "nodes": nodes } })));
+    assert_eq!(ran["ok"], true, "{ran}");
+    assert_eq!(ran["data"]["plan"], cli["data"]["plan"], "{ran}");
+    let plan = ran["data"]["ids"]["PLAN"].as_str().expect("id");
+    let next = fs::read_to_string(dir.join(".mdkg/work/task-after-it.md")).expect("node");
+    assert!(next.contains(&format!("blocked_by: [{plan}]")), "{next}");
+    // A key nothing names refuses the batch, over MCP as on the CLI.
+    let refused = envelope(&server.call(
+        "node_batch",
+        json!({ "data": { "nodes": [
+            {"key": "LOST", "type": "task", "title": "Lost", "relates": ["NONE"]}
+        ] } }),
+    ));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(!dir.join(".mdkg/work/task-lost.md").exists());
+}
+
+/// `node_format` and `node_retype` run their registry handlers in process,
+/// answering as the CLI does: the same files to format, the fix written,
+/// and a retype committed once with every ref rewritten.
+#[test]
+fn node_format_and_node_retype_run_their_handlers_as_the_cli() {
+    let repo = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-mcp-format")).expect("dir"));
+    let home = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-mcp-home")).expect("home"));
+    let dir = &repo.0;
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "t"]);
+    git(dir, &["config", "user.email", "t@example.com"]);
+    let cli = |args: &[&str]| -> Value {
+        let out = mdkg_command()
+            .arg("--root")
+            .arg(dir)
+            .args(["--as", "agent-x"])
+            .args(args)
+            .arg("--json")
+            .env("HOME", &home.0)
+            .env("XDG_CONFIG_HOME", home.0.join(".config"))
+            .env("XDG_DATA_HOME", home.0.join(".local/share"))
+            .env("CODEX_HOME", home.0.join(".codex"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("cli");
+        serde_json::from_slice(&out.stdout).expect("cli json")
+    };
+    assert_eq!(cli(&["init", "--work", "shared"])["ok"], true);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "graph"]);
+    let a = cli(&["new", "task", "Retyped over MCP"]);
+    let id = a["data"]["node"]["id"].as_str().expect("id").to_owned();
+    let b = cli(&["new", "task", "Names it", "--relates", &id]);
+    assert_eq!(b["ok"], true, "{b}");
+    let file = dir.join(".mdkg/work/task-names-it.md");
+    let text = fs::read_to_string(&file).expect("node");
+    // Out of canonical order: the title last in the front matter.
+    let title = "title: Names it\n";
+    let shuffled = text
+        .replacen(title, "", 1)
+        .replacen("\n---\n", &format!("\n{title}---\n"), 1);
+    assert_ne!(shuffled, text);
+    fs::write(&file, &shuffled).expect("shuffle");
+    // `new` leaves its files for the caller to commit.
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "shuffled"]);
+    let dry = cli(&["format"]);
+    assert_eq!(
+        dry["data"]["files"],
+        json!([".mdkg/work/task-names-it.md"]),
+        "{dry}"
+    );
+
+    let mut server = Server::start(dir);
+    let listed = envelope(&server.call("node_format", json!({})));
+    assert_eq!(listed["schema"], "mdkg.format.v1", "{listed}");
+    assert_eq!(listed["data"], dry["data"], "{listed}");
+    let written = envelope(&server.call("node_format", json!({ "write": true })));
+    assert_eq!(written["ok"], true, "{written}");
+    assert_eq!(written["data"]["written"], true, "{written}");
+    assert_eq!(fs::read_to_string(&file).expect("node"), text);
+    let clean = envelope(&server.call("node_format", json!({})));
+    assert_eq!(clean["data"]["files"], json!([]), "{clean}");
+
+    let head = git_out(dir, &["rev-parse", "HEAD"]);
+    let retyped = envelope(&server.call("node_retype", json!({ "target": id, "new_type": "bug" })));
+    assert_eq!(retyped["schema"], "mdkg.retype.v1", "{retyped}");
+    assert_eq!(retyped["ok"], true, "{retyped}");
+    let bug = id.replacen("task", "bug", 1);
+    assert_eq!(retyped["data"]["node"]["id"], bug.as_str(), "{retyped}");
+    assert_eq!(retyped["data"]["from"], id.as_str(), "{retyped}");
+    let names = fs::read_to_string(&file).expect("node");
+    assert!(names.contains(&format!("relates: [{bug}]")), "{names}");
+    // One commit, on top of the one before.
+    assert_eq!(git_out(dir, &["rev-parse", "HEAD^"]), head);
+    assert_eq!(git_out(dir, &["status", "--porcelain"]), "");
+    // A type that isn't one refuses, over MCP as on the CLI.
+    let refused = envelope(&server.call(
+        "node_retype",
+        json!({ "target": bug, "new_type": "nonsense" }),
+    ));
+    let on_cli = cli(&["retype", &bug, "nonsense"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        refused["diagnostics"][0]["code"], on_cli["diagnostics"][0]["code"],
+        "{refused} {on_cli}"
+    );
+}
+
+/// `next` runs its registry handler in process, answering as the CLI does:
+/// the ready task nobody else holds, and with an id, the first ready one
+/// on that node's `next` chain.
+#[test]
+fn next_runs_its_handler_as_the_cli() {
+    let repo = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-mcp-next")).expect("dir"));
+    let home = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-mcp-home")).expect("home"));
+    let dir = &repo.0;
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "t"]);
+    git(dir, &["config", "user.email", "t@example.com"]);
+    let cli_as = |actor: &str, args: &[&str]| -> Value {
+        let out = mdkg_command()
+            .arg("--root")
+            .arg(dir)
+            .args(["--as", actor])
+            .args(args)
+            .arg("--json")
+            .env("HOME", &home.0)
+            .env("XDG_CONFIG_HOME", home.0.join(".config"))
+            .env("XDG_DATA_HOME", home.0.join(".local/share"))
+            .env("CODEX_HOME", home.0.join(".codex"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("cli");
+        serde_json::from_slice(&out.stdout).expect("cli json")
+    };
+    let cli = |args: &[&str]| cli_as("agent-x", args);
+    assert_eq!(cli(&["init", "--work", "shared"])["ok"], true);
+    common::claimable_work_template(dir, "task");
+    let held = cli(&["new", "task", "Held elsewhere", "--priority", "1"]);
+    let held = held["data"]["node"]["id"].as_str().expect("id").to_owned();
+    let free = cli(&["new", "task", "Ready here", "--priority", "2"]);
+    let free = free["data"]["node"]["id"].as_str().expect("id").to_owned();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "graph"]);
+    let claimed = cli_as("agent-y", &["claim", &held]);
+    assert_eq!(claimed["ok"], true, "{claimed}");
+
+    let mut server = Server::start(dir);
+    for (args, on_cli) in [
+        (json!({}), cli(&["next"])),
+        (json!({ "id": held }), cli(&["next", &held])),
+    ] {
+        let next = envelope(&server.call("next", args.clone()));
+        assert_eq!(next["schema"], "mdkg.next.v1", "{next}");
+        assert_eq!(next["ok"], true, "{next}");
+        assert_eq!(next["data"], on_cli["data"], "{args}: {next} {on_cli}");
+        assert_eq!(next["data"]["node"]["id"], free.as_str(), "{next}");
+    }
+    // A handle that names nothing refuses, over MCP as on the CLI.
+    let refused = envelope(&server.call("next", json!({ "id": "task-nope" })));
+    let on_cli = cli(&["next", "task-nope"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        refused["diagnostics"][0]["code"], on_cli["diagnostics"][0]["code"],
+        "{refused} {on_cli}"
+    );
+}
+
+/// READYHOLD R2 and R3 (task-01a1f1ad-bb5c): `next` over MCP answers as
+/// the CLI does: an archived task is never offered, whatever its priority,
+/// and with the review ledger unreadable nothing is, with the same
+/// `goal.ledger_unreadable` warning.
+#[test]
+fn next_holds_withdrawn_tasks_and_an_unreadable_ledger_as_the_cli() {
+    let repo = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-mcp-hold")).expect("dir"));
+    let home = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-mcp-home")).expect("home"));
+    let dir = &repo.0;
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "t"]);
+    git(dir, &["config", "user.email", "t@example.com"]);
+    let cli = |args: &[&str]| -> Value {
+        let out = mdkg_command()
+            .arg("--root")
+            .arg(dir)
+            .args(["--as", "agent-x"])
+            .args(args)
+            .arg("--json")
+            .env("HOME", &home.0)
+            .env("XDG_CONFIG_HOME", home.0.join(".config"))
+            .env("XDG_DATA_HOME", home.0.join(".local/share"))
+            .env("CODEX_HOME", home.0.join(".codex"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("cli");
+        serde_json::from_slice(&out.stdout).expect("cli json")
+    };
+    assert_eq!(cli(&["init", "--work", "shared"])["ok"], true);
+    let old = cli(&[
+        "new",
+        "task",
+        "Archived first",
+        "--priority",
+        "0",
+        "--tags",
+        "archived-2026-11-16",
+    ]);
+    assert_eq!(old["ok"], true, "{old}");
+    let free = cli(&["new", "task", "Ready here", "--priority", "2"]);
+    let free = free["data"]["node"]["id"].as_str().expect("id").to_owned();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "graph"]);
+    let codes = |envelope: &Value| -> Vec<String> {
+        envelope["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d["code"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut server = Server::start(dir);
+    let next = envelope(&server.call("next", json!({})));
+    let on_cli = cli(&["next"]);
+    assert_eq!(next["data"], on_cli["data"], "{next} {on_cli}");
+    assert_eq!(next["data"]["node"]["id"], free.as_str(), "{next}");
+    // The review ledger can't be read: a review row whose data is binary
+    // JSON, not text.
+    let store = mdkg_coord_sqlite::git::store_path(dir).expect("store path");
+    drop(mdkg_coord_sqlite::Store::open(&store, 7_200_000).expect("store"));
+    rusqlite::Connection::open(&store)
+        .expect("store")
+        .execute_batch(
+            "INSERT INTO entries (node_uuid, entry_id, kind, state, title, data, \
+             opened_ms, updated_ms) VALUES ('01a1f1ad-bb5c-777b-b5a6-0000000000ff', \
+             'V1', 'review', 'requested', 'r', jsonb('{}'), 0, 0)",
+        )
+        .expect("row");
+    let next = envelope(&server.call("next", json!({})));
+    let on_cli = cli(&["next"]);
+    assert_eq!(next["ok"], true, "{next}");
+    assert_eq!(next["data"], on_cli["data"], "{next} {on_cli}");
+    assert!(next["data"]["node"].is_null(), "{next}");
+    assert_eq!(codes(&next), codes(&on_cli), "{next} {on_cli}");
+    assert!(
+        codes(&next).iter().any(|c| c == "goal.ledger_unreadable"),
+        "{next}"
+    );
+}
+
+/// `changed_paths` runs its registry handler in process, answering as
+/// `graph changed-paths` does: the same envelope for a two-dot and a
+/// three-dot range, and the same refusal for a name that isn't a full id
+/// or ref and for one that names no commit.
+#[test]
+fn changed_paths_runs_its_handler_as_the_cli() {
+    let repo = repo();
+    let dir = &repo.0;
+    let start = git_out(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["switch", "-q", "-c", "topic"]);
+    fs::write(dir.join("t.txt"), "t\n").expect("file");
+    git(dir, &["add", "t.txt"]);
+    git(dir, &["commit", "-q", "-m", "topic"]);
+    let topic = git_out(dir, &["rev-parse", "HEAD"]);
+    git(dir, &["switch", "-q", "main"]);
+    fs::write(dir.join("m.txt"), "m\n").expect("file");
+    git(dir, &["add", "m.txt"]);
+    git(dir, &["commit", "-q", "-m", "main"]);
+    let zero = "0".repeat(40);
+    let mut server = Server::start(dir);
+    for (args, words) in [
+        (
+            json!({ "base": "refs/heads/main", "head": topic }),
+            vec!["refs/heads/main", topic.as_str()],
+        ),
+        (
+            json!({ "base": "refs/heads/main", "head": "refs/heads/topic", "three_dot": true }),
+            vec!["refs/heads/main", "refs/heads/topic", "--three-dot"],
+        ),
+        (
+            json!({ "base": "main", "head": topic }),
+            vec!["main", topic.as_str()],
+        ),
+        (
+            json!({ "base": zero, "head": topic }),
+            vec![zero.as_str(), topic.as_str()],
+        ),
+    ] {
+        let mut cli_args = vec!["graph", "changed-paths"];
+        cli_args.extend(words);
+        let on_cli = cli_json(dir, "agent-x", &cli_args);
+        let got = envelope(&server.call("changed_paths", args.clone()));
+        assert_eq!(got["schema"], "mdkg.graph.changed-paths.v1", "{got}");
+        assert_eq!(got["ok"], on_cli["ok"], "{args}: {got} {on_cli}");
+        assert_eq!(got["data"], on_cli["data"], "{args}: {got} {on_cli}");
+        assert_eq!(
+            got["diagnostics"], on_cli["diagnostics"],
+            "{args}: {got} {on_cli}"
+        );
+    }
+    let three = envelope(&server.call(
+        "changed_paths",
+        json!({ "base": "refs/heads/main", "head": "refs/heads/topic", "three_dot": true }),
+    ));
+    assert_eq!(three["data"]["merge_base"], start.as_str(), "{three}");
+    assert_eq!(three["data"]["paths"], json!(["t.txt"]), "{three}");
+    let short = envelope(&server.call("changed_paths", json!({ "base": "main", "head": topic })));
+    assert_eq!(
+        short["diagnostics"][0]["code"], "usage.invalid_arguments",
+        "{short}"
+    );
+}
+
+/// NEWBODY R1's parity: a new node's body is one kernel field, so the
+/// CLI's `--body-file` and MCP's `body` write the same body under the
+/// template's front matter, and MCP refuses an empty body with the code
+/// the CLI gives, writing nothing.
+#[test]
+fn a_new_node_s_body_is_the_same_over_the_cli_and_mcp() {
+    let repo = repo();
+    let body = "# Overview\n\nRun `git --version`.\n\n# Requirements\n\nNone yet.\n";
+    let file = repo.0.join("body.md");
+    fs::write(&file, body).expect("body file");
+    let cli = cli_json(
+        &repo.0,
+        "agent-x",
+        &[
+            "new",
+            "task",
+            "By the CLI",
+            "--body-file",
+            file.to_str().expect("path"),
+        ],
+    );
+    assert_eq!(cli["ok"], true, "{cli}");
+    let mut server = Server::start(&repo.0);
+    // `node_new` is labelled and structured both, which `Server::call`
+    // doesn't expect of a labelled tool.
+    let mut new = |arguments: Value| {
+        let reply = server.request(
+            "tools/call",
+            json!({"name": "node_new", "arguments": arguments}),
+        );
+        envelope(&reply["result"])
+    };
+    let mcp = new(json!({"node_type": "task", "title": "By MCP", "body": body}));
+    assert_eq!(mcp["ok"], true, "{mcp}");
+    let body_of = |envelope: &Value| {
+        let path = envelope["data"]["node"]["path"].as_str().expect("path");
+        let text = fs::read_to_string(repo.0.join(path)).expect("node file");
+        text.strip_prefix("---\n")
+            .and_then(|t| t.split_once("\n---\n"))
+            .map(|(_, body)| body.to_owned())
+            .expect("front matter")
+    };
+    assert_eq!(body_of(&cli), body);
+    assert_eq!(body_of(&mcp), body);
+
+    let empty = new(json!({"node_type": "task", "title": "Empty", "body": " \n"}));
+    assert_eq!(
+        empty["diagnostics"][0]["code"], "node.body_empty",
+        "{empty}"
+    );
+    let refused_cli = cli_json(
+        &repo.0,
+        "agent-x",
+        &["new", "task", "Empty", "--body-file", "/dev/null"],
+    );
+    assert_eq!(
+        refused_cli["diagnostics"][0]["code"], "node.body_empty",
+        "{refused_cli}"
+    );
+    let made: Vec<String> = fs::read_dir(repo.0.join(".mdkg/work"))
+        .expect("work folder")
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|name| name.contains("empty"))
+        .collect();
+    assert!(made.is_empty(), "nothing written: {made:?}");
 }

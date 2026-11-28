@@ -10,7 +10,7 @@ build-backend = "maturin"
 [project]
 name = "mdkg"
 dynamic = ["version"]
-description = "Local-first knowledge graph and coordination kernel for humans and coding agents"
+description = "Shared memory and traffic control for coding agents"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]

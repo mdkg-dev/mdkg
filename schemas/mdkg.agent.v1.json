@@ -104,6 +104,11 @@
       "type": "string",
       "default": "orchestrator"
     },
+    "goal": {
+      "description": "The goal node (any handle `show` resolves) this actor pursues: its\n`goal next` without an id takes this goal instead of the\nworkspace's active one, and `goal current` lists it among the goals\nin progress with this actor beside it.",
+      "type": "string",
+      "minLength": 1
+    },
     "wake_kinds": {
       "description": "Mail kinds that may start a turn. Omitted preserves the default wake\nrules; an empty list leaves mail for a manually started turn.",
       "type": [

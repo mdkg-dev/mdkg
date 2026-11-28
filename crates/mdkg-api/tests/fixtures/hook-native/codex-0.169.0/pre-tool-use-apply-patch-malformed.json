@@ -1,0 +1,59 @@
+{
+  "harness": "codex",
+  "event": "edit",
+  "native": "PreToolUse",
+  "source": "built from Codex 0.169.0's own hook-input JSON schemas (embedded in the codex 0.169.0 binary: session-start, user-prompt-submit, stop and pre-tool-use .command.input), every required field present; apply_patch's tool_input.command per 0.169's hook contract",
+  "required": [
+    "/hook_event_name",
+    "/cwd",
+    "/session_id",
+    "/tool_name",
+    "/tool_input/command"
+  ],
+  "payload": {
+    "session_id": "019b7fa0-0000-7000-8000-000000000001",
+    "transcript_path": "/home/.codex/sessions/2026/11/25/rollout-019b7fa0.jsonl",
+    "cwd": "/work",
+    "model": "gpt-6.2-sol",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "turn_id": "019b7fa0-0000-7000-8000-000000000002",
+    "tool_name": "apply_patch",
+    "tool_input": {
+      "command": "*** Begin Patch\n*** Update File: src/lib.rs\n*** End Patch\n"
+    },
+    "tool_use_id": "call_1"
+  },
+  "expect": {
+    "parse": {
+      "refused": "Codex apply_patch has malformed or unsupported patch syntax"
+    },
+    "render": {
+      "silent": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "context": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "block": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "deny": {
+        "stdout": "",
+        "stderr": "Claim src/a.rs: `mdkg claim src/a.rs`\n",
+        "exit": 2
+      },
+      "wake": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    }
+  }
+}

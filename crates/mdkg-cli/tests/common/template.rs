@@ -7,7 +7,8 @@
 //! worktree never holds a nested repository (mdkg refuses a turn in one,
 //! `run.cwd_outside`); only a test's own copy gets a `.git`. Anything that
 //! records the fixture's own path in a database (a worktree, `install`)
-//! stays in the test.
+//! stays in the test. Scale generators whose output is versioned explicitly
+//! use [`copy_versioned`] to retain their fixture across binary rebuilds.
 
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -44,9 +45,22 @@ pub fn copy(name: &str, inputs: &[&Path], build: impl FnOnce(&Path), dest: &Path
         PathBuf::from(env!("CARGO_BIN_EXE_mdkg")),
         std::env::current_exe().expect("test binary"),
     ];
+    copy_keyed(name, key(name, &binaries, inputs), build, dest);
+}
+
+/// Copies a fixture keyed only by its name and generator version, retaining
+/// it across mdkg and test binary rebuilds. Use a distinct name from [`copy`].
+/// The generator must own its output format; bump `version` whenever its
+/// output changes, including any store or mail schema it creates. Fixtures
+/// built through CLI setup use [`copy`], which tracks that binary instead.
+pub fn copy_versioned(name: &str, version: u64, build: impl FnOnce(&Path), dest: &Path) {
+    copy_keyed(name, version, build, dest);
+}
+
+fn copy_keyed(name: &str, key: u64, build: impl FnOnce(&Path), dest: &Path) {
     let root = root();
     fs::create_dir_all(&root).expect("template root");
-    let ready = root.join(format!("{name}-{:016x}", key(name, &binaries, inputs)));
+    let ready = root.join(format!("{name}-{key:016x}"));
     if !ready.is_dir() {
         // Built outside the worktree, where its `.git` may exist, then
         // copied in with that folder renamed, and renamed into place, so a

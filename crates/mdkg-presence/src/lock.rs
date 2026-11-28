@@ -194,7 +194,9 @@ impl UserLock {
             .write(true)
             .open(self.dir().join(LOCK_FILE))
             .expect("the lock file");
-        match file.try_lock() {
+        #[expect(clippy::disallowed_methods, reason = "probes the person-key lock")]
+        let acquired = file.try_lock();
+        match acquired {
             Ok(()) => false,
             Err(fs::TryLockError::WouldBlock) => true,
             Err(fs::TryLockError::Error(e)) => panic!("try_lock: {e}"),
@@ -237,6 +239,7 @@ impl UserLock {
         if !meta.is_file() {
             return Err(refused(&path, "isn't a regular file"));
         }
+        #[expect(clippy::disallowed_methods, reason = "serializes person-key updates")]
         file.lock()
             .map_err(|e| device::io_error(Code::IoWriteFailed, "can't lock", &path, &e))?;
         // The name must still be the locked file (Claude #9255).

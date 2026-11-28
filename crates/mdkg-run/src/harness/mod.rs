@@ -1,76 +1,75 @@
-//! One registry and behavior boundary for every supported agent harness.
+//! One behavior boundary for every supported agent harness.
 //!
-//! The identity enum is a compatibility detail for 0.7.1's existing Rust
-//! consumers and schemas. Implementations, flag choices and projections all
-//! come from the registry. Turn policy and coordinator state do not live here.
+//! The harness ids and their registry are mdkg-session's; each id finds
+//! its adapter here through [`Adapted`]. Implementations, flag choices and
+//! projections all come from the adapters. Turn policy and coordinator
+//! state do not live here.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use mdkg_session::{Harness, Role};
+
 use crate::auth::{AuthStatus, KeySource, Login};
-use crate::error::RunError;
-use crate::install::{Planned, Server};
+use crate::install::Server;
 use crate::parse::Parsed;
-use crate::profile::{AgentCommand, CodexSettings, Role, TurnInput};
+use crate::profile::{AgentCommand, CodexSettings, TurnInput};
 use crate::turn::TurnOptions;
+use mdkg_api::hook::native;
+use mdkg_session::error::RunError;
+use mdkg_session::install::Planned;
 
 mod builtin;
-pub mod hook;
 
-/// The single list of built-in agent harnesses. Compatibility wrappers use
-/// the same list so a fourth entry cannot silently miss an enum or CLI flag.
-#[macro_export]
-macro_rules! harness_registry {
-    ($with:ident) => {
-        $with! {
-            (Claude, "claude", Claude),
-            (Codex, "codex", Codex),
-            (OpenCode, "opencode", OpenCode),
-        }
-    };
-}
-
-macro_rules! registry {
-    ($(($variant:ident, $id:literal, $adapter:ident)),* $(,)?) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash,
-                 serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-        pub enum Harness {
-            $(#[serde(rename = $id)] $variant),*
-        }
-
-        impl Harness {
-            pub const ALL: [Self; [$(stringify!($variant)),*].len()] = [$(Self::$variant),*];
-            pub fn as_str(self) -> &'static str {
-                match self { $(Self::$variant => $id),* }
-            }
-            pub fn adapter(self) -> &'static dyn HarnessAdapter {
-                match self { $(Self::$variant => &builtin::$adapter),* }
-            }
-        }
-    };
-}
-harness_registry!(registry);
-
-impl Harness {
-    pub fn parse(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|h| h.as_str() == id)
-    }
-
-    pub fn name(self) -> &'static str {
-        self.as_str()
-    }
+/// A harness id's adapter, and what the launcher reads through it.
+pub trait Adapted {
+    /// The harness's adapter.
+    fn adapter(self) -> &'static dyn HarnessAdapter;
 
     /// The program override, retaining its invocation spelling.
-    pub fn program(self) -> PathBuf {
-        std::env::var_os(self.adapter().program_override())
-            .filter(|v| !v.is_empty())
-            .map_or_else(|| PathBuf::from(self.as_str()), PathBuf::from)
-    }
+    fn program(self) -> PathBuf;
+
+    /// [`Self::program`], with the override read from `source`: a host's
+    /// set, or this process's environment.
+    fn program_in(self, source: &mdkg_session::env::Source) -> PathBuf;
 }
+
+macro_rules! adapted {
+    ($(($variant:ident, $id:literal, $adapter:ident)),* $(,)?) => {
+        impl Adapted for Harness {
+            fn adapter(self) -> &'static dyn HarnessAdapter {
+                match self { $(Self::$variant => &builtin::$adapter),* }
+            }
+
+            fn program(self) -> PathBuf {
+                self.program_in(&mdkg_session::env::Source::Process)
+            }
+
+            fn program_in(self, source: &mdkg_session::env::Source) -> PathBuf {
+                source
+                    .var(self.adapter().program_override())
+                    .filter(|v| !v.is_empty())
+                    .map_or_else(|| PathBuf::from(self.as_str()), PathBuf::from)
+            }
+        }
+    };
+}
+mdkg_session::harness_registry!(adapted);
 
 /// The registry, in the historical CLI and projection order.
 pub fn adapters() -> impl Iterator<Item = &'static dyn HarnessAdapter> {
     Harness::ALL.into_iter().map(Harness::adapter)
+}
+
+/// The hook capability matrix: whether `harness`'s adapter delivers
+/// `event`. Git's own hooks deliver only git's events.
+pub fn hook_supports(
+    harness: mdkg_api::hook::event::HarnessName,
+    event: mdkg_api::hook::event::EventName,
+) -> bool {
+    harness
+        .harness()
+        .map_or_else(|| event.is_git(), |h| h.adapter().hook_supports(event))
 }
 
 /// Native file syntax; independent of which harness uses it.
@@ -159,8 +158,9 @@ pub trait HarnessAdapter: Send + Sync {
         settings: CodexSettings<'_>,
     ) -> Result<Parsed, RunError>;
     /// Whether the harness is logged in, asked in `env`, the environment
-    /// its turns start with.
-    fn login(&self, program: &Path, cwd: &Path, env: &crate::env::Environment) -> Login;
+    /// its turns start with. `None` when the check can't tell: it didn't
+    /// run or finish, or its answer isn't one the adapter knows.
+    fn login(&self, program: &Path, cwd: &Path, env: &crate::env::Environment) -> Option<Login>;
     fn login_command(&self) -> &'static str;
     fn keychain_service(&self) -> Option<&'static str>;
     /// Whether `line`, a line of the harness's final output, is its own
@@ -193,15 +193,26 @@ pub trait HarnessAdapter: Send + Sync {
     fn mcp_project(&self, root: &Path, server: &Server<'_>) -> Result<Planned, RunError>;
     fn hook_layout(&self) -> HookLayout;
     fn hook_project(&self, binary: &str) -> String;
-    fn hook_native_event(&self, native: &str) -> Option<(hook::Event, hook::event::EventName)>;
+    fn hook_native_event(
+        &self,
+        native: &str,
+    ) -> Option<(native::Event, mdkg_api::hook::event::EventName)>;
     fn hook_parse(
         &self,
-        event: hook::Event,
+        event: native::Event,
         input: &serde_json::Value,
-    ) -> Result<hook::Input, String>;
-    fn hook_render(&self, event: hook::Event, outcome: &hook::Outcome) -> hook::Rendered;
-    fn hook_bound_actor(&self, root: &Path, input: &hook::Input) -> Result<Option<String>, String>;
-    fn hook_supports(&self, event: hook::event::EventName) -> bool;
+    ) -> Result<native::Input, String>;
+    fn hook_render(
+        &self,
+        event: native::Event,
+        outcome: &native::Outcome,
+    ) -> Result<native::Rendered, native::Unsupported>;
+    fn hook_bound_actor(
+        &self,
+        root: &Path,
+        input: &native::Input,
+    ) -> Result<Option<String>, String>;
+    fn hook_supports(&self, event: mdkg_api::hook::event::EventName) -> bool;
     fn efforts(&self) -> Option<&'static [&'static str]>;
     fn validate_effort(&self, effort: &str) -> Result<(), RunError>;
     fn validate_overrides(

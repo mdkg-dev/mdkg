@@ -9,7 +9,8 @@ use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use mdkg_run::builds::{self, Build, Kind};
+use mdkg_run::builds::{self, Kind};
+use mdkg_session::builds::Build;
 use serde_json::{Value, json};
 
 mod common;
@@ -193,7 +194,7 @@ fn status(root: &Path) -> Value {
 #[test]
 fn inspecting_missing_process_records_creates_nothing() {
     let f = fixture();
-    let dir = mdkg_run::state::run_dir(&f.graph).expect("run dir");
+    let dir = mdkg_session::state::run_dir(&f.graph).expect("run dir");
     assert!(!dir.exists());
     let check = build_check(&f.graph);
     assert_eq!(check["status"], "ok");
@@ -210,7 +211,7 @@ fn inspecting_missing_process_records_creates_nothing() {
 #[test]
 fn mixed_live_builds_warn_in_doctor_and_status_text_and_json() {
     let f = inventory_fixture();
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     let mut old = current_build(&f.graph);
     old.commit = "sample-old-build".into();
     let _launcher = builds::publish(
@@ -284,7 +285,7 @@ fn mixed_live_builds_warn_in_doctor_and_status_text_and_json() {
 #[test]
 fn matching_records_pass_and_stale_records_are_ignored_without_cleanup() {
     let f = inventory_fixture();
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     let held = builds::publish(
         &dir,
         Kind::Mcp,
@@ -318,7 +319,7 @@ fn matching_records_pass_and_stale_records_are_ignored_without_cleanup() {
 #[test]
 fn malformed_live_records_warn_without_hiding_a_healthy_process() {
     let f = inventory_fixture();
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     let _held = builds::publish(
         &dir,
         Kind::Mcp,
@@ -333,6 +334,7 @@ fn malformed_live_records_warn_without_hiding_a_healthy_process() {
         .create_new(true)
         .open(dir.join("builds/bad.json"))
         .unwrap();
+    #[expect(clippy::disallowed_methods, reason = "simulates a live build record")]
     bad.lock().unwrap();
     bad.write_all(b"{").unwrap();
     assert_eq!(build_check(&f.graph)["status"], "warning");
@@ -352,7 +354,7 @@ fn replacing_a_registered_executable_warns() {
     let bin = f.top.join("sample-executable");
     fs::write(&bin, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     let _held =
         builds::publish(&dir, Kind::Launcher, &bin, current_build(&f.graph), vec![]).unwrap();
     fs::write(&bin, "#!/bin/sh\nexit 1\n").unwrap();
@@ -477,7 +479,7 @@ fn mcp_registers_while_running_and_removes_its_receipt_on_eof() {
     assert!(data["build_warnings"].as_array().unwrap().is_empty());
     mcp.finish();
     assert!(status(&f.graph)["processes"].as_array().unwrap().is_empty());
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     assert_eq!(fs::read_dir(dir.join("builds")).unwrap().count(), 0);
 }
 
@@ -511,7 +513,7 @@ fn mcp_reads_without_a_store_folder_create_no_metadata() {
 #[test]
 fn a_blocked_registry_warns_without_preventing_an_mcp_session() {
     let f = fixture();
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("builds"), "preserve this file").unwrap();
     let mut mcp = Running::start(command(&f.graph).arg("mcp"));
@@ -593,7 +595,7 @@ fn launcher_registers_its_agents_until_the_watch_finishes() {
         "fake turn must have run"
     );
     assert!(status(&f.graph)["processes"].as_array().unwrap().is_empty());
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     assert_eq!(fs::read_dir(dir.join("builds")).unwrap().count(), 0);
 }
 
@@ -601,7 +603,7 @@ fn launcher_registers_its_agents_until_the_watch_finishes() {
 fn dry_run_does_not_register_a_process() {
     let f = fixture();
     reviewer(&f);
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     let dry = output(
         &f.graph,
         &[
@@ -627,7 +629,7 @@ fn dry_run_does_not_register_a_process() {
 fn held_receiver_locks_do_not_delay_build_diagnostics() {
     let f = fixture();
     let common = mdkg_coord_sqlite::git::common_dir(&f.graph).unwrap();
-    let hooks = mdkg_run::hooks::dir(&common);
+    let hooks = mdkg_session::hooks::dir(&common);
     fs::create_dir_all(hooks.join("receiver")).unwrap();
     fs::create_dir_all(hooks.join("threads")).unwrap();
     fs::write(
@@ -640,7 +642,7 @@ fn held_receiver_locks_do_not_delay_build_diagnostics() {
         .unwrap(),
     )
     .unwrap();
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     let mut old = current_build(&f.graph);
     old.commit = "sample-old-build".into();
     let _build = builds::publish(&dir, Kind::Mcp, Path::new(BIN), old, vec![]).unwrap();
@@ -655,6 +657,10 @@ fn held_receiver_locks_do_not_delay_build_diagnostics() {
             .truncate(false)
             .open(path)
             .unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "holds receiver and thread-evidence locks for the observer test"
+        )]
         lock.lock().unwrap();
         // Both children must finish while this lock is still held. The
         // Running guard kills/reaps a blocked regression at its deadline.
@@ -698,7 +704,7 @@ fn held_receiver_locks_do_not_delay_build_diagnostics() {
 #[test]
 fn unsafe_registry_directories_are_refused_by_inventory_and_publish() {
     let f = inventory_fixture();
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     let common = mdkg_coord_sqlite::git::common_dir(&f.graph).unwrap();
     let current = current_build(&f.graph);
     let mut old = current.clone();
@@ -750,7 +756,7 @@ fn unsafe_registry_directories_are_refused_by_inventory_and_publish() {
 #[test]
 fn unreadable_progress_keeps_build_inventory_and_refuses_execution_and_recovery() {
     let f = inventory_fixture();
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     let config_path = f.graph.join(".mdkg/config.json");
     let config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
     let graph_id = uuid::Uuid::parse_str(config["graph_id"].as_str().unwrap()).unwrap();
@@ -812,7 +818,7 @@ fn permissive_umask_still_creates_private_registry_directories() {
     let mut mcp = Running::start(&mut shell);
     mcp.initialize_mcp();
     let common = mdkg_coord_sqlite::git::common_dir(&f.graph).unwrap();
-    let dir = mdkg_run::state::run_dir(&f.graph).unwrap();
+    let dir = mdkg_session::state::run_dir(&f.graph).unwrap();
     for path in [common.join("mdkg"), dir.clone(), dir.join("builds")] {
         let metadata = fs::symlink_metadata(&path).unwrap();
         assert_eq!(

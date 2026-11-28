@@ -13,14 +13,17 @@
 //! every served write as a store operation that takes an open transaction
 //! (S16).
 
+pub mod caller;
 pub mod codes;
 pub mod ctx;
 pub mod registry;
+pub mod sub;
 pub mod wire;
 
+pub use caller::Caller;
 pub use ctx::{Clock, Ctx, Notices, Origin, Parts, RESERVED_PREFIXES, Transport, is_reserved};
 pub use registry::{
-    CAPABILITIES, Class, Keyed, Kind, LONG_POLLS, LongPoll, Method, NOT_OPS, NotOp, OPS, OpSpec,
-    Person, Route,
+    CAPABILITIES, Class, GraphRef, Handler, Keyed, Kind, LONG_POLLS, LongPoll, Method, NOT_OPS,
+    NotOp, OpSpec, Person, Route, Scope, StreamHandler, When,
 };
 pub use wire::{Apply, Backend, BackendKind, Report, Request, Transaction};

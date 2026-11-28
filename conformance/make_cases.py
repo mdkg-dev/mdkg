@@ -51,7 +51,7 @@ STD = ["list --json", "validate --json"]
 
 # ---------------------------------------------------------------- grammar
 case("g01-valid-basic", {
-    W + "task-1-basic.md": work("task-1", "Basic task", extra=["priority: 3", "tags: [alpha, beta-two]", "owners: [nick]", "links: [https://example.com/a]", "artifacts: []", "refs: [task-2]", "aliases: [basic]"]),
+    W + "task-1-basic.md": work("task-1", "Basic task", extra=["priority: 3", "tags: [alpha, beta-two]", "owners: [peer]", "links: [https://example.com/a]", "artifacts: []", "refs: [task-2]", "aliases: [basic]"]),
     W + "task-2-other.md": work("task-2", "Other task", status="backlog"),
 }, STD + ["show task-1 --json", "show root:task-2 --json"], "A valid task using every scalar and list kind.")
 
@@ -157,7 +157,7 @@ case("q02-show-errors", {W + "task-1-a.md": work("task-1")}, ["show task-9 --jso
 
 # ---------------------------------------------------------------- CLI behaviour (review findings 5, 6, 12)
 case("c01-cli-flags", {
-    W + "task-1-basic.md": work("task-1", "Basic task", extra=["priority: 3", "tags: [alpha, beta-two]", "owners: [nick]", "links: [https://example.com/a]", "refs: [task-2]", "aliases: [basic]", "relates: [task-2]"]),
+    W + "task-1-basic.md": work("task-1", "Basic task", extra=["priority: 3", "tags: [alpha, beta-two]", "owners: [peer]", "links: [https://example.com/a]", "refs: [task-2]", "aliases: [basic]", "relates: [task-2]"]),
     W + "task-2-other.md": work("task-2", "Other task", status="backlog", extra=["tags: [gamma]"]),
 }, ["list --status TODO --json", "list --ws ROOT --json", "list --tags \"ALPHA, gamma\" --json", "search basic task --json", "show task-1", "show task-1 --meta"],
      "Flag values are case-insensitive, unquoted search words are joined, and show text lists metadata and edges.")

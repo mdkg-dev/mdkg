@@ -4,11 +4,14 @@
 //! own hooks share (Claude's per-user `.claude/settings.local.json`); OpenCode's is a plugin file of its own. Enabling one
 //! never trusts it for the harness: each asks its user to review hooks.
 
-use super::{
-    Action, Op, Planned, Value, locate, plan_text, pretty, read_object, read_text, unmergeable,
+use super::Value;
+use crate::harness::Adapted as _;
+use mdkg_session::Harness;
+use mdkg_session::error::RunError;
+use mdkg_session::install::{
+    Action, Op, Planned, git_config_at, local_config, locate, plan_text, pretty, read_object,
+    read_text, unmergeable,
 };
-use crate::error::RunError;
-use crate::projection::Harness;
 use serde_json::Map;
 use std::path::Path;
 
@@ -566,7 +569,7 @@ pub const GIT_ROUTED: &[&str] = &["post-commit", "pre-commit", "pre-push"];
 /// Where `hooks:git` keeps its hooks: a folder of the repository's git
 /// common dir, shared by every worktree, that `core.hooksPath` names.
 pub fn git_hooks_dir(common: &Path) -> std::path::PathBuf {
-    crate::hooks::dir(common).join("git")
+    mdkg_session::hooks::dir(common).join("git")
 }
 
 /// The record of the hooks folder `hooks:git` chains to: the effective
@@ -592,11 +595,6 @@ fn canonical(p: &Path) -> String {
         .into_owned()
 }
 
-/// A value for a single-quoted shell word.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
 /// The shell that resolves the previous hooks folder at run time: git's
 /// default, or a relative `core.hooksPath` from the worktree's top, where
 /// git runs hooks.
@@ -605,39 +603,80 @@ case "$prev" in /*) ;; *) prev="$(pwd)/$prev" ;; esac
 "#;
 
 /// One of `hooks:git`'s hooks. A routed hook runs mdkg's rules first, on
-/// its own copy of git's input, and stops git only when mdkg refuses
-/// (exit 1): a missing or failing mdkg, or no temporary file for the copy,
-/// warns and goes on, so it never breaks a commit. A copy that fails
-/// partway stops git, since neither mdkg nor the previous hook would see
-/// all of git's input. Every hook then runs the previous folder's own.
+/// its own copy of git's input. An mdkg binary that isn't there (moved or
+/// uninstalled, or a link to one) warns and goes on, so a missing mdkg
+/// never breaks a commit. A path that holds something mdkg can't run (a
+/// file without execute permission, an empty file, a folder) stops git, and so, once
+/// mdkg can run, does every failure: a refusal (exit 1), no
+/// temporary file for the copy, a copy that fails partway, and mdkg
+/// failing or dying any other way, since then nothing checked the commit
+/// or push (task-01a1f11c). `post-commit` can't stop git, so there a
+/// failure warns and goes on. Every hook then runs the previous folder's
+/// own.
 pub fn git_hook_script(name: &str, bin: &str, previous: &str) -> String {
     let mut s = format!(
         "#!/bin/sh\n# Written by mdkg (hooks:git). It runs mdkg's rules for this hook, then\n\
          # the hook of the folder core.hooksPath named before, so no hook stops running.\n\
          name={}\nprev={}\n{GIT_PREVIOUS_SH}",
-        sh_quote(name),
-        sh_quote(previous)
+        mdkg_format::shell::quote_posix(name),
+        mdkg_format::shell::quote_posix(previous)
     );
     if GIT_ROUTED.contains(&name) {
+        // What a failure after mdkg was found does: stop git, or, where git
+        // has already committed, say so and go on.
+        let (unrunnable, no_temp, failed) = if name == "post-commit" {
+            (
+                r#"  echo "mdkg's $name hook can't run $bin (not an executable file); going on" >&2
+  if [ -x "$prev/$name" ]; then exec "$prev/$name" "$@"; fi
+  exit 0"#,
+                r#"  echo "mdkg's $name hook couldn't run (no temporary file); going on" >&2
+  if [ -x "$prev/$name" ]; then exec "$prev/$name" "$@"; fi
+  exit 0"#,
+                r#"if [ "$status" -ne 0 ]; then echo "mdkg's $name hook didn't run (exit $status); going on" >&2; fi"#,
+            )
+        } else {
+            (
+                r#"  echo "mdkg's $name hook found $bin but can't run it (not an executable file), so nothing checked this $name; stopping. Run mdkg's install to point the hook at a working mdkg, or a person can run git with --no-verify" >&2
+  exit 1"#,
+                r#"  echo "mdkg's $name hook couldn't make a temporary file for git's input in ${TMPDIR:-/tmp}, so it can't check this $name; stopping. Fix TMPDIR, or a person can run git with --no-verify" >&2
+  exit 1"#,
+                r#"if [ "$status" -ne 0 ]; then
+  echo "mdkg's $name hook failed (exit $status), so nothing checked this $name; stopping. Run \`$bin doctor\`, or a person can run git with --no-verify" >&2
+  exit 1
+fi"#,
+            )
+        };
         s.push_str(&format!(
-            r#"if ! input="$(mktemp "${{TMPDIR:-/tmp}}/mdkg-git-hook.XXXXXX")"; then
-  echo "mdkg's $name hook couldn't run (no temporary file); going on" >&2
+            r#"bin={}
+found=yes
+case "$bin" in
+  */*) if [ ! -e "$bin" ]; then found=no; elif [ ! -f "$bin" ] || [ ! -x "$bin" ] || [ ! -s "$bin" ]; then found=broken; fi ;;
+  *) command -v "$bin" >/dev/null 2>&1 || found=no ;;
+esac
+if [ "$found" = no ]; then
+  echo "mdkg's $name hook can't find mdkg at $bin, so its rules didn't run; going on. Run mdkg's install to point the hook at mdkg again" >&2
   if [ -x "$prev/$name" ]; then exec "$prev/$name" "$@"; fi
   exit 0
+fi
+if [ "$found" = broken ]; then
+{unrunnable}
+fi
+if ! input="$(mktemp "${{TMPDIR:-/tmp}}/mdkg-git-hook.XXXXXX")"; then
+{no_temp}
 fi
 trap 'rm -f "$input"' EXIT
 if ! cat > "$input"; then
   echo "mdkg's $name hook couldn't copy git's input, so no hook would see all of it; stopping" >&2
   exit 1
 fi
-{} hooks run --harness git --native "$name" -- "$@" < "$input"
+"$bin" hooks run --harness git --native "$name" -- "$@" < "$input"
 status=$?
 if [ "$status" -eq 1 ]; then exit 1; fi
-if [ "$status" -ne 0 ]; then echo "mdkg's $name hook didn't run (exit $status); going on" >&2; fi
+{failed}
 if [ -x "$prev/$name" ]; then "$prev/$name" "$@" < "$input"; exit $?; fi
 exit 0
 "#,
-            sh_quote(bin)
+            mdkg_format::shell::quote_posix(bin)
         ));
     } else {
         s.push_str("if [ -x \"$prev/$name\" ]; then exec \"$prev/$name\" \"$@\"; fi\nexit 0\n");
@@ -647,34 +686,6 @@ exit 0
 
 fn git_failed(what: String) -> RunError {
     RunError::failure("install.git_hooks", what)
-}
-
-/// `git config` with `scope` (`--file <path>`, or nothing for every scope
-/// as `top` sees them); `None` when the key isn't set.
-fn git_config_at(
-    top: &Path,
-    file: Option<&Path>,
-    args: &[&str],
-) -> Result<Option<String>, RunError> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("-C").arg(top).arg("config");
-    if let Some(f) = file {
-        cmd.arg("--file").arg(f);
-    }
-    // Tracked: a `git config` write must not outlive an mdkg stopped by a
-    // signal.
-    let out = mdkg_git::children::output(cmd.args(args))
-        .map_err(|e| RunError::io("can't run git config", e))?;
-    match out.status.code() {
-        Some(0) => Ok(Some(
-            String::from_utf8_lossy(&out.stdout)
-                .trim_end_matches(['\n', '\r'])
-                .to_string(),
-        )),
-        // Not set (`--get`, `--unset`).
-        Some(1) | Some(5) => Ok(None),
-        _ => Err(git_failed(format!("git config {} failed", args.join(" ")))),
-    }
 }
 
 /// The `core.hooksPath` git uses in `top`, as a path, with the scope it
@@ -689,11 +700,6 @@ fn effective_hooks_path(top: &Path) -> Result<Option<(String, String)>, RunError
         let (scope, value) = l.split_once('\t')?;
         Some((scope.to_string(), value.to_string()))
     }))
-}
-
-/// The repository's own config file's value.
-fn local_config(top: &Path, common: &Path, args: &[&str]) -> Result<Option<String>, RunError> {
-    git_config_at(top, Some(&common.join("config")), args)
 }
 
 fn read_record(dir: &Path, name: &str) -> Option<String> {
@@ -806,8 +812,7 @@ fn git_dir_checked(common: &Path, create: bool) -> Result<std::path::PathBuf, Ru
 
 fn sync_parent(at: &Path) -> Result<(), RunError> {
     match at.parent() {
-        Some(parent) => std::fs::File::open(parent)
-            .and_then(|d| d.sync_all())
+        Some(parent) => mdkg_format::fs::sync_dir(parent)
             .map_err(|e| RunError::io("can't sync the git hooks folder", e)),
         None => Ok(()),
     }
@@ -827,7 +832,7 @@ fn worktree_overrides(top: &Path) -> Result<Vec<std::path::PathBuf>, RunError> {
     if on.as_deref() != Some("true") {
         return Ok(Vec::new());
     }
-    let mut tops = mdkg_coord_sqlite::git::worktrees(top)
+    let mut tops = mdkg_git::worktrees(top)
         .map_err(|e| RunError::io("can't list the repository's worktrees", e))?;
     tops.push(top.to_path_buf());
     let mut found: Vec<std::path::PathBuf> = Vec::new();
@@ -868,9 +873,7 @@ fn write_checked(dir: &Path, name: &str, text: &str, mode: u32) -> Result<(), Ru
     }
     // The new name too, so a crash never keeps core.hooksPath but loses a
     // record written before it.
-    std::fs::File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| RunError::io("can't sync the git hooks folder", e))
+    mdkg_format::fs::sync_dir(dir).map_err(|e| RunError::io("can't sync the git hooks folder", e))
 }
 
 struct GitInstall {
@@ -883,10 +886,10 @@ struct GitInstall {
 /// Resolve the install's read-only inputs and refusals. Both the future
 /// projection preview and the real write must reject worktree overrides.
 fn git_install_inputs(root: &Path) -> Result<GitInstall, RunError> {
-    let top = mdkg_coord_sqlite::git::toplevel(root)
-        .map_err(|e| RunError::io("can't find the worktree's top", e))?;
-    let common = mdkg_coord_sqlite::git::common_dir(&top)
-        .map_err(|e| RunError::io("can't find the git common dir", e))?;
+    let top =
+        mdkg_git::toplevel(root).map_err(|e| RunError::io("can't find the worktree's top", e))?;
+    let common =
+        mdkg_git::common_dir(&top).map_err(|e| RunError::io("can't find the git common dir", e))?;
     // A worktree's own config (`extensions.worktreeConfig`) beats the
     // repository's, so mdkg's hooks would never run in that worktree:
     // this one, or any other of the repository's.
@@ -1056,12 +1059,12 @@ pub fn git_install(root: &Path, bin: &str) -> Result<(), RunError> {
 /// was (unset when it had none) when it still names mdkg's folder, and the
 /// folder gone. The repository's own hooks were never touched.
 pub fn git_uninstall(root: &Path) -> Result<(), RunError> {
-    let Ok(top) = mdkg_coord_sqlite::git::toplevel(root) else {
+    let Ok(top) = mdkg_git::toplevel(root) else {
         // Not a git checkout: there's nothing of git's to undo.
         return Ok(());
     };
-    let common = mdkg_coord_sqlite::git::common_dir(&top)
-        .map_err(|e| RunError::io("can't find the git common dir", e))?;
+    let common =
+        mdkg_git::common_dir(&top).map_err(|e| RunError::io("can't find the git common dir", e))?;
     let dir = git_hooks_dir(&common);
     if std::fs::symlink_metadata(&dir).is_err() {
         return Ok(());
@@ -1084,10 +1087,10 @@ pub fn git_uninstall(root: &Path) -> Result<(), RunError> {
 /// Whether this worktree's install last wrote `hooks:git` (an older
 /// folder, with no record of it, counts as anyone's).
 pub fn git_installed_here(root: &Path) -> bool {
-    let Ok(top) = mdkg_coord_sqlite::git::toplevel(root) else {
+    let Ok(top) = mdkg_git::toplevel(root) else {
         return false;
     };
-    let Ok(common) = mdkg_coord_sqlite::git::common_dir(&top) else {
+    let Ok(common) = mdkg_git::common_dir(&top) else {
         return false;
     };
     let dir = git_hooks_dir(&common);
@@ -1100,8 +1103,8 @@ pub fn git_installed_here(root: &Path) -> bool {
 /// Whether `hooks:git` is installed as an install would leave it: `None`,
 /// or what differs.
 pub fn git_status(root: &Path) -> Option<String> {
-    let top = mdkg_coord_sqlite::git::toplevel(root).ok()?;
-    let common = mdkg_coord_sqlite::git::common_dir(&top).ok()?;
+    let top = mdkg_git::toplevel(root).ok()?;
+    let common = mdkg_git::common_dir(&top).ok()?;
     let dir = git_hooks_dir(&common);
     // The value git uses here: a worktree's own config, or a global one
     // when the repository has none, can hide the repository's.
@@ -1209,8 +1212,9 @@ mod tests {
             let other = r.join(format!("other-{}.txt", h.name()));
             fs::write(&other, "{}\n").unwrap();
             fs::hard_link(&other, &target).unwrap();
-            let projection = crate::projection::name(&format!("hooks:{}", h.name())).unwrap();
-            let projections = crate::projection::Projections::of(&[projection]);
+            let projection =
+                mdkg_session::projection::name(&format!("hooks:{}", h.name())).unwrap();
+            let projections = mdkg_session::projection::Projections::of(&[projection]);
             let pending = [(h, shipped(h, "mdkg"))];
             let preview = || {
                 super::super::preview_listed_with_hooks(

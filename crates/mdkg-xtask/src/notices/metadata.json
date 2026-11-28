@@ -1,0 +1,242 @@
+{
+ "packages": [
+  {
+   "id": "registry+https://github.com/rust-lang/crates.io-index#cc@1.8.0",
+   "name": "cc",
+   "version": "1.8.0",
+   "license": "MIT OR Apache-2.0",
+   "license_file": null,
+   "manifest_path": "/cargo/registry/src/index/cc-1.8.0/Cargo.toml"
+  },
+  {
+   "id": "registry+https://github.com/rust-lang/crates.io-index#clap@4.6.7",
+   "name": "clap",
+   "version": "4.6.7",
+   "license": "MIT OR Apache-2.0",
+   "license_file": null,
+   "manifest_path": "/cargo/registry/src/index/clap-4.6.7/Cargo.toml"
+  },
+  {
+   "id": "registry+https://github.com/rust-lang/crates.io-index#libproc@0.14.11",
+   "name": "libproc",
+   "version": "0.14.11",
+   "license": "MIT",
+   "license_file": null,
+   "manifest_path": "/cargo/registry/src/index/libproc-0.14.11/Cargo.toml"
+  },
+  {
+   "id": "registry+https://github.com/rust-lang/crates.io-index#libsqlite3-sys@0.37.0",
+   "name": "libsqlite3-sys",
+   "version": "0.37.0",
+   "license": "MIT",
+   "license_file": null,
+   "manifest_path": "/cargo/registry/src/index/libsqlite3-sys-0.37.0/Cargo.toml"
+  },
+  {
+   "id": "path+file:///work/crates/mdkg-cli#mdkg@0.7.5-alpha.1",
+   "name": "mdkg",
+   "version": "0.7.5-alpha.1",
+   "license": "MIT",
+   "license_file": null,
+   "manifest_path": "/work/crates/mdkg-cli/Cargo.toml"
+  },
+  {
+   "id": "path+file:///work/crates/mdkg-format#0.7.5-alpha.1",
+   "name": "mdkg-format",
+   "version": "0.7.5-alpha.1",
+   "license": "MIT",
+   "license_file": null,
+   "manifest_path": "/work/crates/mdkg-format/Cargo.toml"
+  },
+  {
+   "id": "registry+https://github.com/rust-lang/crates.io-index#proptest@1.12.0",
+   "name": "proptest",
+   "version": "1.12.0",
+   "license": "MIT OR Apache-2.0",
+   "license_file": null,
+   "manifest_path": "/cargo/registry/src/index/proptest-1.12.0/Cargo.toml"
+  },
+  {
+   "id": "registry+https://github.com/rust-lang/crates.io-index#rusqlite@0.39.0",
+   "name": "rusqlite",
+   "version": "0.39.0",
+   "license": "MIT",
+   "license_file": null,
+   "manifest_path": "/cargo/registry/src/index/rusqlite-0.39.0/Cargo.toml"
+  },
+  {
+   "id": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.229",
+   "name": "serde",
+   "version": "1.0.229",
+   "license": "MIT OR Apache-2.0",
+   "license_file": null,
+   "manifest_path": "/cargo/registry/src/index/serde-1.0.229/Cargo.toml"
+  },
+  {
+   "id": "registry+https://github.com/rust-lang/crates.io-index#sha2@0.10.9",
+   "name": "sha2",
+   "version": "0.10.9",
+   "license": "MIT OR Apache-2.0",
+   "license_file": null,
+   "manifest_path": "/cargo/registry/src/index/sha2-0.10.9/Cargo.toml"
+  },
+  {
+   "id": "registry+https://github.com/rust-lang/crates.io-index#sha2@0.11.1",
+   "name": "sha2",
+   "version": "0.11.1",
+   "license": "MIT OR Apache-2.0",
+   "license_file": null,
+   "manifest_path": "/cargo/registry/src/index/sha2-0.11.1/Cargo.toml"
+  }
+ ],
+ "workspace_members": [
+  "path+file:///work/crates/mdkg-format#0.7.5-alpha.1",
+  "path+file:///work/crates/mdkg-cli#mdkg@0.7.5-alpha.1"
+ ],
+ "resolve": {
+  "nodes": [
+   {
+    "id": "registry+https://github.com/rust-lang/crates.io-index#cc@1.8.0",
+    "deps": []
+   },
+   {
+    "id": "registry+https://github.com/rust-lang/crates.io-index#clap@4.6.7",
+    "deps": []
+   },
+   {
+    "id": "registry+https://github.com/rust-lang/crates.io-index#libproc@0.14.11",
+    "deps": []
+   },
+   {
+    "id": "registry+https://github.com/rust-lang/crates.io-index#libsqlite3-sys@0.37.0",
+    "deps": [
+     {
+      "pkg": "registry+https://github.com/rust-lang/crates.io-index#cc@1.8.0",
+      "dep_kinds": [
+       {
+        "kind": "build",
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "path+file:///work/crates/mdkg-cli#mdkg@0.7.5-alpha.1",
+    "deps": [
+     {
+      "pkg": "registry+https://github.com/rust-lang/crates.io-index#clap@4.6.7",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "pkg": "registry+https://github.com/rust-lang/crates.io-index#libproc@0.14.11",
+      "dep_kinds": [
+       {
+        "kind": "dev",
+        "target": "cfg(target_os = \"macos\")"
+       }
+      ]
+     },
+     {
+      "pkg": "path+file:///work/crates/mdkg-format#0.7.5-alpha.1",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       },
+       {
+        "kind": "build",
+        "target": null
+       }
+      ]
+     },
+     {
+      "pkg": "registry+https://github.com/rust-lang/crates.io-index#rusqlite@0.39.0",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "pkg": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.229",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "path+file:///work/crates/mdkg-format#0.7.5-alpha.1",
+    "deps": [
+     {
+      "pkg": "registry+https://github.com/rust-lang/crates.io-index#proptest@1.12.0",
+      "dep_kinds": [
+       {
+        "kind": "dev",
+        "target": null
+       }
+      ]
+     },
+     {
+      "pkg": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.229",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     },
+     {
+      "pkg": "registry+https://github.com/rust-lang/crates.io-index#sha2@0.10.9",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": null
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "registry+https://github.com/rust-lang/crates.io-index#proptest@1.12.0",
+    "deps": []
+   },
+   {
+    "id": "registry+https://github.com/rust-lang/crates.io-index#rusqlite@0.39.0",
+    "deps": [
+     {
+      "pkg": "registry+https://github.com/rust-lang/crates.io-index#libsqlite3-sys@0.37.0",
+      "dep_kinds": [
+       {
+        "kind": null,
+        "target": "cfg(not(all(target_family = \"wasm\", target_os = \"unknown\")))"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "registry+https://github.com/rust-lang/crates.io-index#serde@1.0.229",
+    "deps": []
+   },
+   {
+    "id": "registry+https://github.com/rust-lang/crates.io-index#sha2@0.10.9",
+    "deps": []
+   },
+   {
+    "id": "registry+https://github.com/rust-lang/crates.io-index#sha2@0.11.1",
+    "deps": []
+   }
+  ]
+ }
+}

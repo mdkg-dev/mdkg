@@ -3,14 +3,15 @@
 //! reads in one snapshot: no ack, no shown mark, no purge, no log record.
 //! A body whose retention is up but that no command has deleted yet reads
 //! as purged (`mail::DUE`, the condition the purge deletes by), so a list
-//! answers the same whether or not a purge ran first.
+//! answers the same whether or not a purge ran first. [`read_backlog`]
+//! counts mailboxes' unacked mail the same way, with no message in it.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value as Sql};
+use rusqlite::{Connection, params, params_from_iter, types::Value as Sql};
 
-use crate::mail::{DUE, MailError, Message, message_by_id};
+use crate::mail::{DUE, MESSAGE_COLUMNS, MailError, Message, hydrate, message_head as head};
 use crate::store::{Store, StoreError};
 
 /// The most messages one page holds, and the default.
@@ -56,8 +57,20 @@ pub struct ListQuery {
     /// Only mail from these senders; empty, every sender.
     pub senders: Vec<String>,
     pub state: ListState,
+    /// Only this message (by id), for a role reader's `--body`.
+    pub message: Option<String>,
+    /// Only this graph's own mail: deliveries held for another graph
+    /// (`graph:<id>/<actor>`) are neither matched nor returned. A role
+    /// reader's read ([`read_list_as_holder`]) sets it.
+    pub local_only: bool,
     /// Only messages after this sequence number.
     pub after: u64,
+    /// Only messages before this sequence number (`None`: no bound): the
+    /// next page of a newest-first list.
+    pub before: Option<u64>,
+    /// Newest first: one's own sent mail, read from the newest down (its
+    /// next page names the returned cursor as `before`).
+    pub newest_first: bool,
     /// 1 to [`LIST_MAX`].
     pub limit: usize,
     pub now_ms: u64,
@@ -65,9 +78,11 @@ pub struct ListQuery {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listing {
-    /// Oldest first; a due body is `None`, as a purged one.
+    /// Oldest first, or newest first as [`ListQuery::newest_first`] asks;
+    /// a due body is `None`, as a purged one.
     pub messages: Vec<Message>,
-    /// The highest sequence returned, or `after` when none.
+    /// The last sequence returned (the highest, or newest first the
+    /// lowest), or when none `after` (newest first, `before` or 0).
     pub cursor: u64,
     /// More matched than this page holds.
     pub more: bool,
@@ -80,6 +95,34 @@ pub struct Listing {
 /// Lists mail across mailboxes from the store at `path`, without writing
 /// anything there. A missing store has no mail (and no channels).
 pub fn read_list(path: &Path, q: &ListQuery) -> Result<Listing, MailError> {
+    read_list_checked(path, q, None::<(&str, &str, fn() -> u64)>)
+}
+
+/// [`read_list`] for the holder of `role` (`role:orchestrator`, the role
+/// reader of the role-reads design, 2026-11-12): refused with
+/// [`MailError::MailboxNotHeld`] unless `actor` holds a live `role` lease
+/// in the listing's own snapshot. Still read-only: no write, no lock, so a
+/// worker's unread count and doorbell are unchanged. The caller sets
+/// [`ListQuery::local_only`].
+///
+/// The lease is checked at the later of `q.now_ms` and `clock()`, read
+/// once the listing's snapshot has begun, so a read that waited past the
+/// deadline is refused.
+pub fn read_list_as_holder(
+    path: &Path,
+    q: &ListQuery,
+    actor: &str,
+    role: &str,
+    clock: impl FnOnce() -> u64,
+) -> Result<Listing, MailError> {
+    read_list_checked(path, q, Some((actor, role, clock)))
+}
+
+fn read_list_checked(
+    path: &Path,
+    q: &ListQuery,
+    holder: Option<(&str, &str, impl FnOnce() -> u64)>,
+) -> Result<Listing, MailError> {
     let present = crate::store::store_file_present(path).map_err(StoreError::from)?;
     let conn = if present {
         Store::open_raw_read_only(path)?
@@ -87,12 +130,16 @@ pub fn read_list(path: &Path, q: &ListQuery) -> Result<Listing, MailError> {
         None
     };
     let Some(conn) = conn else {
+        // No store, no lease: nobody holds the role.
+        if holder.is_some() {
+            return Err(MailError::MailboxNotHeld { role: true });
+        }
         if let Some(channel) = q.channels.first() {
             return Err(MailError::UnknownRoom(channel.clone()));
         }
         return Ok(Listing {
             messages: Vec::new(),
-            cursor: q.after,
+            cursor: empty_cursor(q),
             more: false,
             event_cursor: None,
             mailboxes: q.to.clone(),
@@ -102,9 +149,23 @@ pub fn read_list(path: &Path, q: &ListQuery) -> Result<Listing, MailError> {
     // connection can't write, whatever runs on it.
     let tx = conn.unchecked_transaction()?;
     crate::store::check_mail_schema(&tx)?;
+    if let Some((actor, role, clock)) = holder
+        && !crate::mail::holds_role_on(&tx, actor, role, q.now_ms.max(clock()))?
+    {
+        return Err(MailError::MailboxNotHeld { role: true });
+    }
     let listing = list_on(&tx, q)?;
     tx.finish()?;
     Ok(listing)
+}
+
+/// A page's cursor when it holds no message: where the next read starts.
+fn empty_cursor(q: &ListQuery) -> u64 {
+    if q.newest_first {
+        q.before.unwrap_or(0)
+    } else {
+        q.after
+    }
 }
 
 fn list_on(conn: &Connection, q: &ListQuery) -> Result<Listing, MailError> {
@@ -124,6 +185,14 @@ fn list_on(conn: &Connection, q: &ListQuery) -> Result<Listing, MailError> {
         Sql::Integer(sql_ms(q.after)),
     ];
     let mut sql = String::from("SELECT m.seq FROM msg_messages m WHERE m.seq > ?2");
+    if let Some(before) = q.before {
+        args.push(Sql::Integer(sql_ms(before)));
+        sql.push_str(&format!(" AND m.seq < ?{}", args.len()));
+    }
+    if let Some(id) = &q.message {
+        args.push(Sql::Text(id.clone()));
+        sql.push_str(&format!(" AND m.message_id = ?{}", args.len()));
+    }
     if q.kinds.is_empty() {
         sql.push_str(" AND m.kind != 'receipt'");
     } else {
@@ -137,6 +206,9 @@ fn list_on(conn: &Connection, q: &ListQuery) -> Result<Listing, MailError> {
     let mailboxes: Vec<String> = mailboxes.into_iter().collect();
     // Deliveries in scope: to a scope mailbox, or every delivery unscoped.
     let mut in_scope = String::new();
+    if q.local_only {
+        in_scope.push_str(" AND d.mailbox NOT LIKE 'graph:%'");
+    }
     if scoped {
         in_scope.push_str(" AND d.mailbox IN ");
         push_list(&mut in_scope, &mut args, &mailboxes);
@@ -148,6 +220,11 @@ fn list_on(conn: &Connection, q: &ListQuery) -> Result<Listing, MailError> {
             push_list(&mut sql, &mut args, &q.channels);
         }
         sql.push(')');
+    } else if q.local_only {
+        // Unscoped, but only mail delivered to a mailbox of this graph.
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM msg_deliveries d WHERE d.seq = m.seq{in_scope})"
+        ));
     }
     let open = format!(
         "EXISTS (SELECT 1 FROM msg_deliveries d WHERE d.seq = m.seq AND d.state != 'acked'{in_scope})"
@@ -158,30 +235,30 @@ fn list_on(conn: &Connection, q: &ListQuery) -> Result<Listing, MailError> {
         ListState::Any => {}
     }
     args.push(Sql::Integer(i64::try_from(limit + 1).unwrap_or(i64::MAX)));
-    sql.push_str(&format!(" ORDER BY m.seq LIMIT ?{}", args.len()));
-    // ?1 (DUE's) is unused here; SQLite counts parameters by the
-    // highest index, so its slot is still bound.
+    let order = if q.newest_first { "DESC" } else { "ASC" };
+    sql.push_str(&format!(" ORDER BY m.seq {order} LIMIT ?{}", args.len()));
+    // ?1 is DUE's, read in the page's projection below.
 
-    let ids: Vec<String> = {
-        let mut stmt = conn.prepare(&sql.replacen("SELECT m.seq", "SELECT m.message_id", 1))?;
-        let rows = stmt.query_map(params_from_iter(args.iter()), |r| r.get(0))?;
-        rows.collect::<Result<_, _>>()?
-    };
-    let mut more = ids.len() > limit;
-    let mut due = conn.prepare(&format!(
-        "SELECT ({DUE}) FROM msg_messages m WHERE m.seq = ?2"
-    ))?;
+    // The page's messages in this one read, each with whether its body is
+    // due ([`DUE`], at ?1), stopping at the byte budget; their acked sets
+    // in one more ([`hydrate`]). No statement per message.
+    let due = DUE.as_str();
+    let columns = format!(
+        "SELECT {MESSAGE_COLUMNS}, ({due}) FROM msg_messages m LEFT JOIN msg_bodies b ON b.seq = m.seq"
+    );
+    let mut stmt = conn.prepare(&sql.replacen("SELECT m.seq FROM msg_messages m", &columns, 1))?;
+    let mut rows = stmt.query(params_from_iter(args.iter()))?;
     let mut messages = Vec::new();
+    let mut more = false;
     let mut bytes = 0u64;
-    for id in ids.iter().take(limit) {
-        let Some(mut message) = message_by_id(conn, id)? else {
-            continue;
-        };
-        let is_due: bool = due
-            .query_row(params![sql_ms(q.now_ms), sql_ms(message.seq)], |r| r.get(0))
-            .optional()?
-            .unwrap_or(false);
-        if is_due {
+    while let Some(row) = rows.next()? {
+        if messages.len() == limit {
+            more = true;
+            break;
+        }
+        let mut message = head(row)?;
+        // The column after [`MESSAGE_COLUMNS`]'s 13.
+        if row.get::<_, Option<bool>>(13)?.unwrap_or(false) {
             message.parts = None;
         }
         if message.parts.is_some() {
@@ -193,8 +270,17 @@ fn list_on(conn: &Connection, q: &ListQuery) -> Result<Listing, MailError> {
         }
         messages.push(message);
     }
+    drop(rows);
+    hydrate(conn, &mut messages)?;
+    if q.local_only {
+        for message in &mut messages {
+            message
+                .deliveries
+                .retain(|d| !d.mailbox.starts_with("graph:"));
+        }
+    }
     let event_cursor = crate::events::head_in(conn)?.encode();
-    let cursor = messages.last().map_or(q.after, |m| m.seq);
+    let cursor = messages.last().map_or_else(|| empty_cursor(q), |m| m.seq);
     Ok(Listing {
         messages,
         cursor,
@@ -202,6 +288,124 @@ fn list_on(conn: &Connection, q: &ListQuery) -> Result<Listing, MailError> {
         event_cursor: Some(event_cursor),
         mailboxes,
     })
+}
+
+/// One kind of a mailbox's unacked mail: how many, and when the oldest was
+/// sent. No body, sender, subject or id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindBacklog {
+    pub kind: String,
+    pub unacked: u64,
+    /// The oldest unacked message's send time (ms since the epoch).
+    pub oldest_sent_ms: u64,
+}
+
+/// One kind (`question` or `decision`) of a mailbox's unanswered mail: how
+/// many, and when the oldest was sent. No body, sender, subject or id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindUnanswered {
+    pub kind: String,
+    pub unanswered: u64,
+    /// The oldest unanswered message's send time (ms since the epoch).
+    pub oldest_sent_ms: u64,
+}
+
+/// A mailbox's unacked mail by kind, and its unanswered questions and
+/// decisions by kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailboxStats {
+    pub mailbox: String,
+    pub backlog: Vec<KindBacklog>,
+    pub unanswered: Vec<KindUnanswered>,
+}
+
+/// Each mailbox's unacked mail by kind, from the store at `path`, without
+/// writing anything there (as [`read_list`]: no ack, no shown mark, no
+/// purge, no log record), in one snapshot. Receipts aren't counted, as a
+/// plain inbox hides them; every other kind is, unknown ones included. A
+/// mailbox with no unacked mail, or a missing store, has no rows. The
+/// result keeps `mailboxes`' order, and each mailbox's kinds are sorted.
+pub fn read_backlog(
+    path: &Path,
+    mailboxes: &[String],
+) -> Result<Vec<(String, Vec<KindBacklog>)>, MailError> {
+    Ok(read_counts(path, mailboxes, false)?
+        .into_iter()
+        .map(|s| (s.mailbox, s.backlog))
+        .collect())
+}
+
+/// [`read_backlog`], and with it each mailbox's unanswered questions and
+/// decisions, in the same snapshot and with the same guarantees. A
+/// question or decision delivered there is unanswered, acked or not, until
+/// a later message that references it is sent by one of its recipients or
+/// their importing writer: the rule `msg pending` uses.
+pub fn read_stats(path: &Path, mailboxes: &[String]) -> Result<Vec<MailboxStats>, MailError> {
+    read_counts(path, mailboxes, true)
+}
+
+fn read_counts(
+    path: &Path,
+    mailboxes: &[String],
+    unanswered: bool,
+) -> Result<Vec<MailboxStats>, MailError> {
+    let empty = |m: &String| MailboxStats {
+        mailbox: m.clone(),
+        backlog: Vec::new(),
+        unanswered: Vec::new(),
+    };
+    let present = crate::store::store_file_present(path).map_err(StoreError::from)?;
+    let conn = if present {
+        Store::open_raw_read_only(path)?
+    } else {
+        None
+    };
+    let Some(conn) = conn else {
+        return Ok(mailboxes.iter().map(empty).collect());
+    };
+    let tx = conn.unchecked_transaction()?;
+    crate::store::check_mail_schema(&tx)?;
+    let mut out: Vec<MailboxStats> = mailboxes.iter().map(empty).collect();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT m.kind, COUNT(*), MIN(m.sent_ms) FROM msg_deliveries d
+             JOIN msg_messages m ON m.seq = d.seq
+             WHERE d.mailbox = ?1 AND d.state = 'delivered' AND m.kind != 'receipt'
+             GROUP BY m.kind ORDER BY m.kind",
+        )?;
+        for stats in &mut out {
+            let rows = stmt.query_map(params![stats.mailbox], |r| {
+                Ok(KindBacklog {
+                    kind: r.get(0)?,
+                    unacked: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                    oldest_sent_ms: u64::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
+                })
+            })?;
+            stats.backlog = rows.collect::<Result<_, _>>()?;
+        }
+    }
+    if unanswered {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT m.kind, COUNT(*), MIN(m.sent_ms) FROM msg_deliveries d
+             JOIN msg_messages m ON m.seq = d.seq
+             WHERE d.mailbox = ?1 AND m.kind IN ('question', 'decision')
+               AND m.message_id NOT IN (SELECT message_id FROM ({}))
+             GROUP BY m.kind ORDER BY m.kind",
+            crate::mail::ANSWER_REFS_SQL
+        ))?;
+        for stats in &mut out {
+            let rows = stmt.query_map(params![stats.mailbox], |r| {
+                Ok(KindUnanswered {
+                    kind: r.get(0)?,
+                    unanswered: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                    oldest_sent_ms: u64::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
+                })
+            })?;
+            stats.unanswered = rows.collect::<Result<_, _>>()?;
+        }
+    }
+    tx.finish()?;
+    Ok(out)
 }
 
 /// Appends `(?a, ?b, ...)` binding `items`, or `(NULL)`, which matches

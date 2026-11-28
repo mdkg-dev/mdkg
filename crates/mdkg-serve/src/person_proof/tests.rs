@@ -109,7 +109,7 @@ fn row(id: &str, machine: &str) -> PersonPendingRow {
     PersonPendingRow {
         pending_id: id.into(),
         machine_id: machine.into(),
-        person: "human:nick".into(),
+        person: "human:peer".into(),
         kind: PersonKeyKind::File,
         public_key: candidate().public_key().to_vec(),
         policy: "up".into(),

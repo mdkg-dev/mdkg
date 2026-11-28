@@ -1,0 +1,64 @@
+{
+  "harness": "claude",
+  "event": "start",
+  "native": "SessionStart",
+  "source": "recorded live from Claude Code 2.1.331 (claude -p --restricted, per-run --settings hooks) on 2026-11-25; paths normalized to /work and /home",
+  "required": [
+    "/session_id",
+    "/cwd",
+    "/hook_event_name",
+    "/source"
+  ],
+  "payload": {
+    "session_id": "5237f393-ffd9-44ba-b593-b148a3579305",
+    "transcript_path": "/home/.claude/projects/-work/5237f393-ffd9-44ba-b593-b148a3579305.jsonl",
+    "cwd": "/work",
+    "scratchpad_dir": "/tmp/claude/-work/5237f393-ffd9-44ba-b593-b148a3579305/scratchpad",
+    "hook_event_name": "SessionStart",
+    "source": "startup"
+  },
+  "expect": {
+    "parse": {
+      "input": {
+        "cwd": "/work",
+        "session": "5237f393-ffd9-44ba-b593-b148a3579305",
+        "turn": null,
+        "harness_event": "SessionStart",
+        "start_provenance": {
+          "source": "startup"
+        },
+        "stop_active": false,
+        "tool": null,
+        "command": null,
+        "paths": []
+      }
+    },
+    "render": {
+      "silent": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "context": {
+        "stdout": "You have mdkg mail: #7\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "block": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "deny": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "wake": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    }
+  }
+}

@@ -10,8 +10,8 @@ use std::ffi::OsString;
 use std::process::Output;
 use std::time::{Duration, Instant};
 
-use crate::RunError;
-use crate::state::Pinned;
+use mdkg_session::RunError;
+use mdkg_session::state::Pinned;
 
 pub mod delivery;
 pub mod tasks;
@@ -72,7 +72,7 @@ impl Default for Limits {
 
 fn unavailable(reason: &str) -> RunError {
     RunError::failure(
-        crate::error::CODE_AGENT_FAILED,
+        mdkg_session::error::CODE_AGENT_FAILED,
         format!("receipt Git span unavailable: {reason}"),
     )
 }
@@ -96,7 +96,7 @@ impl<'a> Reader<'a> {
             limits,
             used: 0,
             hook_names: Vec::new(),
-            empty_tree: super::EMPTY_TREE_SHA1,
+            empty_tree: mdkg_session::launcher_git::EMPTY_TREE_SHA1,
             #[cfg(test)]
             calls: 0,
         };
@@ -107,17 +107,17 @@ impl<'a> Reader<'a> {
             "--name-only",
             "-z",
             "--get-regexp",
-            mdkg_coord_sqlite::git::HOOK_KEYS,
+            mdkg_git::HOOK_KEYS,
         ])?;
         r.hook_names = match hooks.status.code() {
-            Some(0) => mdkg_coord_sqlite::git::hook_names(&hooks.stdout),
+            Some(0) => mdkg_git::hook_names(&hooks.stdout),
             Some(1) => Vec::new(),
             _ => return Err(unavailable("can't read Git hook configuration")),
         };
         let format = r.ok(&["rev-parse", "--show-object-format"])?;
         r.empty_tree = match format.as_slice() {
-            b"sha1\n" => super::EMPTY_TREE_SHA1,
-            b"sha256\n" => super::EMPTY_TREE_SHA256,
+            b"sha1\n" => mdkg_session::launcher_git::EMPTY_TREE_SHA1,
+            b"sha256\n" => mdkg_session::launcher_git::EMPTY_TREE_SHA256,
             _ => return Err(unavailable("unknown Git object format")),
         };
         // rev-list treats a shallow boundary as a root without reporting
@@ -148,14 +148,14 @@ impl<'a> Reader<'a> {
             "core.attributesFile=/dev/null",
         ];
         all.extend_from_slice(args);
-        let mut cmd = super::git_plain(&self.pin.git_dir, &self.pin.top, &all);
-        mdkg_coord_sqlite::git::switch_off_hooks(&mut cmd, &self.hook_names);
+        let mut cmd = mdkg_session::launcher_git::git_plain(&self.pin.git_dir, &self.pin.top, &all);
+        mdkg_git::switch_off_hooks(&mut cmd, &self.hook_names);
         cmd.env("GIT_ATTR_NOSYSTEM", "1");
         #[cfg(test)]
         {
             self.calls += 1;
         }
-        let out = super::run_bounded(
+        let out = mdkg_session::bounded::run_bounded(
             &mut cmd,
             input,
             (self.limits.bytes - self.used) as u64,
@@ -169,7 +169,7 @@ impl<'a> Reader<'a> {
         // The shared process reader retains only a bounded stderr prefix.
         // A full prefix cannot prove the stream ended there, so refuse rather
         // than charging discarded bytes as if they had never been produced.
-        if out.stderr.len() as u64 >= super::STDERR_CAPTURE_LIMIT {
+        if out.stderr.len() as u64 >= mdkg_session::bounded::STDERR_CAPTURE_LIMIT {
             return Err(unavailable("Git stderr reached its capture limit"));
         }
         self.used = self
@@ -237,7 +237,7 @@ fn line(bytes: &[u8]) -> Result<&str, RunError> {
 }
 
 fn object_id(s: &str) -> bool {
-    super::full_hex(s) && s.bytes().all(|b| !b.is_ascii_uppercase())
+    mdkg_session::launcher_git::full_hex(s) && s.bytes().all(|b| !b.is_ascii_uppercase())
 }
 
 /// Harvest a whole observed span. `start` comes from the launcher's pre-turn
@@ -267,13 +267,13 @@ fn harvest_observed(
     let mut commits = Vec::new();
     if let Some(head) = head.as_deref() {
         if let Some(start) = start {
-            let ancestor = r.run(&["merge-base", "--is-ancestor", start, head])?;
-            match ancestor.status.code() {
-                Some(0) => {}
-                Some(1) => {
+            let ancestor = r.run(&mdkg_git::history::ancestor_args(start, head))?;
+            match mdkg_git::history::ancestor_status(ancestor.status.code()) {
+                Some(true) => {}
+                Some(false) => {
                     return Err(unavailable(&format!("{head} does not contain {start}")));
                 }
-                _ => return Err(unavailable("starting history is missing or unreadable")),
+                None => return Err(unavailable("starting history is missing or unreadable")),
             }
         }
         let exclude = start.map(|s| format!("^{s}"));

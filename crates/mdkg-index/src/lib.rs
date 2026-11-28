@@ -10,7 +10,8 @@
 //! On top of it:
 //! - [`resolve`]: handles (a full id, a unique id prefix or a title
 //!   fragment) for every command;
-//! - [`search`]: FTS5 full-text search ranked by BM25, with snippets;
+//! - [`search`]: FTS5 full-text search ranked by BM25, with snippets,
+//!   over each node and the text its source keys name ([`SourceTexts`]);
 //! - [`graph`]: refs, backrefs, the ready set and the critical path;
 //! - [`pack`]: markdown context packs within a token budget;
 //! - [`provider`]: the `DerivedProvider` interface for embeddings and code.
@@ -22,4 +23,6 @@ pub mod resolve;
 pub mod search;
 mod store;
 
-pub use store::{Db, IndexError, IndexInfo, SCHEMA_VERSION, SyncStats, index_file_name};
+pub use store::{
+    Db, IndexError, IndexInfo, SCHEMA_VERSION, SourceTexts, SyncStats, index_file_name,
+};

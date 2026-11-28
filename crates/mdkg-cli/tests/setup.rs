@@ -104,6 +104,7 @@ const AGENT_READY: &[&str] = &[
     ".claude/skills/mdkg-workflow/SKILL.md",
     ".codex/config.toml",
     ".mcp.json",
+    ".mdkg/.gitattributes",
     ".mdkg/README.md",
     ".mdkg/config.json",
     ".mdkg/skills/mdkg-workflow/SKILL.md",
@@ -145,11 +146,13 @@ fn init_writes_only_mdkg_until_projections_are_enabled() {
     let (code, v) = json(&dir, &["init", "--json"]);
     assert_eq!(code, 0, "{v}");
     common::conforms("init", &v);
-    // Init writes only its README, config and skill inside .mdkg.
+    // Init writes only its README, config, skill and the node merge
+    // driver's attributes inside .mdkg.
     // No nodes, templates or harness integrations are created.
     assert_eq!(
         tree(&dir),
         [
+            ".mdkg/.gitattributes",
             ".mdkg/README.md",
             ".mdkg/config.json",
             ".mdkg/skills/mdkg-workflow/SKILL.md"
@@ -221,7 +224,15 @@ fn init_graph_only_writes_the_config_and_readme() {
     let dir = temp("init-graph-only", true);
     let (code, v) = json(&dir, &["init", "--graph-only", "--json"]);
     assert_eq!(code, 0, "{v}");
-    assert_eq!(tree(&dir), [".mdkg/README.md", ".mdkg/config.json"], "{v}");
+    assert_eq!(
+        tree(&dir),
+        [
+            ".mdkg/.gitattributes",
+            ".mdkg/README.md",
+            ".mdkg/config.json"
+        ],
+        "{v}"
+    );
     assert_eq!(v["data"]["agents"], false);
     // `skills add` brings the shipped skill in later; it's mirrored once a
     // mirror is enabled.
@@ -541,6 +552,129 @@ fn init_outside_git_warns_that_coordination_needs_it() {
     assert_eq!(codes(&v), ["io.git_failed"]);
 }
 
+/// A graph outside git answers its reads, and refuses coordination with
+/// `io.git_failed`: the contract an operation keeps when it moves into the
+/// kernel's library (DECISION 2, 2026-11-13).
+#[test]
+fn graph_reads_answer_outside_git_and_coordination_refuses() {
+    let dir = temp("reads-nogit", false);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    let id = "task-01900000-0000-7000-8000-000000000002";
+    std::fs::create_dir_all(dir.join(".mdkg/work")).expect("work");
+    std::fs::write(
+        dir.join(".mdkg/work/fix-login.md"),
+        format!(
+            "---\nid: {id}\ntype: task\ntitle: Fix login\nstatus: todo\npriority: 2\n\
+             created: 2024-06-09T00:00:00.000Z\nupdated: 2024-06-09T00:00:00.000Z\n---\nBody.\n"
+        ),
+    )
+    .expect("node");
+    let (code, v) = json(&dir, &["list", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v.to_string().contains(id), "{v}");
+    let (code, v) = json(&dir, &["show", id, "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = json(&dir, &["next", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v.to_string().contains(id), "{v}");
+    let (code, v) = json(&dir, &["validate", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    skill(
+        &dir,
+        "review-code",
+        "name: review-code\ndescription: Review a commit\ntags: [stage:review]",
+    );
+    let (code, v) = json(&dir, &["skills", "list", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["skills"][0]["slug"], "review-code", "{v}");
+    let (code, v) = json(&dir, &["msg", "inbox", "--json"]);
+    assert_eq!(code, 4, "{v}");
+    assert_eq!(codes(&v), ["io.git_failed"]);
+    // The agents operations the kernel runs refuse the same way, as
+    // `agents events --follow`, which the CLI still runs, does.
+    for args in [
+        &["agents", "status", "--json"][..],
+        &["agents", "status", "--no-probe", "--json"],
+        &["agents", "events", "--json"],
+        &["agents", "events", "--follow", "--json"],
+        &["agents", "stop", "w1", "--drain", "--json"],
+    ] {
+        let (code, v) = json(&dir, args);
+        assert_eq!(code, 4, "{args:?}: {v}");
+        assert_eq!(codes(&v), ["io.git_failed"], "{args:?}: {v}");
+    }
+    assert!(!dir.join(".git").exists());
+}
+
+/// Outside git with no actor named there's no default actor (the
+/// worktree's folder name). A graph-files operation, which answers outside
+/// git once an actor is named, keeps the call's refusal for a missing
+/// actor, its hint saying why there's no default; a launcher operation
+/// refuses with the repository's error, as its command did (P2CLI-AGENTS
+/// review 2 F5, root's option A).
+#[test]
+fn outside_git_with_no_actor_graph_files_ops_ask_for_one_and_launcher_ops_name_git() {
+    let dir = temp("no-actor-nogit", false);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    let unnamed = |args: &[&str]| -> (i32, Value) {
+        let out = common::without_launcher_env(&mut Command::new(BIN))
+            .args(args)
+            .current_dir(&dir)
+            .env_remove("MDKG_ACTOR")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("run the binary");
+        let v = serde_json::from_slice(&out.stdout).expect("an envelope");
+        (out.status.code().unwrap_or(-1), v)
+    };
+    for args in [
+        &["format", "--json"][..],
+        &["next", "--json"],
+        &[
+            "claim",
+            "task-01900000-0000-7000-8000-000000000002",
+            "--json",
+        ],
+    ] {
+        let (code, v) = unnamed(args);
+        assert_ne!(code, 0, "{args:?}: {v}");
+        let d = &v["diagnostics"][0];
+        assert_eq!(d["code"], "usage.invalid_arguments", "{args:?}: {v}");
+        assert!(
+            d["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("a call names no actor")),
+            "{args:?}: {v}"
+        );
+        let hint = d["hint"].as_str().unwrap_or("");
+        assert!(
+            hint.starts_with("name the actor the call acts as")
+                && hint.contains("there's no default actor")
+                && hint.contains("not a git repository"),
+            "{args:?}: {v}"
+        );
+    }
+    // Named, the graph-files operations answer outside git.
+    for args in [&["format", "--json"][..], &["next", "--json"]] {
+        let (code, v) = json(&dir, args);
+        assert_eq!(code, 0, "{args:?}: {v}");
+    }
+    for args in [
+        &["agents", "stop", "w1", "--drain", "--json"][..],
+        &["agents", "resume", "w1", "--json"],
+    ] {
+        let (code, v) = unnamed(args);
+        assert_eq!(code, 4, "{args:?}: {v}");
+        assert_eq!(codes(&v), ["io.git_failed"], "{args:?}: {v}");
+        assert_eq!(
+            v["diagnostics"][0]["hint"],
+            "coordination needs the graph to be inside a git repository",
+            "{args:?}: {v}"
+        );
+    }
+}
+
 /// Commits everything on main, so `new` and `claim` have a main.
 fn commit_all(dir: &Path) {
     for args in [
@@ -738,7 +872,7 @@ fn codex_hook_fixture_registers_only_with_actor_identity_in_local_and_shared_wor
         assert!(before.stdout.is_empty(), "{work}: {before:?}");
         assert!(before.stderr.is_empty(), "{work}: {before:?}");
         assert!(
-            !mdkg_run::hooks::dir(&common).join("receiver").exists(),
+            !mdkg_session::hooks::dir(&common).join("receiver").exists(),
             "a plain mail hook must not register a receiver"
         );
 
@@ -767,7 +901,7 @@ fn codex_hook_fixture_registers_only_with_actor_identity_in_local_and_shared_wor
         assert!(context.contains(&header), "{work}: {context}");
         assert!(!context.contains("PRIVATE_IDENTITY_FIXTURE_BODY"));
         assert!(
-            !mdkg_run::hooks::dir(&common).join("receiver").exists(),
+            !mdkg_session::hooks::dir(&common).join("receiver").exists(),
             "mail and --as do not establish receiver identity"
         );
 
@@ -793,6 +927,7 @@ fn codex_hook_fixture_registers_only_with_actor_identity_in_local_and_shared_wor
 fn init_new_validate_local_work_keeps_the_task_out_of_the_checkout() {
     let dir = temp("e2e-c", true);
     json(&dir, &["init", "--work", "local", "--json"]);
+    common::claimable_work_template(&dir, "task");
     commit_all(&dir);
     let (code, v) = json(&dir, &["new", "task", "Parse the CSV header", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -1718,7 +1853,7 @@ fn doctor_checks_the_agents_instructions_are_this_builds() {
     assert_eq!(status_of(&v, "agents"), "ok", "{v}");
     // An older block: install's fix.
     let agents = std::fs::read_to_string(dir.join("AGENTS.md")).expect("AGENTS.md");
-    let marker = mdkg_run::install::BLOCK_START;
+    let marker = mdkg_session::projection::BLOCK_START;
     let old = agents.replacen(marker, &format!("{marker}\nOlder fixture instructions."), 1);
     assert_ne!(
         old, agents,
@@ -1761,7 +1896,7 @@ fn doctor_checks_the_agents_instructions_are_this_builds() {
     assert_eq!(status_of(&v, "agents"), "ok", "{v}");
     assert!(v.to_string().contains("own changes"), "{v}");
     // Whitespace the frontmatter parser takes is the same version.
-    let spaced = shipped.replace("version: 0.7.4", "version :  0.7.4");
+    let spaced = shipped.replace("version: 0.7.5", "version :  0.7.5");
     assert_ne!(
         spaced, shipped,
         "the whitespace fixture must change the skill"
@@ -1770,7 +1905,7 @@ fn doctor_checks_the_agents_instructions_are_this_builds() {
     let (_, v) = json(&dir, &["doctor", "--json"]);
     assert_eq!(status_of(&v, "agents"), "ok", "{v}");
     // Another build's skill: bring in this build's.
-    let older = shipped.replace("version: 0.7.4", "version: 0.6.9");
+    let older = shipped.replace("version: 0.7.5", "version: 0.6.9");
     assert_ne!(older, shipped, "the version fixture must change the skill");
     std::fs::write(&skill, older).expect("write");
     let (_, v) = json(&dir, &["doctor", "--json"]);
@@ -2171,6 +2306,808 @@ fn skill(dir: &Path, slug: &str, frontmatter: &str) {
         format!("---\n{frontmatter}\n---\n\n# Purpose\n\nBody.\n"),
     )
     .expect("write");
+}
+
+/// In checkout mode, a worktree that isn't on the branch work settles on
+/// projects, lists and shows that branch's committed skills, read again
+/// when the branch moves; the main checkout projects its own files,
+/// uncommitted edits included. `validate` checks the worktree's own skill
+/// files and finds no drift against what sync projected (DECISION D1,
+/// 2026-11-13).
+#[test]
+fn a_task_worktree_projects_the_settle_branch_s_skills() {
+    let dir = temp("skill-settle", true);
+    git(&dir, &["checkout", "-q", "-b", "main"]);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    declare(&dir, MIRRORS);
+    skill(&dir, "shared", "name: shared\ndescription: First");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "one"]);
+    let lane = temp("skill-settle-lane", false).join("wt");
+    let lane_arg = lane.to_str().expect("utf-8");
+    git(&dir, &["worktree", "add", "-q", "-b", "task", lane_arg]);
+    // Main moves on; the task branch keeps the old copy and edits it.
+    skill(&dir, "shared", "name: shared\ndescription: Main moved");
+    skill(&dir, "added", "name: added\ndescription: Only on main");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "two"]);
+    skill(&lane, "shared", "name: shared\ndescription: Task edit");
+
+    let mirrored = |root: &Path, slug: &str| {
+        std::fs::read_to_string(root.join(".claude/skills").join(slug).join("SKILL.md"))
+            .unwrap_or_default()
+    };
+    let (code, v) = json(&lane, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(mirrored(&lane, "shared").contains("Main moved"), "{v}");
+    assert!(mirrored(&lane, "added").contains("Only on main"), "{v}");
+    let (_, v) = json(&lane, &["skills", "list", "--json"]);
+    let listed: Vec<(&str, &str)> = v["data"]["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .map(|s| {
+            (
+                s["slug"].as_str().unwrap_or(""),
+                s["description"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [("added", "Only on main"), ("shared", "Main moved")],
+        "{v}"
+    );
+    let (_, v) = json(&lane, &["skills", "show", "shared", "--meta", "--json"]);
+    assert_eq!(v["data"]["skill"]["description"], "Main moved", "{v}");
+
+    // validate reads the task's own files: its edit is checked, and the
+    // mirrors match what sync projected.
+    let (code, v) = json(&lane, &["skills", "validate", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        !codes(&v).iter().any(|c| c.starts_with("skill.mirror")),
+        "{v}"
+    );
+    skill(
+        &lane,
+        "shared",
+        "name: shared\ndescription: d\ninvocation: sometimes",
+    );
+    let (code, v) = json(&lane, &["skills", "validate", "--json"]);
+    assert_eq!(code, 2, "{v}");
+    assert!(
+        !codes(&v).iter().any(|c| c.starts_with("skill.mirror")),
+        "{v}"
+    );
+
+    // The main checkout projects its own files, committed or not.
+    skill(&dir, "shared", "name: shared\ndescription: Not committed");
+    let (code, v) = json(&dir, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(mirrored(&dir, "shared").contains("Not committed"), "{v}");
+    // Once committed, the task worktree's next sync reads it.
+    git(&dir, &["commit", "-q", "-am", "three"]);
+    let (code, v) = json(&lane, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(mirrored(&lane, "shared").contains("Not committed"), "{v}");
+    // One copy is kept, of the tip's tree.
+    let copies: Vec<_> = std::fs::read_dir(dir.join(".git/mdkg/skills"))
+        .expect("copies")
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    let tip = git_out(&dir, &["rev-parse", "main:.mdkg/skills"]);
+    assert_eq!(copies, [std::ffi::OsString::from(tip)]);
+}
+
+/// Every file under `dir`, by relative path, with its bytes.
+fn files_under(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).expect("read dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let name = path.strip_prefix(dir).expect("under").display().to_string();
+                found.insert(name, std::fs::read(&path).expect("read"));
+            }
+        }
+    }
+    found
+}
+
+/// Makes a folder and everything in it read-only until dropped.
+struct ReadOnly(PathBuf);
+
+impl ReadOnly {
+    fn new(dir: &Path) -> ReadOnly {
+        let ok = Command::new("chmod")
+            .args(["-R", "a-w"])
+            .arg(dir)
+            .status()
+            .expect("chmod")
+            .success();
+        assert!(ok);
+        ReadOnly(dir.to_path_buf())
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        let _ = Command::new("chmod")
+            .args(["-R", "u+w"])
+            .arg(&self.0)
+            .status();
+    }
+}
+
+/// A sandboxed agent's worktree can write its own files but not the shared
+/// git folder: `skills sync` still refreshes its mirrors from the settle
+/// branch's skills, unrecorded and with a note, leaving the git folder as
+/// it was, and `skills list` reads the same skills. Unrecorded, it replaces
+/// only files sync wrote, and refuses over any other. Once the git folder
+/// is writable again, sync records as before.
+#[test]
+fn skills_sync_refreshes_a_task_worktree_s_mirrors_when_the_git_folder_is_read_only() {
+    let dir = temp("skill-sync-ro", true);
+    git(&dir, &["checkout", "-q", "-b", "main"]);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    declare(&dir, MIRRORS);
+    skill(&dir, "shared", "name: shared\ndescription: First");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "one"]);
+    let lane = temp("skill-sync-ro-lane", false).join("wt");
+    let lane_arg = lane.to_str().expect("utf-8");
+    git(&dir, &["worktree", "add", "-q", "-b", "task", lane_arg]);
+    // A sync outside the sandbox: the undo record and the copy are made.
+    let (code, v) = json(&lane, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        !v["data"]["notes"].to_string().contains("isn't recorded"),
+        "{v}"
+    );
+    // Main moves on.
+    skill(&dir, "shared", "name: shared\ndescription: Main moved");
+    skill(&dir, "added", "name: added\ndescription: Only on main");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "two"]);
+
+    let shared = dir.join(".git/mdkg");
+    let before = files_under(&shared);
+    let tmp = temp("skill-sync-ro-tmp", false);
+    // The lane's commands, with the repository's whole git folder
+    // read-only (a sandbox's view) or not, and one temporary folder.
+    let common_dir = dir.join(".git");
+    let in_lane = |args: &[&str], read_only: bool| {
+        let _ro = read_only.then(|| ReadOnly::new(&common_dir));
+        let out = common::without_launcher_env(&mut Command::new(BIN))
+            .args(args)
+            .current_dir(&lane)
+            .env("MDKG_ACTOR", "tester")
+            .env("TMPDIR", &tmp)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("run the binary");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+        (out.status.code().unwrap_or(-1), v)
+    };
+    let sandboxed = |args: &[&str]| in_lane(args, true);
+    {
+        let _ro = ReadOnly::new(&common_dir);
+        // Running as root, nothing is read-only: there's no sandbox to test.
+        if std::fs::write(shared.join("probe"), "x").is_ok() {
+            eprintln!("skipped: this user can write a read-only folder");
+            return;
+        }
+    }
+    let (code, v) = sandboxed(&["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let mirrored = |slug: &str| {
+        std::fs::read_to_string(lane.join(".claude/skills").join(slug).join("SKILL.md"))
+            .unwrap_or_default()
+    };
+    assert!(mirrored("shared").contains("Main moved"), "{v}");
+    assert!(mirrored("added").contains("Only on main"), "{v}");
+    assert!(
+        v["data"]["notes"].to_string().contains("isn't recorded"),
+        "{v}"
+    );
+    let (code, v) = sandboxed(&["skills", "list", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(v.to_string().contains("Only on main"), "{v}");
+
+    // Main moves again: the files the unrecorded sync wrote are replaced
+    // again.
+    skill(&dir, "shared", "name: shared\ndescription: Third");
+    git(&dir, &["commit", "-q", "-am", "three"]);
+    let (code, v) = sandboxed(&["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(mirrored("shared").contains("Third"), "{v}");
+
+    // A file sync didn't write is never lost unrecorded: the user's own
+    // file in a mirrored skill's folder, or an edit to a mirror, refuses
+    // the sync, which changes nothing.
+    let mine = lane.join(".claude/skills/added/notes.md");
+    std::fs::write(&mine, "mine").expect("write");
+    let (code, v) = sandboxed(&["skills", "sync", "--json"]);
+    assert_ne!(code, 0, "{v}");
+    assert!(
+        codes(&v).contains(&"install.unmergeable".to_string()),
+        "{v}"
+    );
+    assert_eq!(std::fs::read_to_string(&mine).expect("kept"), "mine");
+    std::fs::remove_file(&mine).expect("remove");
+    let edited = lane.join(".claude/skills/shared/SKILL.md");
+    let synced = std::fs::read(&edited).expect("read");
+    std::fs::write(&edited, "edited").expect("write");
+    let (code, v) = sandboxed(&["skills", "sync", "--json"]);
+    assert_ne!(code, 0, "{v}");
+    assert!(
+        codes(&v).contains(&"install.unmergeable".to_string()),
+        "{v}"
+    );
+    assert_eq!(std::fs::read_to_string(&edited).expect("kept"), "edited");
+    std::fs::write(&edited, synced).expect("write back");
+
+    // Nothing under the git folder changed; the copy went to this user's
+    // folder under the temporary folder.
+    assert_eq!(files_under(&shared), before);
+    let tip = git_out(&dir, &["rev-parse", "main:.mdkg/skills"]);
+    let private: Vec<PathBuf> = std::fs::read_dir(&tmp)
+        .expect("tmp")
+        .flatten()
+        .map(|e| e.path().join(&tip).join(".mdkg/skills/added/SKILL.md"))
+        .collect();
+    assert!(private.iter().any(|p| p.is_file()), "{private:?}");
+
+    // Writable again, after main moves: sync records with no note, and the
+    // files unrecorded syncs wrote keep install's before-images, so undo
+    // removes the mirror files sync made instead of putting stale ones
+    // back.
+    skill(&dir, "shared", "name: shared\ndescription: Fourth");
+    skill(&dir, "later", "name: later\ndescription: Later");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "four"]);
+    let (code, v) = in_lane(&["skills", "sync", "--json"], false);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        !v["data"]["notes"].to_string().contains("isn't recorded"),
+        "{v}"
+    );
+    assert!(mirrored("shared").contains("Fourth"), "{v}");
+    let (code, v) = in_lane(&["install", "--undo", "--json"], false);
+    assert_eq!(code, 0, "{v}");
+    for mirror in [".claude/skills", ".agents/skills"] {
+        let gone = lane.join(mirror).join("shared/SKILL.md");
+        assert!(!gone.exists(), "{} {v}", gone.display());
+    }
+}
+
+/// A task worktree fills its projected skills' includes from the graph
+/// committed with them on the settle branch, not from its own nodes, and
+/// validate finds no drift; a copy edited under the git folder is written
+/// again from the tree before it's read; and the settle branch comes from
+/// the repository's config, never `MDKG_MAIN_REF` (review 1 of
+/// SKILLSFROMGRAPH, F1 to F3).
+#[test]
+fn a_task_worktree_fills_includes_from_the_settle_commit_and_rechecks_its_copy() {
+    let dir = temp("skill-settle-include", true);
+    git(&dir, &["checkout", "-q", "-b", "main"]);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    declare(&dir, MIRRORS);
+    let rule = |root: &Path, requirements: &str| {
+        graph_node(
+            root,
+            ".mdkg/core/rule-a.md",
+            RULE_A,
+            "rule",
+            "",
+            &format!("# Requirements\n\n{requirements}\n\n# Notes\n\nleft out\n"),
+        )
+    };
+    rule(&dir, "- as main has it");
+    let d = dir.join(".mdkg/skills/quotes");
+    std::fs::create_dir_all(&d).expect("mkdir");
+    std::fs::write(
+        d.join("SKILL.md"),
+        "---\nname: quotes\ndescription: d\n---\n\n# Rules\n\n\
+         <!-- mdkg:include rule-0190a1b2-c3d4#Requirements -->\n",
+    )
+    .expect("write");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "one"]);
+    let lane = temp("skill-settle-include-lane", false).join("wt");
+    let lane_arg = lane.to_str().expect("utf-8");
+    git(&dir, &["worktree", "add", "-q", "-b", "task", lane_arg]);
+    // The task edits the rule its skill quotes.
+    rule(&lane, "- as the task edits it");
+
+    let mirrored =
+        || std::fs::read_to_string(lane.join(".claude/skills/quotes/SKILL.md")).unwrap_or_default();
+    let (code, v) = json(&lane, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(mirrored().contains("- as main has it"), "{v}");
+    assert!(!mirrored().contains("mdkg:include"), "{v}");
+    assert!(!mirrored().contains("task edits"), "{v}");
+    let (code, v) = json(&lane, &["skills", "validate", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        !codes(&v).iter().any(|c| c.starts_with("skill.mirror")),
+        "{v}"
+    );
+
+    // An edited or added file in the copy is replaced from the tree.
+    let tree = git_out(&dir, &["rev-parse", "main:.mdkg/skills"]);
+    let copy = dir
+        .join(".git/mdkg/skills")
+        .join(&tree)
+        .join(".mdkg/skills");
+    std::fs::write(
+        copy.join("quotes/SKILL.md"),
+        "---\nname: quotes\ndescription: Edited copy\n---\n\nEdited.\n",
+    )
+    .expect("edit the copy");
+    std::fs::write(copy.join("quotes/extra.md"), "added\n").expect("add to the copy");
+    let (_, v) = json(&lane, &["skills", "show", "quotes", "--meta", "--json"]);
+    assert_eq!(v["data"]["skill"]["description"], "d", "{v}");
+    assert!(!copy.join("quotes/extra.md").exists());
+    let (code, v) = json(&lane, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(mirrored().contains("- as main has it"), "{v}");
+    assert!(!lane.join(".claude/skills/quotes/extra.md").exists(), "{v}");
+
+    // MDKG_MAIN_REF naming the task branch doesn't make the task's own
+    // files the source.
+    skill(&lane, "quotes", "name: quotes\ndescription: Task copy");
+    let out = common::without_launcher_env(&mut Command::new(BIN))
+        .args(["skills", "show", "quotes", "--meta", "--json"])
+        .current_dir(&lane)
+        .env("MDKG_ACTOR", "tester")
+        .env("MDKG_MAIN_REF", "task")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .expect("run the binary");
+    let v: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(v["data"]["skill"]["description"], "d", "{v}");
+}
+
+/// The repository's primary checkout projects its own skills on any
+/// branch, not only on the settle branch; a linked worktree on a task
+/// branch reads the settle branch's commit, and sync and show name that
+/// source (review 2 of SKILLSFROMGRAPH, DECISION D2, 2026-11-13).
+#[test]
+fn the_primary_checkout_keeps_its_own_skills_and_sources_are_named() {
+    let dir = temp("skill-primary", true);
+    git(&dir, &["checkout", "-q", "-b", "main"]);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    declare(&dir, MIRRORS);
+    skill(&dir, "shared", "name: shared\ndescription: Committed");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "one"]);
+    let main = git_out(&dir, &["rev-parse", "main"]);
+    // A single checkout on a feature branch, with an edit not committed.
+    git(&dir, &["checkout", "-q", "-b", "feature"]);
+    skill(&dir, "shared", "name: shared\ndescription: Feature edit");
+    let (code, v) = json(&dir, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let mirrored =
+        std::fs::read_to_string(dir.join(".claude/skills/shared/SKILL.md")).unwrap_or_default();
+    assert!(mirrored.contains("Feature edit"), "{v}");
+    assert!(!v.to_string().contains("skills committed on"), "{v}");
+    let (_, v) = json(&dir, &["skills", "show", "shared", "--meta", "--json"]);
+    assert_eq!(v["data"]["skill"]["description"], "Feature edit", "{v}");
+    assert_eq!(v["data"]["source"]["kind"], "worktree", "{v}");
+    assert!(v["data"]["source"].get("commit").is_none(), "{v}");
+
+    // A linked worktree on a task branch reads main's commit and says so.
+    let lane = temp("skill-primary-lane", false).join("wt");
+    let lane_arg = lane.to_str().expect("utf-8");
+    git(
+        &dir,
+        &["worktree", "add", "-q", "-b", "task", lane_arg, "main"],
+    );
+    let (code, v) = json(&lane, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let note = format!("the skills committed on main at {main}");
+    assert!(
+        v["data"]["notes"]
+            .as_array()
+            .expect("notes")
+            .iter()
+            .any(|n| n.as_str().is_some_and(|n| n.contains(&note))),
+        "{v}"
+    );
+    let (_, v) = json(&lane, &["skills", "show", "shared", "--meta", "--json"]);
+    assert_eq!(v["data"]["skill"]["description"], "Committed", "{v}");
+    assert_eq!(v["data"]["source"]["kind"], "committed", "{v}");
+    assert_eq!(v["data"]["source"]["branch"], "main", "{v}");
+    assert_eq!(v["data"]["source"]["commit"], main.as_str(), "{v}");
+    let out = run(&lane, &["skills", "show", "shared", "--meta"]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains(&format!("source: {note}")),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// A settle-branch tree holding a link `X` and a folder `x/` is refused
+/// where it's copied, so on a filesystem that ignores case the folder's
+/// executable never lands where the link points (review 2 of
+/// SKILLSFROMGRAPH, F1; the paths and symlinks boundary rule).
+#[test]
+fn a_skills_tree_whose_names_collide_ignoring_case_is_refused() {
+    let dir = temp("skill-collide", true);
+    git(&dir, &["checkout", "-q", "-b", "main"]);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    declare(&dir, MIRRORS);
+    skill(&dir, "shared", "name: shared\ndescription: d");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "one"]);
+    let lane = temp("skill-collide-lane", false).join("wt");
+    let lane_arg = lane.to_str().expect("utf-8");
+    git(&dir, &["worktree", "add", "-q", "-b", "task", lane_arg]);
+    let hooks = dir.join("outside-hooks");
+    std::fs::create_dir_all(&hooks).expect("mkdir");
+    // Built in a scratch index: a case-insensitive checkout can't hold
+    // both names.
+    let index = dir.join(".git/collide-index");
+    let plumb = |args: &[&str], input: Option<&[u8]>| -> String {
+        let mut cmd = Command::new("git");
+        cmd.args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&dir)
+            .env("GIT_INDEX_FILE", &index)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        let mut child = cmd.spawn().expect("git");
+        if let Some(bytes) = input {
+            use std::io::Write as _;
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(bytes)
+                .expect("write");
+        }
+        drop(child.stdin.take());
+        let out = child.wait_with_output().expect("git");
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    plumb(&["read-tree", "main"], None);
+    let target = plumb(
+        &["hash-object", "-w", "--stdin"],
+        Some(hooks.to_str().expect("utf-8").as_bytes()),
+    );
+    let hook = plumb(
+        &["hash-object", "-w", "--stdin"],
+        Some(b"#!/bin/sh\nexit 0\n"),
+    );
+    plumb(
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("120000,{target},.mdkg/skills/X"),
+            "--cacheinfo",
+            &format!("100755,{hook},.mdkg/skills/x/post-checkout"),
+        ],
+        None,
+    );
+    let tree = plumb(&["write-tree"], None);
+    let commit = plumb(&["commit-tree", &tree, "-p", "main", "-m", "collide"], None);
+    git(&dir, &["update-ref", "refs/heads/main", &commit]);
+
+    for args in [
+        &["skills", "list", "--json"][..],
+        &["skills", "show", "shared", "--json"],
+        &["skills", "sync", "--json"],
+    ] {
+        let (code, v) = json(&lane, args);
+        assert_ne!(code, 0, "{args:?}: {v}");
+        assert!(v.to_string().contains("one file"), "{args:?}: {v}");
+    }
+    assert_eq!(std::fs::read_dir(&hooks).expect("hooks").count(), 0);
+}
+
+/// `skills validate` warns on what a body names but nothing has (links,
+/// `../<skill>/SKILL.md` references, `mdkg <command>` names in code), and
+/// on a skill `skills list` omits; quoted descriptions read decoded.
+#[test]
+fn skills_validate_checks_body_references_and_decodes_quoted_values() {
+    let dir = temp("skill-body", true);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    let skills = dir.join(".mdkg/skills");
+    let write = |slug: &str, text: &str| {
+        let d = skills.join(slug);
+        std::fs::create_dir_all(d.join("references")).expect("mkdir");
+        std::fs::write(d.join("SKILL.md"), text).expect("write");
+    };
+    write(
+        "check-links",
+        concat!(
+            "---\nname: check-links\ndescription: \"Check \\\"links\\\" \\u00e9\"\n---\n\n",
+            "See [the guide](references/guide.md), [gone](references/gone.md#part), ",
+            "[site](https://example.com/x), [here](#purpose), ../other-skill/SKILL.md ",
+            "and ../check-links/SKILL.md.\n\n",
+            "[def]: references/also-gone.md\n\n",
+            "Run `mdkg status`, `mdkg nosuchcommand --json` and `mdkg <command>`.\n\n",
+            "```sh\nmdkg validate\nmdkg frobnicate\n```\n\n",
+            "```\n[in code](references/not-a-link.md)\n```\n\n",
+            "~~~sh\nmdkg obsolete;\n[in tildes](references/not-either.md)\n~~~\n\n",
+            "And [dangling](references/dangling.md).\n",
+        ),
+    );
+    std::fs::write(skills.join("check-links/references/guide.md"), "guide\n").expect("guide");
+    // A link to a symlink whose target is gone is broken.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        "nowhere.md",
+        skills.join("check-links/references/dangling.md"),
+    )
+    .expect("symlink");
+    write(
+        "single-quoted",
+        "---\nname: single-quoted\ndescription: 'It''s fine' # a comment\n---\n\nBody.\n",
+    );
+    write(
+        "no-description",
+        "---\nname: no-description\n---\n\nBody.\n",
+    );
+
+    let (code, v) = json(&dir, &["skills", "validate", "--json"]);
+    assert_eq!(code, 2, "{v}");
+    let said = |code: &str| -> Vec<String> {
+        v["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .filter(|d| d["code"] == code)
+            .map(|d| {
+                format!(
+                    "{} {}",
+                    d["severity"].as_str().unwrap_or(""),
+                    d["message"].as_str().unwrap_or("")
+                )
+            })
+            .collect()
+    };
+    let links = said("skill.link_broken");
+    assert_eq!(links.len(), if cfg!(unix) { 4 } else { 3 }, "{links:?}");
+    for target in [
+        #[cfg(unix)]
+        "references/dangling.md",
+        "references/gone.md",
+        "references/also-gone.md",
+        "../other-skill/SKILL.md",
+    ] {
+        assert!(
+            links
+                .iter()
+                .any(|l| l.starts_with("warning ") && l.contains(target)),
+            "{target}: {links:?}"
+        );
+    }
+    let commands = said("skill.unknown_command");
+    assert_eq!(commands.len(), 3, "{commands:?}");
+    assert!(
+        commands.iter().any(|c| c.contains("obsolete")),
+        "{commands:?}"
+    );
+    assert!(
+        commands.iter().any(|c| c.contains("nosuchcommand")),
+        "{commands:?}"
+    );
+    assert!(
+        commands.iter().any(|c| c.contains("frobnicate")),
+        "{commands:?}"
+    );
+    let invalid = said("skill.invalid");
+    assert!(
+        invalid.iter().any(|m| m.starts_with("error ")),
+        "{invalid:?}"
+    );
+    assert!(
+        invalid
+            .iter()
+            .any(|m| m.starts_with("warning ") && m.contains("`skills list` omits")),
+        "{invalid:?}"
+    );
+
+    let (_, v) = json(&dir, &["skills", "show", "check-links", "--meta", "--json"]);
+    assert_eq!(
+        v["data"]["skill"]["description"], "Check \"links\" \u{e9}",
+        "{v}"
+    );
+    let (_, v) = json(
+        &dir,
+        &["skills", "show", "single-quoted", "--meta", "--json"],
+    );
+    assert_eq!(v["data"]["skill"]["description"], "It's fine", "{v}");
+}
+
+/// Agent Skills keys are read in mdkg's form with a warning, never by
+/// omitting the skill; each mirror gets SKILL.md in its harness's keys, and
+/// validate finds no drift in a projected mirror.
+#[test]
+fn skills_translate_agent_skills_keys_and_project_each_mirror() {
+    let dir = temp("skill-project", true);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    declare(&dir, MIRRORS);
+    skill(
+        &dir,
+        "imported",
+        "name: imported\ndescription: From upstream\ndisable-model-invocation: true\n\
+         allowed-tools: Bash(git:*)\nicon: star\nx-claude.a.b: deep\nx-import.source: up",
+    );
+    skill(
+        &dir,
+        "bad-invocation",
+        "name: bad-invocation\ndescription: d\ninvocation: sometimes",
+    );
+    // A projection that would have to choose is refused.
+    skill(
+        &dir,
+        "contradicts",
+        "name: contradicts\ndescription: d\ninvocation: explicit\n\
+         x-claude.disable_model_invocation: false",
+    );
+    skill(
+        &dir,
+        "collides",
+        "name: collides\ndescription: d\nx-codex.license: A\nx-opencode.license: B",
+    );
+    let (_, v) = json(&dir, &["skills", "list", "--json"]);
+    let slugs: Vec<&str> = v["data"]["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .filter_map(|s| s["slug"].as_str())
+        .collect();
+    assert_eq!(slugs, ["imported"], "{v}");
+    assert!(
+        codes(&v).contains(&"skill.key_translated".to_string()),
+        "{v}"
+    );
+    assert!(!codes(&v).contains(&"skill.key_ignored".to_string()), "{v}");
+
+    let (code, v) = json(&dir, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let read =
+        |m: &str| std::fs::read_to_string(dir.join(m).join("imported/SKILL.md")).expect("mirror");
+    assert_eq!(
+        read(".claude/skills"),
+        "---\nname: imported\ndescription: From upstream\ndisable-model-invocation: true\n\
+         allowed-tools: Bash(git:*)\nicon: star\nx-import.source: up\n---\n\n# Purpose\n\nBody.\n"
+    );
+    assert_eq!(
+        read(".agents/skills"),
+        "---\nname: imported\ndescription: From upstream\nicon: star\n\
+         x-import.source: up\n---\n\n# Purpose\n\nBody.\n"
+    );
+
+    let (code, v) = json(&dir, &["skills", "validate", "--json"]);
+    assert_eq!(code, 2, "{v}");
+    let said = |code: &str| -> Vec<String> {
+        v["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .filter(|d| d["code"] == code)
+            .map(|d| d["message"].as_str().unwrap_or("").to_string())
+            .collect()
+    };
+    let translated = said("skill.key_translated");
+    assert_eq!(
+        translated,
+        [
+            "`disable-model-invocation` reads as `invocation`",
+            "`allowed-tools` reads as `x-claude.allowed_tools`",
+        ],
+        "{v}"
+    );
+    let ignored = said("skill.key_ignored");
+    assert_eq!(ignored.len(), 2, "{ignored:?}");
+    assert!(
+        ignored.iter().any(|m| m.starts_with("`icon`")),
+        "{ignored:?}"
+    );
+    assert!(
+        ignored.iter().any(|m| m.starts_with("`x-claude.a.b`")),
+        "{ignored:?}"
+    );
+    let invalid = said("skill.invalid");
+    for want in [
+        "invocation must be auto or explicit",
+        "`invocation: explicit` and `x-claude.disable_model_invocation: false` disagree",
+        "`x-codex.license`, `x-opencode.license` both write `license` in one mirror",
+    ] {
+        assert!(invalid.iter().any(|m| m.contains(want)), "{want}: {v}");
+    }
+    // The projected mirrors match their sources.
+    assert!(
+        !codes(&v).contains(&"skill.mirror_drift".to_string()),
+        "{v}"
+    );
+}
+
+/// `skills list` and `show` print text from the library's report.
+#[test]
+fn skills_list_and_show_print_their_text() {
+    let dir = temp("skills-text", true);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    let out = run(&dir, &["skills", "list"]);
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "no skills in .mdkg/skills\n"
+    );
+    skill(
+        &dir,
+        "review-code",
+        "name: review-code\ndescription: Review a commit\ntags: [stage:review]\nversion: 0.1.0",
+    );
+    skill(&dir, "plan-work", "name: plan-work\ndescription: Plan");
+    let out = run(&dir, &["skills", "list"]);
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "plan-work: Plan\nreview-code [stage:review]: Review a commit\n"
+    );
+    let out = run(&dir, &["skills", "show", "review-code"]);
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "review-code (.mdkg/skills/review-code/SKILL.md)\n\
+         source: this worktree's files\nname: review-code\n\
+         description: Review a commit\nversion: 0.1.0\ntags: stage:review\n\n\
+         \n# Purpose\n\nBody.\n"
+    );
+    let out = run(&dir, &["skills", "show", "review-code", "--meta"]);
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("Body."),
+        "--meta leaves the body out"
+    );
+    let out = run(&dir, &["skills", "show", "nope"]);
+    assert_eq!(out.status.code(), Some(3));
+}
+
+/// `skills list` and `show` read a graph folder with no git checkout, with
+/// or without an actor named (D2, 2026-11-13).
+#[test]
+fn skills_list_and_show_read_a_graph_with_no_git_checkout() {
+    let dir = temp("skills-nogit", false);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    skill(&dir, "plan-work", "name: plan-work\ndescription: Plan");
+    let (code, v) = json(&dir, &["skills", "list", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["skills"][0]["slug"], "plan-work", "{v}");
+    let (code, v) = json(&dir, &["skills", "show", "plan-work", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["skill"]["name"], "plan-work", "{v}");
+    // With no actor named: a folder outside git has no worktree to name
+    // one, and reading skills needs none.
+    for args in [
+        &["skills", "list", "--json"][..],
+        &["skills", "show", "plan-work", "--json"],
+    ] {
+        let out = common::without_launcher_env(&mut Command::new(BIN))
+            .args(args)
+            .current_dir(&dir)
+            .env_remove("MDKG_ACTOR")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .expect("run the binary");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("an envelope");
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {v}");
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+    }
 }
 
 #[test]
@@ -2668,13 +3605,17 @@ fn skills_add_never_writes_through_a_link_and_survives_a_stop() {
 }
 
 /// The skill as the binary ships it.
-const SHIPPED_SKILL: &str = include_str!("../src/workflow_skill.md");
+const SHIPPED_SKILL: &str = include_str!("../../mdkg-api/src/workflow_skill.md");
 
 #[test]
 fn init_takes_a_lock_so_two_cant_interleave() {
     let dir = temp("init-lock", true);
     std::fs::create_dir_all(dir.join(".mdkg")).expect("mkdir");
     let held = std::fs::File::open(dir.join(".mdkg")).expect("open");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "simulates another initializer holding the graph directory"
+    )]
     held.try_lock().expect("lock");
     let (code, v) = json(&dir, &["init", "--json"]);
     assert_eq!(code, 5, "{v}");
@@ -2696,4 +3637,240 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// A node file written straight into a graph, with a body.
+fn graph_node(dir: &Path, path: &str, id: &str, kind: &str, extra: &str, body: &str) {
+    let file = dir.join(path);
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+    std::fs::write(
+        file,
+        format!(
+            "---\nid: {id}\ntype: {kind}\ntitle: {kind} {id}\n{extra}tags: [rule, boundary]\n\
+             created: 2026-11-01T00:00:00.000Z\nupdated: 2026-11-01T00:00:00.000Z\n---\n{body}"
+        ),
+    )
+    .expect("write");
+}
+
+const RULE_A: &str = "rule-0190a1b2-c3d4-7e5f-a617-28394a5b6c7d";
+const RULE_B: &str = "rule-0190f0e1-d2c3-7b4a-9586-a7b8c9d0e1f2";
+const RULE_C: &str = "rule-0190a1b2-ffff-7e5f-a617-28394a5b6c7d";
+const DEC_P: &str = "dec-0190c0de-1234-7abc-8def-0123456789ab";
+
+/// An include marker in a skill's body is filled in every mirror with the
+/// node's section as the graph has it, while `.mdkg/skills/` keeps the
+/// marker; a node edit makes the mirror stale until the next sync; and an
+/// include of a missing node, a node that isn't accepted, or a section the
+/// node lacks is a validate error at its line, left as a marker.
+#[test]
+fn skills_sync_fills_includes_from_nodes_and_validate_checks_them() {
+    let dir = temp("skill-include", true);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    declare(&dir, MIRRORS);
+    let rule = |requirements: &str| {
+        graph_node(
+            &dir,
+            ".mdkg/core/rule-a.md",
+            RULE_A,
+            "rule",
+            "legacy_id: rule-3\n",
+            &format!(
+                "# Requirements\n\n{requirements}\n\n## Detail\n\nnested\n\n```\n# not a heading\n```\n\n\
+                 # Notes\n\nleft out\n"
+            ),
+        )
+    };
+    rule("- one\n- two");
+    graph_node(
+        &dir,
+        ".mdkg/design/dec-p.md",
+        DEC_P,
+        "dec",
+        "status: proposed\n",
+        "# Decision\n\nnot yet\n",
+    );
+    let source = "---\nname: quotes\ndescription: d\ntags: [stage:review]\n---\n\n# Rules\n\n\
+                  <!-- mdkg:include rule-0190a1b2-c3d4#Requirements -->\n\n\
+                  ```\n<!-- mdkg:include rule-0190a1b2-c3d4#Requirements -->\n```\n";
+    let d = dir.join(".mdkg/skills/quotes");
+    std::fs::create_dir_all(&d).expect("mkdir");
+    std::fs::write(d.join("SKILL.md"), source).expect("write");
+
+    let (code, v) = json(&dir, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let mirror =
+        |m: &str| std::fs::read_to_string(dir.join(m).join("quotes/SKILL.md")).expect("mirror");
+    let filled = |requirements: &str| {
+        format!(
+            "---\nname: quotes\ndescription: d\ntags: [stage:review]\n---\n\n# Rules\n\n\
+             {requirements}\n\n## Detail\n\nnested\n\n```\n# not a heading\n```\n\n\
+             ```\n<!-- mdkg:include rule-0190a1b2-c3d4#Requirements -->\n```\n"
+        )
+    };
+    for m in [".claude/skills", ".agents/skills"] {
+        assert_eq!(mirror(m), filled("- one\n- two"), "{m}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(d.join("SKILL.md")).expect("source"),
+        source
+    );
+    // A node is named the way `show` names it, by its old id too.
+    let legacy =
+        "---\nname: legacy\ndescription: d\n---\n\n<!-- mdkg:include rule-3#Requirements -->\n";
+    let l = dir.join(".mdkg/skills/legacy");
+    std::fs::create_dir_all(&l).expect("mkdir");
+    std::fs::write(l.join("SKILL.md"), legacy).expect("write");
+    let (code, v) = json(&dir, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".claude/skills/legacy/SKILL.md")).expect("mirror"),
+        "---\nname: legacy\ndescription: d\n---\n\n- one\n- two\n\n## Detail\n\nnested\n\n\
+         ```\n# not a heading\n```\n"
+    );
+    // The include cites the boundary rule for review, so no rule is
+    // uncited.
+    let (code, v) = json(&dir, &["skills", "validate", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert!(
+        !codes(&v).iter().any(|c| c.starts_with("skill.include")
+            || c == "skill.mirror_drift"
+            || c == "skill.rule_uncited"),
+        "{v}"
+    );
+
+    // The node changes: the mirror is stale until sync fills it again.
+    rule("- one\n- two\n- three");
+    let (_, v) = json(&dir, &["skills", "validate", "--json"]);
+    assert!(codes(&v).contains(&"skill.mirror_drift".to_string()), "{v}");
+    let (code, v) = json(&dir, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(mirror(".claude/skills"), filled("- one\n- two\n- three"));
+    let (_, v) = json(&dir, &["skills", "validate", "--json"]);
+    assert!(
+        !codes(&v).contains(&"skill.mirror_drift".to_string()),
+        "{v}"
+    );
+
+    // Includes that can't be filled: an error each, at its line, and the
+    // mirrors keep the markers.
+    let broken = "---\nname: broken\ndescription: d\n---\n\n\
+                  <!-- mdkg:include rule-0190ffff-0000#Requirements -->\n\
+                  <!-- mdkg:include dec-0190c0de#Decision -->\n\
+                  <!-- mdkg:include rule-0190a1b2#Nope -->\n\
+                  <!-- mdkg:include 0190#Requirements -->\n";
+    let b = dir.join(".mdkg/skills/broken");
+    std::fs::create_dir_all(&b).expect("mkdir");
+    std::fs::write(b.join("SKILL.md"), broken).expect("write");
+    let (code, v) = json(&dir, &["skills", "sync", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".claude/skills/broken/SKILL.md")).expect("mirror"),
+        broken
+    );
+    let (code, v) = json(&dir, &["skills", "validate", "--json"]);
+    assert_eq!(code, 2, "{v}");
+    let unresolved: Vec<(String, u64)> = v["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|d| d["code"] == "skill.include_unresolved")
+        .map(|d| {
+            (
+                d["message"].as_str().unwrap_or("").to_string(),
+                d["line"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect();
+    assert_eq!(
+        unresolved,
+        [
+            (
+                "the include of rule-0190ffff-0000#Requirements can't be filled: no node has that id"
+                    .to_string(),
+                6
+            ),
+            (
+                "the include of dec-0190c0de#Decision can't be filled: the node is proposed, and \
+                 only an accepted node is quoted"
+                    .to_string(),
+                7
+            ),
+            (
+                "the include of rule-0190a1b2#Nope can't be filled: the node has no heading with \
+                 that text"
+                    .to_string(),
+                8
+            ),
+            (
+                format!(
+                    "the include of 0190#Requirements can't be filled: it names more than one \
+                     node: {DEC_P}, {RULE_A}"
+                ),
+                9
+            ),
+        ],
+        "{v}"
+    );
+}
+
+/// `skills validate` warns about an accepted boundary rule that no skill
+/// tagged `stage:review` links or includes, and not about one a review
+/// skill names by an id prefix.
+#[test]
+fn skills_validate_warns_on_a_boundary_rule_no_review_skill_cites() {
+    let dir = temp("skill-rule-cited", true);
+    json(&dir, &["init", "--graph-only", "--json"]);
+    for (path, id) in [
+        (".mdkg/core/rule-a.md", RULE_A),
+        (".mdkg/core/rule-b.md", RULE_B),
+    ] {
+        graph_node(&dir, path, id, "rule", "", "# Requirements\n\n- a rule\n");
+    }
+    skill(
+        &dir,
+        "reviewing",
+        "name: reviewing\ndescription: Cites rule-0190a1b2-c3d4\ntags: [stage:review]",
+    );
+    // A skill that isn't a review skill doesn't count.
+    skill(
+        &dir,
+        "elsewhere",
+        "name: elsewhere\ndescription: Cites rule-0190f0e1-d2c3\ntags: [stage:build]",
+    );
+    // A prefix two rules share, a fenced id and a commented one cite
+    // nothing.
+    graph_node(
+        &dir,
+        ".mdkg/core/rule-c.md",
+        RULE_C,
+        "rule",
+        "",
+        "# Requirements\n\n- another rule\n",
+    );
+    let vague = dir.join(".mdkg/skills/vague");
+    std::fs::create_dir_all(&vague).expect("mkdir");
+    std::fs::write(
+        vague.join("SKILL.md"),
+        "---\nname: vague\ndescription: Mentions rule-0190a1b2\ntags: [stage:review]\n---\n\n\
+         # Purpose\n\n```text\nrule-0190f0e1-d2c3\n```\n\n<!-- rule-0190a1b2-ffff -->\n",
+    )
+    .expect("write");
+    let (_, v) = json(&dir, &["skills", "validate", "--json"]);
+    let uncited: Vec<&str> = v["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|d| d["code"] == "skill.rule_uncited")
+        .filter_map(|d| d["message"].as_str())
+        .collect();
+    assert_eq!(uncited.len(), 2, "{v}");
+    assert!(uncited.iter().any(|m| m.contains(RULE_B)), "{v}");
+    assert!(uncited.iter().any(|m| m.contains(RULE_C)), "{v}");
+    // Checking one skill doesn't judge the rules.
+    let (_, v) = json(&dir, &["skills", "validate", "reviewing", "--json"]);
+    assert!(
+        !codes(&v).contains(&"skill.rule_uncited".to_string()),
+        "{v}"
+    );
 }

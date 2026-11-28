@@ -15,7 +15,7 @@
     "data": {
       "anyOf": [
         {
-          "$ref": "#/$defs/ListData"
+          "$ref": "#/$defs/ListOutput"
         },
         {
           "type": "null"
@@ -35,6 +35,17 @@
     "diagnostics"
   ],
   "$defs": {
+    "ListOutput": {
+      "description": "What `entry list` prints: one node's list (one node named), or a list\nper node (several named, none, or `--all`).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ListData"
+        },
+        {
+          "$ref": "#/$defs/ListManyData"
+        }
+      ]
+    },
     "ListData": {
       "type": "object",
       "properties": {
@@ -46,6 +57,10 @@
           "items": {
             "$ref": "#/$defs/EntryRecord"
           }
+        },
+        "done_reason": {
+          "description": "The latest recorded completion reason, present only in unfiltered lists.",
+          "type": "string"
         },
         "input_required": {
           "type": "array",
@@ -204,6 +219,14 @@
           "description": "A verified finding's or a met requirement's verification.",
           "$ref": "#/$defs/Verified"
         },
+        "attested": {
+          "description": "A finding's, or an unmet requirement's, latest attestation by one\nwho may fix it, that every fix commit is in its head `sha` (K6,\nK6c): never a verify, nor a requirement met.",
+          "$ref": "#/$defs/Attested"
+        },
+        "recorded": {
+          "description": "A finding its fixer recorded by attesting its fix (ATTESTUNREC):\none a review reported that no one recorded, opened by the attester,\nnever by a reviewer.",
+          "$ref": "#/$defs/Recorded"
+        },
         "review_receipt": {
           "description": "A requirement verdict relayed by an outside-turn coordinator.",
           "$ref": "#/$defs/ReviewReceipt"
@@ -223,6 +246,13 @@
             "type": "string"
           }
         },
+        "evidence": {
+          "description": "A decision's evidence, in the order given.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          }
+        },
         "moved_to": {
           "description": "A moved entry's copy (`<node>#<id>`).",
           "type": "string"
@@ -235,15 +265,32 @@
           "description": "A requirement's graph folder.",
           "type": "string"
         },
+        "delegated": {
+          "description": "Each person's ruling the node's coordinator recorded on their\nbehalf (`--for`, `--ruling`), oldest first: the op, the person,\ntheir words and the recorder. A later ruling never replaces one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Delegated"
+          }
+        },
+        "verify": {
+          "description": "A verify round's mark (`--verify`, VELOCITY1119): it judges only\nthe commits after `after`, the head of `round`, the node's newest\nclosed round when it opened, and the round cap doesn't count it.",
+          "$ref": "#/$defs/VerifyMark"
+        },
+        "override": {
+          "description": "A person's decision's typed override (`override: round_cap`): it\nlifts that policy once on the node.",
+          "type": "string"
+        },
         "notified": {
           "description": "Reserved in the ledger's records; no op writes it yet."
         },
         "opened_ms": {
+          "description": "When it was opened (Unix ms); 0 for a body requirement no verdict\nhas recorded yet.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "updated_ms": {
+          "description": "When it last changed (Unix ms); 0 as for `opened_ms`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -451,6 +498,72 @@
         "at"
       ]
     },
+    "Attested": {
+      "description": "A finding's or a requirement's attestation ([`EntryRecord::attested`]).",
+      "type": "object",
+      "properties": {
+        "sha": {
+          "description": "The head the attester says holds every fix commit.",
+          "type": "string"
+        },
+        "commits": {
+          "description": "A requirement's fix commits, as the attestation names them (K6c);\na finding's are its `fix_commits`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "by": {
+          "type": "string"
+        },
+        "at": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "turn": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "sha",
+        "by",
+        "at",
+        "message",
+        "turn"
+      ]
+    },
+    "Recorded": {
+      "description": "How a finding was recorded other than by a reviewer's `add`\n([`EntryRecord::recorded`]).",
+      "type": "object",
+      "properties": {
+        "via": {
+          "description": "`attest`: by its fixer's attestation.",
+          "type": "string"
+        },
+        "round": {
+          "description": "The closed review round whose head its fix commits came after.",
+          "type": "string"
+        },
+        "confirmed": {
+          "description": "The person's or coordinator's `confirm` that a review reported it:\nuntil then its attestation settles nothing and covers nothing.",
+          "$ref": "#/$defs/Stamp"
+        }
+      },
+      "required": [
+        "via",
+        "round"
+      ]
+    },
     "ReviewReceipt": {
       "type": "object",
       "properties": {
@@ -494,6 +607,71 @@
         "state"
       ]
     },
+    "Evidence": {
+      "description": "One item of a decision's evidence.",
+      "oneOf": [
+        {
+          "description": "A commit, by its full SHA.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "commit"
+            },
+            "sha": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "sha"
+          ]
+        },
+        {
+          "description": "A repository place.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "anchor"
+            },
+            "path": {
+              "type": "string"
+            },
+            "line": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "line"
+          ]
+        },
+        {
+          "description": "An http(s) URL.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "url"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ]
+        }
+      ]
+    },
     "Waives": {
       "type": "object",
       "properties": {
@@ -515,6 +693,78 @@
         "verified",
         "head",
         "base"
+      ]
+    },
+    "Delegated": {
+      "description": "A person's ruling recorded for them ([`EntryRecord::delegated`]).",
+      "type": "object",
+      "properties": {
+        "op": {
+          "description": "The op it recorded: `decide`, `residual`, or `req <state>`.",
+          "type": "string"
+        },
+        "for": {
+          "description": "The person whose ruling it is, `human:<name>`.",
+          "type": "string"
+        },
+        "ruling": {
+          "description": "The person's words.",
+          "type": "string"
+        },
+        "recorded_by": {
+          "description": "The coordinator that recorded it.",
+          "type": "string"
+        },
+        "at": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "opened": {
+          "description": "Whether the ruling opened the entry, which then counts as the\nperson's own (a round cap override); otherwise it moved it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "op",
+        "for",
+        "ruling",
+        "recorded_by",
+        "at",
+        "opened"
+      ]
+    },
+    "VerifyMark": {
+      "description": "A verify round's mark ([`EntryRecord::verify`]).",
+      "type": "object",
+      "properties": {
+        "after": {
+          "description": "The head of the newest closed round when it opened: it judges only\nthe commits after it.",
+          "type": "string"
+        },
+        "round": {
+          "description": "That round (`V<n>`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "after",
+        "round"
+      ]
+    },
+    "ListManyData": {
+      "description": "Each node's list, read from the store at once. With `--all`, every\nnode the ledger has entries for, by node id; with nodes named, in the\norder named. A node with no entry that matches the filters is listed\nonly when it was named.",
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ListData"
+          }
+        }
+      },
+      "required": [
+        "nodes"
       ]
     },
     "DiagnosticOut": {
@@ -570,6 +820,17 @@
           "items": {
             "$ref": "#/$defs/LocationOut"
           }
+        },
+        "facts": {
+          "description": "What it's about, as data, so a caller needn't parse `message`:\none field per fact kind, omitted when it holds none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FactsOut"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -603,6 +864,16 @@
         "authority.field_in_turn",
         "config.unknown_workspace",
         "config.graph_v2_unsupported",
+        "context.no_lifetime",
+        "context.past_until",
+        "context.over_limit",
+        "context.foreign_pin",
+        "context.stale_pin",
+        "context.not_pinned",
+        "context.pins_by_command",
+        "context.not_ruled",
+        "context.left_out",
+        "context.bad_block",
         "frontmatter.missing_open",
         "frontmatter.unclosed",
         "frontmatter.blank_line",
@@ -647,6 +918,8 @@
         "node.ambiguous",
         "node.resolved",
         "node.exists",
+        "node.body_empty",
+        "node.body_invalid",
         "node.none_ready",
         "node.not_work",
         "node.heading_missing",
@@ -667,6 +940,7 @@
         "goal.multiple_active",
         "goal.none_active",
         "goal.not_goal",
+        "goal.ledger_unreadable",
         "edge.missing_target",
         "edge.prev_next_asymmetric",
         "edge.cycle",
@@ -696,18 +970,23 @@
         "coord.observation_raced",
         "coord.key_reused",
         "coord.duplicate_lease",
+        "coord.held_by_session",
         "coord.sync_needed",
         "coord.sync_failed",
         "coord.path_missing",
+        "claim.template_body",
         "coord.lease_limit",
         "coord.merge_conflict",
         "coord.lease_shared",
         "coord.lease_other_branch",
         "coord.node_done",
+        "coord.claimed_in_turn",
         "coord.contains_abandoned",
         "coord.store_failed",
         "coord.store_restored",
         "coord.store_upgraded",
+        "coord.store_too_new",
+        "coord.store_upgrade_needed",
         "coord.store_weak_sync",
         "coord.authority_failed",
         "coord.authority_remote",
@@ -729,12 +1008,17 @@
         "msg.secret_refused",
         "msg.id_reused",
         "msg.no_recipients",
+        "msg.recipient_unknown",
         "msg.unknown_message",
         "msg.unknown_context",
         "msg.not_holder",
         "msg.not_shown",
         "msg.not_sender",
         "msg.wait_timeout",
+        "msg.wake_polling",
+        "msg.wake_missed",
+        "msg.head_watch_off",
+        "msg.replay_passed_over",
         "channel.unknown",
         "channel.exists",
         "channel.not_member",
@@ -752,15 +1036,23 @@
         "entry.fix_after_range",
         "entry.not_covered",
         "entry.range_mismatch",
+        "entry.head_mismatch",
         "entry.unknown_commit",
         "entry.git",
+        "entry.round_cap",
+        "entry.verify_refused",
+        "entry.not_withdrawable",
+        "entry.round_withdrawn",
         "entry.gate_failed",
+        "entry.head_unmerged",
         "ledger.out_of_scope",
         "mcp.call_timeout",
         "mcp.cli_failed",
         "run.unknown_agent",
         "run.agent_failed",
+        "run.limit_reached",
         "run.sandbox_mismatch",
+        "run.stopped",
         "run.no_reply",
         "run.mail_failed",
         "run.progress_invalid",
@@ -770,6 +1062,7 @@
         "run.branch_refused",
         "run.too_many_failures",
         "run.cwd_outside",
+        "run.harness_orphaned",
         "install.unmergeable",
         "install.unsupported_layout",
         "install.legacy_projections",
@@ -783,10 +1076,17 @@
         "skill.mirror_targets_unsupported",
         "skill.ref_mode",
         "skill.exists",
+        "skill.link_broken",
+        "skill.unknown_command",
+        "skill.key_translated",
+        "skill.key_ignored",
+        "skill.include_unresolved",
+        "skill.rule_uncited",
         "init.needs_migrate",
         "init.conflict",
         "init.unexplained",
         "init.graph_fetched",
+        "init.work_needed",
         "usage.deprecated",
         "migrate.plan_mismatch",
         "migrate.dirty",
@@ -848,6 +1148,13 @@
         "graph.config_invalid",
         "graph.identity_mismatch",
         "graph.checkout_missing",
+        "graph.checkout_dirty",
+        "graph.checkout_diverged",
+        "graph.ref_mode",
+        "graph.checkout_outside_mdkg",
+        "graph.checkout_blocked",
+        "graph.commit_secret",
+        "graph.commit_unsupported",
         "graph.identity_unrecorded",
         "graph.identity_unset",
         "graph.authority_invalid",
@@ -902,16 +1209,28 @@
         "graph.no_code_base",
         "graph.unsupported",
         "graph.write_noop",
+        "graph.unmerged",
+        "graph.needs_repair",
+        "refs.foreign_missing",
+        "refs.foreign_stale_type",
+        "refs.map_mismatch",
+        "usage.bad_map",
         "msg.reserved_id",
         "store.read_only",
+        "store.read_would_create",
+        "store.side_file_created",
+        "store.upgrade_refused",
         "store.integrity",
         "run.not_logged_in",
         "run.supervisor_exited",
         "run.mail_set_aside",
         "run.loop_paused",
+        "run.spawn_guard",
         "run.wrapper_refused",
         "run.login_required",
         "run.turn_active",
+        "run.caller_untrusted",
+        "run.caller_unreadable",
         "run.no_base",
         "flow.digest_too_large",
         "entry.verdict_unbacked",
@@ -927,7 +1246,46 @@
         "req.vague",
         "req.not_question",
         "req.bad_relation",
-        "req.relation_on_design"
+        "req.relation_on_design",
+        "source.authority_node",
+        "source.wrong_type",
+        "main.no_ref",
+        "main.unobserved",
+        "main.stale",
+        "projection.newer",
+        "projection.over_budget",
+        "session.no_incarnation",
+        "session.stale_incarnation",
+        "session.not_found",
+        "session.bad_transition",
+        "session.bad_reason",
+        "session.key_reused",
+        "session.task_busy",
+        "session.turn_mismatch",
+        "session.ended",
+        "session.lease_wait",
+        "queue.not_found",
+        "queue.bad_transition",
+        "queue.key_reused",
+        "queue.not_holder",
+        "source.unknown",
+        "source.bad_digest",
+        "source.missing_path",
+        "source.missing_anchor",
+        "source.drift",
+        "source.not_cached",
+        "source.machine_local",
+        "source.exists",
+        "source.too_large",
+        "source.cache_full",
+        "source.protocol_refused",
+        "guard.config_missing",
+        "guard.config_invalid",
+        "guard.violation",
+        "guard.not_measured",
+        "history.unknown_commit",
+        "history.no_merge_base",
+        "history.unreadable"
       ]
     },
     "SeverityName": {
@@ -955,6 +1313,71 @@
       },
       "required": [
         "path"
+      ]
+    },
+    "FactsOut": {
+      "description": "A diagnostic's facts, by kind. The kinds are closed, each with one\nfixed shape; a kind is added in a minor release and never reshaped.",
+      "type": "object",
+      "properties": {
+        "turns": {
+          "description": "Turns that may still run (`run.harness_orphaned`), each as\n`agents status --json` lists it in `harness_turns`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TurnFactOut"
+          }
+        }
+      }
+    },
+    "TurnFactOut": {
+      "description": "A turn that may still run: an `agents status --json` `harness_turns`\nitem, field for field.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string"
+        },
+        "state": {
+          "description": "`live`, `orphaned` or `uncertain`.",
+          "type": "string"
+        },
+        "pid": {
+          "description": "The harness's pid and the group it leads, once spawned.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "group": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "deadline": {
+          "description": "The turn's term, when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "description": "The code the turn is held under, when no launcher runs it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "turn_id",
+        "state",
+        "pid",
+        "group",
+        "deadline",
+        "code"
       ]
     }
   }

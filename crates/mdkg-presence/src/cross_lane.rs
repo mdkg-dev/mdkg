@@ -85,7 +85,7 @@ impl PersonAttestations for Dir {
 fn record(kind: PersonKeyKind, public_key: &PublicKey, policy: Policy) -> PersonKey {
     PersonKey {
         key_id: device::fingerprint(public_key),
-        person: "human:nick".into(),
+        person: "human:peer".into(),
         kind,
         public_key: public_key.as_bytes().to_vec(),
         user_verified: policy.needs_verified(),
@@ -111,7 +111,7 @@ fn check(signer: &dyn Signer, key: &PersonKey, attestation: Attestation) -> Pers
 fn grade_of(c: PersonCheck) -> Grade {
     match c {
         PersonCheck::Verified(p) => {
-            assert_eq!(p.human, "human:nick");
+            assert_eq!(p.human, "human:peer");
             p.grade
         }
         other => panic!("not verified: {other:?}"),
@@ -130,7 +130,7 @@ fn wire_verifies_a_fido2_signature_graded_by_its_record() {
         let b = Binding {
             graph_id: "graph-1",
             machine_id: "mdkg:machine",
-            human: "human:nick",
+            human: "human:peer",
             kind: PersonKeyKind::Fido2,
             policy,
             commitment: &COMMITMENT,
@@ -164,7 +164,7 @@ fn wire_verifies_enclave_and_file_signatures_as_machine_grade() {
     let tmp = crate::testutil::TempDir::new("cross-file");
     let lock = crate::lock::UserLock::at(&tmp.path().join("locks")).expect("lock");
     let signer =
-        EnclaveKey::open_or_create(Box::new(enclave::tests::Fake::default()), "nick", &lock)
+        EnclaveKey::open_or_create(Box::new(enclave::tests::Fake::default()), "peer", &lock)
             .expect("create");
     let key = record(
         PersonKeyKind::SecureEnclave,
@@ -176,7 +176,7 @@ fn wire_verifies_enclave_and_file_signatures_as_machine_grade() {
         Grade::MachineGrade
     );
 
-    let signer = FileKey::create(tmp.path(), "nick", FileKeyOptIn::Allowed, &lock).expect("create");
+    let signer = FileKey::create(tmp.path(), "peer", FileKeyOptIn::Allowed, &lock).expect("create");
     let key = record(PersonKeyKind::File, signer.public_key(), Policy::Present);
     assert_eq!(
         grade_of(check(&signer, &key, Attestation::Verified)),
@@ -205,7 +205,7 @@ fn wire_accepts_each_kinds_proof_for_its_request_only() {
     let b = Binding {
         graph_id: "graph-1",
         machine_id: "mdkg:machine",
-        human: "human:nick",
+        human: "human:peer",
         kind: PersonKeyKind::Fido2,
         policy: Policy::Verified,
         commitment: &COMMITMENT,
@@ -216,7 +216,7 @@ fn wire_accepts_each_kinds_proof_for_its_request_only() {
 
     let lock = crate::lock::UserLock::at(&tmp.path().join("locks")).expect("lock");
     let enclave =
-        EnclaveKey::open_or_create(Box::new(enclave::tests::Fake::default()), "nick", &lock)
+        EnclaveKey::open_or_create(Box::new(enclave::tests::Fake::default()), "peer", &lock)
             .expect("create");
     let enclave_record = record(
         PersonKeyKind::SecureEnclave,
@@ -224,7 +224,7 @@ fn wire_accepts_each_kinds_proof_for_its_request_only() {
         Policy::Present,
     );
 
-    let file = FileKey::create(tmp.path(), "nick", FileKeyOptIn::Allowed, &lock).expect("create");
+    let file = FileKey::create(tmp.path(), "peer", FileKeyOptIn::Allowed, &lock).expect("create");
     let file_record = record(PersonKeyKind::File, file.public_key(), Policy::Present);
 
     let signers: [(&dyn Signer, &PersonKey); 3] = [
@@ -267,7 +267,7 @@ fn a_fido2_proof_without_uv_under_uv_fails_on_the_device() {
     let b = Binding {
         graph_id: "graph-1",
         machine_id: "mdkg:machine",
-        human: "human:nick",
+        human: "human:peer",
         kind: PersonKeyKind::Fido2,
         policy: Policy::Verified,
         commitment: &COMMITMENT,

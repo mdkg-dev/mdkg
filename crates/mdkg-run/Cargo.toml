@@ -1,7 +1,7 @@
 [package]
 name = "mdkg-run"
-version = "0.7.4"
-description = "The launcher: wakes Claude Code, Codex and OpenCode agents with their inbox for one headless turn. Internal to mdkg, no stable API; depend on the mdkg binary"
+version = "0.7.5"
+description = "Shared memory and traffic control for coding agents. The launcher: wakes Claude Code, Codex and OpenCode agents with their inbox for one headless turn. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -10,10 +10,15 @@ homepage.workspace = true
 readme = "README.md"
 
 [dependencies]
-mdkg-coord-sqlite = { path = "../mdkg-coord-sqlite", version = "0.7.4" }
-mdkg-git = { path = "../mdkg-git", version = "0.7.4" }
-mdkg-format = { path = "../mdkg-format", version = "0.7.4", features = ["settings-fs"] }
-mdkg-graph = { path = "../mdkg-graph", version = "0.7.4" }
+# The kernel's operation registry, its op macros and the graph and
+# config reads the agents operations answer from.
+mdkg-api = { path = "../mdkg-api", version = "0.7.5" }
+mdkg-git = { path = "../mdkg-git", version = "0.7.5" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.5", features = ["settings-fs", "directory-fd"] }
+mdkg-graph = { path = "../mdkg-graph", version = "0.7.5" }
+# The operation specs (OpSpec) and the turn mark (TURN_MARK).
+mdkg-ops = { path = "../mdkg-ops", version = "0.7.5" }
+mdkg-session = { path = "../mdkg-session", version = "0.7.5" }
 rustix = { workspace = true, features = ["process", "system"] }
 schemars.workspace = true
 toml_edit.workspace = true
@@ -21,6 +26,13 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+# The installer's test points: install's race tests set code to run at
+# points in mdkg-session's installer.
+mdkg-session = { path = "../mdkg-session", version = "0.7.5", features = ["__test-points"] }
+# Tests make a store a newer build would have written.
+rusqlite.workspace = true
 
 [lints]
 workspace = true

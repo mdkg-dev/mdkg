@@ -15,8 +15,8 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use mdkg_api::ErrorKind;
 use mdkg_format::Code;
-use mdkg_graph::ErrorKind;
 use mdkg_wire::codec::HeadLimits;
 use serde::Deserialize;
 
@@ -36,9 +36,6 @@ pub struct Limits {
     /// The person enrolment routes' (`POST /persons:enroll`, `:prove`):
     /// room for a 16 KiB attestation object (S21, Terra 3 #9112).
     pub person_body_bytes: u64,
-    /// A remote `person approve`'s: room for 64 KiB of DER roots (S21,
-    /// Opus #9143).
-    pub approve_body_bytes: u64,
     pub header_read: Duration,
     /// The header deadline of a TCP connection that hasn't yet sent an
     /// authenticated request (Decided, #6704).
@@ -76,7 +73,6 @@ impl Default for Limits {
             body_bytes: 4 * 1024 * 1024,
             enroll_body_bytes: 4 * 1024,
             person_body_bytes: 32 * 1024,
-            approve_body_bytes: 128 * 1024,
             header_read: Duration::from_secs(10),
             preauth_header_read: Duration::from_secs(5),
             preauth_lifetime: Duration::from_secs(10),

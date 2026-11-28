@@ -1,14 +1,8 @@
 //! The pipeline's verifiers over mdkg-wire's (orchestrator #9489): strict
 //! Ed25519 for machine signatures, and wire's person verifier, whose
-//! grade becomes the gate's `machine_grade`. And the one adapter from
-//! person-keys' attestation outcome to serve-store's approval check
-//! ([`attestation_check`], #10686 item 4).
+//! grade becomes the gate's `machine_grade`.
 
-use mdkg_coord_sqlite::serve::{
-    AbsentReason as StoreAbsent, AttestationCheck, FailedReason as StoreFailed, VerifierError,
-};
 use mdkg_ops::wire::KeyDirectory;
-use mdkg_presence::enrol::{AbsentReason, Outcome};
 use mdkg_wire::keys::Ed25519;
 use mdkg_wire::person::{self, Grade, PersonAttestations};
 
@@ -36,37 +30,6 @@ where
             person::PersonCheck::Invalid => PersonCheck::Invalid,
         }
     }
-}
-
-/// person-keys' attestation outcome as serve-store's approval check
-/// (S41): the one mapping between them (#10686 item 4).
-/// - Verified is Verified, and each Absent reason is its store word; a
-///   key with no attestation object and FIDO2's format `none` are both
-///   the store's `none`.
-/// - A Failed outcome is Failed with its closed word. A word the store
-///   doesn't know is `malformed`, so no verifier's text reaches the store.
-/// - An error about the request rather than its evidence (another kind
-///   than the binding names, a policy the kind can't have, a file key
-///   without the opt-in) isn't an outcome. It is `Err`, which approval
-///   propagates and never records as Failed (S41, Terra 3 #9913).
-pub fn attestation_check(outcome: &Outcome) -> Result<AttestationCheck, VerifierError> {
-    Ok(match outcome {
-        Outcome::Verified => AttestationCheck::Verified,
-        Outcome::Absent(r) => AttestationCheck::Absent(match r {
-            AbsentReason::NoObject | AbsentReason::NoneFormat => StoreAbsent::None,
-            AbsentReason::SelfAttested => StoreAbsent::SelfAttested,
-            AbsentReason::NoRoots => StoreAbsent::Unanchored,
-            AbsentReason::BackupEligible => StoreAbsent::Backup,
-            AbsentReason::UnsupportedFormat => StoreAbsent::UnsupportedFormat,
-            AbsentReason::UnsupportedAlg => StoreAbsent::UnsupportedAlg,
-        }),
-        Outcome::Failed(e) => match e.failed_reason() {
-            Some(r) => AttestationCheck::Failed(
-                StoreFailed::parse(r.as_str()).unwrap_or(StoreFailed::Malformed),
-            ),
-            None => return Err(VerifierError(e.to_string())),
-        },
-    })
 }
 
 #[cfg(test)]
@@ -293,93 +256,5 @@ mod tests {
             gate.authenticate(&tampered).map(|_| ()).map_err(|r| r.code),
             Err(mdkg_format::Code::ApiUnauthenticated)
         );
-    }
-
-    #[test]
-    fn person_keys_outcomes_map_one_to_one_onto_the_store_s_check() {
-        use mdkg_presence::attest::AttestError;
-        use mdkg_presence::authdata::AuthDataError;
-        use mdkg_presence::enrol::EnrolError;
-        use mdkg_presence::x509::ProfileError;
-
-        assert_eq!(
-            attestation_check(&Outcome::Verified),
-            Ok(AttestationCheck::Verified)
-        );
-        for (r, word) in [
-            (AbsentReason::NoObject, "none"),
-            (AbsentReason::NoneFormat, "none"),
-            (AbsentReason::SelfAttested, "self"),
-            (AbsentReason::NoRoots, "unanchored"),
-            (AbsentReason::BackupEligible, "backup"),
-            (AbsentReason::UnsupportedFormat, "unsupported_format"),
-            (AbsentReason::UnsupportedAlg, "unsupported_alg"),
-        ] {
-            match attestation_check(&Outcome::Absent(r)) {
-                Ok(AttestationCheck::Absent(a)) => assert_eq!(a.as_str(), word, "{r:?}"),
-                other => panic!("{r:?}: {other:?}"),
-            }
-        }
-        // Every Failed error keeps its own word: none falls back to
-        // malformed unless it is malformed.
-        for (e, word) in [
-            (EnrolError::BadKey, "malformed"),
-            (EnrolError::KeyMismatch, "key_mismatch"),
-            (
-                EnrolError::Attest(AttestError::AuthData(AuthDataError::Truncated)),
-                "malformed",
-            ),
-            (EnrolError::Attest(AttestError::Malformed("x")), "malformed"),
-            (EnrolError::Attest(AttestError::RpMismatch), "rp_mismatch"),
-            (EnrolError::Attest(AttestError::NotPresent), "no_up"),
-            (EnrolError::Attest(AttestError::NotVerified), "no_uv"),
-            (
-                EnrolError::Attest(AttestError::BadSignature),
-                "bad_signature",
-            ),
-            (EnrolError::Attest(AttestError::Untrusted), "chain_failed"),
-            (
-                EnrolError::Attest(AttestError::Profile(ProfileError::NoAttestationOu)),
-                "profile",
-            ),
-        ] {
-            match attestation_check(&Outcome::Failed(e.clone())) {
-                Ok(AttestationCheck::Failed(f)) => assert_eq!(f.as_str(), word, "{e:?}"),
-                other => panic!("{e:?}: {other:?}"),
-            }
-        }
-        // Errors about the request, not its evidence, are no outcome.
-        for e in [
-            EnrolError::KindMismatch,
-            EnrolError::PolicyNotAllowed,
-            EnrolError::FileKeyNotAllowed,
-            EnrolError::MachineGradeNotAcknowledged,
-        ] {
-            assert!(
-                attestation_check(&Outcome::Failed(e.clone())).is_err(),
-                "{e:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_failed_word_of_person_keys_is_one_the_store_knows() {
-        // So `malformed` is never a fallback hiding a word the two crates
-        // spell differently: each of person-keys' words parses as the
-        // store's.
-        use mdkg_presence::enrol::FailedReason;
-        for r in [
-            FailedReason::Malformed,
-            FailedReason::RpMismatch,
-            FailedReason::NoUp,
-            FailedReason::NoUv,
-            FailedReason::KeyMismatch,
-            FailedReason::BadSignature,
-            FailedReason::ChainFailed,
-            FailedReason::Profile,
-        ] {
-            assert!(StoreFailed::parse(r.as_str()).is_some(), "{r:?}");
-        }
-        assert_eq!(StoreFailed::ALL.len(), 8, "the same closed set");
     }
 }

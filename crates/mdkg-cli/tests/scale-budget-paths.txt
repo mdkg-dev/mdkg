@@ -1,0 +1,28 @@
+# Real-scale budget cadence inputs for the merge wave.
+# Run `cargo nextest run -p mdkg --test git_spawns real_scale_spawn_budgets`
+# when a wave changes any matching path, on the first wave each day, and
+# for every release candidate. Ratchets still run on every full check.
+crates/mdkg-cli/tests/git_spawns.rs
+crates/mdkg-cli/tests/scale-budget-paths.txt
+crates/mdkg-cli/tests/common/**
+guard.toml
+guard/*allowlist.toml
+guard/git-spawn-budgets.toml
+crates/mdkg-cli/src/agents/**
+crates/mdkg-cli/src/agents.rs
+crates/mdkg-cli/src/config_cmd/**
+crates/mdkg-cli/src/config_cmd.rs
+crates/mdkg-cli/src/coord.rs
+crates/mdkg-cli/src/msg/**
+crates/mdkg-cli/src/msg.rs
+crates/mdkg-cli/src/write.rs
+crates/mdkg-cli/src/read.rs
+crates/mdkg-cli/src/main.rs
+crates/mdkg-api/**
+crates/mdkg-coord-sqlite/**
+crates/mdkg-format/**
+crates/mdkg-git/**
+crates/mdkg-graph/**
+crates/mdkg-index/**
+crates/mdkg-run/**
+crates/mdkg-ops/**

@@ -3,6 +3,8 @@
 
 #[path = "common/temp.rs"]
 mod temp;
+#[path = "common/work_template.rs"]
+mod work_template;
 
 use std::fs;
 use std::io::Write as _;
@@ -424,7 +426,12 @@ fn wait_wakes_claude_on_new_direct_mail_and_one_wait_runs_per_session() {
         .expect("the initial silent wait made its lock");
     let startup = std::time::Instant::now();
     loop {
-        match probe.try_lock() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "probes the hook's live wait lock"
+        )]
+        let acquired = probe.try_lock();
+        match acquired {
             Err(fs::TryLockError::WouldBlock) => break,
             Ok(()) => probe.unlock().expect("unlock probe"),
             Err(e) => panic!("probe wait readiness: {e}"),
@@ -504,11 +511,11 @@ fn a_launchers_turn_gets_the_edit_guard_but_not_the_mail_hooks() {
     // proves nothing: the mail hooks speak (review of 19335c8).
     assert!(turn(&["start", "--harness", "claude"], &json!({})).contains("handoff"));
     // A launcher's turn records its mark while it runs.
-    let _mark = mdkg_run::hooks::record_turn(
+    let _mark = mdkg_session::hooks::record_turn(
         &repo.join(".git"),
         "t-1",
         "agent-a",
-        mdkg_run::profile::Harness::Claude,
+        mdkg_session::Harness::Claude,
         "s",
         &repo,
     )
@@ -590,6 +597,52 @@ fn a_legacy_commit_message_is_an_ordinary_leased_file() {
     );
 }
 
+/// KAUDITREC: OpenCode's plugin queues a stop's block as a prompt and
+/// reports the next stop with no sign it follows that block. With a
+/// damaged audit record (rewritten, task D1) and an unleased change, the
+/// audit blocks once per set in the session, never at every stop, and
+/// never allows the first.
+#[test]
+fn opencode_stops_block_once_per_set_with_a_damaged_audit_record() {
+    let (_dir, repo) = repo();
+    let record = repo.join(".git/mdkg/hooks/audited/agent-a.json");
+    fs::create_dir_all(record.parent().expect("parent")).expect("record folder");
+    fs::write(&record, b"damaged").expect("damaged record");
+    fs::write(repo.join("src/lib.rs"), "// changed through a shell\n").expect("change");
+    let stop = |session: &str| {
+        let input = json!({"sessionID": session, "cwd": repo,
+            "hook_event_name": "session.execution.succeeded"});
+        let (code, out, err) = hook(
+            &repo,
+            Some("agent-a"),
+            &["stop", "--harness", "opencode"],
+            &input,
+        );
+        assert_eq!(code, 0, "{out} {err}");
+        out
+    };
+    let blocked = |out: &str, count: &str| {
+        let v: Value = serde_json::from_str(out.trim()).expect("one JSON line");
+        let reason = v["block"].as_str().unwrap_or_default();
+        assert!(
+            reason.contains(count) && !reason.contains("couldn't write"),
+            "{out}"
+        );
+    };
+    blocked(&stop("oc-1"), "1 changed file");
+    // The queued reminder's turn ends: the same set doesn't block again.
+    for _ in 0..2 {
+        assert_eq!(stop("oc-1").trim(), "{}");
+    }
+    fs::write(repo.join("src/new.rs"), "// another\n").expect("new");
+    blocked(&stop("oc-1"), "2 changed files");
+    assert_eq!(stop("oc-1").trim(), "{}");
+    // Another session is told once too.
+    blocked(&stop("oc-2"), "2 changed files");
+    assert_eq!(stop("oc-2").trim(), "{}");
+    assert_ne!(fs::read(&record).expect("rewritten"), b"damaged");
+}
+
 #[test]
 fn the_audit_checks_a_link_by_its_own_path() {
     // A link inside a held folder is the folder's, whatever it points at;
@@ -622,6 +675,37 @@ fn the_audit_checks_a_link_by_its_own_path() {
     );
 }
 
+/// The CLI's stop audit takes its checkout budget from the machine profile
+/// (task 1a04, review V2 F11): past it, a typed refusal; a setting it can't
+/// read, its own.
+#[test]
+fn the_stop_audit_budget_is_the_machine_profiles() {
+    let (_dir, repo) = repo();
+    fs::write(repo.join("one.txt"), "1\n").expect("w");
+    fs::write(repo.join("two.txt"), "2\n").expect("w");
+    let profile = repo.parent().expect("scratch").join("machine.json");
+    let stop = |session: &str, text: &str| {
+        fs::write(&profile, text).expect("profile");
+        let (_, out, _) = hook_env(
+            &repo,
+            Some("agent-a"),
+            &["stop", "--harness", "claude"],
+            &json!({"session_id": session, "cwd": repo}),
+            &[("MDKG_MACHINE_PROFILE", profile.to_str().expect("utf-8"))],
+        );
+        out
+    };
+    let out = stop("p1", r#"{"checkout_names": 1}"#);
+    assert!(
+        out.contains("more changed paths than the audit lists"),
+        "{out}"
+    );
+    let out = stop("p2", r#"{"checkout_names": 0}"#);
+    assert!(out.contains("checkout budget can't be read"), "{out}");
+    let out = stop("p3", r#"{"checkout_names": 2}"#);
+    assert!(out.contains("2 changed file"), "{out}");
+}
+
 #[test]
 fn a_hook_says_nothing_outside_a_graph() {
     let dir = temp::dir("mdkg-hook-none");
@@ -634,6 +718,59 @@ fn a_hook_says_nothing_outside_a_graph() {
         );
         assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""), "{event}");
     }
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_reviewers_compound_command_is_refused_with_the_plain_forms() {
+    // No graph here: the reviewer guard reads none.
+    let dir = temp::dir("mdkg-hook-reviewer");
+    let args = [
+        "run",
+        "--harness",
+        "claude",
+        "--native",
+        "PreToolUse",
+        "--reviewer",
+        "--mdkg-name",
+        "mdkg",
+    ];
+    let call = |command: &str| {
+        hook(
+            &dir,
+            None,
+            &args,
+            &json!({"hook_event_name": "PreToolUse", "cwd": dir, "tool_name": "Bash",
+                    "tool_input": {"command": command}}),
+        )
+    };
+    let (code, out, err) = call("git log | head");
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let v: Value = serde_json::from_str(&out).expect("json");
+    let o = &v["hookSpecificOutput"];
+    assert_eq!(o["hookEventName"], "PreToolUse");
+    assert_eq!(o["permissionDecision"], "deny");
+    let why = o["permissionDecisionReason"].as_str().expect("reason");
+    for part in [
+        "`git log`",
+        "`git status`",
+        "`mdkg validate`",
+        "one command per call",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    // A plain read passes through: Claude's own rules decide it.
+    for plain in ["git log", "git log --oneline -5", "mdkg validate"] {
+        assert_eq!(call(plain), (0, String::new(), String::new()), "{plain}");
+    }
+    // Another tool, and a worker's hook call, get nothing from the guard.
+    let (code, out, _) = hook(
+        &dir,
+        None,
+        &args,
+        &json!({"cwd": dir, "tool_name": "Read", "tool_input": {"file_path": "x"}}),
+    );
+    assert_eq!((code, out.as_str()), (0, ""));
     fs::remove_dir_all(&dir).ok();
 }
 
@@ -994,7 +1131,7 @@ fn plain_codex_start_in_a_fresh_local_project_reads_mail_without_receiver_regist
             );
             assert!(!out.contains("PRIVATE_BODY_NOT_CONTEXT"), "{out}");
         }
-        assert!(!mdkg_run::hooks::dir(&common).join("receiver").exists());
+        assert!(!mdkg_session::hooks::dir(&common).join("receiver").exists());
     }
 }
 
@@ -1008,7 +1145,7 @@ fn a_mapped_codex_receiver_evidence_failure_still_reports_an_error() {
     config["projections"] = json!(["hooks:codex"]);
     fs::write(config_path, config.to_string()).expect("enable hook");
     let common = mdkg_coord_sqlite::git::common_dir(&repo).expect("common");
-    let receiver = mdkg_run::hooks::dir(&common).join("receiver");
+    let receiver = mdkg_session::hooks::dir(&common).join("receiver");
     fs::create_dir_all(&receiver).expect("receiver folder");
     fs::write(receiver.join("agent-a.pending"), "block marker creation").expect("block evidence");
     let (code, out, err) = hook(
@@ -1035,7 +1172,7 @@ fn a_failed_thread_observation_is_reported_by_each_available_adapter() {
     // The stable lock cannot be opened as a file. The hook must report
     // failure, never return a successful silent observation.
     let common = mdkg_coord_sqlite::git::common_dir(&repo).expect("common");
-    fs::create_dir_all(mdkg_run::hooks::dir(&common).join("threads.lock")).expect("block lock");
+    fs::create_dir_all(mdkg_session::hooks::dir(&common).join("threads.lock")).expect("block lock");
     for (harness, session_key, start_event, stop_event) in [
         ("claude", "session_id", "SessionStart", "Stop"),
         ("codex", "session_id", "SessionStart", "Stop"),
@@ -1063,8 +1200,7 @@ fn a_failed_thread_observation_is_reported_by_each_available_adapter() {
     }
 }
 
-#[test]
-fn an_unlisted_main_checkout_is_still_the_repositorys() {
+fn unlisted_hook_checkout() -> (Scratch, PathBuf, PathBuf) {
     // A main checkout whose git folder lives elsewhere under another name:
     // a linked worktree's listing can miss it, but its files are the
     // repository's, so an edit to one is checked, not passed as external.
@@ -1105,17 +1241,69 @@ fn an_unlisted_main_checkout_is_still_the_repositorys() {
             "main",
         ],
     );
-    let edit = json!({"tool_name": "Write", "tool_input": {"file_path": main.join("lib.rs")}});
-    let (_, out, _) = hook(
-        &linked,
+    let home = dir.0.join("home");
+    fs::create_dir(&home).expect("hook home");
+    fs::write(home.join("place.gitconfig"), "[core]\n\tfilemode = false\n").expect("include");
+    git(&main, &["config", "include.path", "~/place.gitconfig"]);
+    (dir, main, linked)
+}
+
+fn assert_unlisted_edit_requires_lease(scratch: &Path, linked: &Path, file: &Path) {
+    let home = scratch.join("home");
+    let trace = scratch.join("place-git.trace");
+    let edit = json!({"tool_name": "Write", "tool_input": {"file_path": file}});
+    let (_, out, _) = hook_env(
+        linked,
         Some("agent-a"),
         &["edit", "--harness", "claude"],
         &edit,
+        &[
+            ("HOME", home.to_str().expect("UTF-8 home path")),
+            ("GIT_TRACE", trace.to_str().expect("UTF-8 trace path")),
+        ],
     );
     assert!(
         out.contains("deny") && out.contains("claim <path>"),
-        "{out}"
+        "{}: {out}",
+        file.display()
     );
+    assert!(
+        !trace.exists(),
+        "placing the edit started Git: {}",
+        fs::read_to_string(&trace).unwrap_or_default(),
+    );
+}
+
+#[test]
+fn an_unlisted_checkout_with_an_incomplete_nested_git_dir_still_requires_a_lease() {
+    let (dir, main, linked) = unlisted_hook_checkout();
+    let nested = main.join("nested");
+    fs::create_dir_all(nested.join(".git")).expect("incomplete git folder");
+    assert_unlisted_edit_requires_lease(&dir.0, &linked, &main.join("lib.rs"));
+    assert_unlisted_edit_requires_lease(&dir.0, &linked, &nested.join("new.rs"));
+}
+
+#[test]
+fn an_unlisted_checkout_with_a_dangling_nested_git_link_still_requires_a_lease() {
+    let (dir, main, linked) = unlisted_hook_checkout();
+    let nested = main.join("nested");
+    fs::create_dir(&nested).expect("nested folder");
+    std::os::unix::fs::symlink(dir.0.join("missing-gitdir"), nested.join(".git"))
+        .expect("dangling git link");
+    assert_unlisted_edit_requires_lease(&dir.0, &linked, &nested.join("new.rs"));
+}
+
+#[test]
+fn an_unlisted_checkout_with_a_nested_git_fifo_still_requires_a_lease() {
+    let (dir, main, linked) = unlisted_hook_checkout();
+    let nested = main.join("nested");
+    fs::create_dir(&nested).expect("nested folder");
+    let status = Command::new("mkfifo")
+        .arg(nested.join(".git"))
+        .status()
+        .expect("mkfifo");
+    assert!(status.success(), "{status}");
+    assert_unlisted_edit_requires_lease(&dir.0, &linked, &nested.join("new.rs"));
 }
 
 #[test]
@@ -1178,11 +1366,11 @@ fn a_live_marker_does_not_assign_an_unrelated_codex_session() {
     let a = "019a1111-1111-7111-8111-111111111111";
     let b = "019a1111-1111-7111-8111-222222222222";
     let seq = send(&repo, "agent-a", "handoff", "private body");
-    let _mark = mdkg_run::hooks::record_turn(
+    let _mark = mdkg_session::hooks::record_turn(
         &repo.join(".git"),
         "shared",
         "agent-a",
-        mdkg_run::profile::Harness::Codex,
+        mdkg_session::Harness::Codex,
         a,
         &repo,
     )
@@ -1236,7 +1424,7 @@ fn a_start_delivery_of_the_reserved_sequence_survives_rollback() {
     );
     let seq = send(&repo, "agent-a", "question", "second");
     assert_eq!(
-        mdkg_run::hooks::reserve_reminder(&common, "agent-a", "overlap", seq),
+        mdkg_api::hook::mail::reserve_reminder(&common, "agent-a", "overlap", seq),
         Some(previous)
     );
     let (_, out, _) = hook(
@@ -1247,11 +1435,11 @@ fn a_start_delivery_of_the_reserved_sequence_survives_rollback() {
     );
     assert!(out.contains(&format!("#{seq} question")), "{out}");
     assert!(
-        !mdkg_run::hooks::unclaim_reminder(&common, "agent-a", "overlap", seq, previous),
+        !mdkg_api::hook::mail::unclaim_reminder(&common, "agent-a", "overlap", seq, previous),
         "the start hook already delivered the reserved sequence"
     );
     assert_eq!(
-        mdkg_run::hooks::reminded_through(&common, "agent-a", "overlap"),
+        mdkg_api::hook::mail::reminded_through(&common, "agent-a", "overlap"),
         seq
     );
     let (_, out, _) = hook(
@@ -2613,12 +2801,12 @@ fn a_push_from_inside_a_live_turn_is_its_agents_wherever_it_runs() {
         &["remote", "add", "origin", bare.to_str().expect("utf8")],
     );
     let common = mdkg_coord_sqlite::git::common_dir(&repo).expect("common");
-    let _turn = mdkg_run::hooks::record_turn_context(
+    let _turn = mdkg_session::hooks::record_turn_context(
         &common,
         "turn-live-1",
-        &mdkg_run::hooks::TurnContext {
+        &mdkg_session::hooks::TurnContext {
             actor: "agent-t".into(),
-            harness: mdkg_run::profile::Harness::Claude,
+            harness: mdkg_session::Harness::Claude,
             session: Some("s".into()),
             cwd: repo.clone(),
             starting_head: None,
@@ -2689,12 +2877,12 @@ fn a_push_from_a_bare_repository_inside_a_live_turn_is_refused() {
         &bare,
         &["config", "core.hooksPath", ours.to_str().expect("utf8")],
     );
-    let _turn = mdkg_run::hooks::record_turn_context(
+    let _turn = mdkg_session::hooks::record_turn_context(
         &bare,
         "turn-bare-1",
-        &mdkg_run::hooks::TurnContext {
+        &mdkg_session::hooks::TurnContext {
             actor: "agent-t".into(),
-            harness: mdkg_run::profile::Harness::Codex,
+            harness: mdkg_session::Harness::Codex,
             session: Some("s".into()),
             cwd: bare.clone(),
             starting_head: None,
@@ -2865,6 +3053,319 @@ fn install_and_undo_git_hooks_keep_an_existing_hooks_path() {
     assert_eq!(hooks_path(), ".husky");
     assert!(!ours.exists());
     assert!(husky.join("pre-commit").is_file());
+}
+
+/// A repository with `hooks:git` installed to run `bin`, and its own
+/// pre-commit hook, which leaves a mark when it runs; the scratch folder,
+/// the repository and the mark's path. A file is staged for a commit.
+fn git_hooks_running(bin: &str) -> (Scratch, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, repo) = repo();
+    let common = mdkg_coord_sqlite::git::common_dir(&repo).expect("common");
+    let own = common.join("hooks/pre-commit");
+    fs::create_dir_all(own.parent().expect("hooks")).expect("hooks dir");
+    let ran = dir.0.join("own-hook-ran");
+    fs::write(
+        &own,
+        format!("#!/bin/sh\necho ran >> '{}'\n", ran.display()),
+    )
+    .expect("own hook");
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).expect("runnable");
+    mdkg_run::install::hook_files::git_install(&repo, bin).expect("install");
+    fs::write(repo.join("README.md"), "changed\n").expect("edit");
+    git(&repo, &["add", "README.md"]);
+    (dir, repo, ran)
+}
+
+/// A stand-in for mdkg at `dir/name` that runs `body`.
+fn fake_mdkg(dir: &Path, name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("fake mdkg");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("runnable");
+    path.to_string_lossy().into_owned()
+}
+
+/// A person's commit with `env` set: its exit code and stderr.
+fn person_commits(repo: &Path, env: &[(&str, &Path)]) -> (i32, String) {
+    let mut cmd = Command::new("git");
+    isolated(&mut cmd)
+        .arg("-C")
+        .arg(repo)
+        .args(["commit", "-qm", "person"]);
+    for m in AGENT_MARKERS {
+        cmd.env_remove(m);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("git runs");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// A stopped commit: refused, nothing committed, and the repository's own
+/// hook never reached.
+fn assert_stopped(repo: &Path, ran: &Path, code: i32, err: &str) {
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(
+        rev(repo, "HEAD"),
+        rev(repo, "main"),
+        "nothing committed: {err}"
+    );
+    assert!(!ran.exists(), "the own hook ran after a stop: {err}");
+}
+
+/// An mdkg binary that's gone (moved or uninstalled) can't scan, and
+/// `hooks:git` never breaks a commit for it: a warning, then the
+/// repository's own hook, and the commit (task-01a1f11c, recalibrated).
+#[test]
+fn a_git_hook_whose_mdkg_is_missing_warns_and_commits() {
+    let (dir, repo, ran) = git_hooks_running("/nonexistent/mdkg-moved/mdkg");
+    let (code, err) = person_commits(&repo, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("can't find mdkg at /nonexistent/mdkg-moved/mdkg"),
+        "{err}"
+    );
+    assert!(err.contains("going on"), "{err}");
+    assert_ne!(rev(&repo, "HEAD"), rev(&repo, "main"), "committed");
+    assert_eq!(fs::read_to_string(&ran).expect("own hook ran"), "ran\n");
+    drop(dir);
+}
+
+/// Once mdkg can run, no temporary file for git's input stops the commit:
+/// nothing would scan it.
+#[test]
+fn a_git_hook_with_no_temporary_file_stops_the_commit() {
+    let (dir, repo, ran) = git_hooks_running(env!("CARGO_BIN_EXE_mdkg"));
+    let missing = dir.0.join("no-such-tmp");
+    let (code, err) = person_commits(&repo, &[("TMPDIR", &missing)]);
+    assert_stopped(&repo, &ran, code, &err);
+    assert!(err.contains("couldn't make a temporary file"), "{err}");
+    assert!(err.contains("stopping"), "{err}");
+}
+
+/// mdkg failing with an error of its own (exit 2: the scan couldn't run
+/// its course) stops the commit; it isn't a pass.
+#[test]
+fn a_git_hook_whose_scanner_errors_stops_the_commit() {
+    let (dir, repo, ran) = git_hooks_running("/unused");
+    let bin = fake_mdkg(&dir.0, "mdkg", "echo 'mdkg: the scan failed' >&2\nexit 2");
+    mdkg_run::install::hook_files::git_install(&repo, &bin).expect("reinstall");
+    let (code, err) = person_commits(&repo, &[]);
+    assert_stopped(&repo, &ran, code, &err);
+    assert!(err.contains("the scan failed"), "{err}");
+    assert!(
+        err.contains("hook failed (exit 2), so nothing checked this pre-commit"),
+        "{err}"
+    );
+}
+
+/// mdkg ending any other way (killed by a signal, here) stops the commit.
+#[test]
+fn a_git_hook_whose_mdkg_exits_unexpectedly_stops_the_commit() {
+    let (dir, repo, ran) = git_hooks_running("/unused");
+    let bin = fake_mdkg(&dir.0, "mdkg", "kill -9 $$");
+    mdkg_run::install::hook_files::git_install(&repo, &bin).expect("reinstall");
+    let (code, err) = person_commits(&repo, &[]);
+    assert_stopped(&repo, &ran, code, &err);
+    assert!(err.contains("hook failed (exit 137)"), "{err}");
+}
+
+/// A file at mdkg's path that can't run (its execute bit gone) isn't a
+/// missing mdkg: the commit stops, and the repository's own hook never
+/// runs (review 1 F1).
+#[test]
+fn a_git_hook_whose_mdkg_isnt_executable_stops_the_commit() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, repo, ran) = git_hooks_running("/unused");
+    let bin = fake_mdkg(&dir.0, "mdkg", "exit 0");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).expect("not runnable");
+    mdkg_run::install::hook_files::git_install(&repo, &bin).expect("reinstall");
+    let (code, err) = person_commits(&repo, &[]);
+    assert_stopped(&repo, &ran, code, &err);
+    assert!(
+        err.contains("can't run it (not an executable file), so nothing checked this pre-commit"),
+        "{err}"
+    );
+    assert!(!err.contains("going on"), "{err}");
+}
+
+/// An empty executable file at mdkg's path (an interrupted copy) would
+/// run as an empty script and pass: it stops the commit instead (review 2
+/// F4).
+#[test]
+fn a_git_hook_whose_mdkg_is_an_empty_file_stops_the_commit() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, repo, ran) = git_hooks_running("/unused");
+    let bin = dir.0.join("mdkg");
+    fs::write(&bin, "").expect("empty mdkg");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("runnable");
+    mdkg_run::install::hook_files::git_install(&repo, bin.to_str().expect("utf8"))
+        .expect("reinstall");
+    let (code, err) = person_commits(&repo, &[]);
+    assert_stopped(&repo, &ran, code, &err);
+    assert!(
+        err.contains("can't run it (not an executable file), so nothing checked this pre-commit"),
+        "{err}"
+    );
+}
+
+/// The real scanner on input it can't read (a staged blob whose object is
+/// gone) refuses, and the hook stops the commit on that refusal (review 1
+/// F2).
+#[test]
+fn a_git_hook_whose_real_scanner_cant_read_the_input_stops_the_commit() {
+    let (_dir, repo, ran) = git_hooks_running(env!("CARGO_BIN_EXE_mdkg"));
+    let out = isolated(
+        Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["rev-parse", ":README.md"]),
+    )
+    .output()
+    .expect("rev-parse");
+    let blob = String::from_utf8(out.stdout)
+        .expect("utf8")
+        .trim()
+        .to_string();
+    let common = mdkg_coord_sqlite::git::common_dir(&repo).expect("common");
+    fs::remove_file(common.join("objects").join(&blob[..2]).join(&blob[2..]))
+        .expect("the staged blob's object");
+    let (code, err) = person_commits(&repo, &[]);
+    assert_stopped(&repo, &ran, code, &err);
+    assert!(err.contains("couldn't scan this for credentials"), "{err}");
+    assert!(err.contains("an object to scan is missing"), "{err}");
+}
+
+/// git's input that can't be copied (stdin a folder, here) stops the hook
+/// before mdkg or the repository's own hook runs (review 1 F3).
+#[test]
+fn a_git_hook_whose_input_copy_fails_stops_before_any_scan() {
+    let (dir, repo, ran) = git_hooks_running("/unused");
+    let scanned = dir.0.join("scanner-ran");
+    let bin = fake_mdkg(
+        &dir.0,
+        "mdkg",
+        &format!("echo ran >> '{}'\nexit 0", scanned.display()),
+    );
+    mdkg_run::install::hook_files::git_install(&repo, &bin).expect("reinstall");
+    let common = mdkg_coord_sqlite::git::common_dir(&repo).expect("common");
+    let hook = mdkg_run::install::hook_files::git_hooks_dir(&common).join("pre-commit");
+    let out = isolated(&mut Command::new(&hook))
+        .current_dir(&repo)
+        .stdin(fs::File::open(&dir.0).expect("a folder as stdin"))
+        .output()
+        .expect("run the hook");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("couldn't copy git's input"), "{err}");
+    assert!(!scanned.exists(), "mdkg ran on a partial copy: {err}");
+    assert!(!ran.exists(), "the own hook ran: {err}");
+}
+
+/// A refusal (exit 1) still stops the commit with mdkg's own reason, and
+/// isn't reported as a failure.
+#[test]
+fn a_git_hook_denial_still_stops_the_commit() {
+    let (_dir, repo, ran) = git_hooks_running(env!("CARGO_BIN_EXE_mdkg"));
+    let token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
+    fs::write(repo.join("src/lib.rs"), format!("// key {token}\n")).expect("key");
+    git(&repo, &["add", "src/lib.rs"]);
+    let (code, err) = person_commits(&repo, &[]);
+    assert_stopped(&repo, &ran, code, &err);
+    assert!(
+        err.contains("credential-shaped string to src/lib.rs"),
+        "{err}"
+    );
+    assert!(!err.contains("nothing checked"), "{err}");
+}
+
+/// A hook an older install wrote (one that went on past a failed mdkg)
+/// is stale to `doctor`, and a plain `install` rewrites it to fail closed.
+#[test]
+fn a_plain_install_refreshes_an_old_git_hook() {
+    let (dir, _) = repo();
+    let repo = dir.0.join("fresh-git");
+    fs::create_dir(&repo).expect("fresh project");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let home = dir.0.join("home");
+    fs::create_dir_all(&home).expect("home");
+    let run = |args: &[&str]| {
+        let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("CODEX_HOME", home.join(".codex"))
+            .args(["--as", "installer"])
+            .args(args)
+            .arg("--json")
+            .output()
+            .expect("run mdkg");
+        serde_json::from_slice::<Value>(&out.stdout).expect("json")
+    };
+    let hooks_check = || {
+        run(&["doctor"])["data"]["checks"]
+            .as_array()
+            .and_then(|a| a.iter().find(|c| c["name"] == "hooks"))
+            .expect("hooks check")
+            .clone()
+    };
+    assert_eq!(run(&["init", "--work", "local"])["ok"], true);
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &["commit", "-q", "--no-verify", "-m", "local project"],
+    );
+    let bin = env!("CARGO_BIN_EXE_mdkg");
+    let installed = run(&["install", "--enable", "hooks:git", "--binary", bin]);
+    assert_eq!(installed["ok"], true, "{installed}");
+    let common = mdkg_coord_sqlite::git::common_dir(&repo).expect("common");
+    let hook = mdkg_run::install::hook_files::git_hooks_dir(&common).join("pre-commit");
+    let current = fs::read_to_string(&hook).expect("installed hook");
+    // The hook as the previous release wrote it: an mdkg failing other
+    // than by a refusal went on.
+    let old = format!(
+        "#!/bin/sh\n# Written by mdkg (hooks:git). It runs mdkg's rules for this hook, then\n\
+         # the hook of the folder core.hooksPath named before, so no hook stops running.\n\
+         name='pre-commit'\nprev=''\n\
+         if [ -z \"$prev\" ]; then prev=\"$(git rev-parse --git-common-dir)/hooks\"; fi\n\
+         case \"$prev\" in /*) ;; *) prev=\"$(pwd)/$prev\" ;; esac\n\
+         if ! input=\"$(mktemp \"${{TMPDIR:-/tmp}}/mdkg-git-hook.XXXXXX\")\"; then\n\
+         \x20 echo \"mdkg's $name hook couldn't run (no temporary file); going on\" >&2\n\
+         \x20 if [ -x \"$prev/$name\" ]; then exec \"$prev/$name\" \"$@\"; fi\n\
+         \x20 exit 0\nfi\ntrap 'rm -f \"$input\"' EXIT\n\
+         if ! cat > \"$input\"; then\n\
+         \x20 echo \"mdkg's $name hook couldn't copy git's input, so no hook would see all of it; stopping\" >&2\n\
+         \x20 exit 1\nfi\n\
+         '{bin}' hooks run --harness git --native \"$name\" -- \"$@\" < \"$input\"\n\
+         status=$?\nif [ \"$status\" -eq 1 ]; then exit 1; fi\n\
+         if [ \"$status\" -ne 0 ]; then echo \"mdkg's $name hook didn't run (exit $status); going on\" >&2; fi\n\
+         if [ -x \"$prev/$name\" ]; then \"$prev/$name\" \"$@\" < \"$input\"; exit $?; fi\nexit 0\n"
+    );
+    assert_ne!(old, current);
+    fs::write(&hook, &old).expect("old hook");
+    let stale = hooks_check();
+    assert_ne!(stale["status"], "ok", "{stale}");
+    assert!(
+        stale
+            .to_string()
+            .contains("differ from what an install writes"),
+        "{stale}"
+    );
+    let refreshed = run(&["install", "--binary", bin]);
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    let now = fs::read_to_string(&hook).expect("refreshed hook");
+    assert_eq!(now, current);
+    assert!(
+        now.contains("so nothing checked this $name; stopping"),
+        "{now}"
+    );
+    assert_eq!(hooks_check()["status"], "ok");
 }
 
 /// `hooks:git` against the `core.hooksPath` git really uses: a global one
@@ -3578,4 +4079,262 @@ fn a_commit_releases_the_leases_it_settled() {
     assert_eq!(code, 0, "{err}");
     assert!(!err.contains("released the leases"), "{err}");
     assert_eq!(held("agent-b"), ["src/lib.rs"]);
+}
+
+/// `hook wait` starts no git at all: it finds the repository and reads it
+/// in-process, as it starts and at each look after, so an idle wait of
+/// 1 s or 3 s starts none, on the doorbell and with polling forced
+/// (`MDKG_WAKE=poll`, looking every `MDKG_WAIT_POLL_MS`). Polling, it
+/// still wakes on mail.
+#[cfg(unix)]
+#[test]
+fn an_idle_wait_starts_no_git_process_after_it_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, repo) = repo();
+    let real = String::from_utf8(
+        Command::new("/bin/sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .expect("sh")
+            .stdout,
+    )
+    .expect("utf-8");
+    let shim = dir.0.join("shim");
+    fs::create_dir_all(&shim).expect("shim");
+    fs::write(
+        shim.join("git"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$SPAWN_LOG\"\nexec {} \"$@\"\n",
+            real.trim()
+        ),
+    )
+    .expect("shim");
+    fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755)).expect("chmod");
+    let path = format!(
+        "{}:{}",
+        shim.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let log = dir.0.join("spawns.log");
+    let input = json!({"session_id": "s", "cwd": repo});
+    let spawns = |mode: &str, timeout: &str| {
+        fs::write(&log, "").expect("log");
+        let (code, out, err) = hook_env(
+            &repo,
+            Some("agent-a"),
+            &["wait", "--harness", "claude", "--timeout", timeout],
+            &input,
+            &[
+                ("PATH", path.as_str()),
+                ("SPAWN_LOG", log.to_str().expect("utf-8 path")),
+                ("MDKG_WAKE", mode),
+            ],
+        );
+        assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""), "{mode}");
+        fs::read_to_string(&log).expect("log").lines().count()
+    };
+    // The shim counts git when git runs through it.
+    fs::write(&log, "").expect("log");
+    let version = Command::new("git")
+        .arg("--version")
+        .env("PATH", &path)
+        .env("SPAWN_LOG", &log)
+        .output()
+        .expect("git through the shim");
+    assert!(version.status.success(), "{version:?}");
+    assert_eq!(fs::read_to_string(&log).expect("log").lines().count(), 1);
+    for mode in ["", "poll"] {
+        // The first wait makes the session's records.
+        spawns(mode, "0");
+        assert_eq!(spawns(mode, "1"), 0, "{mode}: git started in a 1 s wait");
+        assert_eq!(spawns(mode, "3"), 0, "{mode}: git started in a 3 s wait");
+    }
+    // Polling, mail still wakes it.
+    let waiter = {
+        let (r, i) = (repo.clone(), input.clone());
+        std::thread::spawn(move || {
+            hook_env(
+                &r,
+                Some("agent-a"),
+                &["wait", "--harness", "claude", "--timeout", "20"],
+                &i,
+                &[("MDKG_WAKE", "poll")],
+            )
+        })
+    };
+    let seq = send(&repo, "agent-a", "question", "body");
+    let (code, _, err) = waiter.join().expect("waited");
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains(&format!("#{seq} question from orchestrator")),
+        "{err}"
+    );
+}
+
+/// A store left with a hot journal (a writer that crashed mid-commit)
+/// can't be read by a read-only look. The wait then reads as the polling
+/// wait did, through a writable open that recovers it, and wakes on the
+/// mail already committed.
+#[test]
+fn a_wait_wakes_on_mail_in_a_store_left_with_a_hot_journal() {
+    let (_dir, repo) = repo();
+    let seq = send(&repo, "agent-a", "question", "body");
+    let path = repo.join(".git/mdkg/coord.sqlite");
+    let writer = rusqlite::Connection::open(&path).expect("writer");
+    writer
+        .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN IMMEDIATE;")
+        .expect("rollback mode");
+    for n in 0..200 {
+        writer
+            .execute(
+                "INSERT INTO events(seq,event) VALUES (?1,?2)",
+                rusqlite::params![1_000_000 + n, "x".repeat(4000)],
+            )
+            .expect("spill pages");
+    }
+    let journal = path.with_file_name("coord.sqlite-journal");
+    let database = fs::read(&path).expect("hot database");
+    let hot = fs::read(&journal).expect("hot journal");
+    writer.execute_batch("ROLLBACK;").expect("rollback");
+    drop(writer);
+    fs::write(&path, database).expect("restore hot database");
+    fs::write(&journal, hot).expect("restore hot journal");
+    for mode in ["", "poll"] {
+        let (code, _, err) = hook_env(
+            &repo,
+            Some("agent-a"),
+            &["wait", "--harness", "claude", "--timeout", "10"],
+            &json!({"session_id": format!("s{mode}"), "cwd": repo}),
+            &[("MDKG_WAKE", mode)],
+        );
+        assert_eq!(code, 2, "{mode}: {err}");
+        assert!(
+            err.contains(&format!("#{seq} question from orchestrator")),
+            "{mode}: {err}"
+        );
+    }
+}
+
+/// Mail a role brought is read again once the role ends, though no
+/// commit marks its end: a wait that couldn't record a reminder while the
+/// actor held the role doesn't wake for it after.
+#[test]
+fn a_wait_does_not_wake_for_a_role_that_ended_without_a_commit() {
+    let (_dir, repo) = repo();
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(&repo)
+        .args(["--as", "agent-a", "claim", "role:rev", "--json"])
+        .env("MDKG_LEASE_TTL_MS", "1500")
+        .output()
+        .expect("claim");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    // A reminder can't be recorded while a folder stands at its lock.
+    let lock = repo.join(".git/mdkg/hooks/reminded/agent-a.lock");
+    fs::create_dir_all(&lock).expect("lock folder");
+    let role = mdkg(
+        &repo,
+        "orchestrator",
+        &[
+            "msg", "send", "--to", "role:rev", "--kind", "question", "--text", "body",
+        ],
+    );
+    let role = role["data"]["message"]["seq"].as_u64().expect("seq");
+    let input = json!({"session_id": "s", "cwd": repo});
+    let waiter = {
+        let (r, i) = (repo.clone(), input.clone());
+        std::thread::spawn(move || {
+            hook_env(
+                &r,
+                Some("agent-a"),
+                &["wait", "--harness", "claude", "--timeout", "5"],
+                &i,
+                &[("MDKG_WAKE", "poll")],
+            )
+        })
+    };
+    // The role has ended by then; the reminder can be recorded after.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    fs::remove_dir(&lock).expect("lock folder");
+    let (code, out, err) = waiter.join().expect("waited");
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""), "#{role}");
+    // The record works: mail to the actor wakes the next wait.
+    let seq = send(&repo, "agent-a", "question", "body");
+    let (code, _, err) = hook(
+        &repo,
+        Some("agent-a"),
+        &["wait", "--harness", "claude", "--timeout", "5"],
+        &input,
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains(&format!("#{seq} question from orchestrator")),
+        "{err}"
+    );
+}
+
+/// `task.fresh` in a graph whose work nodes live in the store's work
+/// folder under `.git` (`--work local`): an edit to a node claimed in the
+/// agent's running turn is refused by its named scope; once the turn ends,
+/// the same edit passes.
+#[test]
+fn task_fresh_refuses_an_edit_to_a_local_work_node_claimed_in_the_turn() {
+    let (dir, _) = repo();
+    let repo = dir.0.join("local-work");
+    fs::create_dir(&repo).expect("fresh project");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    mdkg(&repo, "installer", &["init", "--work", "local"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "local project"]);
+    work_template::claimable_work_template(&repo, "task");
+    let made = mdkg(&repo, "agent-a", &["new", "task", "Fix the login page"]);
+    let id = made["data"]["node"]["id"]
+        .as_str()
+        .or_else(|| made["data"]["id"].as_str())
+        .unwrap_or_else(|| panic!("{made}"))
+        .to_string();
+    let shown = mdkg(&repo, "agent-a", &["show", &id]);
+    let path = shown["data"]["path"]
+        .as_str()
+        .or_else(|| shown["data"]["node"]["path"].as_str())
+        .unwrap_or_else(|| panic!("{shown}"))
+        .to_string();
+    let file = if Path::new(&path).is_absolute() {
+        PathBuf::from(&path)
+    } else {
+        repo.join(&path)
+    };
+    assert!(file.is_file(), "{}", file.display());
+    let common = mdkg_coord_sqlite::git::common_dir(&repo).expect("common");
+    assert!(
+        fs::canonicalize(&file)
+            .expect("node")
+            .starts_with(fs::canonicalize(&common).expect("common")),
+        "a local work node lives under the git folder: {}",
+        file.display()
+    );
+    mdkg(&repo, "agent-a", &["claim", "run:agent-a"]);
+    mdkg(&repo, "agent-a", &["claim", &id]);
+    let edit = json!({"session_id": "s", "cwd": repo, "hook_event_name": "PreToolUse",
+                      "tool_name": "Write", "tool_input": {"file_path": file}});
+    let ask = || {
+        hook(
+            &repo,
+            Some("agent-a"),
+            &["run", "--harness", "claude", "--native", "PreToolUse"],
+            &edit,
+        )
+        .1
+    };
+    let out = ask();
+    assert!(
+        out.contains("claimed in this turn; your next turn starts fresh on it"),
+        "{out}"
+    );
+    mdkg(&repo, "agent-a", &["release", "run:agent-a"]);
+    let out = ask();
+    assert!(!out.contains("claimed in this turn"), "{out}");
 }

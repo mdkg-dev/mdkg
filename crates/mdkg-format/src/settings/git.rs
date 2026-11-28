@@ -67,6 +67,9 @@ pub struct Repository {
     pub top: PathBuf,
     pub common: PathBuf,
     pub prefix: PathBuf,
+    /// The checkout's own git folder: `common` for a main checkout, and a
+    /// linked worktree's administrative folder otherwise.
+    pub gitdir: PathBuf,
 }
 
 /// The nearest checkout boundary. Malformed metadata is an error, never
@@ -99,6 +102,7 @@ pub fn discover(root: &Path) -> Result<Option<Repository>, String> {
             top: dir.into(),
             common,
             prefix: root.strip_prefix(dir).map_err(|e| e.to_string())?.into(),
+            gitdir,
         }));
     }
     Ok(None)
@@ -150,9 +154,17 @@ fn directories(dot_git: &Path) -> Result<(PathBuf, PathBuf), String> {
     Ok((gitdir, common))
 }
 
+/// The HEAD file a reftable repository writes in place of a real ref.
+const REFTABLE_HEAD_STUB: &str = "ref: refs/heads/.invalid";
+
 /// Git's written HEAD forms, without resolving refs or requiring an object.
+/// A reftable repository keeps its real HEAD in the reftable and writes
+/// exactly this stub to every HEAD file, so older tools see a repository.
 fn valid_head(text: &str) -> bool {
     let text = text.strip_suffix('\n').unwrap_or(text);
+    if text == REFTABLE_HEAD_STUB {
+        return true;
+    }
     if let Some(reference) = text.strip_prefix("ref: refs/") {
         !reference.ends_with('.')
             && !reference.contains("..")
@@ -326,8 +338,9 @@ fn line(text: &str) -> &str {
 }
 
 /// A small regular file's text: opened without blocking (a FIFO where a
-/// file belongs can't hang a read), at most 4 KiB, and UTF-8.
-fn read_small(path: &Path) -> Result<String, String> {
+/// file belongs can't hang a read), at most 4 KiB, and UTF-8. Public for
+/// callers that read more of a `.git` layout than [`discover`] does.
+pub fn read_small(path: &Path) -> Result<String, String> {
     read_bounded(path, 4096, false)
 }
 
@@ -352,4 +365,18 @@ fn read_bounded(path: &Path, limit: u64, nofollow: bool) -> Result<String, Strin
         return Err(format!("{} is too long for git metadata", path.display()));
     }
     String::from_utf8(bytes).map_err(|e| fail(&e))
+}
+
+#[cfg(test)]
+mod head_tests {
+    use super::valid_head;
+
+    #[test]
+    fn the_reftable_stub_is_a_valid_head_but_other_dot_names_are_not() {
+        assert!(valid_head("ref: refs/heads/.invalid\n"));
+        assert!(valid_head("ref: refs/heads/main\n"));
+        assert!(!valid_head("ref: refs/heads/.hidden\n"));
+        assert!(!valid_head("ref: refs/heads/.invalid/x\n"));
+        assert!(!valid_head("ref: refs/heads/x/.invalid\n"));
+    }
 }

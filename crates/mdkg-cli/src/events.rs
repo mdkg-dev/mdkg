@@ -1,0 +1,103 @@
+//! `mdkg events`: its arguments and text. The operation is
+//! `mdkg_api::events::wait`.
+
+use clap::Subcommand;
+
+pub use mdkg_api::events::WaitData;
+
+use crate::output;
+
+#[derive(Debug, Subcommand)]
+pub enum EventsCommand {
+    /// Wait for the first event after a cursor that the selection takes
+    /// (queue items, mail, review rounds); none at the timeout.
+    #[command(after_help = examples!(
+        "events wait --agent <agent> --after <cursor> --json",
+        "events wait --agent <agent> --types 'mdkg.queue.*' --timeout 60",
+        "events wait --mailbox <mailbox> --types mdkg.message.sent --json"
+    ))]
+    Wait {
+        /// Wait just after this opaque event cursor (an answer's `cursor`;
+        /// `start` for the whole history). Without it, only events written
+        /// after the wait opens count.
+        #[arg(long, value_name = "CURSOR")]
+        after: Option<String>,
+        /// Event types, repeated or comma-separated; a trailing `*`
+        /// matches a prefix.
+        #[arg(long, value_delimiter = ',')]
+        types: Vec<String>,
+        /// Events of these channels, including messages posted to them
+        /// (repeatable).
+        #[arg(long, value_name = "NAME")]
+        channel: Vec<String>,
+        /// Events for messages delivered to this mailbox.
+        #[arg(long, value_name = "NAME")]
+        mailbox: Option<String>,
+        /// Events for this agent: queue items for it or claimed by it,
+        /// review rounds it reviews or requested, and its mail.
+        #[arg(long, value_name = "NAME")]
+        agent: Option<String>,
+        /// Give up after this many seconds and answer no event (600 by
+        /// default, and at most).
+        #[arg(long, value_name = "SECONDS")]
+        timeout: Option<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+impl EventsCommand {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Wait { .. } => "events.wait",
+        }
+    }
+
+    pub fn json(&self) -> bool {
+        match self {
+            Self::Wait { json, .. } => *json,
+        }
+    }
+}
+
+fn print_wait(d: &WaitData) {
+    match &d.event {
+        Some(e) => println!("{} {}", e.kind, e.subjects.join(" ")),
+        None => println!("no event"),
+    }
+    if let Some(cursor) = &d.cursor {
+        println!("cursor {cursor}");
+    }
+}
+
+/// Runs a moved `events` command through the registry's operation.
+pub(crate) fn run_moved(
+    op: &'static mdkg_api::OpSpec,
+    matches: &clap::ArgMatches,
+    global: crate::dispatch::Global<'_>,
+    command: &EventsCommand,
+) -> u8 {
+    use crate::dispatch::run_as;
+    match command {
+        EventsCommand::Wait { .. } => run_as::<
+            mdkg_api::events::wait::WaitRequest,
+            mdkg_api::events::wait::WaitData,
+        >(op, matches, global, print_wait),
+    }
+}
+
+/// The moved command reached its old arm: main dispatches it first, so
+/// this never runs; it answers rather than panics.
+pub(crate) fn moved_elsewhere(command: &EventsCommand) -> u8 {
+    let name = command.name();
+    output::emit::<()>(
+        name,
+        command.json(),
+        output::Report::failed(mdkg_api::GraphError::failure(
+            mdkg_api::Code::ApiUnsupported,
+            format!("`{name}` runs through the registry's dispatcher"),
+        )),
+        |_| {},
+    )
+}

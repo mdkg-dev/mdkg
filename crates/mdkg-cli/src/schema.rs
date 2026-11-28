@@ -8,17 +8,17 @@ use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema};
 use serde_json::{Value, json};
 
-use crate::affected::AffectedData;
-use crate::backup::{RestoreData, SnapshotsData};
-use crate::coord::{
-    AbandonData, ClaimData, HoldsData, ReleaseOutput, RenewData, StatusData, SyncData,
-};
+use crate::coord::{ClaimData, HoldsData, ReleaseOutput, RenewData, StatusData};
 use crate::msg::{
     AckData, ChannelData, ChannelListData, DecisionsData, DigestData, ForwardData, InboxData,
     RoomData, RoomListData, SendData, ThreadData,
 };
-use crate::output::{Envelope, ListData, ShowData, ValidateData, schema_id};
-use crate::write::{DoneData, FormatData, NewData, NextData, UpdateData};
+use crate::output::{ListData, ShowData, ValidateData};
+use mdkg_api::backup::{RestoreData, SnapshotsData};
+use mdkg_api::envelope::schema_id;
+use mdkg_api::goals::{GoalChangeData, GoalCurrentData, GoalNextData, NextData};
+use mdkg_api::leases::update::UpdateData;
+use mdkg_api::record::{done::DoneData, format::FormatData, new::NewData};
 
 /// Every JSON contract, including agent definitions. `cli` is the envelope
 /// for arguments that name no command, which never carries data.
@@ -31,18 +31,43 @@ pub const COMMANDS: &[&str] = &[
     "graph.backrefs",
     "graph.ready",
     "graph.critical-path",
+    "graph.changed-paths",
     "graph.remote.approve",
     "graph.sync",
     "graph.conflicts",
     "graph.resolve",
+    "graph.commit",
+    "graph.sync-checkout",
     "scratch.path",
+    "main.observe",
+    "main.contains",
+    "main.wave",
+    "main.receipt",
+    "session.list",
+    "session.show",
+    "session.boot",
+    "session.open",
+    "session.transition",
+    "session.touch",
+    "queue.list",
+    "queue.show",
+    "queue.summary",
+    "queue.enqueue",
+    "queue.claim",
+    "queue.complete",
+    "queue.cancel",
     "node.edit",
     "node.save",
     "work.localize",
     "config.show",
+    "config.metadata",
     "config.set",
     "config.unset",
+    "context.show",
+    "context.pin",
+    "context.unpin",
     "pack",
+    "refs",
     "show",
     "validate",
     "claim",
@@ -50,11 +75,13 @@ pub const COMMANDS: &[&str] = &[
     "renew",
     "holds",
     "lease.request",
+    "lease.stats",
     "status",
     "sync",
     "abandon",
     "new",
     "done",
+    "batch",
     "update",
     "next",
     "goal.current",
@@ -62,21 +89,25 @@ pub const COMMANDS: &[&str] = &[
     "goal.activate",
     "goal.pause",
     "goal.done",
-    "goal.claim",
     "format",
     "retype",
     "msg.send",
     "msg.inbox",
     "msg.pending",
+    "msg.answered",
     "msg.digest",
     "msg.wait",
     "msg.watch",
+    "events.wait",
     "msg.ack",
     "msg.forward",
     "msg.thread",
     "msg.import",
+    "msg.relay-in",
     "msg.decisions",
     "msg.list",
+    "msg.health",
+    "msg.stats",
     "channel.create",
     "channel.join",
     "channel.leave",
@@ -96,6 +127,7 @@ pub const COMMANDS: &[&str] = &[
     "agents.stop",
     "agents.logs",
     "agents.turns",
+    "agents.events",
     "agents.status",
     "agents.list",
     "agents.resume",
@@ -107,6 +139,7 @@ pub const COMMANDS: &[&str] = &[
     "anchor",
     "export",
     "verify",
+    "guard",
     "version",
     "init",
     "doctor",
@@ -115,15 +148,25 @@ pub const COMMANDS: &[&str] = &[
     "skills.validate",
     "skills.sync",
     "skills.add",
+    "source.add",
+    "source.status",
+    "source.diff",
+    "source.fetch",
+    "source.outdated",
+    "source.update",
     "migrate",
-    "affected",
     "serve",
     "serve.status",
+    "machine.show",
     "req.list",
     "run.fault",
+    "run.supervisor_counts",
     "entry.list",
     "entry.show",
     "entry.gate",
+    "entry.standing",
+    "entry.landing",
+    "review.rounds",
     "entry.update",
     "entry.add",
     "entry.ask",
@@ -131,8 +174,10 @@ pub const COMMANDS: &[&str] = &[
     "entry.decide",
     "entry.propose",
     "entry.complete",
+    "entry.finding",
     "entry.fix",
     "entry.verify",
+    "entry.attest",
     "entry.reopen",
     "entry.reject",
     "entry.dispute",
@@ -141,6 +186,7 @@ pub const COMMANDS: &[&str] = &[
     "entry.outdated",
     "entry.withdraw",
     "entry.close",
+    "entry.confirm",
     "entry.resolve",
     "entry.move",
     "entry.req",
@@ -204,21 +250,7 @@ fn raw<T: JsonSchema>(title: &str) -> Schema {
 }
 
 fn envelope<T: JsonSchema>(command: &str) -> Schema {
-    // The serialize contract: a field the output omits when empty isn't
-    // `required`.
-    let mut schema = SchemaSettings::draft2020_12()
-        .for_serialize()
-        .into_generator()
-        .into_root_schema_for::<Envelope<T>>();
-    let id = schema_id(command);
-    schema.insert("title".into(), json!(id));
-    if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        props.insert(
-            "schema".into(),
-            json!({ "description": "`mdkg.<command>.v<major>`.", "const": id }),
-        );
-    }
-    schema
+    mdkg_api::envelope::schema::<T>(&schema_id(command))
 }
 
 /// The lease-authority contract this build speaks, for a host's caller to
@@ -246,14 +278,15 @@ fn output_schema(command: &str) -> Option<Schema> {
         "agent" => {
             let mut schema = SchemaSettings::draft2020_12()
                 .into_generator()
-                .into_root_schema_for::<mdkg_run::orchestration::agent::Definition>();
+                .into_root_schema_for::<mdkg_session::orchestration::agent::Definition>(
+            );
             schema.insert("title".into(), json!("mdkg.agent.v1"));
             schema
         }
         // The hook router's contract, not a command's output: what an
         // adapter produces and what the rules decide.
-        "hook.event" => raw::<crate::hook::event::HookEvent>("mdkg.hook.event.v1"),
-        "hook.decision" => raw::<crate::hook::event::Decision>("mdkg.hook.decision.v1"),
+        "hook.event" => raw::<mdkg_api::hook::event::HookEvent>("mdkg.hook.event.v1"),
+        "hook.decision" => raw::<mdkg_api::hook::event::Decision>("mdkg.hook.decision.v1"),
         // A fault message's data part, which `mdkg_run::fault::Fault::parts`
         // builds; not a command's output.
         "run.fault" => {
@@ -263,27 +296,65 @@ fn output_schema(command: &str) -> Option<Schema> {
             }
             schema
         }
+        // The counts block of a supervisor's run-folder record, which
+        // readers outside the process (`agents status`, a rate monitor)
+        // read; not a command's output.
+        "run.supervisor_counts" => {
+            let mut schema = raw::<mdkg_run::supervise::registry::Counts>(
+                mdkg_run::supervise::registry::COUNTS_SCHEMA,
+            );
+            if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+                props.insert(
+                    "schema".into(),
+                    json!({ "const": mdkg_run::supervise::registry::COUNTS_SCHEMA }),
+                );
+            }
+            schema
+        }
         "agents.add" | "agents.edit" | "agents.rm" => {
-            envelope::<crate::agents::DefinitionData>(command)
+            envelope::<mdkg_api::agents::definition::DefinitionData>(command)
         }
         "cli" => envelope::<()>(command),
         "list" => envelope::<ListData>(command),
-        "search" => envelope::<crate::search::SearchData>(command),
+        "search" => envelope::<mdkg_api::search::SearchData>(command),
         "index.rebuild" | "index.status" => envelope::<crate::derived::IndexData>(command),
         "graph.refs" | "graph.backrefs" => envelope::<crate::graph::EdgesData>(command),
-        "graph.ready" => envelope::<crate::graph::ReadyData>(command),
-        "graph.critical-path" => envelope::<crate::graph::CriticalPathData>(command),
-        "graph.remote.approve" => envelope::<crate::graph::sync::ApproveData>(command),
-        "graph.sync" => envelope::<crate::graph::sync::SyncData>(command),
-        "graph.conflicts" => envelope::<crate::graph::sync::ConflictsData>(command),
-        "graph.resolve" => envelope::<crate::graph::sync::ResolveData>(command),
+        "graph.ready" => envelope::<mdkg_api::walks::ReadyData>(command),
+        "graph.critical-path" => envelope::<mdkg_api::walks::CriticalPathData>(command),
+        "graph.changed-paths" => envelope::<mdkg_api::changes::ChangedPathsData>(command),
+        "graph.remote.approve" => envelope::<mdkg_api::graph_sync::ApproveData>(command),
+        "graph.sync" => envelope::<mdkg_api::graph_sync::SyncData>(command),
+        "graph.conflicts" => envelope::<mdkg_api::graph_sync::ConflictsData>(command),
+        "graph.resolve" => envelope::<mdkg_api::graph_sync::ResolveData>(command),
+        "graph.commit" => envelope::<mdkg_api::graph_write::CommitData>(command),
+        "graph.sync-checkout" => envelope::<mdkg_api::graph_write::CheckoutSyncData>(command),
         "scratch.path" => envelope::<crate::scratch::PathData>(command),
-        "node.edit" => envelope::<crate::coord::node_edit::EditData>(command),
-        "node.save" => envelope::<crate::coord::node_edit::SaveData>(command),
-        "work.localize" => envelope::<crate::work::LocalizeData>(command),
-        "config.show" => envelope::<crate::config_cmd::ShowData>(command),
-        "config.set" | "config.unset" => envelope::<crate::config_cmd::set::SetData>(command),
-        "pack" => envelope::<crate::pack::PackData>(command),
+        "main.observe" => envelope::<crate::code_main::ObserveData>(command),
+        "main.contains" => envelope::<crate::code_main::ContainsData>(command),
+        "main.wave" => envelope::<crate::code_main::WaveData>(command),
+        "main.receipt" => envelope::<crate::code_main::ReceiptData>(command),
+        "session.list" => envelope::<crate::session::ListData>(command),
+        "session.show" => envelope::<crate::session::ShowData>(command),
+        "session.boot" => envelope::<crate::session::BootData>(command),
+        "session.open" | "session.transition" => envelope::<crate::session::MovedData>(command),
+        "session.touch" => envelope::<crate::session::TouchData>(command),
+        "queue.list" => envelope::<crate::queue::ListData>(command),
+        "queue.show" => envelope::<crate::queue::ShowData>(command),
+        "queue.summary" => envelope::<crate::queue::SummaryData>(command),
+        "queue.enqueue" | "queue.complete" | "queue.cancel" => {
+            envelope::<crate::queue::MovedData>(command)
+        }
+        "queue.claim" => envelope::<crate::queue::ClaimData>(command),
+        "node.edit" => envelope::<mdkg_api::record::copy::EditData>(command),
+        "node.save" => envelope::<mdkg_api::record::copy::SaveData>(command),
+        "work.localize" => envelope::<mdkg_api::work::LocalizeData>(command),
+        "config.show" => envelope::<mdkg_api::config::ShowData>(command),
+        "config.metadata" => envelope::<mdkg_api::config::MetadataData>(command),
+        "config.set" | "config.unset" => envelope::<mdkg_api::config::set::SetData>(command),
+        "context.show" => envelope::<mdkg_api::context::ShowData>(command),
+        "context.pin" | "context.unpin" => envelope::<mdkg_api::context::ChangeData>(command),
+        "pack" => envelope::<mdkg_api::pack::PackData>(command),
+        "refs" => envelope::<crate::refs_foreign::RefsData>(command),
         "show" => envelope::<ShowData>(command),
         "validate" => envelope::<ValidateData>(command),
         "claim" => envelope::<ClaimData>(command),
@@ -291,13 +362,18 @@ fn output_schema(command: &str) -> Option<Schema> {
         "renew" => envelope::<RenewData>(command),
         "holds" => envelope::<HoldsData>(command),
         "lease.request" => envelope::<crate::coord::LeaseRequestData>(command),
-        "msg.send" | "msg.import" => envelope::<SendData>(command),
+        "lease.stats" => envelope::<crate::coord::LeaseStatsData>(command),
+        "msg.send" | "msg.import" | "msg.relay-in" => envelope::<SendData>(command),
         "msg.decisions" => envelope::<DecisionsData>(command),
         "msg.list" => envelope::<crate::msg::ListData>(command),
+        "msg.health" => envelope::<crate::msg::health::HealthData>(command),
+        "msg.stats" => envelope::<crate::msg::health::StatsData>(command),
         "msg.inbox" | "msg.wait" => envelope::<InboxData>(command),
         "msg.pending" => envelope::<crate::msg::PendingData>(command),
+        "msg.answered" => envelope::<mdkg_api::mail::reads::AnsweredData>(command),
         "msg.digest" => envelope::<DigestData>(command),
         "msg.watch" => envelope::<crate::msg::watch::WatchData>(command),
+        "events.wait" => envelope::<crate::events::WaitData>(command),
         "msg.ack" => envelope::<AckData>(command),
         "msg.forward" => envelope::<ForwardData>(command),
         "msg.thread" => envelope::<ThreadData>(command),
@@ -305,58 +381,69 @@ fn output_schema(command: &str) -> Option<Schema> {
         "channel.list" => envelope::<ChannelListData>(command),
         "room.create" | "room.join" | "room.leave" => envelope::<RoomData>(command),
         "room.list" => envelope::<RoomListData>(command),
-        "agents.prepare" => envelope::<crate::agents::PrepareData>(command),
+        "agents.prepare" => envelope::<mdkg_run::agents::prepare::PrepareData>(command),
         "agents.up" => envelope::<crate::agents::UpEvent>(command),
         "agents.stop" => envelope::<crate::agents::StopData>(command),
         "agents.logs" => envelope::<crate::agents::LogsData>(command),
         "agents.turns" => envelope::<crate::agents::TurnsData>(command),
-        "agents.status" => envelope::<crate::agents::StatusData>(command),
+        "agents.events" => envelope::<crate::agents::EventsData>(command),
+        "agents.status" => envelope::<mdkg_run::agents::status::StatusData>(command),
         "agents.list" => envelope::<crate::agents::ListData>(command),
-        "agents.resume" => envelope::<crate::agents::ResumeData>(command),
-        "agents.use-key" => envelope::<crate::agents::UseKeyData>(command),
-        "install" => envelope::<mdkg_run::install::InstallReport>(command),
+        "agents.resume" => envelope::<mdkg_run::agents::resume::ResumeData>(command),
+        "agents.use-key" => envelope::<mdkg_run::agents::use_key::UseKeyData>(command),
+        "install" => envelope::<mdkg_session::install::InstallReport>(command),
         "status" => envelope::<StatusData>(command),
-        "sync" => envelope::<SyncData>(command),
-        "abandon" => envelope::<AbandonData>(command),
+        "sync" => envelope::<mdkg_api::leases::changeset::SyncData>(command),
+        "abandon" => envelope::<mdkg_api::leases::changeset::AbandonData>(command),
         "new" => envelope::<NewData>(command),
         "done" => envelope::<DoneData>(command),
+        "batch" => envelope::<mdkg_api::record::batch::BatchData>(command),
         "update" => envelope::<UpdateData>(command),
         "next" => envelope::<NextData>(command),
-        "goal.current" => envelope::<crate::write::GoalCurrentData>(command),
-        "goal.next" => envelope::<crate::write::GoalNextData>(command),
-        "goal.activate" | "goal.pause" | "goal.done" => {
-            envelope::<crate::write::GoalChangeData>(command)
-        }
-        "goal.claim" => envelope::<crate::write::GoalClaimData>(command),
+        "goal.current" => envelope::<GoalCurrentData>(command),
+        "goal.next" => envelope::<GoalNextData>(command),
+        "goal.activate" | "goal.pause" | "goal.done" => envelope::<GoalChangeData>(command),
         "format" => envelope::<FormatData>(command),
-        "affected" => envelope::<AffectedData>(command),
-        "retype" => envelope::<crate::retype::RetypeData>(command),
+        "retype" => envelope::<mdkg_api::record::retype::RetypeData>(command),
         "store.snapshots" => envelope::<SnapshotsData>(command),
         "store.restore" => envelope::<RestoreData>(command),
-        "anchor" => envelope::<crate::anchor::AnchorData>(command),
-        "export" => envelope::<crate::export::ExportData>(command),
-        "verify" => envelope::<crate::verify::VerifyData>(command),
+        "anchor" => envelope::<mdkg_api::chain::AnchorData>(command),
+        "export" => envelope::<mdkg_api::chain::ExportData>(command),
+        "verify" => envelope::<mdkg_api::chain::VerifyData>(command),
+        "guard" => envelope::<mdkg_api::guard::GuardData>(command),
         "version" => envelope::<crate::version::VersionData>(command),
-        "init" => envelope::<crate::init::InitData>(command),
-        "doctor" => envelope::<crate::doctor::DoctorData>(command),
-        "skills.list" => envelope::<crate::skills::SkillsListData>(command),
-        "skills.show" => envelope::<crate::skills::SkillShowData>(command),
-        "skills.validate" => envelope::<crate::skills::SkillsValidateData>(command),
-        "skills.sync" => envelope::<mdkg_run::install::InstallReport>(command),
-        "skills.add" => envelope::<crate::skills::SkillAddData>(command),
-        "migrate" => envelope::<crate::migrate::MigrateData>(command),
+        "init" => envelope::<mdkg_api::init::InitData>(command),
+        "doctor" => envelope::<mdkg_api::doctor::DoctorData>(command),
+        "skills.list" => envelope::<mdkg_api::skills::SkillsListData>(command),
+        "skills.show" => envelope::<mdkg_api::skills::SkillShowData>(command),
+        "skills.validate" => envelope::<mdkg_api::skills::validate::SkillsValidateData>(command),
+        "skills.sync" => envelope::<mdkg_session::install::InstallReport>(command),
+        "skills.add" => envelope::<mdkg_api::skills::add::SkillAddData>(command),
+        "source.add" => envelope::<mdkg_api::source::AddData>(command),
+        "source.status" => envelope::<mdkg_api::source::StatusData>(command),
+        "source.diff" => envelope::<mdkg_api::source::DiffData>(command),
+        "source.fetch" => envelope::<mdkg_api::source::FetchData>(command),
+        "source.outdated" => envelope::<mdkg_api::source::OutdatedData>(command),
+        "source.update" => envelope::<mdkg_api::source::UpdateData>(command),
+        "migrate" => envelope::<mdkg_api::migrate::MigrateData>(command),
         "serve" => envelope::<crate::serve_cli::ServeData>(command),
         "serve.status" => envelope::<crate::serve_cli::ServeStatusData>(command),
-        "req.list" => envelope::<crate::req::ListData>(command),
-        "entry.list" => envelope::<crate::entry::ListData>(command),
+        "machine.show" => envelope::<crate::serve_cli::MachineShowData>(command),
+        "req.list" => envelope::<mdkg_api::requirements::ListOutput>(command),
+        "entry.list" => envelope::<crate::entry::ListOutput>(command),
         "entry.show" => envelope::<crate::entry::ShowData>(command),
         "entry.gate" => envelope::<crate::entry::GateData>(command),
+        "entry.standing" => envelope::<mdkg_api::entries::ops::StandingData>(command),
+        "entry.landing" => envelope::<crate::entry::LandingData>(command),
+        "review.rounds" => envelope::<mdkg_api::entries::records::RoundsData>(command),
         // `update` and every op subcommand: what each op line changed.
         "entry.update" | "entry.add" | "entry.ask" | "entry.answer" | "entry.decide"
-        | "entry.propose" | "entry.complete" | "entry.fix" | "entry.verify" | "entry.reopen"
-        | "entry.reject" | "entry.dispute" | "entry.residual" | "entry.duplicate"
-        | "entry.outdated" | "entry.withdraw" | "entry.close" | "entry.resolve" | "entry.move"
-        | "entry.req" => envelope::<crate::entry::UpdateData>(command),
+        | "entry.propose" | "entry.complete" | "entry.finding" | "entry.fix" | "entry.verify"
+        | "entry.attest" | "entry.reopen" | "entry.reject" | "entry.dispute" | "entry.residual"
+        | "entry.duplicate" | "entry.outdated" | "entry.withdraw" | "entry.close"
+        | "entry.confirm" | "entry.resolve" | "entry.move" | "entry.req" => {
+            envelope::<crate::entry::UpdateData>(command)
+        }
         _ => return None,
     })
 }
@@ -417,13 +504,19 @@ mod tests {
     #[test]
     fn every_entry_subcommand_has_a_schema() {
         let entry = crate::entry::EntryCommand::augment_subcommands(clap::Command::new("entry"));
-        let names: Vec<String> = entry
+        let mut names: Vec<String> = entry
             .get_subcommands()
             .map(|c| format!("entry.{}", c.get_name()))
             .collect();
-        assert_eq!(names.len(), 23, "{names:?}");
+        let mut registered: Vec<&str> = super::COMMANDS
+            .iter()
+            .copied()
+            .filter(|name| name.starts_with("entry."))
+            .collect();
+        names.sort_unstable();
+        registered.sort_unstable();
+        assert_eq!(names, registered);
         for name in &names {
-            assert!(super::COMMANDS.contains(&name.as_str()), "{name}");
             assert!(super::for_command(name).is_some(), "{name}");
         }
     }

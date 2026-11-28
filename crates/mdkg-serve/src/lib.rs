@@ -8,7 +8,8 @@
 //! The boundaries other lanes fill in are traits here: HTTP framing and TLS
 //! (`mdkg-wire`), Ed25519 and person-signature verification, and the
 //! store's tables (`serve.rs`) and event rendering. Nothing here opens the
-//! store.
+//! store: this crate reaches the store, the graph and git only through
+//! `mdkg-api` (KERNELFIRST P2SERVE).
 
 pub mod auth;
 pub mod b64;

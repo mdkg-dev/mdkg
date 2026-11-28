@@ -1683,3 +1683,67 @@ fn a_linked_recorded_rescue_is_never_already_kept() {
         ended.kept
     );
 }
+
+#[test]
+fn current_vouches_only_for_a_cache_at_the_tip() {
+    let repo = Repo::new();
+    let writer = repo.writer();
+    let common = repo.0.join(".git").canonicalize().expect("common");
+    let cache = Cache::open(&repo.0).expect("cache");
+    assert!(Cache::current(&common).is_none(), "never refreshed");
+    let refresh = |cache: &Cache| {
+        let lock = lock(&writer);
+        cache
+            .refresh(&lock, &repo.tip(), &paths())
+            .expect("refresh");
+    };
+    refresh(&cache);
+    let current = Cache::current(&common).expect("current");
+    assert_eq!(current.cache.root(), cache.root());
+    assert_eq!(current.manifest.commit, repo.tip());
+    assert_eq!(current.manifest.paths, paths());
+    assert_eq!(current.graph_ref, GRAPH);
+    let held = GraphLock::try_exclusive(&common, LockMode::Local).expect("try");
+    assert!(held.is_none(), "the reader holds the shared lock");
+    drop(current);
+    // A packed graph ref is read too.
+    repo.git(&["pack-refs", "--all"]);
+    assert!(!common.join(GRAPH).exists());
+    assert!(Cache::current(&common).is_some(), "packed");
+    // A writer holding the lock, or a tip the cache isn't at: not current.
+    let writing = lock(&writer);
+    assert!(Cache::current(&common).is_none(), "locked");
+    drop(writing);
+    let base = writer.snapshot().expect("tip");
+    writer
+        .write(&Request {
+            id: "edit".into(),
+            base: Some(base),
+            changes: vec![put(".mdkg/design/a.md", b"alpha 2\n")],
+            message: "edit".into(),
+            trailers: vec![],
+        })
+        .expect("write");
+    assert!(Cache::current(&common).is_none(), "the tip moved");
+    refresh(&cache);
+    assert!(Cache::current(&common).is_some(), "caught up");
+    // A file whose times changed but not its content is hashed in
+    // process: still current, and no git runs.
+    let a = cache.root().join(".mdkg/design/a.md");
+    let touched = Command::new("touch")
+        .arg("-m")
+        .arg(&a)
+        .status()
+        .expect("touch");
+    assert!(touched.success());
+    let before = mdkg_git::git_runs();
+    assert!(Cache::current(&common).is_some(), "touched, same content");
+    assert_eq!(mdkg_git::git_runs(), before, "verify started no git");
+    // A migration part-way through needs the full binding.
+    repo.git(&["config", "mdkg.graph.migrating", "2"]);
+    assert!(Cache::current(&common).is_none(), "migrating");
+    repo.git(&["config", "--unset", "mdkg.graph.migrating"]);
+    // So does a symbolic graph ref.
+    repo.git(&["symbolic-ref", GRAPH, "refs/heads/trunk"]);
+    assert!(Cache::current(&common).is_none(), "symbolic");
+}

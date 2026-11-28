@@ -637,7 +637,7 @@ impl Fanout {
         if let Some(seq) = *self.corrupt.lock().unwrap_or_else(|e| e.into_inner()) {
             return Err(Refusal::new(
                 mdkg_format::Code::CoordStoreFailed,
-                mdkg_graph::ErrorKind::Failure,
+                mdkg_api::ErrorKind::Failure,
                 "corrupt_log",
             )
             .with("seq", serde_json::Value::from(seq)));

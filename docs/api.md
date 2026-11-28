@@ -1,14 +1,26 @@
 # mdkg API v1: a reader's guide
 
 **Status: draft.** This guide describes the API mdkg is building towards. The
-CLI's `--json` output is the contract today. The CLI seams and local
-`mdkg serve` ship in 0.7.1; the networked serve design is deferred to a later release.
-The [local API guide](serve.md) names the operations available now; other
-resource designs below remain a roadmap.
+CLI's `--json` output is the contract today. Both the CLI and local
+`mdkg serve` are available in 0.7.5. Networked serve is still deferred.
+The [local API guide](serve.md) names the operations available now.
+Other resource designs below remain a roadmap.
 
 The full design is the design note *mdkg API v1: resources, URIs and the
 event stream* in mdkg's development graph. Its decisions are numbered from
 A1, and this guide cites them that way.
+
+## In-process Git history for Rust callers
+
+`mdkg_api::git_env::range_messages(repo, base, head)` accepts a worktree root
+or the Git common directory. Each endpoint can be a full object ID, a full ref
+name, or `HEAD`. Worktree-local refs such as `HEAD` and `refs/worktree/*`
+resolve in the given worktree. Passing the common directory selects the
+primary worktree's refs. The function returns the full commit IDs and stored
+message bytes in `git rev-list base..head` order without starting Git. Missing
+endpoints and unsupported history return `history.unreadable`. Use
+`mdkg_api::git_env::task_trailers` on each message to get its distinct Task node
+UUIDs using the ledger's parser.
 
 ## The model in one paragraph
 
@@ -34,6 +46,7 @@ requests and in events, so a client can key its cache on it (A2).
 | Graph or subgraph | `/v1/graphs/{graph_id}` |
 | Node | `/v1/graphs/{graph_id}/nodes/{node_id}`, the bare id whatever its workspace; its graph ref `mdkg://{graph_id}/{node_id}` is in `ref` |
 | Pack (computed) | `/v1/graphs/{graph_id}/pack?root=…&budget=…` |
+| Session context (computed) | `/v1/graphs/{graph_id}/context`: the pinned rulings and working practices in force |
 | Actor, mailbox | `/v1/actors/{actor}`, `/v1/mailboxes/{mailbox}` |
 | Message, thread | `/v1/messages/{message_id}`, `/v1/contexts/{context_id}` |
 | Channel | `/v1/channels/{name}` |
@@ -62,8 +75,8 @@ requests and in events, so a client can key its cache on it (A2).
    response carries `event_cursor`, the event stream's position at that
    moment. (A `cursor` field in `msg inbox` or `msg thread` output is a
    different thing: a mail position.)
-2. Stream events after it: `mdkg msg watch --after <event_cursor> --json`
-   (0.7.1), or `GET /v1/events?after=<event_cursor>` on the local API (0.7.1).
+2. Stream events after it with `mdkg msg watch --after <event_cursor> --json`
+   or `GET /v1/events?after=<event_cursor>` on the local API.
 3. Save the cursor of each event you've handled. After a disconnect, stream
    again from the last one. You may see an event twice; dedupe on its `id`.
 4. If the cursor is refused (`api.cursor_reset`, `api.cursor_expired`,
@@ -97,15 +110,24 @@ oldest first, at most 200 messages (`--limit`, default 50) and under
   their mail: an agent may read a person's mailbox (`msg inbox --mailbox
   human:<name>`, or `msg wait`), but its read marks nothing shown, and
   its `--mark-shown` there is refused with `msg.not_holder`.
-- Only a person runs it (`--as human:<name>` or `$MDKG_ACTOR`;
-  `api.actor_not_allowed` otherwise), outside an agent's turn: not under
-  the turn mark, not as a live turn's actor and not as a descendant of a
+- A person (`--as human:<name>` or `$MDKG_ACTOR`) or the holder of
+  `role:orchestrator` can list across mailboxes outside an agent's turn.
+  The role holder lists the current graph's mail with `body: withheld`.
+  Use `msg list --body <id>` to read one body.
+  Other agents asking to list across mailboxes get `msg.not_holder`.
+  The live-turn guard checks the turn mark, the actor and descent from a
   live turn's launcher. A turn some other process launched doesn't refuse
-  it, even one working in the same checkout. The live-turn guard's refusal
-  is `run.turn_active`, for `msg list` and a person's `msg send` alike:
-  retry it from the person's own shell, or once the turn ends. Which person may
-  see which channel is for software above mdkg to decide. It has no MCP
-  tool and isn't served by `mdkg serve` until person-signed requests are.
+  the read, even in the same checkout. The guard returns `run.turn_active`
+  for `msg list` and a person's `msg send` alike. Retry from a shell outside
+  the turn or once the turn ends. Software above mdkg decides which person
+  may see which channel. Cross-mailbox listing is CLI-only in 0.7.5.
+- An agent reads its own sent mail with `msg list --mine` (or `--from
+  <itself>`), or the MCP `mail_sent` tool: bodies included, newest first,
+  with no role, and inside its own turn too. `--state` defaults to `any`
+  there, and the next page is `--before <cursor>` (`before` over MCP).
+  Another agent's sent mail stays the role holder's metadata read;
+  `$MDKG_ACTOR` naming another actor than `--as` is refused with
+  `api.actor_not_allowed`.
 - Its rows are `msg inbox`'s message records, and it returns
   `event_cursor`. To keep a view current, use the event stream as a
   signal to list again, never as data to patch the view with: an event
@@ -113,9 +135,10 @@ oldest first, at most 200 messages (`--limit`, default 50) and under
   into view. Read every page, then follow `mdkg msg watch --after <first
   page's event_cursor> --types 'mdkg.message.*,mdkg.channel.*' --json`,
   and on any `mdkg.message.*` or `mdkg.channel.*` event, list again
-  (several events in a burst need one list). The stream also sends an
-  `mdkg.stream.heartbeat` line after 15 seconds without an event; it
-  only says the stream is alive, so don't list again for it. Also list
+  (several events in a burst need one list). With `--heartbeat-secs <n>`
+  the stream also sends an `mdkg.stream.heartbeat` line after `n` seconds
+  without an event (none by default); it only says the stream is alive,
+  so don't list again for it. Also list
   again on a timer, every few minutes: a body whose
   retention runs out sends no event until some command purges it, but
   the next list already reports it as purged.
@@ -124,24 +147,26 @@ oldest first, at most 200 messages (`--limit`, default 50) and under
   are no channels either. List again later: the first list that returns
   a cursor is the snapshot to watch from, and nothing is missed in
   between.
-- Mail isn't confidential between local actors: `msg watch` already
-  shows every message to any of them. The person check limits who gets
-  this query, not the data.
+- Any local actor can already see every message through `msg watch`.
+  The cross-mailbox check limits access to this query.
 
-## Agents from outside (0.7.1)
+## Agents from outside
 
 | Need | Command |
 |---|---|
 | What runs where, and where to pick up | `mdkg agents status --json`: per agent `state`, `supervisor`, `current_turn`, `last_turn` and `follow_from`; top-level `event_cursor` |
 | The same, cheap enough to poll | `mdkg agents status --no-probe --json`: runs no harness login check, Keychain listing or billing read, and leaves those fields (`auth`, `billing`) out, never empty. Everything else is the same, including `file_backed` (defined by `.mdkg/agents/<name>.json`, whose layered definition is `effective`) and `progress` |
 | Why `agents up` ended, after it's gone | `mdkg agents status --json`, per agent `last_exit`: `{supervisor_id, reason, code, at}`, with `reason` one of `cap` (`--max-turns` reached), `once`, `manual` (its trigger is `manual`, so a watch runs it no turns), `mode_changed` (its receiver changed between interactive and headless; start it again), `drained` (`agents stop`), `signal` (SIGTERM, its turns finished) or `failed` (`code` is the diagnostic code; also a reload whose new image refuses to start). Each agent's reason is its own, written by the process holding the agent's progress lock as it lets go, and it names that watch. It's shown only while the agent's progress names the same watch, finished, and no running supervisor holds the agent: a later run starts or resumes a watch, which hides an older reason. A supervisor killed outright (SIGKILL, SIGINT, a crash) writes none: an absent `last_exit` means the reason is unknown, never a clean stop |
+| Why an agent's supervisor isn't running its turns | `mdkg agents status --json`, per agent `refused`: `{code, message, hint, since, at, count}`, present while every wake is refused at admission with the same code (a worker's worktree switched off its own branch and its side branches: `run.branch_refused`; its folder outside any checkout a worker may use: `run.cwd_outside`). The series' first refused wake sends one `fault` to the agent's `reports_to`, carrying the code and the refusal's hint; later ones only count. The first admitted turn removes it and clears the fault. `state` is unchanged, so a refused agent still reads `idle` there |
+| Whether the turn I'm in is this repository's | `mdkg status --json` run inside the turn without `--as`: when the environment carries the turn's mark (`MDKG_RUN_TURN`), `data.turn` is `{"here": true}` only if this repository's record of that turn exists, is locked by its running turn and names the resolved actor; any other case (another repository, another actor, an ended or stale turn, a mark that isn't a turn id) is `{"here": false}`. With no mark, or with `--as`, `turn` is absent. The mark is never shown, and the check writes nothing. Serve refuses requests from inside a turn, so the field doesn't come through serve |
 | The store's versions as a doctor check | `mdkg doctor --only store --json`: one `store` check with `store_schema`, `mail_schema` and `upgrade_needed`, read through a read-only connection that never upgrades the store; it reads no config, projection or harness file. The store is that of the git repository the command runs in (or `--root`). Before any store exists the check is `ok`, its summary starts "no store yet", and it has none of the three fields. A store older than this build is a `warning` with `upgrade_needed: true`; one newer than this build is a `warning` too, with its own `store_schema` and `mail_schema` and `upgrade_needed: false` (this build's other commands refuse it with `coord.store_failed`). Neither fails the command, but `--strict` fails on warnings. Outside a git repository the check is `skip`; a repository git finds but can't open is `error`, with git's reason |
 | An agent's turns and their live output, the same shape for Claude, Codex and OpenCode | `mdkg agents logs <agent> --follow --json` (`mdkg.api.turn_output.v1` lines): follows the agent from turn to turn; `--turn <id>` follows one turn |
 | Mail and channel activity, live | `mdkg msg watch --json` (`mdkg.api.event.v1` lines) |
 | A graceful stop | `mdkg agents stop <agent> --drain [--wait <secs>] --json`: no new turns, the running one finishes, nothing is killed |
-| Which features this build has | `mdkg version --json`, field `capabilities` (A17) |
+| Which capabilities this build advertises | `mdkg version --json`, field `capabilities` (A17). In 0.7.5 this list has eight entries and omits shipped features such as `turn.output`, `agents.stop.drain`, `run.wrapper` and `machine.show`. |
 | Which build this is | `mdkg version --json`, fields `commit` (full SHA, or `unknown`) and `dirty` (true, false, or `null` when the build couldn't tell); two builds of one `version` differ here |
 | A node's ledger, and one entry with its history | `mdkg entry list <node> --json` and `mdkg entry show <node> <entry> --json` (`mdkg.entry.list.v1`, `mdkg.entry.show.v1`; `history[].seq` marks a change) |
+| A node's extension keys (`x-<namespace>.<field>…`), without parsing its file or taking a lease (0.7.5) | `mdkg show <node> --json`, or `mdkg list --json --fields extensions` (or `--fields all`): field `extensions`, each stored key with its stored value, absent when the node has none. The default `list --json` leaves it out. Capability `node.extensions` |
 
 To re-attach after a restart:
 1. Read `agents status`.
@@ -166,8 +191,10 @@ end line or a journal `turn.ended`, or a launcher proven gone. A turn whose
 launcher still runs waits for its end, whatever its supervisor's record
 says. A launcher is gone when its pid isn't running here, or runs with
 another start time than it recorded; the host name isn't compared, so a
-host renamed mid-turn keeps its turn running, and a `ps` that can't answer
-never proves a launcher gone. `agents status` and `agents turns` use the
+host renamed mid-turn keeps its turn running, and a start time that can't
+be read never proves a launcher gone. Start times and the process table are
+read in place, starting no process (libproc on macOS, `/proc` on Linux);
+`ps -p` is asked only where a sandbox refuses that read. `agents status` and `agents turns` use the
 same rule. A journal that can't be read just now is read again, never
 reported purged, including the first read of `--turn <id> --follow`.
 `agents turns <agent> --json` (`mdkg.agents.turns.v1`) lists an agent's
@@ -187,6 +214,31 @@ mixed actionable mail retains the ordinary reply kind.
 `reports_to` with a separate notice in the same context. Its existing
 `requests[].sent` names the question; optional `requests[].copied` names the
 notice. Failure to send the copy is a warning after the holder was asked.
+A path lease whose holder has committed its work there since claiming it,
+and that no worktree has uncommitted, is released for the holder in the
+same call: `requests[].released` is true, `sent` names the one notice the holder gets
+(its data part, of kind `lease_released`, names the requester and the
+reason), nobody is copied, and the requester may claim at once. The log's
+release record names the requester as its actor. Nothing polls for this:
+only a request releases a lease, and a lease with uncommitted work is never
+released for its holder.
+
+Lease events say who waited on whom. On the event stream (`msg watch
+--json`, `serve`), the `data` of a `mdkg.lease.refused` event, and of a
+`mdkg.lease.reconciled` event whose offline lease met a held scope, names
+the `requester` and the `holder` (its `owner` and `lease`). A
+`mdkg.lease.claimed` event for a claim granted after its owner's refused
+claims of the same scope carries `wait_ms`, from the first of those
+refusals since the owner's last grant of that scope. The coordinator keeps
+only its newest 8 refused claims per owner (128 in all), so a wait that
+outlasts more refusals than that counts from the oldest one it still has.
+An offline lease reconciled into a held scope counts as a conflict but not
+as a wait: its owner worked offline. `lease stats --since 7d --json` reads claims,
+conflicts, holds and waits per scope from the hash-chained log, so its
+window can reach as far back as the log does, and its waits have no such
+bound. A hold runs from a grant to its release or commit (or a commit
+refused for its stale base), or to its deadline when it lapsed. Times are
+the coordinator's own.
 
 A turn that answers mail ends `replied` when its reply was imported (the
 report's `reply_id` names it), and `no_reply` when the agent's final message
@@ -272,8 +324,39 @@ by the user.
   an envelope; `ok: false`, a failure or a timeout refuses the write (A16).
 - **Lease authority** (shipped): an argv that grants leases across machines
   (see [agents.md](agents.md) and [commands.md](commands.md)).
+- **A service's callers** (`coordination.trusted_callers`, 0.7.5): a local
+  service that runs commands for its own clients passes each client's pid
+  as `--as-caller-pid <pid>` (read from its socket's peer credentials). The
+  pid is the proof: mdkg finds the live turn that process runs in from the
+  repository's live-turn records, by its ancestry (the turn's pid-bound
+  harness, or its launcher). That turn's agent is the actor and its
+  worktree the folder; a client in no turn is a session with none, whose
+  own working folder, read from the process, is the folder. The
+  command's turn checks then walk the client's ancestry, by the same rules,
+  instead of the service's, which is no turn's child. mdkg reads no
+  environment value from the service or the client, and never uses the
+  service's folder. The flag is
+  taken by `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg
+  ack` and `msg forward`, and only when the command's parent is a program
+  the user config's `coordination.trusted_callers` lists (default none; a
+  file owned by you or root that no one else can write); otherwise
+  `run.caller_untrusted`. An entry ending in `/`, or naming a folder,
+  trusts any such program directly in that folder (not in its subfolders),
+  for a service restaged under a new name for each build. It counts only
+  when the folder is yours, no group or other user can write it, and the
+  entry isn't a link and has no `.` or `..` part; `mdkg doctor` warns
+  about each entry it ignores.
+  List the service's own binary or folder, never an interpreter such as
+  `node` or `python`, which would trust every script it runs. On Linux,
+  restart the service after upgrading its binary: the running one no
+  longer matches the listed file. A client that has exited,
+  or whose turn (or, in no turn, working folder) can't be read, is
+  `run.caller_unreadable`, never judged as
+  the service. Neither the project config nor the machine-local one can
+  list a caller, and a user config inside a Git worktree is refused
+  (`config.invalid`), as for delegations.
 
-## `mdkg serve` (local in 0.7.1)
+## Local `mdkg serve`
 
 CLI JSON operations are available over HTTP/1.1, with server-sent events.
 The default private Unix socket uses local file permissions for
@@ -300,9 +383,14 @@ Like a heartbeat it's ephemeral (`durable: false`): its `cursor` repeats
 the last durable one, serve sends it with no SSE `id:`, and it's never
 replayed. Each stream sends exactly one when it starts, naming the head
 it starts from, and then one each time the head changes. It
-reads the head once each poll interval (about a second), so several moves
-within one can arrive as one event naming the last. A client that keeps
-graph content reads it again on each of these events, the first
+follows the head by event, not on a timer: it watches the folders that
+hold the head's ref files (kqueue on macOS and the BSDs, inotify on
+Linux), including moves made with plain git, and reads the head when one
+of them changes or the store's doorbell rings, so several moves close
+together can arrive as one event naming the last. Where the folders
+can't be watched, the stream says so once on stderr
+(`msg.head_watch_off`) and reads the head when the doorbell rings.
+A client that keeps graph content reads it again on each of these events, the first
 included, so a move just before the stream started is never missed; a
 move while no stream ran shows in the next stream's first event.
 `status --json`'s `graph.tip` is the same head (with `graph.ref` the
@@ -342,16 +430,23 @@ commands above (A1, "Machine contract").
 
 ## Draft schemas
 
-Under `docs/api/`, all marked `"x-mdkg-status": "draft"` until the
-release that first emits them:
+All 17 files under `docs/api/` are marked `"x-mdkg-status": "draft"` in
+0.7.5. This includes the schemas already used by `msg watch` and
+`GET /v1/events` (`mdkg.api.event.v1`), `agents logs`
+(`mdkg.api.turn_output.v1`), `agents stop --drain --json`
+(`mdkg.agents.stop.v1`), and the launch wrapper (`mdkg.run.wrapper.v1`).
 
 | Schema | What |
 |---|---|
 | [`mdkg.api.event.v1`](api/mdkg.api.event.v1.json) | An event on the stream |
+| [`mdkg.api.event_data.v1`](api/mdkg.api.event_data.v1.json) | Event payloads by type |
 | [`mdkg.api.turn_output.v1`](api/mdkg.api.turn_output.v1.json) | A turn output event, its `data` typed per `type` in `$defs` |
 | [`mdkg.api.coordinator.v1`](api/mdkg.api.coordinator.v1.json) | The coordinator |
 | [`mdkg.api.graph.v1`](api/mdkg.api.graph.v1.json) | A graph or subgraph |
 | [`mdkg.api.channel.v1`](api/mdkg.api.channel.v1.json) | A channel |
+| [`mdkg.api.changeset.v1`](api/mdkg.api.changeset.v1.json) | A changeset record used in event payloads |
+| [`mdkg.api.lease.v1`](api/mdkg.api.lease.v1.json) | A lease record used in event payloads |
+| [`mdkg.api.message.v1`](api/mdkg.api.message.v1.json) | A message record used in event payloads |
 | [`mdkg.api.agent.v1`](api/mdkg.api.agent.v1.json) | An agent |
 | [`mdkg.api.turn.v1`](api/mdkg.api.turn.v1.json) | A turn |
 | [`mdkg.api.supervisor.v1`](api/mdkg.api.supervisor.v1.json) | A supervisor |

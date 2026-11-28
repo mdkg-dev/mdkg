@@ -1,5 +1,223 @@
 # Changelog
 
+## 0.7.5
+
+### Upgrading from 0.7.4
+
+- **The projections default stays the same.** A config with no
+  `projections` key still gets the legacy list from `mdkg install`.
+  Set `projections` to `[]` for an explicit empty list.
+- **The coordinator store moves from schema 5 to 7.** The first writable
+  open that can upgrade the store saves a copy before upgrading. It is named
+  `coord.sqlite.pre-5+msg5-to-7+msg5.sqlite` or gets a numbered suffix
+  before `.sqlite` if that name is taken. Mail stays at schema 5,
+  and `doctor` shows `schema 7+msg5`. Older builds refuse the upgraded
+  store because they could treat a withdrawn review as valid. To go
+  back, stop all processes using the store and use `mdkg store snapshots`
+  to identify the copy from this upgrade by its timestamp. Run
+  `mdkg store restore <snapshot>` with this build and that copy, then
+  switch builds before reopening the store. Restoring discards writes
+  made since the selected snapshot.
+- **Replace all mdkg binaries that share the store.** A 0.7.4 process
+  refuses mail writes after the schema 7 upgrade, even if it opened
+  the store before the upgrade. Run `mdkg install` again to refresh
+  the Git hooks and register the node merge driver in existing
+  repositories.
+- **Source builds now upgrade unmanaged stores.** The 0.7.4 build-folder
+  safeguard is gone. A 0.7.5 `cargo run` or other build from a source
+  checkout upgrades an unmanaged store on its first eligible writable
+  open. An installed 0.7.4 binary then refuses that store. Before installing
+  0.7.5, mark development stores as managed or keep source builds off your
+  real stores. Set `coordination.store.managed` to `true` in
+  `<git common dir>/mdkg/config.local.json` to require host activation or
+  `--allow-store-upgrade`. A nonempty `MDKG_REFUSE_STORE_UPGRADE` value
+  other than `0` blocks upgrades even when that flag is set.
+- **Git hooks stop unchecked commits and pushes.** The installed
+  pre-commit and pre-push hooks stop Git if mdkg rejects the change or
+  cannot finish the check. They also stop Git if the configured binary
+  exists but cannot run. If the binary is missing, they warn and let
+  Git continue. The post-commit hook can report failures after the commit.
+- **Agent defaults changed.** A new task starts a fresh session, and
+  claiming a task during a turn starts work on it in the next turn.
+  Transient failures retry with backoff. Set `session: resume` or
+  `retry: none` to keep the previous behavior.
+- **`msg watch` sends heartbeats only on request.** Pass
+  `--heartbeat-secs <n>` if a client relies on them.
+- **Review and close rules changed.** The default cap is two code
+  review rounds per node, configurable under
+  `coordination.reviews.round_cap`. Verification rounds do not count.
+  `done` checks how reviewed work landed: by a merge commit, or by a
+  fast-forward to a reviewed head whose first review round started from
+  main. Use `entry landing` to check the landing before closing the task.
+  See [how the close gate judges a landing](docs/review-receipts.md#how-the-close-gate-judges-a-landing).
+- **`graph.unmerged`** blocks `done` on main in checkout mode when the graph branch has unmerged commits. Run `done` in the graph checkout or merge that branch first.
+- **`entry.head_mismatch`** rejects a reviewer's verdict, round completion or verify from a different HEAD. Review at the requested head and retry there.
+- **`coord.held_by_session`** blocks a session from taking or using a lease held by another session of the same actor. Resume the holding session or release the lease from it.
+- **`role:supervisor`** blocks a second `agents up` while the lease is held. Stop the existing supervisor or wait for the lease to clear.
+- **`goal.ledger_unreadable`** leaves `next` and `goal next` with no work to assign. Use `mdkg doctor --only store` and check the store before retrying.
+- **Archived work stays out of assignment.** `next` and `goal next` skip `archived`, `archive`, `folded` and `superseded` tags, including hyphenated suffixes. Remove the tags to reopen the work.
+- **`graph:` is reserved for cross-graph addresses.** Choose local actor and mailbox names without that prefix.
+- **`run.spawn_guard`** stops a supervisor that exceeds its process launch limit, or refuses an invalid `MDKG_SPAWN_LIMIT`. Fix the loop or the setting before restarting.
+- **The deprecated 0.6 command aliases are gone.** Use `claim`,
+  `update`, `done` and `new checkpoint` for the old `task` and
+  `checkpoint new` forms. For `goal claim`, run `goal next` to find
+  the next item, then `claim <id>` to take it. If you already know
+  the item ID, run `claim <id>` directly.
+- **The legacy `--note` and `--run-id` flags are gone.** Use `msg send` or a ledger entry for notes. The coordination log records runs without a supplied ID.
+- **`mdkg affected` is withdrawn.** The command, its `GET /v1/affected`
+  route, the `affected.select` operation and the `mdkg.affected.v1`
+  schema have been removed. The repository's check runner,
+  `cargo run -p mdkg-xtask -- check --affected <base>`, now plans in
+  process with the `mdkg-affected` library and no longer needs
+  `MDKG_BIN`. The `affected` rules in `.mdkg/config.json` are unchanged.
+  See [scoping test runs](docs/affected.md). With it, `mdkg serve` stops
+  running an operation as a CLI subprocess: every operation it serves
+  runs inside the server process, and one without a handler is refused.
+
+### New
+
+- **One dispatcher for CLI, MCP and HTTP.** Kernel operations live in
+  `mdkg-api`, which has no dependency on the launcher. Launcher
+  operations live in `mdkg-run`. The binary registers both in one
+  dispatcher, with the same operation names, routes and schema IDs for
+  the moved operations.
+- **New crate `mdkg-session`.** The kernel and launcher share session
+  types, including harness and role identities, through this crate.
+- **Sessions, queues and events.** The `session` and `queue` commands
+  record sessions and manage queued work. Session-held leases belong
+  to the session that claimed them. `events wait` waits for queue,
+  mail or review activity after a cursor, and named mail watches can
+  resume from a saved position.
+- **Review receipts.** An untaken review can be withdrawn and passed to
+  another reviewer in one transaction. `review rounds` reports used
+  and allowed rounds. Reviewers can use `entry finding` and
+  `entry complete` to record findings and complete rounds assigned to
+  them. Findings can also be recorded from their replies. See
+  [review receipts](docs/review-receipts.md).
+- **Graph and source tools.** `node edit` and `node save` support
+  checkout graphs, `mdkg batch` applies multiple node edits in one
+  commit, and `source` tracks files pinned in other repositories.
+  `refs --foreign` checks references across graphs with a supplied map.
+- **Cross-graph mail.** `msg relay-in` stores a message carried in from
+  another graph and preserves its graph-qualified sender. Mail to an
+  unknown local recipient warns, or can be configured to refuse the send.
+- **Orchestrator mailbox access.** Outside an agent turn, the holder of
+  `role:orchestrator` can read, acknowledge and forward mail addressed
+  to `orchestrator`. The role also allows listing message metadata
+  across the graph and reading one body at a time with `msg list --body`.
+- **Safe retries for node creation.** Repeating `mdkg new --request-id`
+  with the same ID and inputs returns the original node and receipt.
+- **Session context.** `mdkg context show` lists the rules and decisions
+  pinned to a project's session context. Use `context pin` and
+  `context unpin` to update the pins and the matching AGENTS.md block.
+- **Hooks for agent harnesses.** The installed hooks use `mdkg hooks run`
+  for mail notices, stop reminders, idle wakeups and lease checks.
+- **More MCP tools.** Connected agents can edit nodes, work with leases
+  and manage queued work through MCP.
+- **Agent status and receipts.** Status reports live turn and harness
+  process IDs and known usage limits. Turn receipts include per-turn
+  token usage and cost when available. `agents stop <agent> --now` can
+  interrupt a running turn.
+- **Harness sign-in checks.** `machine show` lists installed harnesses,
+  their sign-in status when available, and how to sign in.
+- **Config and lease inspection.** `config metadata` reports graph and
+  config-layer metadata without exposing settings. `lease stats` reports
+  claims, conflicts, holds and waits.
+
+- **Common reads start fewer Git processes.** On the scale fixture,
+  `agents status`, `config show`, `msg inbox --limit 50` and `goal next`
+  went from 18, 8, 16 and 4 Git processes to zero, respectively.
+  `agents events` was measured separately at zero. Ref, history and
+  changed-path reads now run in process on supported repositories.
+- **Graph sync and setup make fewer Git calls.** Graph sync reads
+  entries and changed paths in process where supported. Setup writes
+  common repository config in process, and graph writes reuse their
+  hooks configuration lookup until it changes.
+- **Idle supervisors wait for events in process.** Mail wakes the
+  waiting supervisor without starting a helper command. `msg watch`
+  follows graph changes by event and sends heartbeats only when
+  requested.
+
+- **`mdkg guard` checks crate dependencies, process launches, timers
+  and Git process budgets.** Temporary exceptions name an owner and
+  an expiry date. Permanent entries give a reason. Expired entries
+  fail the check, and `--base <ref>` rejects unapproved increases.
+
+### New
+
+- **`mdkg new --body-file <path|->` writes the node's body.** The text
+  replaces the template's body, and `new` still writes the front matter.
+  `-` reads stdin, so a task can be made ready to claim in one line:
+  `printf '# Overview\n\nRun git --version.\n' | mdkg new task "Check
+  the Git version" --status todo --body-file -`. Over MCP and HTTP,
+  `new` takes the text itself as `body`, kept byte for byte apart from
+  CRLF line ends, which become LF, and blank lines at its start and end.
+  Before anything is written or the coordinator store is opened, `new`
+  refuses a file it can't read (`io.read_failed`), a body over
+  `index.limits.max_file_bytes` (`index.limit_exceeded`), an empty body
+  (`node.body_empty`) and a body that opens with front matter
+  (`node.body_invalid`); a leading `---` thematic break is body text.
+  The README quick start now uses it, and a test runs that block as
+  written.
+
+### Fixed
+
+- **An unknown finding severity blocks like `major`.** A finding
+  recorded with a severity other than `blocker`, `major`, `minor` or
+  `info` (`high`, say) never blocked a close. It now blocks as `major`
+  does, at the default and at every `blocking_severity`. Existing
+  ledgers are read as they are, never rewritten.
+- **Concurrent edits survive `done`.** It checks that the node still
+  matches the revision it reviewed before writing. If the node has
+  changed, it asks you to retry and leaves the edit intact. A refused
+  `done --checkpoint` leaves no extra checkpoint.
+- **Failed node merges and saves preserve the previous file.** The
+  merge driver writes the result atomically so an interrupted write
+  cannot truncate the node. A failed `node save` in the shared graph
+  checkout restores the previous file.
+- **Interrupted graph writes can recover.** The next write can undo
+  partially applied node, config or agent definition changes after a
+  crash when the journal and checkout still agree. Subsequent edits
+  are preserved.
+- **`graph sync-checkout --only-mdkg` checks what main would gain.**
+  It refuses the sync before writing if main would gain changes
+  outside `.mdkg/`. The graph checkout can still fast-forward to main
+  and take its changes outside `.mdkg/`.
+- **Node fields containing line breaks are rejected.** Node writes
+  prevent a title, key or value from breaking the file header.
+- **Process lookups on Linux handle exits during the read.** This
+  keeps a process exit from failing mail and turn checks.
+- **Status remains available during graph repair.** `status` and
+  `agents status` report that the graph checkout needs repair, and
+  `goal next` and `goal current` use the shared graph checkout by
+  default in checkout mode.
+- **Configuration edits preserve formatting.** `config set` and
+  `config unset` edit the affected key in place.
+- **Mail on macOS wakes from repositories with long paths.** The
+  notification socket uses a shorter location where needed.
+- **Bulk acknowledgements scale better.** `msg ack` avoids quadratic
+  work when acknowledging many messages.
+
+### Known issues
+
+- **A strict read can drop another writer's locks.** A strict read of a
+  coordination store that another process is writing can drop that
+  process's SQLite locks. Only a host's wave-receipt dry run reaches it.
+  Fixed in 0.7.6.
+- **MCP in an ordinary checkout needs `--as <actor>`.** Start `mdkg mcp`
+  with `--as <actor>` (or set `$MDKG_ACTOR`) for tools that need an actor.
+- **Commit `.mdkg` after `init`.** Commit the `.mdkg` folder `init` writes
+  before you run `config show` or `entry`.
+
+### Not yet shipped in 0.7.5
+
+- Policy refresh for running interactive receivers and bounded mail
+  previews of receipt evidence beyond the final summary.
+- `mdkg viz`, derived/CocoIndex search, native Windows builds, the
+  PowerShell installer and macOS notarization.
+- Networked `serve`, including TCP beyond loopback, TLS, signed requests,
+  machine enrolment, person keys for signed requests and remote clients.
+
 ## 0.7.4
 
 ### Upgrading from 0.7.3

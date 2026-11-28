@@ -1,0 +1,1312 @@
+//! The API event stream in process (`mdkg_api::events`): a subscription
+//! that reads the graph's events as `msg watch` selects them, and a named
+//! watch that resumes after the position the store keeps for it, so
+//! events written while no watch ran are read when it's opened again.
+
+#![cfg(test)]
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use mdkg_api::events::{self, EventWatch, StreamEvent, WatchRefusal, WatchRequest};
+use mdkg_api::{
+    CallInputs, Caller, Code, ErrorKind, Item, Kernel, OpenOptions, Options, Subscription,
+    Transport, Upgrade,
+};
+use mdkg_coord_sqlite::mail::{Outgoing, Retention, To};
+use mdkg_graph::intent::{Intent, Journal};
+use mdkg_graph::refwrite::{Change, GraphLock, LockKind, LockMode, Request};
+use serde_json::json;
+
+const GRAPH: &str = "01a10000-0000-7000-8000-000000000001";
+const REF: &str = "refs/heads/mdkg-graph";
+
+/// A throwaway checkout holding a format 0.7 graph and its store, removed
+/// when dropped. Under `/tmp`, so the doorbell's sockets fit beside the
+/// store.
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn empty(name: &str) -> Self {
+        let dir = Path::new("/tmp").join(format!(
+            "mdkg-api-evw-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(std::fs::canonicalize(dir).unwrap())
+    }
+
+    fn new(name: &str) -> Self {
+        let fx = Self::empty(name);
+        let dir = &fx.0;
+        std::fs::create_dir_all(dir.join(".mdkg")).unwrap();
+        std::fs::write(
+            dir.join(".mdkg/config.json"),
+            json!({
+                "schema_version": 3,
+                "format_version": "0.7",
+                "graph_id": GRAPH,
+                "tool": "mdkg",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git init");
+        std::fs::create_dir_all(fx.store().parent().unwrap()).unwrap();
+        drop(mdkg_coord_sqlite::Store::open(&fx.store(), 1000).unwrap());
+        fx
+    }
+
+    fn graph_ref(name: &str) -> Self {
+        let fx = Self::new(name);
+        commit(&fx.0, "code");
+        git(&fx.0, &["config", "mdkg.graph.ref", REF]);
+        let reference = mdkg_graph::graphref::resolve(&fx.0).unwrap().unwrap();
+        let writer = reference
+            .creator(&fx.0, LockMode::Local, GRAPH, "")
+            .unwrap();
+        writer
+            .write(&Request {
+                id: "seed".into(),
+                base: None,
+                changes: vec![Change::Put {
+                    path: ".mdkg/config.json".into(),
+                    bytes: std::fs::read(fx.0.join(".mdkg/config.json")).unwrap(),
+                }],
+                message: "graph".into(),
+                trailers: vec![],
+            })
+            .unwrap();
+        reference.complete_creation(&fx.0).unwrap();
+        std::fs::remove_dir_all(fx.0.join(".mdkg")).unwrap();
+        fx
+    }
+
+    /// Leaves a prepared anchor pinned, with the durable intent that
+    /// lets replay publish it without a lease reservation.
+    fn pending(&self) -> Intent {
+        let reference = mdkg_graph::graphref::resolve(&self.0).unwrap().unwrap();
+        let writer = reference.writer(&self.0, LockMode::Local).unwrap();
+        let lock = writer.lock(LockKind::Exclusive).unwrap();
+        let prepared = writer
+            .prepare(
+                &lock,
+                &Request {
+                    id: "replay".into(),
+                    base: Some(writer.snapshot().unwrap()),
+                    changes: vec![Change::Put {
+                        path: ".mdkg/anchors/replay.json".into(),
+                        bytes: b"{}\n".to_vec(),
+                    }],
+                    message: "anchor".into(),
+                    trailers: vec![],
+                },
+            )
+            .unwrap();
+        let intent = Intent {
+            prepared,
+            message: "anchor".into(),
+            actor: "rules".into(),
+            leases: vec![],
+            op: "anchor".into(),
+        };
+        Journal::open(&self.0.join(".git"))
+            .unwrap()
+            .record(&intent)
+            .unwrap();
+        intent
+    }
+
+    fn store(&self) -> PathBuf {
+        self.0.join(".git/mdkg/coord.sqlite")
+    }
+
+    fn call_as(&self, actor: &str) -> mdkg_api::Call {
+        let kernel = Kernel::new(Options::default());
+        let graph = kernel.open(&self.0, OpenOptions::default()).unwrap();
+        graph
+            .call(mdkg_api::Caller {
+                actor: Some(actor.into()),
+                ..mdkg_api::Caller::this_process()
+            })
+            .unwrap()
+    }
+
+    fn call(&self) -> mdkg_api::Call {
+        self.call_as("rules")
+    }
+
+    fn send(&self, id: &str, to: &str) {
+        send(&self.store(), id, to);
+    }
+}
+
+/// Sends a note to `to` through the store at `path`, as `msg send` does:
+/// one `mdkg.message.sent` event, and a ring of the doorbell.
+fn send(path: &Path, id: &str, to: &str) {
+    let mut store = mdkg_coord_sqlite::Store::open(path, 1000).unwrap();
+    let out = Outgoing {
+        message_id: id.into(),
+        context_id: None,
+        kind: "note".into(),
+        sender: "lane-b".into(),
+        via: None,
+        sender_mailboxes: vec!["lane-b".into()],
+        to: To::Mailboxes(vec![to.into()]),
+        reference_ids: vec![],
+        parts: json!([{"kind": "text", "text": "hello"}]),
+        retention: Retention::PurgeOnAck,
+        human_hold_days: 2,
+        now_ms: 1,
+    };
+    store.send(&out).unwrap();
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `watch` opened as a host opens it: `msg.watch` through the registry
+/// ([`mdkg_api::Call::stream_as`]). A named watch keeps each event's
+/// position once the next is asked for.
+fn subscribe(
+    call: &mdkg_api::Call,
+    watch: &EventWatch,
+) -> mdkg_api::sub::Subscribed<StreamEvent, WatchRefusal> {
+    let from_start = watch.after.as_deref() == Some("start");
+    let request = WatchRequest {
+        after: watch.after.clone().filter(|_| !from_start),
+        from_start,
+        types: watch.types.clone(),
+        channel: watch.channels.clone(),
+        mailbox: watch.mailbox.clone(),
+        agent: watch.agent.clone(),
+        watch: watch.name.clone(),
+        heartbeat_secs: None,
+    };
+    call.stream_as::<_, StreamEvent, WatchRefusal>("msg.watch", request)
+}
+
+fn sent() -> EventWatch {
+    EventWatch {
+        types: vec!["mdkg.message.sent".into()],
+        ..EventWatch::default()
+    }
+}
+
+fn named(name: &str) -> EventWatch {
+    EventWatch {
+        name: Some(name.into()),
+        ..sent()
+    }
+}
+
+/// The message an `mdkg.message.sent` event is about.
+fn message(event: &StreamEvent) -> String {
+    assert_eq!(event.kind, "mdkg.message.sent", "{event:?}");
+    event
+        .subjects
+        .iter()
+        .find_map(|s| s.strip_prefix("/v1/messages/"))
+        .unwrap_or_else(|| panic!("no message subject in {event:?}"))
+        .to_owned()
+}
+
+/// Every event that comes before the subscription idles for `idle`.
+fn drain(sub: &mut Subscription<StreamEvent>, idle: Duration) -> Vec<StreamEvent> {
+    let mut got = Vec::new();
+    while let Some(item) = sub.next(Instant::now() + idle).unwrap() {
+        match item {
+            Item::Event(event) => got.push(event),
+            _ => break,
+        }
+    }
+    got
+}
+
+fn messages(events: &[StreamEvent]) -> Vec<String> {
+    events.iter().map(message).collect()
+}
+
+const IDLE: Duration = Duration::from_millis(300);
+
+#[test]
+fn a_subscription_follows_new_events_it_selects_and_waits_for_a_ring() {
+    let fx = Fixture::new("follow");
+    fx.send("m0", "lane-a");
+    let call = fx.call();
+    let mut sub = subscribe(&call, &sent()).unwrap();
+    // It starts at the head: what came before isn't read.
+    assert!(drain(&mut sub, IDLE).is_empty());
+    // A message sent from another thread wakes the wait at once, well
+    // before its deadline.
+    let store = fx.store();
+    let sender = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        send(&store, "m1", "lane-a");
+    });
+    let started = Instant::now();
+    let item = sub.next(Instant::now() + Duration::from_secs(20)).unwrap();
+    sender.join().unwrap();
+    let Some(Item::Event(event)) = item else {
+        panic!("{item:?}")
+    };
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(message(&event), "m1");
+    assert_eq!(sub.cursor(), Some(event.cursor.as_str()));
+    // A mailbox selection leaves out mail to others.
+    let mut to_c = subscribe(
+        &call,
+        &EventWatch {
+            mailbox: Some("lane-c".into()),
+            ..sent()
+        },
+    )
+    .unwrap();
+    fx.send("m2", "lane-a");
+    fx.send("m3", "lane-c");
+    assert_eq!(messages(&drain(&mut to_c, IDLE)), ["m3"]);
+    assert_eq!(messages(&drain(&mut sub, IDLE)), ["m2", "m3"]);
+}
+
+#[test]
+fn a_filtered_backlog_longer_than_a_page_idles_before_it_drains() {
+    let fx = Fixture::new("backlog");
+    let call = fx.call();
+    let mut to_c = subscribe(
+        &call,
+        &EventWatch {
+            mailbox: Some("lane-c".into()),
+            ..sent()
+        },
+    )
+    .unwrap();
+    // Several pages of mail the watch leaves out, then one it selects.
+    for n in 0..600 {
+        fx.send(&format!("a{n}"), "lane-a");
+    }
+    fx.send("c0", "lane-c");
+    // A deadline already past: the caller hears back after a page (its
+    // heartbeat, its stop), not after the whole backlog.
+    let item = to_c.next(Instant::now()).unwrap();
+    assert!(matches!(item, Some(Item::Idle)), "{item:?}");
+    // Given time, it reads on to the mail it selects.
+    assert_eq!(messages(&drain(&mut to_c, IDLE)), ["c0"]);
+}
+
+#[test]
+fn a_named_watch_resumes_after_its_kept_position_with_what_came_while_down() {
+    let fx = Fixture::new("resume");
+    let call = fx.call();
+    let watch = named("rules");
+    let mut sub = subscribe(&call, &watch).unwrap();
+    fx.send("m1", "lane-a");
+    let got = drain(&mut sub, IDLE);
+    assert_eq!(messages(&got), ["m1"]);
+    events::keep(&call, &watch, &got[0].cursor).unwrap();
+    drop(sub);
+    // Sent while no watch ran.
+    fx.send("m2", "lane-a");
+    fx.send("m3", "lane-a");
+    let mut sub = subscribe(&fx.call(), &watch).unwrap();
+    assert_eq!(messages(&drain(&mut sub, IDLE)), ["m2", "m3"]);
+}
+
+#[test]
+fn a_named_watch_binds_a_graph_ref_and_resumes_after_cache_catch_up() {
+    let fx = Fixture::graph_ref("ref");
+    let call = fx.call();
+    let watch = named("rules");
+    let manifest = fx.0.join(".git/mdkg/graph/cache.json");
+    assert!(!manifest.exists());
+    let opened = || {
+        let before = mdkg_git::git_runs();
+        let sub = subscribe(&call, &watch).unwrap();
+        assert_eq!(mdkg_git::git_runs(), before, "the watch opens in process");
+        assert!(
+            GraphLock::try_exclusive(&fx.0.join(".git"), LockMode::Local)
+                .unwrap()
+                .is_some(),
+            "the open released its graph lock"
+        );
+        sub
+    };
+    let mut sub = opened();
+    fx.send("m1", "lane-a");
+    let Some(Item::Event(first)) = sub.next(Instant::now()).unwrap() else {
+        panic!("expected m1");
+    };
+    assert_eq!(message(&first), "m1");
+    events::keep(&call, &watch, &first.cursor).unwrap();
+    drop(sub);
+
+    // Move the graph ref without refreshing the cache. This same call
+    // should bind again and resume at its last kept cursor.
+    let parent = git(&fx.0, &["rev-parse", REF]);
+    let tree = git(&fx.0, &["rev-parse", &format!("{REF}^{{tree}}")]);
+    let tip = git(&fx.0, &["commit-tree", &tree, "-p", &parent, "-m", "move"]);
+    git(&fx.0, &["update-ref", REF, &tip, &parent]);
+    fx.send("m2", "lane-a");
+    let mut sub = opened();
+    let Some(Item::Event(second)) = sub.next(Instant::now()).unwrap() else {
+        panic!("expected m2");
+    };
+    assert_eq!(message(&second), "m2");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(manifest["commit"], tip);
+    drop(sub);
+    // A current cache also binds for a call only.
+    drop(opened());
+}
+
+#[test]
+fn a_linked_watch_replays_with_its_own_git_config_and_no_process() {
+    const CASE: &str = "a_linked_watch_replays_with_its_own_git_config_and_no_process";
+    const FIXTURE: &str = "MDKG_EVENT_WATCH_REPLAY_FIXTURE";
+    let Some(root) = std::env::var_os(FIXTURE).map(PathBuf::from) else {
+        let fx = Fixture::graph_ref("replay");
+        let intent = fx.pending();
+        // Move the tip without touching the intent's path. Rebuilding the
+        // prepared commit must also avoid ambient identity and dates.
+        let parent = git(&fx.0, &["rev-parse", REF]);
+        let tree = git(&fx.0, &["rev-parse", &format!("{REF}^{{tree}}")]);
+        let moved = git(&fx.0, &["commit-tree", &tree, "-p", &parent, "-m", "move"]);
+        git(&fx.0, &["update-ref", REF, &moved, &parent]);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CASE])
+            .env(FIXTURE, &fx.0)
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "branch.mdkg-graph.remote")
+            .env("GIT_CONFIG_VALUE_0", "ambient")
+            .env("GIT_COMMITTER_DATE", "invalid date")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        assert_eq!(
+            git(&fx.0, &["rev-parse", &format!("{REF}^2")]),
+            intent.prepared.commit
+        );
+        assert_eq!(
+            git(
+                &fx.0,
+                &["show", &format!("{REF}:.mdkg/anchors/replay.json")]
+            ),
+            "{}"
+        );
+        return;
+    };
+
+    let graph = Kernel::new(Options::default())
+        .open(&root, OpenOptions::default())
+        .unwrap();
+    let call = |inputs| {
+        graph
+            .call_via_with(
+                Caller::this_process(),
+                Some("rules".into()),
+                Transport::Library,
+                None,
+                inputs,
+            )
+            .unwrap()
+    };
+    let journal = Journal::open(&root.join(".git")).unwrap();
+    let watch = named("rules");
+    let config = root.join("captured.gitconfig");
+    std::fs::write(&config, "[include]\npath = ~/tracking.gitconfig\n").unwrap();
+    std::fs::write(
+        root.join("tracking.gitconfig"),
+        "[branch \"mdkg-graph\"]\nremote = captured\n",
+    )
+    .unwrap();
+    let mut inputs = CallInputs::default();
+    inputs.env.home = Some(root.clone());
+    inputs.git_config_files = Some(vec![config]);
+    let before = mdkg_git::git_runs();
+    let Err(refused) = subscribe(&call(inputs), &watch) else {
+        panic!("captured tracking config should refuse the replay");
+    };
+    assert_eq!(
+        refused.diagnostics[0].code,
+        Code::GraphWriteInvalid,
+        "{refused:?}"
+    );
+    assert!(journal.load("replay").unwrap().is_some());
+    let mut sub = subscribe(&call(CallInputs::default()), &watch).unwrap();
+    assert!(
+        journal.load("replay").unwrap().is_none(),
+        "{:?}",
+        sub.take_notes()
+    );
+    assert_eq!(mdkg_git::git_runs(), before, "both checks ran in process");
+}
+
+#[test]
+fn binding_refuses_to_upgrade_a_store_during_replay() {
+    let fx = Fixture::graph_ref("upgrade");
+    let intent = fx.pending();
+    let graph = Kernel::new(Options::default())
+        .open(&fx.0, OpenOptions::default().upgrade(Upgrade::Refuse))
+        .unwrap();
+    let store = fx.store();
+    rusqlite::Connection::open(&store)
+        .unwrap()
+        .execute("UPDATE meta SET value = '2' WHERE key = 'msg_schema'", [])
+        .unwrap();
+    let upgrade = || mdkg_coord_sqlite::check_on_open(&store).unwrap().upgrade;
+    assert!(upgrade().is_some());
+    let error = mdkg_coord_sqlite::with_store_upgrade(Upgrade::Allow, || {
+        graph.bind_call_files(&CallInputs::default(), Transport::Library, &mut Vec::new())
+    })
+    .unwrap_err();
+    assert_eq!(error.diagnostic.code, Code::CoordStoreFailed);
+    assert!(
+        error
+            .diagnostic
+            .message
+            .contains("didn't allow store upgrades")
+    );
+    assert!(upgrade().is_some(), "the store remains old");
+    let journal = Journal::open(&fx.0.join(".git")).unwrap();
+    assert_eq!(journal.pending().unwrap(), [intent]);
+}
+
+#[test]
+fn a_refreshed_binding_holds_the_cache_until_the_guard_drops() {
+    let fx = Fixture::graph_ref("lock");
+    let graph = Kernel::new(Options::default())
+        .open(&fx.0, OpenOptions::default())
+        .unwrap();
+    let cache_lock = graph
+        .bind_call_files(&CallInputs::default(), Transport::Library, &mut Vec::new())
+        .unwrap()
+        .unwrap();
+    let exclusive = || GraphLock::try_exclusive(&fx.0.join(".git"), LockMode::Local).unwrap();
+    assert!(
+        exclusive().is_none(),
+        "the refreshed cache is locked for reading"
+    );
+    drop(cache_lock);
+    assert!(
+        exclusive().is_some(),
+        "dropping the binding releases its lock"
+    );
+}
+
+#[test]
+fn a_watch_that_stops_before_keeping_gets_the_event_again() {
+    let fx = Fixture::new("again");
+    let call = fx.call();
+    let watch = named("rules");
+    let mut sub = subscribe(&call, &watch).unwrap();
+    fx.send("m1", "lane-a");
+    // Given, and stopped before asking for the next: never kept.
+    let item = sub.next(Instant::now() + Duration::from_secs(20)).unwrap();
+    let Some(Item::Event(event)) = item else {
+        panic!("{item:?}")
+    };
+    assert_eq!(message(&event), "m1");
+    drop(sub);
+    let mut sub = subscribe(&call, &watch).unwrap();
+    assert_eq!(messages(&drain(&mut sub, IDLE)), ["m1"]);
+}
+
+#[test]
+fn a_new_named_watch_keeps_the_head_it_starts_from() {
+    let fx = Fixture::new("arm");
+    fx.send("m0", "lane-a");
+    let call = fx.call();
+    let watch = named("rules");
+    // Armed, then stopped before reading anything.
+    drop(subscribe(&call, &watch).unwrap());
+    fx.send("m1", "lane-a");
+    let mut sub = subscribe(&call, &watch).unwrap();
+    assert_eq!(messages(&drain(&mut sub, IDLE)), ["m1"]);
+}
+
+#[test]
+fn names_actors_and_selections_keep_their_own_positions() {
+    let fx = Fixture::new("apart");
+    let call = fx.call();
+    let watch = named("rules");
+    let other_name = named("audit");
+    let other_selection = EventWatch {
+        mailbox: Some("lane-a".into()),
+        ..named("rules")
+    };
+    for w in [&watch, &other_name, &other_selection] {
+        drop(subscribe(&call, w).unwrap());
+    }
+    drop(subscribe(&fx.call_as("other"), &watch).unwrap());
+    fx.send("m1", "lane-a");
+    let mut sub = subscribe(&call, &watch).unwrap();
+    let got = drain(&mut sub, IDLE);
+    events::keep(&call, &watch, &got[0].cursor).unwrap();
+    for (call, w) in [
+        (fx.call(), &other_name),
+        (fx.call(), &other_selection),
+        (fx.call_as("other"), &watch),
+    ] {
+        let mut sub = subscribe(&call, w).unwrap();
+        assert_eq!(messages(&drain(&mut sub, IDLE)), ["m1"], "{w:?}");
+    }
+    let mut sub = subscribe(&call, &watch).unwrap();
+    assert!(drain(&mut sub, IDLE).is_empty());
+}
+
+#[test]
+fn mail_sent_while_a_watch_rearms_is_read_once_with_no_gap() {
+    let fx = Fixture::new("rearm");
+    let call = fx.call();
+    let watch = named("rules");
+    drop(subscribe(&call, &watch).unwrap());
+    const N: usize = 40;
+    let store = fx.store();
+    let sender = std::thread::spawn(move || {
+        for i in 0..N {
+            send(&store, &format!("m{i:02}"), "lane-a");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let mut got = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while got.len() < N && Instant::now() < deadline {
+        // Each arm reads at most a few events, keeping each as it's
+        // handled, then stops: the next arm resumes after the last kept.
+        let mut sub = subscribe(&call, &watch).unwrap();
+        for _ in 0..3 {
+            match sub
+                .next(Instant::now() + Duration::from_millis(200))
+                .unwrap()
+            {
+                Some(Item::Event(event)) => {
+                    events::keep(&call, &watch, &event.cursor).unwrap();
+                    got.push(message(&event));
+                }
+                _ => break,
+            }
+        }
+    }
+    sender.join().unwrap();
+    let want: Vec<String> = (0..N).map(|i| format!("m{i:02}")).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_cursor_the_log_cant_resume_after_is_refused_with_the_head() {
+    let fx = Fixture::new("refuse");
+    let call = fx.call();
+    let watch = named("rules");
+    let (error, head) = events::keep(&call, &watch, "not-a-cursor").unwrap_err();
+    assert_eq!(error.diagnostic.code, Code::ApiBadCursor);
+    let head = head.expect("the head");
+    // A kept position past the log's head (as no store of its own can
+    // keep, so written by hand): the next arm refuses it with the head,
+    // and doesn't skip past it.
+    drop(subscribe(&call, &watch).unwrap());
+    let conn = rusqlite::Connection::open(fx.store()).unwrap();
+    let rewritten = conn
+        .execute("UPDATE watch_cursors SET position = 1000000", [])
+        .unwrap();
+    assert_eq!(rewritten, 1);
+    drop(conn);
+    let refused = subscribe(&call, &watch).unwrap_err();
+    assert_eq!(refused.failure, Some(ErrorKind::Conflict));
+    assert_eq!(refused.diagnostics[0].code, Code::ApiCursorReset);
+    assert_eq!(
+        refused.data.and_then(|d| d.head).as_deref(),
+        Some(head.as_str())
+    );
+    let foreign = {
+        let parts: Vec<&str> = head.split('.').collect();
+        format!("c1.{}.{}", "f".repeat(32), parts[2..].join("."))
+    };
+    let (error, _) = events::keep(&call, &watch, &foreign).unwrap_err();
+    assert_eq!(error.diagnostic.code, Code::ApiCursorForeign);
+    // An unnamed watch from a cursor it never got is refused the same way.
+    let unnamed = EventWatch {
+        after: Some(foreign),
+        ..sent()
+    };
+    assert!(subscribe(&call, &unnamed).is_err());
+}
+
+#[test]
+fn only_a_named_watch_with_an_actor_keeps_a_position() {
+    let fx = Fixture::new("unnamed");
+    let call = fx.call();
+    let sub = subscribe(&call, &sent()).unwrap();
+    let cursor = sub.cursor().unwrap().to_owned();
+    let (error, _) = events::keep(&call, &sent(), &cursor).unwrap_err();
+    assert_eq!(error.diagnostic.code, Code::UsageInvalidArguments);
+}
+
+/// Real scale (run by hand, `--run-ignored only`): with
+/// `MDKG_EVENT_WATCH_SCALE_STORE` naming a copy of a large coordinator
+/// store (never a live one), a named watch on a copy of that copy opens
+/// twice through a host whose build names a clean commit. The first open
+/// replays the log and saves replay states; the second starts from the
+/// nearest save, so it replays at most a thousand records.
+#[test]
+#[ignore]
+fn a_named_watch_opens_fast_at_real_scale_once_replay_states_are_saved() {
+    let Some(copy) = std::env::var_os("MDKG_EVENT_WATCH_SCALE_STORE") else {
+        eprintln!("MDKG_EVENT_WATCH_SCALE_STORE is unset: nothing to measure");
+        return;
+    };
+    let fx = Fixture::new("scale");
+    std::fs::copy(copy, fx.store()).unwrap();
+    let mut options = Options::default();
+    options.build = mdkg_session::builds::Build {
+        version: "scale".into(),
+        commit: "0".repeat(40),
+        dirty: Some(false),
+        built: "scale".into(),
+    };
+    let kernel = Kernel::new(options);
+    let graph = kernel.open(&fx.0, OpenOptions::default()).unwrap();
+    let call = graph
+        .call(mdkg_api::Caller {
+            actor: Some("rules".into()),
+            ..mdkg_api::Caller::this_process()
+        })
+        .unwrap();
+    let watch = named("rules");
+    let mut opens = Vec::new();
+    for _ in 0..2 {
+        let started = Instant::now();
+        let mut sub = subscribe(&call, &watch).unwrap();
+        opens.push(started.elapsed());
+        let looked = Instant::now();
+        assert!(drain(&mut sub, Duration::from_millis(1)).is_empty());
+        eprintln!(
+            "subscribe {:?}, first look {:?}",
+            opens.last().unwrap(),
+            looked.elapsed()
+        );
+    }
+    assert!(opens[1] < Duration::from_secs(5), "{opens:?}");
+}
+
+/// Runs git in the fixture's checkout with no user or system config.
+fn git(at: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(at)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn commit(at: &Path, msg: &str) -> String {
+    git(at, &["commit", "-q", "--allow-empty", "-m", msg]);
+    git(at, &["rev-parse", "HEAD"])
+}
+
+fn heads() -> EventWatch {
+    EventWatch {
+        types: vec!["mdkg.graph.head_changed".into()],
+        ..EventWatch::default()
+    }
+}
+
+/// The head an `mdkg.graph.head_changed` event names.
+fn head(event: &StreamEvent) -> Option<String> {
+    assert_eq!(event.kind, "mdkg.graph.head_changed", "{event:?}");
+    assert!(!event.durable, "{event:?}");
+    assert_eq!(event.subjects, [format!("/v1/graphs/{GRAPH}")], "{event:?}");
+    assert_eq!(event.data["graph"], GRAPH, "{event:?}");
+    event.data["head"].as_str().map(str::to_owned)
+}
+
+/// R1 (review 1, F1): a watch that selects the head's moves gets one
+/// event naming the head it starts from (null while it names no commit)
+/// and one at each move, found by the ref's folder watch with no store
+/// write and no timer; one that leaves them out gets none.
+#[test]
+fn a_subscription_announces_the_graph_head_at_its_start_and_on_each_move() {
+    let fx = Fixture::new("head");
+    let call = fx.call();
+    let mut sub = subscribe(&call, &heads()).unwrap();
+    let mut messages_only = subscribe(&call, &sent()).unwrap();
+    let mut both = subscribe(&call, &EventWatch::default()).unwrap();
+    let start = drain(&mut sub, IDLE);
+    assert_eq!(start.len(), 1, "{start:?}");
+    assert_eq!(head(&start[0]), None);
+    assert_eq!(sub.cursor(), Some(start[0].cursor.as_str()));
+    // A commit from another thread wakes the wait well before its
+    // deadline: nothing writes to the store, so the folder watch rang.
+    let top = fx.0.clone();
+    let committer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        commit(&top, "one")
+    });
+    let started = Instant::now();
+    let item = sub.next(Instant::now() + Duration::from_secs(20)).unwrap();
+    let one = committer.join().unwrap();
+    let Some(Item::Event(event)) = item else {
+        panic!("{item:?}")
+    };
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(head(&event), Some(one.clone()));
+    let two = commit(&fx.0, "two");
+    let moved = drain(&mut sub, IDLE);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert_eq!(head(&moved[0]), Some(two.clone()));
+    // An idle head gives nothing more.
+    assert!(drain(&mut sub, IDLE).is_empty());
+    let notes = sub.take_notes();
+    assert!(
+        !notes.iter().any(|n| n.code == Code::MsgHeadWatchOff),
+        "{notes:?}"
+    );
+    // Messages only: no head event, ever.
+    fx.send("m1", "lane-a");
+    assert_eq!(messages(&drain(&mut messages_only, IDLE)), ["m1"]);
+    // Every type: the start, the message and the head's latest.
+    let got = drain(&mut both, IDLE);
+    let kinds: Vec<&str> = got.iter().map(|e| e.kind.as_str()).collect();
+    assert!(kinds.contains(&"mdkg.message.sent"), "{kinds:?}");
+    assert_eq!(
+        got.iter()
+            .rfind(|e| e.kind == "mdkg.graph.head_changed")
+            .map(head),
+        Some(Some(two))
+    );
+}
+
+/// A watch whose reader passes over a saved replay state (here one in
+/// another replay format) says so once, as a note, and reads the same
+/// events (the merge of the cold pair's `msg watch` note into the moved
+/// watch).
+#[test]
+fn a_watch_that_passes_over_a_saved_replay_state_notes_it_once() {
+    let fx = Fixture::new("passed");
+    for id in ["m0", "m1", "m2"] {
+        fx.send(id, "lane-a");
+    }
+    let call = fx.call();
+    let all = EventWatch {
+        after: Some("start".into()),
+        ..sent()
+    };
+    let mut sub = subscribe(&call, &all).unwrap();
+    let events = drain(&mut sub, IDLE);
+    assert_eq!(messages(&events), ["m0", "m1", "m2"]);
+    assert!(
+        !sub.take_notes()
+            .iter()
+            .any(|n| n.code == Code::MsgReplayPassedOver),
+        "no saves, nothing to explain"
+    );
+    drop(sub);
+    let conn = rusqlite::Connection::open(fx.store()).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS event_checkpoints (version TEXT NOT NULL, \
+         seq INTEGER NOT NULL, hash TEXT NOT NULL, replay TEXT NOT NULL, \
+         PRIMARY KEY (version, seq)) WITHOUT ROWID; \
+         DELETE FROM event_checkpoints; \
+         INSERT INTO event_checkpoints VALUES ('format-1', 1, 'sha256:0', '{}');",
+    )
+    .unwrap();
+    drop(conn);
+    let from_m0 = EventWatch {
+        after: Some(events[0].cursor.clone()),
+        ..sent()
+    };
+    let mut sub = subscribe(&call, &from_m0).unwrap();
+    assert_eq!(messages(&drain(&mut sub, IDLE)), ["m1", "m2"]);
+    let passed: Vec<_> = sub
+        .take_notes()
+        .into_iter()
+        .filter(|n| n.code == Code::MsgReplayPassedOver)
+        .collect();
+    assert_eq!(passed.len(), 1, "{passed:?}");
+    assert!(passed[0].message.contains("replay format 1"), "{passed:?}");
+    assert!(
+        !sub.take_notes()
+            .iter()
+            .any(|n| n.code == Code::MsgReplayPassedOver),
+        "taken once"
+    );
+}
+
+/// Enqueues an item for `agent` through the store at `path`, as the agent
+/// service does under incarnation 1: one `mdkg.queue.open` event.
+fn enqueue(path: &Path, key: &str, agent: &str) {
+    use mdkg_coord_sqlite::queue::EnqueueSpec;
+    let mut store = mdkg_coord_sqlite::Store::open(path, 1000).unwrap();
+    let spec = EnqueueSpec {
+        key: key.into(),
+        kind: "review_requested".into(),
+        class: "review".into(),
+        priority: 1,
+        subject: "task-1".into(),
+        handler: "rule".into(),
+        agent: Some(agent.into()),
+        deadline_ms: None,
+    };
+    let id = format!("01a1e700-0000-7000-8000-{:012}", key.len());
+    store.queue_enqueue("svc", 1, &spec, 2, || id).unwrap();
+}
+
+fn for_agent(agent: &str, after: Option<String>, timeout: u64) -> serde_json::Value {
+    json!({"agent": agent, "after": after, "timeout": timeout})
+}
+
+/// `events.wait` on `body` through the registry's handler, as every
+/// interface runs it, its data decoded.
+fn wait(call: &mdkg_api::Call, body: &serde_json::Value) -> mdkg_api::Report<events::WaitData> {
+    let op = mdkg_api::find("events.wait").expect("wait's row");
+    let r = call.run(
+        op.name,
+        &mdkg_api::Request {
+            op: op.name,
+            body: body.clone(),
+        },
+    );
+    mdkg_api::Report {
+        data: r
+            .data
+            .map(|d| serde_json::from_value(d).expect("wait's data")),
+        diagnostics: r.diagnostics,
+        failure: r.failure,
+        busy: r.busy,
+    }
+}
+
+/// K3 R3: `events.wait` blocks until the first event for the agent after
+/// its cursor, here a queue item enqueued for it while it waits, past
+/// another agent's item and mail, and answers it with the cursor to wait
+/// from next; mail to the agent's mailbox wakes it too.
+#[test]
+fn a_queue_item_for_an_agent_wakes_its_wait() {
+    let fx = Fixture::new("wait-queue");
+    {
+        let mut store = mdkg_coord_sqlite::Store::open(&fx.store(), 1000).unwrap();
+        store.session_boot("svc", "boot-a", Some(7), 1).unwrap();
+    }
+    let call = fx.call();
+    // The cursor to wait from: a wait of no time answers none, and where
+    // it started.
+    let now = wait(&call, &for_agent("l-one", None, 0));
+    assert!(now.failure.is_none(), "{:?}", now.diagnostics);
+    let now = now.data.unwrap();
+    assert!(now.event.is_none());
+    let cursor = now.cursor.expect("a cursor to wait from");
+    let path = fx.store();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        enqueue(&path, "other", "l-two");
+        send(&path, "to-l-two", "l-two");
+        enqueue(&path, "mine-1", "l-one");
+    });
+    let started = Instant::now();
+    let report = wait(&call, &for_agent("l-one", Some(cursor), 30));
+    writer.join().unwrap();
+    assert!(report.failure.is_none(), "{:?}", report.diagnostics);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "woken, not timed out"
+    );
+    let data = report.data.unwrap();
+    let event = data.event.expect("the queue item's event");
+    assert_eq!(event.kind, "mdkg.queue.open");
+    assert!(
+        event.subjects.contains(&"/v1/agents/l-one".to_owned()),
+        "{event:?}"
+    );
+    assert_eq!(data.cursor.as_deref(), Some(event.cursor.as_str()));
+    // From that cursor, the agent's mail is next.
+    fx.send("to-l-one", "l-one");
+    let next = wait(&call, &for_agent("l-one", data.cursor, 5))
+        .data
+        .unwrap();
+    assert_eq!(message(&next.event.expect("the agent's mail")), "to-l-one");
+}
+
+/// K3 R3: a wait that nothing it selects reaches by its timeout answers
+/// no event, ok, with the cursor past what it read and left out: the
+/// next wait from there reads none of it again.
+#[test]
+fn a_wait_that_times_out_answers_no_event() {
+    let fx = Fixture::new("wait-timeout");
+    let call = fx.call();
+    let from = wait(&call, &for_agent("l-one", None, 0))
+        .data
+        .unwrap()
+        .cursor;
+    fx.send("to-l-two", "l-two");
+    let started = Instant::now();
+    let report = wait(&call, &for_agent("l-one", from.clone(), 1));
+    assert!(report.failure.is_none(), "{:?}", report.diagnostics);
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    let data = report.data.unwrap();
+    assert!(data.event.is_none(), "{:?}", data.event);
+    assert_ne!(data.cursor, from, "past the other agent's mail");
+    let again = wait(&call, &for_agent("l-two", data.cursor, 0));
+    assert!(again.data.unwrap().event.is_none(), "nothing read again");
+    // A bad agent name, and an empty cursor, are refused.
+    let bad = wait(&call, &for_agent("Bad Name", None, 0));
+    assert_eq!(bad.failure, Some(ErrorKind::Usage));
+    let empty = wait(&call, &for_agent("l-one", Some(String::new()), 0));
+    assert_eq!(empty.failure, Some(ErrorKind::Usage));
+}
+
+/// K3 review 1 F2: the interface's cancel (serve's client gone, MCP's
+/// cancel) is an event: an idle cancellable wait takes no timed look at
+/// the flag while it waits, and the cancel's ring stops it at once,
+/// answering `api.draining`.
+#[test]
+fn a_cancelled_wait_answers_draining_with_no_timed_looks() {
+    use mdkg_coord_sqlite::wake;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    let fx = Fixture::new("wait-cancel");
+    let kernel = Kernel::new(Options::default());
+    let graph = kernel.open(&fx.0, OpenOptions::default()).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut inputs = mdkg_api::CallInputs::default();
+    inputs.cancel = Some(Arc::clone(&cancel));
+    let call = graph
+        .call_via_with(
+            mdkg_api::Caller::this_process(),
+            Some("rules".into()),
+            mdkg_api::Transport::Library,
+            None,
+            inputs,
+        )
+        .unwrap();
+    let flag = Arc::clone(&cancel);
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        let looks = wake::health().stop_looks;
+        let at = Instant::now();
+        mdkg_api::sub::cancel(&flag);
+        (looks, at)
+    });
+    let looks_before = wake::health().stop_looks;
+    let report = wait(&call, &for_agent("l-one", None, 60));
+    let stopped = Instant::now();
+    let (looks_idle, cancelled_at) = canceller.join().unwrap();
+    assert_eq!(
+        looks_idle - looks_before,
+        0,
+        "an idle cancellable wait looked at its flag on a timer"
+    );
+    assert!(
+        stopped.duration_since(cancelled_at) < Duration::from_millis(150),
+        "the cancel's ring stopped it: {:?}",
+        stopped.duration_since(cancelled_at)
+    );
+    assert_eq!(
+        report.diagnostics.first().map(|d| d.code),
+        Some(Code::ApiDraining),
+        "{:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
+fn a_cancellable_inbox_wait_is_quiet_and_cancel_rings_it() {
+    check_inbox_cancellation(
+        "a_cancellable_inbox_wait_is_quiet_and_cancel_rings_it",
+        InboxBell::Armed,
+    );
+}
+
+#[test]
+fn cancelling_an_armed_inbox_wakes_it_after_the_doorbell_directory_is_removed() {
+    check_inbox_cancellation(
+        "cancelling_an_armed_inbox_wakes_it_after_the_doorbell_directory_is_removed",
+        InboxBell::Removed,
+    );
+}
+
+#[test]
+fn cancelling_a_polling_inbox_wakes_it_without_stop_looks() {
+    check_inbox_cancellation(
+        "cancelling_a_polling_inbox_wakes_it_without_stop_looks",
+        InboxBell::Polling,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InboxBell {
+    Armed,
+    Removed,
+    Polling,
+}
+
+fn check_inbox_cancellation(case: &str, bell: InboxBell) {
+    use mdkg_coord_sqlite::wake;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    // Run alone so the process-wide stop-look counter measures this wait.
+    const ISOLATED: &str = "MDKG_TEST_IDLE_INBOX_WAIT";
+    let polls = bell == InboxBell::Polling;
+    if std::env::var_os(ISOLATED).is_none() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", case, "--test-threads", "4"])
+            .env(ISOLATED, "1");
+        if polls {
+            child.env(wake::MODE_ENV, "poll");
+        } else {
+            child.env_remove(wake::MODE_ENV);
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    let fx = Fixture::new("idle-inbox");
+    let graph = Kernel::new(Options::default())
+        .open(&fx.0, OpenOptions::default())
+        .unwrap();
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut inputs = CallInputs::default();
+    inputs.cancel = Some(Arc::clone(&flag));
+    let call = graph
+        .call_via_with(
+            Caller::this_process(),
+            Some("rules".into()),
+            Transport::Mcp,
+            None,
+            inputs,
+        )
+        .unwrap();
+    let before = wake::health().stop_looks;
+    let store = fx.store();
+    let canceller = std::thread::spawn(move || {
+        let start = Instant::now();
+        let armed = loop {
+            let health = wake::health();
+            if health.polls.is_some() || start.elapsed() >= Duration::from_secs(3) {
+                break health;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        if armed.polls == Some(polls) {
+            std::thread::sleep(Duration::from_secs(1));
+            if bell == InboxBell::Removed {
+                let place = wake::place(&store);
+                let dir = place.folder().expect("the armed inbox's socket folder");
+                assert_eq!(wake::bound(dir), 1);
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+        let at = Instant::now();
+        mdkg_api::sub::cancel(&flag);
+        (armed, at)
+    });
+    let report = call.run(
+        "msg.wait",
+        &mdkg_api::Request {
+            op: "msg.wait",
+            body: json!({"timeout": 5, "no_mark": true}),
+        },
+    );
+    let returned = Instant::now();
+    let (armed, cancelled) = canceller.join().unwrap();
+    assert_eq!(
+        armed.polls,
+        Some(polls),
+        "inbox doorbell: {:?}",
+        armed.reason
+    );
+    assert_eq!(
+        report.diagnostics.first().map(|d| d.code),
+        Some(Code::ApiDraining),
+        "{:?}",
+        report.diagnostics,
+    );
+    assert_eq!(wake::health().stop_looks, before);
+    let elapsed = returned.saturating_duration_since(cancelled);
+    let bound = match bell {
+        InboxBell::Armed => Duration::from_millis(50),
+        InboxBell::Removed | InboxBell::Polling => Duration::from_secs(1),
+    };
+    assert!(elapsed < bound, "cancel took {elapsed:?}");
+}
+
+/// K3 review 1 F1: a backlog the selection leaves out, longer than a page
+/// (256 records), doesn't hold a wait back. A wait of no time answers no
+/// event with the cursor past what it read, so the next one reads on and
+/// finds the match after 300 others, within two calls.
+#[test]
+fn a_filtered_backlog_longer_than_a_page_is_read_on_by_the_next_wait() {
+    let fx = Fixture::new("wait-backlog");
+    {
+        let mut store = mdkg_coord_sqlite::Store::open(&fx.store(), 1000).unwrap();
+        store.session_boot("svc", "boot-a", Some(7), 1).unwrap();
+    }
+    let call = fx.call();
+    let from = wait(&call, &for_agent("l-one", None, 0))
+        .data
+        .unwrap()
+        .cursor;
+    for n in 0..300 {
+        fx.send(&format!("other-{n}"), "l-two");
+    }
+    enqueue(&fx.store(), "mine-1", "l-one");
+    let mut cursor = from;
+    let mut calls = 0;
+    let found = loop {
+        calls += 1;
+        assert!(calls <= 2, "not found within two waits");
+        let data = wait(&call, &for_agent("l-one", cursor.clone(), 0))
+            .data
+            .expect("an answer");
+        if let Some(event) = data.event {
+            break event;
+        }
+        assert_ne!(data.cursor, cursor, "the next wait reads on, not again");
+        cursor = data.cursor;
+    };
+    assert_eq!(found.kind, "mdkg.queue.open");
+    assert!(found.subjects.contains(&"/v1/agents/l-one".to_owned()));
+}
+
+/// Build a separate client package so the compiler gives it only
+/// `mdkg-api` in its extern prelude.
+#[test]
+fn an_api_only_host_can_name_event_types() {
+    let host = Fixture::empty("host");
+    let api = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = format!(
+        "[package]\nname = \"event-host\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+         [workspace]\n[dependencies]\nmdkg-api = {{ path = {} }}\n",
+        json!(api)
+    );
+    std::fs::write(host.0.join("Cargo.toml"), manifest).unwrap();
+    std::fs::copy(api.join("../../Cargo.lock"), host.0.join("Cargo.lock")).unwrap();
+    std::fs::create_dir(host.0.join("src")).unwrap();
+    std::fs::write(
+        host.0.join("src/main.rs"),
+        r#"
+use mdkg_api::host::event_type::*;
+
+const TYPES: &[&str] = &[
+    LEASE_PREFIX,
+    LEASE_CLAIMED,
+    LEASE_REFUSED,
+    LEASE_RENEWED,
+    LEASE_RELEASED,
+    LEASE_HELD_BY_SESSION,
+    LEASE_EXPIRED,
+    LEASE_RECONCILED,
+    CHANGESET_COMMITTED,
+    CHANGESET_ABANDONED,
+    MAIN_OBSERVED,
+    NODE_STATUS_CHANGED,
+    ENTRY_OPENED,
+    ENTRY_CHANGED,
+    LEDGER_SETTLED,
+    RECORD_APPENDED,
+    MESSAGE_PREFIX,
+    MESSAGE_SENT,
+    MESSAGE_ACKED,
+    MESSAGE_PURGED,
+    CHANNEL_CREATED,
+    CHANNEL_JOINED,
+    CHANNEL_LEFT,
+    SESSION_BOOT,
+    SESSION_PLANNED,
+    SESSION_STARTING,
+    SESSION_RUNNING,
+    SESSION_WAITING,
+    SESSION_DONE,
+    SESSION_CLOSED,
+    SESSION_INTERRUPTED,
+    SESSION_HELD,
+    SESSION_PARKED,
+    QUEUE_OPEN,
+    QUEUE_CLAIMED,
+    QUEUE_DONE,
+    QUEUE_CANCELLED,
+    SUPERVISOR_PREFIX,
+    SUPERVISOR_STARTED,
+    SUPERVISOR_IDLE,
+    SUPERVISOR_TURN_STARTED,
+    SUPERVISOR_TURN_ENDED,
+    SUPERVISOR_REFUSED,
+    SUPERVISOR_FAULTED,
+    SUPERVISOR_DRAINING,
+    SUPERVISOR_EXITED,
+    SUPERVISOR_STOPPED,
+    SUPERVISOR_VANISHED,
+    SUPERVISOR_RETRY_SCHEDULED,
+    SUPERVISOR_NEEDS_PERSON,
+    SUPERVISOR_SYNC_WAITED,
+    SUPERVISOR_SYNC_FAILED,
+    STREAM_HEARTBEAT,
+    STREAM_ERROR,
+    TURN_STARTED,
+    TURN_ENDED,
+    AGENT_DEFINED,
+    MACHINE_ENROLL_REQUESTED,
+    MACHINE_ENROLLED,
+    HEAD_CHANGED,
+];
+
+fn watch(kind: &str) -> bool {
+    match kind {
+        HEAD_CHANGED | QUEUE_OPEN | SESSION_BOOT => true,
+        other => TYPES.contains(&other),
+    }
+}
+
+fn main() {
+    let _ = watch("");
+}
+"#,
+    )
+    .unwrap();
+
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| api.join("../../target"));
+    let output = std::process::Command::new(env!("CARGO"))
+        .args(["check", "--offline", "--quiet"])
+        .arg("--target-dir")
+        .arg(target)
+        .current_dir(&host.0)
+        .output()
+        .expect("compile the API-only host");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+}

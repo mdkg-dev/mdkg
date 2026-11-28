@@ -1,5 +1,7 @@
 # Runs every gate an agent must pass before asking for a merge
-# (scripts/check.sh): fmt, clippy, the tests and the third-party notices.
+# (`cargo run --quiet --locked -p mdkg-xtask -- check`): the guard, the
+# credential scan, fmt, clippy, the tests, the pins and the third-party
+# notices.
 name: CI
 
 on:
@@ -22,7 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         # Git 2.41.0 or later is required; private CI setup is in scripts/ci-remote.md.
-        os: [ubuntu-24.04, macos-15]
+        # Ubuntu only: macOS is verified by the local full check at each
+        # release wave (docs/releasing.md), not here. The matrix keeps the
+        # required check's name, `check (ubuntu-24.04)`.
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -32,7 +37,7 @@ jobs:
       # mdkg 0.6.0 is the oracle: the write-command tests check that it
       # still reads the 0.6 graphs this build writes to (conformance
       # fixtures). This repository's own graph is format 0.7, which 0.6.0
-      # can't read, so check.sh skips 0.6.0's validate on it. It needs
+      # can't read, so the check doesn't run 0.6.0's validate on it. It needs
       # Node 24 (node:sqlite). Pinned, since `mdkg` on npm becomes 0.7.0.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -51,14 +56,22 @@ jobs:
       - name: Install the toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # check.sh runs the tests on cargo-nextest (decided 2026-10-30) and stops
+      # xtask check runs the tests on cargo-nextest (decided 2026-10-30) and stops
       # if it's missing. A fixed version from crates.io, built with its lock
       # file, as release.yml installs dist. rust-cache keeps ~/.cargo/bin, and
       # cargo install skips a version that's already there.
       - name: Install cargo-nextest
         run: cargo install cargo-nextest --version 0.9.150 --locked
-      - name: scripts/check.sh
+      # xtask check's unused-dependency guard stops when cargo-machete is missing.
+      - name: Install cargo-machete
+        run: cargo install cargo-machete --version 0.9.2 --locked
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.22.0 --locked
+      # Seed the locked dependency graph before the offline cargo-deny gate.
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: xtask check
         run: |
           export MDKG_NODE24="$(command -v node)"
           export MDKG_TS_CLI="$(npm root --global)/mdkg/dist/cli.js"
-          scripts/check.sh
+          cargo run --quiet --locked -p mdkg-xtask -- check

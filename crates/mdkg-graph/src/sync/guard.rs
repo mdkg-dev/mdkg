@@ -15,9 +15,11 @@
 //! - [`scan`]: the secret scan of every outgoing commit, which fails
 //!   closed, and [`size`]: the 64 MiB cap.
 //!
-//! Every git call here is local plumbing on the common folder, through
+//! Every git call here is local plumbing on the common folder, answered
+//! in-process where `mdkg_git::plumbing` answers it (`git`), else through
 //! `mdkg-git`'s hardened runner.
 
+use core::net::Ipv6Addr;
 use std::path::Path;
 
 use crate::graphref::{Destination, Error};
@@ -47,15 +49,32 @@ pub struct ScanResult {
     pub unscanned: Vec<String>,
 }
 
-pub(crate) fn git(common: &Path, args: &[&str]) -> Result<std::process::Output, Error> {
-    mdkg_git::common_command(common)
-        .args(args)
-        .run(None)
+/// [`git`] with no input, a failure to run it a `graph.git` error.
+pub(crate) fn local(common: &Path, args: &[&str]) -> Result<std::process::Output, Error> {
+    git(common, args, None)
         .map_err(|e| Error::new("graph.git", format!("git {}: {e}", args.join(" "))))
 }
 
+/// `git <args>` on the common folder (with `input` on its standard input),
+/// answered in-process where [`mdkg_git::plumbing::answer`] answers it, as
+/// git prints it and with the code git exits with (0 or 1). Anything else
+/// runs through mdkg-git's hardened runner, as does an in-process read that
+/// fails, so git gives the refusal and its words: a command shape the
+/// answers don't cover, and the layouts they leave to git (a reftable,
+/// grafts, a shallow clone).
+pub(crate) fn git(
+    common: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> std::io::Result<std::process::Output> {
+    if let Ok(Some(out)) = mdkg_git::plumbing::answer(common, args, input) {
+        return Ok(crate::refwrite::answered(out));
+    }
+    mdkg_git::common_command(common).args(args).run(input)
+}
+
 pub(crate) fn git_ok(common: &Path, args: &[&str]) -> Result<Vec<u8>, Error> {
-    let out = git(common, args)?;
+    let out = local(common, args)?;
     if !out.status.success() {
         return Err(Error::new(
             "graph.git",
@@ -80,11 +99,10 @@ fn lines(bytes: &[u8]) -> Vec<String> {
 
 /// A URL as a destination: host, port and path, with the scheme, user,
 /// a trailing `.git` and slashes dropped, so `git@host:org/app.git` and
-/// `https://host/org/app` are one destination. A port is kept unless it's
-/// the scheme's default (`https` 443, `http` 80, `ssh` 22, `git` 9418),
-/// so `https://host:8443/x` is another endpoint than `https://host/x`
-/// (Terra #17687). A local path keeps its path, with an empty host. The
-/// path is compared without case.
+/// `https://host/org/app` are one destination. Numeric ports are compared
+/// by value and omitted when they match the scheme's default. Bracketed
+/// IPv6 hosts are compared by address and zone ID. A local path keeps its
+/// path, with an empty host. The path is compared without case.
 pub fn destination(url: &str) -> String {
     let url = url.trim();
     let (rest, scheme) = match url.split_once("://") {
@@ -92,10 +110,12 @@ pub fn destination(url: &str) -> String {
         None => (url, None),
     };
     let default_port = match scheme.as_deref() {
-        Some("https") => Some("443"),
-        Some("http") => Some("80"),
-        Some("ssh" | "git+ssh" | "ssh+git") => Some("22"),
-        Some("git") => Some("9418"),
+        Some("https") => Some(443),
+        Some("http") => Some(80),
+        Some("ssh" | "git+ssh" | "ssh+git") => Some(22),
+        Some("git") => Some(9418),
+        Some("ftp") => Some(21),
+        Some("ftps") => Some(990),
         _ => None,
     };
     let scheme = scheme.is_some();
@@ -111,16 +131,40 @@ pub fn destination(url: &str) -> String {
     // A user is dropped from the authority only, so an `@` in the path
     // (`org/app@v2.git`) stays part of the path.
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = match host.rsplit_once(':') {
-        // An IPv6 literal's colons are inside its brackets.
-        Some((h, port)) if !port.contains(']') => {
-            if port.is_empty() || Some(port) == default_port {
-                h.to_ascii_lowercase()
-            } else {
-                format!("{}:{port}", h.to_ascii_lowercase())
+    // A colon inside a bracketed IPv6 literal does not introduce a port.
+    let (host, port) = host
+        .rsplit_once(':')
+        .filter(|(_, port)| !port.contains(']'))
+        .unwrap_or((host, ""));
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .and_then(|literal| {
+            let (address, zone) = literal
+                .split_once('%')
+                .map_or((literal, None), |(address, zone)| (address, Some(zone)));
+            let address = address.parse::<Ipv6Addr>().ok()?;
+            match zone {
+                None => Some(format!("[{address}]")),
+                Some("") => None,
+                Some(zone) => {
+                    // The URL-escaped separator needs a following zone ID.
+                    let zone = zone
+                        .strip_prefix("25")
+                        .filter(|zone| !zone.is_empty())
+                        .unwrap_or(zone);
+                    let mut zone = percent_decoded(zone).unwrap_or_else(|| zone.to_owned());
+                    zone.make_ascii_lowercase();
+                    Some(format!("[{address}%{zone}]"))
+                }
             }
-        }
-        _ => host.to_ascii_lowercase(),
+        })
+        .unwrap_or_else(|| host.to_ascii_lowercase());
+    let host = match port.parse::<u16>() {
+        Ok(port) if Some(port) == default_port => host,
+        Ok(port) => format!("{host}:{port}"),
+        Err(_) if port.is_empty() => host,
+        Err(_) => format!("{host}:{port}"),
     };
     let path = path.trim_matches('/');
     let path = path
@@ -806,7 +850,7 @@ pub fn check_remote_ref(
         code.push(branch.to_owned());
     }
     code.extend(protected.iter().cloned());
-    let head = git(
+    let head = local(
         common,
         &["symbolic-ref", "-q", &format!("refs/remotes/{remote}/HEAD")],
     )?;
@@ -899,7 +943,7 @@ pub fn graph_only(
 /// Refuses an existing remote tip `remote` whose history shares a merge
 /// base with `main_tip` (`graph.remote_is_code`).
 pub fn unrelated_to_code(common: &Path, remote: &str, main_tip: &str) -> Result<(), Error> {
-    let out = git(common, &["merge-base", remote, main_tip])?;
+    let out = local(common, &["merge-base", remote, main_tip])?;
     if out.status.success() {
         return Err(Error::new(
             "graph.remote_is_code",
@@ -913,16 +957,23 @@ pub fn unrelated_to_code(common: &Path, remote: &str, main_tip: &str) -> Result<
 }
 
 /// Those of `commits` this clone has as commits: the rest can't bound a
-/// `rev-list` here. One `cat-file --batch-check` for all of them.
+/// `rev-list` here. One `cat-file --batch-check` for all of them, answered
+/// in-process when every one is a full object id (the destination's heads
+/// are); git checks any other name, as before.
 pub fn present(common: &Path, commits: &[String]) -> Result<Vec<String>, Error> {
     if commits.is_empty() {
         return Ok(Vec::new());
     }
     let input: String = commits.iter().map(|c| format!("{c}\n")).collect();
-    let out = mdkg_git::common_command(common)
-        .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
-        .run(Some(input.as_bytes()))
-        .map_err(|e| Error::new("graph.git", format!("git cat-file: {e}")))?;
+    if let Some(found) = present_in_process(common, commits, input.as_bytes()) {
+        return Ok(found);
+    }
+    let out = git(
+        common,
+        &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        Some(input.as_bytes()),
+    )
+    .map_err(|e| Error::new("graph.git", format!("git cat-file: {e}")))?;
     if !out.status.success() {
         return Err(Error::new("graph.git", "git cat-file --batch-check failed"));
     }
@@ -934,6 +985,38 @@ pub fn present(common: &Path, commits: &[String]) -> Result<Vec<String>, Error> 
                 .map(str::to_owned)
         })
         .collect())
+}
+
+/// [`present`] answered in-process, or `None` when git must check: a name
+/// that isn't a full lowercase object id (git prints the id it finds, which
+/// then names no input), or a layout [`mdkg_git::plumbing::answer`] leaves
+/// to git. Each input line gets one line back, in order: `<type> <size>`,
+/// or `<name> missing`.
+fn present_in_process(common: &Path, commits: &[String], input: &[u8]) -> Option<Vec<String>> {
+    let full = |c: &str| {
+        matches!(c.len(), 40 | 64) && c.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    if !commits.iter().all(|c| full(c)) {
+        return None;
+    }
+    let out = mdkg_git::plumbing::answer(
+        common,
+        &["cat-file", "--batch-check=%(objecttype) %(objectsize)"],
+        Some(input),
+    )
+    .ok()
+    .flatten()
+    .filter(|o| o.code == 0)?;
+    let text = std::str::from_utf8(&out.stdout).ok()?;
+    let answers: Vec<&str> = text.strip_suffix('\n')?.split('\n').collect();
+    (answers.len() == commits.len()).then(|| {
+        commits
+            .iter()
+            .zip(answers)
+            .filter(|(_, a)| a.starts_with("commit "))
+            .map(|(c, _)| c.clone())
+            .collect()
+    })
 }
 
 /// The commits `tip` adds over `known` (`rev-list tip --not known`), oldest
@@ -1159,6 +1242,76 @@ mod tests {
         );
         assert_eq!(destination("https://[::1]:8443/g"), "[::1]:8443/g");
         assert_eq!(destination("https://[::1]/g"), "[::1]/g");
+    }
+
+    #[test]
+    fn zero_padded_default_ports_share_the_destination() {
+        for (scheme, port) in [
+            ("ssh", "0022"),
+            ("git+ssh", "0022"),
+            ("ssh+git", "0022"),
+            ("https", "0443"),
+            ("http", "0080"),
+            ("git", "09418"),
+        ] {
+            let explicit = format!("{scheme}://git@example.invalid:{port}/org/app.git");
+            let implicit = format!("{scheme}://git@example.invalid/org/app.git");
+            assert_eq!(destination(&explicit), destination(&implicit), "{scheme}");
+        }
+        assert_eq!(
+            destination("ssh://git@example.invalid:02222/org/app.git"),
+            "example.invalid:2222/org/app"
+        );
+    }
+
+    #[test]
+    fn equivalent_bracketed_ipv6_addresses_share_the_destination() {
+        for url in [
+            "ssh://git@[2001:db8::1]/org/app.git",
+            "ssh://git@[2001:0db8:0:0:0:0:0:1]/org/app.git",
+            "ssh://git@[2001:0DB8:0:0:0:0:0:1]:0022/org/app.git",
+        ] {
+            assert_eq!(destination(url), "[2001:db8::1]/org/app", "{url}");
+        }
+        assert_eq!(
+            destination("ssh://git@[2001:0DB8:0:0:0:0:0:1]:2222/org/app.git"),
+            "[2001:db8::1]:2222/org/app"
+        );
+    }
+
+    #[test]
+    fn scoped_ipv6_spellings_share_the_destination() {
+        for url in [
+            "ssh://git@[fe80::1%en0]/org/app",
+            "ssh://git@[fe80:0:0:0:0:0:0:1%en0]/org/app",
+            "ssh://git@[fe80::1%25en0]/org/app",
+            "ssh://git@[fe80::1%25%65n0]/org/app",
+            "https://[fe80::1%25en0]/org/app",
+            "https://[FE80:0:0:0:0:0:0:1%25en0]/org/app",
+        ] {
+            assert_eq!(destination(url), "[fe80::1%en0]/org/app", "{url}");
+        }
+        assert_eq!(
+            destination("https://[fe80::1%25en1]/org/app"),
+            "[fe80::1%en1]/org/app"
+        );
+        assert_eq!(
+            destination("ssh://git@[fe80::1%25]/org/app"),
+            "[fe80::1%25]/org/app"
+        );
+        assert_eq!(
+            destination("ssh://git@[fe80::1%25%2565n0]/org/app"),
+            "[fe80::1%%65n0]/org/app"
+        );
+    }
+
+    #[test]
+    fn ftp_default_ports_share_the_destination() {
+        for (scheme, port) in [("ftp", 21), ("ftps", 990)] {
+            let explicit = format!("{scheme}://example.invalid:{port}/org/app");
+            let implicit = format!("{scheme}://example.invalid/org/app");
+            assert_eq!(destination(&explicit), destination(&implicit), "{scheme}");
+        }
     }
 
     #[test]

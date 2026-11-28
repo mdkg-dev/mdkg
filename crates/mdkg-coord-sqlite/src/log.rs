@@ -28,24 +28,85 @@ pub fn set_record_actor(actor: &str) {
     ACTOR.get_or_init(|| actor.to_string());
 }
 
+/// The caller's W3C `traceparent`, when the process was given one (set
+/// once by the CLI from `--traceparent` or `$TRACEPARENT`).
+static TRACEPARENT: OnceLock<String> = OnceLock::new();
+
+/// Stamps every record this process appends with `traceparent`, under
+/// the body key of the same name, unless the write names its own. Only
+/// the first call counts; a value that isn't a valid W3C `traceparent`
+/// is refused and changes nothing.
+pub fn set_record_traceparent(traceparent: &str) -> bool {
+    if !mdkg_log::valid_traceparent(traceparent) {
+        return false;
+    }
+    TRACEPARENT.get_or_init(|| traceparent.to_string());
+    true
+}
+
+/// The traceparent this thread's records carry, if any: while a call
+/// runs, the call's own and nothing else ([`with_call_record`]); outside
+/// one, this process's.
+pub fn record_traceparent() -> Option<String> {
+    CALL.with(|call| match call.borrow().as_ref() {
+        Some(c) => c.traceparent.clone(),
+        None => TRACEPARENT.get().cloned(),
+    })
+}
+
+/// Who a running call's records name, and the trace they carry: set on
+/// the call's thread for as long as it runs ([`with_call_record`]), since
+/// one process may run calls for many actors (an MCP server, `serve`).
+#[derive(Debug)]
+struct CallRecord {
+    actor: String,
+    traceparent: Option<String>,
+}
+
+thread_local! {
+    static CALL: std::cell::RefCell<Option<CallRecord>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with the records this thread appends naming `actor`, and
+/// carrying `traceparent` when it's a valid W3C `traceparent` (an invalid
+/// one is left out, as [`set_record_traceparent`] refuses it). Both
+/// replace this process's own ([`set_record_actor`],
+/// [`set_record_traceparent`]) for the call's length: a call with no trace
+/// carries none, never the process's, since a server's trace is no
+/// caller's. Whoever makes the call passes the trace it should carry. The
+/// thread's earlier context comes back after, even when `f` panics.
+pub fn with_call_record<T>(actor: &str, traceparent: Option<&str>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<CallRecord>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let earlier = self.0.take();
+            CALL.with(|call| *call.borrow_mut() = earlier);
+        }
+    }
+    let record = CallRecord {
+        actor: actor.to_string(),
+        traceparent: traceparent
+            .filter(|t| mdkg_log::valid_traceparent(t))
+            .map(str::to_owned),
+    };
+    let _restore = Restore(CALL.with(|call| call.borrow_mut().replace(record)));
+    f()
+}
+
+/// The body key a record's W3C trace context goes under.
+pub const TRACEPARENT_KEY: &str = "traceparent";
+
 /// The actor for writes that don't name their own.
 pub const SYSTEM_ACTOR: &str = "mdkg";
 
-fn actor_or(own: Option<&str>) -> String {
-    ACTOR
-        .get()
-        .map(String::as_str)
+pub(crate) fn actor_or(own: Option<&str>) -> String {
+    let call = CALL.with(|call| call.borrow().as_ref().map(|c| c.actor.clone()));
+    call.as_deref()
+        .or(ACTOR.get().map(String::as_str))
         .or(own)
         .filter(|a| !a.is_empty())
         .unwrap_or(SYSTEM_ACTOR)
         .to_string()
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or_default()
 }
 
 fn record_error(e: impl std::fmt::Display) -> StoreError {
@@ -71,12 +132,16 @@ pub(crate) fn append(
     actor: &str,
     kind: &str,
     subject: Vec<String>,
-    body: Map<String, Value>,
+    mut body: Map<String, Value>,
 ) -> Result<(u64, String), StoreError> {
+    if let Some(traceparent) = record_traceparent() {
+        body.entry(TRACEPARENT_KEY)
+            .or_insert_with(|| Value::String(traceparent));
+    }
     let last = checked_head(conn)?;
     let record = Record::next(
         last.as_ref().map(|(seq, hash)| (*seq, hash.as_str())),
-        now_ms(),
+        mdkg_format::time::now_ms(),
         actor,
         kind,
         subject,
@@ -209,6 +274,7 @@ pub const COORDINATOR_KINDS: &[&str] = &[
     "lease.claim",
     "lease.renew",
     "lease.release",
+    "lease.hold",
     "lease.expire",
     "lease.reconcile",
     "leaf.register",
@@ -227,6 +293,7 @@ pub fn command_kind(command: &Command) -> &'static str {
         Command::Claim { .. } => "lease.claim",
         Command::Heartbeat { .. } => "lease.renew",
         Command::Release { .. } => "lease.release",
+        Command::Hold { .. } => "lease.hold",
         Command::Expire { .. } | Command::ExpireDue { .. } => "lease.expire",
         Command::Commit { .. } => "changeset.commit",
         Command::Reconcile { .. } => "lease.reconcile",
@@ -257,6 +324,7 @@ fn command_subjects(command: &Command, outcome: &Outcome, after: &Coordinator) -
         },
         (Command::Heartbeat { lease, .. }, _)
         | (Command::Release { lease, .. }, _)
+        | (Command::Hold { lease, .. }, _)
         | (Command::Expire { lease, .. }, _) => lease_subjects(after, lease, &mut out),
         (Command::Commit { lease, .. }, outcome) => {
             lease_subjects(after, lease, &mut out);
@@ -356,6 +424,53 @@ pub(crate) fn texts(conn: &Connection) -> Result<Vec<(u64, String, String)>, Sto
     for row in rows {
         let (seq, hash, text) = row?;
         out.push((u64::try_from(seq).unwrap_or_default(), hash, text));
+    }
+    Ok(out)
+}
+
+/// The kinds `lease stats` reads: every command that starts or ends a
+/// lease.
+const LEASE_KINDS: &[&str] = &[
+    "lease.claim",
+    "lease.release",
+    "lease.expire",
+    "lease.reconcile",
+    "changeset.commit",
+];
+
+/// This store's own lease records, in seq order: the coordinator records
+/// [`LEASE_KINDS`] names, leaving out the records a `log.import` marker
+/// counts after it. A cheap text match picks the candidate rows; each is
+/// then parsed and its kind checked exactly.
+pub(crate) fn lease_records(conn: &Connection) -> Result<Vec<Record>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, record FROM log
+         WHERE instr(record, '\"kind\":\"lease.') > 0
+            OR instr(record, '\"kind\":\"changeset.commit\"') > 0
+            OR instr(record, '\"kind\":\"log.import\"') > 0
+         ORDER BY seq",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = Vec::new();
+    // Seqs up to this one were imported.
+    let mut imported_through = 0u64;
+    for row in rows {
+        let (seq, text) = row?;
+        let seq = u64::try_from(seq).unwrap_or_default();
+        let (record, _) = Record::parse(&text).map_err(record_error)?;
+        if record.kind == "log.import" {
+            let count = record
+                .body
+                .get("count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            imported_through = imported_through.max(seq.saturating_add(count));
+            continue;
+        }
+        if seq <= imported_through || !LEASE_KINDS.contains(&record.kind.as_str()) {
+            continue;
+        }
+        out.push(record);
     }
     Ok(out)
 }

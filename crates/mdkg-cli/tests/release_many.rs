@@ -481,6 +481,7 @@ fn profile_c_node_leases_go_too() {
     }
     config["work"]["committed"] = "none".into();
     fs::write(&path, config.to_string()).expect("write config");
+    common::claimable_work_template(&repo, "task");
     fs::write(repo.join("lib.txt"), "lib\n").expect("file");
     sh(&repo, &["init", "-q", "-b", "main"]);
     sh(&repo, &["add", "."]);
@@ -554,6 +555,12 @@ fn release_clean_frees_only_clean_path_leases_past_their_first_30_minutes() {
     let out = clean_at(&wt, "a", 31);
     assert_eq!(scopes(&out["data"]["released"]), vec!["lib.txt"], "{out}");
     assert_eq!(out["data"]["failed"], serde_json::json!([]));
+    // The edited one is named as kept, with why; never a node's or a
+    // role's lease.
+    let kept = out["data"]["skipped"].as_array().expect("skipped");
+    assert_eq!(kept.len(), 1, "{out}");
+    assert_eq!(kept[0]["lease"]["scope"], "notes/a.txt", "{out}");
+    assert_eq!(kept[0]["why"], "uncommitted", "{out}");
     assert_eq!(
         held(&wt, "a"),
         vec![T1.to_string(), "notes/a.txt".into(), "role:reviewer".into()]

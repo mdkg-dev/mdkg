@@ -530,6 +530,16 @@ pub fn set_field_with(
 ) -> Result<String, FormatError> {
     let parsed = parse_with(content, path, lex)?;
     let line = format!("{key}: {}", format_value(value));
+    // One line, whatever the key or value holds: a line break would end the
+    // field early and write the rest as other keys, or close the header.
+    if line.contains(['\n', '\r']) {
+        return Err(FormatError::in_file(
+            path,
+            Code::UsageBadValue,
+            format!("{key} can't hold a line break"),
+        )
+        .into_usage());
+    }
     let mut out = String::with_capacity(content.len() + line.len() + 2);
     let mut in_header = false;
     let mut done = false;
@@ -564,9 +574,29 @@ pub fn set_field_with(
         }
         out.push_str(raw);
     }
-    // The edit must leave a file that parses with the same other keys.
+    // The edit must leave a file that parses with the same body and the
+    // same other keys: only `key` changed.
     let edited = parse_with(&out, path, lex)?;
-    debug_assert_eq!(edited.body, parsed.body);
+    let others = |f: &Frontmatter| -> Vec<(String, Value)> {
+        let mut e: Vec<(String, Value)> = f
+            .entries()
+            .iter()
+            .filter(|(k, _)| k != key)
+            .cloned()
+            .collect();
+        e.sort_by(|a, b| a.0.cmp(&b.0));
+        e
+    };
+    if edited.body != parsed.body
+        || others(&edited.frontmatter) != others(&parsed.frontmatter)
+        || !edited.frontmatter.contains(key)
+    {
+        return Err(FormatError::in_file(
+            path,
+            Code::FrontmatterNotKeyValue,
+            format!("setting {key} would change more of the file than {key}"),
+        ));
+    }
     Ok(out)
 }
 
@@ -669,6 +699,26 @@ mod tests {
         let crlf = "---\r\nid: task-1\r\nstatus: todo\r\n---\r\nbody\r\n";
         let out = set_field(crlf, "f.md", "status", &Value::String("done".into())).unwrap();
         assert_eq!(out, "---\r\nid: task-1\r\nstatus: done\r\n---\r\nbody\r\n");
+    }
+
+    #[test]
+    fn set_field_writes_one_line_or_refuses() {
+        let src = "---\nid: task-1\ntitle: T\nstatus: todo\n---\n\n# Body\n";
+        // A line break in a value would close the header early and turn
+        // the old keys into body text: refused, whatever the key.
+        for value in [
+            Value::String("X\nstatus: done\n---".into()),
+            Value::String("X\rstatus: done".into()),
+            Value::List(vec!["a".into(), "b\nstatus: done".into()]),
+        ] {
+            let e = set_field(src, "f.md", "title", &value).unwrap_err();
+            assert_eq!(e.code(), Code::UsageBadValue, "{e}");
+        }
+        let e = set_field(src, "f.md", "x\nstatus", &Value::String("done".into())).unwrap_err();
+        assert_eq!(e.code(), Code::UsageBadValue, "{e}");
+        // A key that writes as another key changes more than itself.
+        let e = set_field(src, "f.md", "owner: me #", &Value::String("x".into())).unwrap_err();
+        assert_eq!(e.code(), Code::FrontmatterNotKeyValue, "{e}");
     }
 
     fn err(content: &str) -> String {

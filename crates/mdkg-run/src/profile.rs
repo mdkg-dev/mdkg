@@ -16,44 +16,17 @@
 //! and abandon refusals. OS sandbox profiles and secret scanning are not
 //! this crate's: run agents in a sandbox for those.
 
+use std::io::Read as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::harness::Harness;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    Worker,
-    Reviewer,
-}
-
-impl Role {
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "worker" => Some(Role::Worker),
-            "reviewer" => Some(Role::Reviewer),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Role::Worker => "worker",
-            Role::Reviewer => "reviewer",
-        }
-    }
-
-    /// The Codex sandbox mode the role runs in: Codex's own, as a user
-    /// would pick it.
-    pub fn codex_sandbox(self) -> &'static str {
-        match self {
-            Role::Worker => "workspace-write",
-            Role::Reviewer => "read-only",
-        }
-    }
-}
+use crate::harness::Adapted as _;
+use mdkg_git::{MAIN_REF_ENV, TRUSTED_COMMON_DIR_ENV, TRUSTED_WORKTREE_ENV};
+// The turn mark is `mdkg-ops`', beside the `Caller` that carries it.
+use mdkg_ops::caller::{ACTOR_ENV, TURN_MARK};
+use mdkg_session::{Harness, Role};
 
 /// A process to start for one turn. It runs with [`Self::environment`]
 /// (by default the allowlist, [`crate::env`]) plus `env`.
@@ -121,10 +94,30 @@ impl CodexHookTrust {
 const CODEX_HOOK_TRUST_FLAG: &str = "--dangerously-bypass-hook-trust";
 
 impl AgentCommand {
+    /// Apply Omni's managed Codex worker defaults to this turn only.
+    pub(crate) fn disable_codex_desktop_helpers(&mut self) {
+        let plugins = CODEX_DESKTOP_PLUGINS
+            .iter()
+            .map(|id| format!("plugins.{id}.enabled=false"));
+        // Codex merges the override into the existing transport. A new
+        // server with only `enabled` would fail its config validation.
+        let servers = configured_codex_helpers(self.environment.source(), &self.cwd)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| format!("mcp_servers.{id}.enabled=false"));
+        let prompt = self.args.len() - 1;
+        self.args.splice(
+            prompt..prompt,
+            plugins
+                .chain(servers)
+                .flat_map(|value| ["-c".into(), value]),
+        );
+    }
+
     /// Run immediately before each actual spawn, including retries, never
     /// for dry-run. No result is cached. Other harnesses and reviewers are
     /// unchanged. This starts only a native configuration probe, no model.
-    pub fn preflight(&self) -> Result<(), crate::error::RunError> {
+    pub fn preflight(&self) -> Result<(), mdkg_session::error::RunError> {
         if self.opencode_worker {
             Harness::OpenCode.adapter().preflight(self)?;
         }
@@ -145,6 +138,48 @@ impl AgentCommand {
                 .map(|_| CodexHookTrust::Required),
         )
     }
+}
+
+// Codex splits override paths on dots and treats quotes as literal key
+// characters. Keep the plugin IDs bare, as Omni's adapter does.
+const CODEX_DESKTOP_PLUGINS: &[&str] = &[
+    "computer-use@openai-bundled",
+    "unified-computer-use@openai-bundled",
+    "computer-history@openai-bundled",
+    "chrome@openai-bundled",
+    "browser@openai-bundled",
+];
+
+fn configured_codex_helpers(
+    env: &mdkg_session::env::Source,
+    cwd: &Path,
+) -> Option<Vec<&'static str>> {
+    let path = |name| {
+        env.var(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let home = path("CODEX_HOME").or_else(|| path("HOME").map(|home| home.join(".codex")))?;
+    // Open only config.toml. A linked leaf could point at auth.json; a
+    // nonblocking open lets us reject special files before reading them.
+    let mut file = std::fs::File::options()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(cwd.join(home).join("config.toml"))
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    let config = text.parse::<toml_edit::DocumentMut>().ok()?;
+    let servers = config.get("mcp_servers")?.as_table_like()?;
+    Some(
+        ["node_repl", "computer-use"]
+            .into_iter()
+            .filter(|id| servers.contains_key(id))
+            .collect(),
+    )
 }
 
 /// What a turn needs to build its command.
@@ -233,12 +268,20 @@ const MCP_READ: &[&str] = &[
     "scratch_path",
     "entry_list",
     "entry_show",
+    "req_list",
+    // Counts only, and the tool checks its own reader: the agent's
+    // reports_to, the coordinator role's holder, or a person.
+    "mail_health",
+    // The actor's own sent mail, never another's.
+    "mail_sent",
 ];
-/// The one coordinator write a reviewer may make, for reviewers only: its
-/// own verdict on a requirement, which the ledger binds to an open review
-/// round naming it at the reviewed head. `entry_update` stays off for
+/// The coordinator writes a reviewer may make, for reviewers only: its own
+/// verdict on a requirement, a finding in its own name, and completing its
+/// own review round. The ledger binds the verdict and the completion to an
+/// open review round naming it, at the reviewed head or the round's exact
+/// range; each tool builds exactly one op. `entry_update` stays off for
 /// reviewers.
-const MCP_REVIEW: &[&str] = &["req_verdict"];
+const MCP_REVIEW: &[&str] = &["req_verdict", "review_finding", "review_complete"];
 /// MCP tools that write to the coordinator, or block (`inbox_wait`), for
 /// workers only.
 const MCP_WRITE: &[&str] = &[
@@ -764,8 +807,9 @@ fn command_with_resolved_mcp(
     let pin = mdkg.as_ref().filter(|original| {
         t.mdkg.file_name() == Some(t.mdkg.as_os_str())
             && path.as_deref().is_some_and(|path| {
-                !resolve_mcp(t.mdkg, t.cwd, Some(std::ffi::OsStr::new(path)))
-                    .is_some_and(|selected| crate::program::same_invocation(original, &selected))
+                !resolve_mcp(t.mdkg, t.cwd, Some(std::ffi::OsStr::new(path))).is_some_and(
+                    |selected| mdkg_session::program::same_invocation(original, &selected),
+                )
             })
     });
     let t = TurnInput {
@@ -823,7 +867,7 @@ fn resolve_mcp(program: &Path, cwd: &Path, inherited: Option<&std::ffi::OsStr>) 
 pub(crate) fn agent_env(t: &TurnInput<'_>) -> Vec<(String, String)> {
     // git status mustn't refresh an index a reviewer shouldn't write.
     let mut env = vec![
-        ("MDKG_ACTOR".into(), t.agent.to_string()),
+        (ACTOR_ENV.into(), t.agent.to_string()),
         ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
         (TURN_MARK.into(), t.new_session.to_string()),
     ];
@@ -846,18 +890,107 @@ fn inherited_path(inherited: Option<&std::ffi::OsStr>) -> &std::ffi::OsStr {
 pub const SHELL_BINARY: &str = "MDKG_BIN";
 
 /// Shared by the trusted turn prompt and opt-in AGENTS.md projection.
-pub const SHELL_INSTRUCTION: &str = "In launcher turns, use the mdkg MCP tools or \
-    invoke `\"$MDKG_BIN\"` for every mdkg shell command. If MDKG_BIN is empty or \
-    unavailable, use MCP; never fall back to a bare mdkg command.";
+/// What a reviewer's shell admits, in the reviewer's turn prompt, so a
+/// refused command isn't its only teacher: Claude's and OpenCode's
+/// reviewer rules allow each read command as one plain command and refuse
+/// every compound or redirected form. Built from the allow lists
+/// themselves, so it can't drift from them. Codex reviewers get none:
+/// their read-only sandbox limits what a command can write, not its shape.
+pub fn reviewer_shell_note(harness: Harness) -> Option<String> {
+    let files = match harness {
+        Harness::Claude => "Read, Glob and Grep",
+        Harness::OpenCode => "read, glob and grep",
+        Harness::Codex => return None,
+    };
+    let commands = REVIEWER_COMMANDS
+        .iter()
+        .map(|c| format!("`{c}`"))
+        .chain(
+            MDKG_READ
+                .iter()
+                .map(|s| format!("`{} {s}`", mdkg_format::program::BIN)),
+        )
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "Your shell runs only these read commands, each as one plain command with its \
+         own arguments: {commands}. Run one command per call, from this checkout's \
+         folder. Everything else is refused: pipes (`|`), `&&`, `;`, redirects, `cd`, \
+         `git -C`, `--output`, and `$VARIABLES`, so `\"$MDKG_BIN\"` too. Read files with \
+         {files}, and use the mdkg MCP tools for the graph and mail."
+    ))
+}
+
+/// A Claude reviewer's one hook: before each Bash call, the turn's own mdkg
+/// binary, by absolute path, refuses a command that isn't one plain read
+/// ([`reviewer_shell_refusal`]) with the forms that would pass. It can only
+/// add refusals: Claude's allow and deny rules stay the gate.
+pub fn reviewer_hooks(mdkg: &Path, names: &[String]) -> serde_json::Value {
+    let mut command = format!(
+        "{} hook run --harness claude --native PreToolUse --reviewer",
+        mdkg_format::shell::quote_posix(&mdkg.display().to_string())
+    );
+    for n in names {
+        command.push_str(&format!(
+            " --mdkg-name {}",
+            mdkg_format::shell::quote_posix(n)
+        ));
+    }
+    serde_json::json!({"PreToolUse": [{
+        "matcher": "Bash",
+        "hooks": [{"type": "command", "command": command}],
+    }]})
+}
+
+/// Why a reviewer's shell command is refused, or `None` when it's one plain
+/// read its rules allow: an allowed command (`names` spell mdkg's) alone or
+/// with its own arguments, and no pipe, list, redirect, substitution or
+/// variable outside single quotes. It errs toward refusing: what it lets
+/// through, Claude's own rules still judge.
+pub fn reviewer_shell_refusal(command: &str, names: &[String]) -> Option<String> {
+    let refuse = || {
+        Some(format!(
+            "mdkg refused this command for a reviewer. {}",
+            reviewer_shell_note(Harness::Claude).unwrap_or_default()
+        ))
+    };
+    let c = command.trim();
+    let reads = mdkg_commands(names, MDKG_READ);
+    let allowed = REVIEWER_COMMANDS
+        .iter()
+        .copied()
+        .chain(reads.iter().map(String::as_str))
+        .any(|a| c == a || c.strip_prefix(a).is_some_and(|rest| rest.starts_with(' ')));
+    if !allowed {
+        return refuse();
+    }
+    // Outside quotes, any shell operator; inside double quotes, the
+    // expansions.
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    for ch in c.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\'' if !double => single = !single,
+            _ if single => {}
+            '\\' => escaped = true,
+            '"' => double = !double,
+            '$' | '`' => return refuse(),
+            '|' | '&' | ';' | '<' | '>' | '(' | ')' | '\n' | '\r' if !double => return refuse(),
+            _ => {}
+        }
+    }
+    if single || double || escaped {
+        return refuse();
+    }
+    None
+}
 
 /// A nested launcher must replace its parent's repository pins and exact
 /// binary context. Unresolved commands leave no inherited MDKG_BIN behind.
-pub const NOT_INHERITED: &[&str] = &[TRUSTED_COMMON_DIR, TRUSTED_WORKTREE, SHELL_BINARY];
-
-/// The variable marking every process a turn starts, with an id of the
-/// turn's own: the launcher finds what the agent left running by it, in
-/// whatever session it ended up (review of 7e6f4b7).
-pub const TURN_MARK: &str = "MDKG_RUN_TURN";
+pub const NOT_INHERITED: &[&str] = &[TRUSTED_COMMON_DIR_ENV, TRUSTED_WORKTREE_ENV, SHELL_BINARY];
 
 /// The MCP server's arguments: the launcher's graph root, then `mcp`. It
 /// never finds the repository through the agent's checkout, whose `.git`
@@ -866,7 +999,7 @@ fn mcp_args(t: &TurnInput<'_>) -> Vec<String> {
     let mut args = Vec::new();
     // A launcher allowed to upgrade the store passes that on to the agent's
     // server, which runs the same build (lane 2's guard).
-    if mdkg_coord_sqlite::store_upgrades_allowed() {
+    if mdkg_api::store::store_upgrades_allowed() {
         args.push("--allow-store-upgrade".to_string());
     }
     if let Some(r) = t.graph_root {
@@ -883,7 +1016,7 @@ fn mcp_args(t: &TurnInput<'_>) -> Vec<String> {
 /// Codex doesn't pass on to MCP servers by itself.
 fn mcp_env(t: &TurnInput<'_>) -> serde_json::Map<String, serde_json::Value> {
     let mut env = serde_json::Map::new();
-    env.insert("MDKG_ACTOR".into(), t.agent.into());
+    env.insert(ACTOR_ENV.into(), t.agent.into());
     // The turn's mark, so the CLI calls the server runs in groups of their
     // own are found and stopped after the turn if the server dies first
     // (merge review of 6b9ac50).
@@ -899,27 +1032,32 @@ fn mcp_env(t: &TurnInput<'_>) -> serde_json::Map<String, serde_json::Value> {
         env.insert("XDG_CONFIG_HOME".into(), x.display().to_string().into());
     }
     if let Some(main) = t.main_ref {
-        env.insert("MDKG_MAIN_REF".into(), main.into());
+        env.insert(MAIN_REF_ENV.into(), main.into());
     }
     if let Some(g) = graph_ref(t) {
         env.insert(GRAPH_REF.into(), g.into());
     }
     if let Some(c) = t.common_dir {
-        env.insert(TRUSTED_COMMON_DIR.into(), c.display().to_string().into());
+        env.insert(
+            TRUSTED_COMMON_DIR_ENV.into(),
+            c.display().to_string().into(),
+        );
     }
     if let Some(w) = t.trusted_worktree {
-        env.insert(TRUSTED_WORKTREE.into(), w.display().to_string().into());
+        env.insert(TRUSTED_WORKTREE_ENV.into(), w.display().to_string().into());
     }
+    pass_upgrade_switch(&mut env, mdkg_api::store::store_upgrade_switch());
     env
 }
 
-/// The variable naming the git common dir every mdkg process the
-/// launcher starts must use.
-pub const TRUSTED_COMMON_DIR: &str = "MDKG_TRUSTED_COMMON_DIR";
-
-/// The variable naming the worktree every mdkg process the launcher
-/// starts must find its root in.
-pub const TRUSTED_WORKTREE: &str = "MDKG_TRUSTED_WORKTREE";
+/// A host's switch that holds store upgrades ([`mdkg_api::host::REFUSE_UPGRADE_ENV`]),
+/// when the launcher runs under it (`on`), reaches the agent's server by
+/// name too: Codex passes an MCP server only the environment it names.
+fn pass_upgrade_switch(env: &mut serde_json::Map<String, serde_json::Value>, on: bool) {
+    if on {
+        env.insert(mdkg_api::host::REFUSE_UPGRADE_ENV.into(), "1".into());
+    }
+}
 
 fn claude_mcp_config(t: &TurnInput<'_>) -> serde_json::Value {
     serde_json::json!({"mcpServers": {MCP_SERVER: {
@@ -942,74 +1080,6 @@ fn toml_table(entries: &[(String, String)]) -> String {
     format!("{{{}}}", body.join(", "))
 }
 
-/// The refs a protected list names beside `main`, `master` and the
-/// configured ones, each from its config value, never the environment
-/// (R33).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ProtectedRefs<'a> {
-    /// `mdkg.mainRef`: a short name, a branch, or a remote-tracking ref.
-    pub main_ref: Option<&'a str>,
-    /// The graph ref (`mdkg.graph.ref`'s full name).
-    pub graph_ref: Option<&'a str>,
-    /// The graph's ref on its remote (`graph.remoteRef`).
-    pub remote_ref: Option<&'a str>,
-}
-
-/// A ref as a protected list names it. A branch (`refs/heads/x`) is `x`.
-/// A remote-tracking ref (`refs/remotes/<remote>/x`) is `x`, and since a
-/// remote's name may hold a `/`, each shorter tail too. A short name is
-/// itself and, when it holds a `/` (`origin/trunk`, which `mainRef` may
-/// mean as a remote-tracking ref), each tail after one, so `trunk` is
-/// protected whichever the name resolves to. Any other full ref is
-/// whole.
-fn protected_names(name: &str) -> Vec<&str> {
-    fn tails(s: &str) -> Vec<&str> {
-        s.match_indices('/')
-            .map(|(i, _)| &s[i + 1..])
-            .filter(|t| !t.is_empty())
-            .collect()
-    }
-    let name = name.trim();
-    if let Some(short) = name.strip_prefix("refs/heads/") {
-        vec![short]
-    } else if let Some(rest) = name.strip_prefix("refs/remotes/") {
-        tails(rest)
-    } else if name.starts_with("refs/") {
-        vec![name]
-    } else {
-        std::iter::once(name).chain(tails(name)).collect()
-    }
-}
-
-/// The protected list (R33): `main`, `master`, `mainRef`'s short name
-/// (for a local or remote-tracking ref), the graph ref's branch and
-/// `graph.remoteRef`'s, then the named branches, without repeats.
-pub fn protected_refs(refs: &ProtectedRefs<'_>, names: &[String]) -> Vec<String> {
-    let mut all: Vec<String> = Vec::new();
-    let configured = [refs.main_ref, refs.graph_ref, refs.remote_ref];
-    let given = ["main", "master"]
-        .into_iter()
-        .chain(configured.into_iter().flatten().flat_map(protected_names))
-        .chain(names.iter().map(String::as_str));
-    for n in given {
-        if !n.is_empty() && !all.iter().any(|a| a == n) {
-            all.push(n.to_string());
-        }
-    }
-    all
-}
-
-/// [`protected_refs`] with only the main branch configured.
-pub fn protected(main_ref: &str, names: &[String]) -> Vec<String> {
-    protected_refs(
-        &ProtectedRefs {
-            main_ref: Some(main_ref),
-            ..ProtectedRefs::default()
-        },
-        names,
-    )
-}
-
 /// The graph ref the agent's repository reads its authority from, for the
 /// agent and its MCP server to see (`MDKG_GRAPH_REF`); nothing reads it as
 /// authority. `None` in checkout mode, or when the settings can't be read
@@ -1024,14 +1094,6 @@ fn graph_ref(t: &TurnInput<'_>) -> Option<String> {
 /// The variable naming the graph ref, set for agents in ref mode.
 pub const GRAPH_REF: &str = "MDKG_GRAPH_REF";
 
-/// Claude Code with the user's own login, settings and MCP servers, plus
-/// the launcher's: `-p` with the role's tools and rules, nobody answering
-/// prompts, and the mdkg server added to whatever the user has.
-/// `s` as one word for a POSIX shell.
-fn shell_word(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 /// The launcher's credential helper is not an agent command. Clear only
 /// its turn mark so CLI semantic refusals do not reject this fixed helper.
 /// An agent can clear its own environment too; this is not isolation.
@@ -1039,10 +1101,13 @@ pub fn key_helper(mdkg: &Path, service: &str) -> String {
     let provider = crate::auth::provider_of(service).unwrap_or("anthropic");
     format!(
         "/usr/bin/env -u {TURN_MARK} {} auth key {provider}",
-        shell_word(&mdkg.display().to_string())
+        mdkg_format::shell::quote_posix(&mdkg.display().to_string())
     )
 }
 
+/// Claude Code with the user's own login, settings and MCP servers, plus
+/// the launcher's: `-p` with the role's tools and rules, nobody answering
+/// prompts, and the mdkg server added to whatever the user has.
 pub(crate) fn claude(t: &TurnInput<'_>) -> AgentCommand {
     // A rule that can't be read never reaches Claude (fail closed); the
     // turn and `agents status` name it (TurnReport::dropped_allow).
@@ -1052,11 +1117,11 @@ pub(crate) fn claude(t: &TurnInput<'_>) -> AgentCommand {
         .filter(|r| passable_allow(r, t.mdkg))
         .cloned()
         .collect();
-    let (allow, mut deny) =
-        claude_rules(t.role, &readable, &mdkg_names_allowing(t.mdkg, &readable));
+    let names = mdkg_names_allowing(t.mdkg, &readable);
+    let (allow, mut deny) = claude_rules(t.role, &readable, &names);
     // The helper, abandon and use-key, by the path this turn names mdkg by,
     // too.
-    let helper = shell_word(&t.mdkg.display().to_string());
+    let helper = mdkg_format::shell::quote_posix(&t.mdkg.display().to_string());
     for sub in MDKG_DENY {
         deny.push(format!("Bash({helper} {sub})"));
         deny.push(format!("Bash({helper} {sub} *)"));
@@ -1098,12 +1163,22 @@ pub(crate) fn claude(t: &TurnInput<'_>) -> AgentCommand {
         // security audit SEC7).
         args.extend(["--setting-sources".into(), "user".into()]);
     }
+    let mut settings = serde_json::Map::new();
     // The fallback's key, through a helper Claude runs itself: never in the
     // environment its tools see.
     if let Some((service, _)) = t.api_key {
+        settings.insert("apiKeyHelper".into(), key_helper(t.mdkg, service).into());
+    }
+    // A reviewer's refused shell command says what would pass. Inline, so
+    // it loads beside `--setting-sources user`, and run by the turn's own
+    // mdkg binary: nothing from the checkout runs (RC1 SEC7).
+    if t.role == Role::Reviewer {
+        settings.insert("hooks".into(), reviewer_hooks(t.mdkg, &names));
+    }
+    if !settings.is_empty() {
         args.extend([
             "--settings".into(),
-            serde_json::json!({"apiKeyHelper": key_helper(t.mdkg, service)}).to_string(),
+            serde_json::Value::Object(settings).to_string(),
         ]);
     }
     args.extend(["--mcp-config".into(), claude_mcp_config(t).to_string()]);
@@ -1133,11 +1208,12 @@ pub(crate) fn claude(t: &TurnInput<'_>) -> AgentCommand {
     }
 }
 
-/// Only a linked checkout's own Git administration folder and the
-/// clone's shared objects, refs and logs. Never the common directory
-/// itself (config, hooks, other lanes and coordinator state stay outside).
-/// The common-directory pin comes from the launcher, not the worktree's
-/// `.git` file alone. Failed discovery adds no writable roots.
+/// Only a linked checkout's own Git administration folder, the clone's
+/// shared objects, refs and logs, and the two files a ref deletion locks
+/// and rewrites: `packed-refs` and `packed-refs.lock`. Never the common
+/// directory itself (config, hooks, other lanes and coordinator state stay
+/// outside). The common-directory pin comes from the launcher, not the
+/// worktree's `.git` file alone. Failed discovery adds no writable roots.
 fn codex_git_writable_roots(t: &TurnInput<'_>) -> Vec<PathBuf> {
     let Some(common) = t.common_dir else {
         return Vec::new();
@@ -1157,7 +1233,7 @@ fn codex_git_writable_roots(t: &TurnInput<'_>) -> Vec<PathBuf> {
     if checkout.git_dir == checkout.common {
         return Vec::new();
     }
-    [
+    let folders = [
         checkout.git_dir,
         checkout.common.join("objects"),
         checkout.common.join("refs"),
@@ -1166,8 +1242,41 @@ fn codex_git_writable_roots(t: &TurnInput<'_>) -> Vec<PathBuf> {
     .into_iter()
     // A missing or redirected store needs escalation, not a root that
     // might resolve outside this clone or fail native argument checks.
-    .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
-    .collect()
+    .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()));
+    // After a commit, git deletes the AUTO_MERGE pseudo-ref, and that ref
+    // transaction locks `packed-refs`. Rewriting `packed-refs` can remove
+    // a packed-only ref, but workers already write all of `refs`, `logs`
+    // and `objects`: they can point any ref at any object and erase its
+    // reflog, so these two files add no authority. Each is granted by its
+    // exact path, never through the common directory: a present regular
+    // file on every platform, and
+    // a missing one (git creates both; the lock is almost always missing)
+    // only where the sandbox is known to accept a path that doesn't exist
+    // yet. A symlink or anything but a regular file is never granted.
+    let files = ["packed-refs", "packed-refs.lock"]
+        .into_iter()
+        .map(|name| checkout.common.join(name))
+        .filter(|path| {
+            grantable_packed_file(std::fs::symlink_metadata(path), GRANT_MISSING_PACKED_FILES)
+        });
+    folders.chain(files).collect()
+}
+
+/// Whether a missing `packed-refs` file is granted. Codex's macOS sandbox
+/// (Seatbelt) takes an exact file path, present or not, and still refuses
+/// its siblings. On Linux, Landlock and bubblewrap open or bind each
+/// writable root, so a missing one might fail the whole turn's sandbox
+/// setup; there only a file that exists is granted, until a live probe
+/// shows a missing one is safe.
+const GRANT_MISSING_PACKED_FILES: bool = cfg!(target_os = "macos");
+
+/// A packed-refs file is granted when it's a regular file, or missing and
+/// `grant_missing` is set. A symlink, a folder or an unreadable entry never is.
+fn grantable_packed_file(meta: std::io::Result<std::fs::Metadata>, grant_missing: bool) -> bool {
+    match meta {
+        Ok(meta) => meta.file_type().is_file(),
+        Err(e) => grant_missing && e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Codex with the user's own CODEX_HOME (login, config, sessions), in
@@ -1360,9 +1469,9 @@ fn opencode_agent(t: &TurnInput<'_>) -> String {
 /// silently, and only this gate catches that.
 const OPENCODE_QUALIFIED: &[&str] = &["2.1.0", "2.2.5"];
 
-fn opencode_preflight_error(why: &str) -> crate::error::RunError {
-    crate::error::RunError::failure(
-        crate::error::CODE_AGENT_FAILED,
+fn opencode_preflight_error(why: &str) -> mdkg_session::error::RunError {
+    mdkg_session::error::RunError::failure(
+        mdkg_session::error::CODE_AGENT_FAILED,
         format!("OpenCode worker preflight refused the turn: {why}"),
     )
     .with_hint(format!(
@@ -1378,7 +1487,7 @@ fn opencode_cli_version(out: &[u8]) -> Option<&'static str> {
     OPENCODE_QUALIFIED.iter().copied().find(|q| *q == version)
 }
 
-fn opencode_unqualified(what: &str) -> crate::error::RunError {
+fn opencode_unqualified(what: &str) -> mdkg_session::error::RunError {
     opencode_preflight_error(&format!(
         "this {what} version is not qualified (qualified: {})",
         OPENCODE_QUALIFIED.join(", ")
@@ -1418,7 +1527,7 @@ impl Drop for OpenCodeProbe {
 fn opencode_probe_output(
     mut command: std::process::Command,
     limit: std::time::Duration,
-) -> Result<Vec<u8>, crate::error::RunError> {
+) -> Result<Vec<u8>, mdkg_session::error::RunError> {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     use std::io::Read;
     use std::os::unix::process::CommandExt;
@@ -1431,8 +1540,11 @@ fn opencode_probe_output(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
-        .spawn()
-        .map_err(|_| opencode_preflight_error("cannot start the native probe command"))?;
+        .spawn();
+    // Each OpenCode process the preflight starts is a harness start.
+    mdkg_git::children::count_start(mdkg_git::children::Kind::Harness, child.is_ok());
+    let child =
+        child.map_err(|_| opencode_preflight_error("cannot start the native probe command"))?;
     let mut child = OpenCodeProbe(child);
     let pid = Pid::from_raw(child.0.id() as i32).expect("child pid");
     let stdout = child.0.stdout.take().expect("piped probe output");
@@ -1491,7 +1603,7 @@ fn opencode_probe_output(
 pub(crate) fn opencode_preflight(
     command: &AgentCommand,
     limit: std::time::Duration,
-) -> Result<(), crate::error::RunError> {
+) -> Result<(), mdkg_session::error::RunError> {
     use std::io::{BufRead, Read};
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -1548,7 +1660,9 @@ pub(crate) fn opencode_preflight(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .process_group(0)
-        .spawn()
+        .spawn();
+    mdkg_git::children::count_start(mdkg_git::children::Kind::Harness, child.is_ok());
+    let child = child
         .map_err(|_| opencode_preflight_error("cannot start the private configuration server"))?;
     let mut server = OpenCodeProbe(child);
     let stdout = server.0.stdout.take().expect("piped probe stdout");
@@ -1576,7 +1690,9 @@ pub(crate) fn opencode_preflight(
                 .is_some_and(|port| port != 0)
         })
         .ok_or_else(|| opencode_preflight_error("private server endpoint is not loopback"))?;
-    let api = |method: &str, location: bool| -> Result<serde_json::Value, crate::error::RunError> {
+    let api = |method: &str,
+               location: bool|
+     -> Result<serde_json::Value, mdkg_session::error::RunError> {
         let mut c = process();
         c.args(["api", "--server", url, method]);
         if location {
@@ -1633,7 +1749,7 @@ pub(crate) fn opencode_preflight(
     opencode_build_present(&agents)
 }
 
-fn opencode_plugins_ready(value: &serde_json::Value) -> Result<(), crate::error::RunError> {
+fn opencode_plugins_ready(value: &serde_json::Value) -> Result<(), mdkg_session::error::RunError> {
     let plugins = value["data"]
         .as_array()
         .ok_or_else(|| opencode_preflight_error("plugin inventory is unavailable"))?;
@@ -1659,7 +1775,7 @@ fn opencode_plugins_ready(value: &serde_json::Value) -> Result<(), crate::error:
     Ok(())
 }
 
-fn opencode_build_present(value: &serde_json::Value) -> Result<(), crate::error::RunError> {
+fn opencode_build_present(value: &serde_json::Value) -> Result<(), mdkg_session::error::RunError> {
     let agents = value["data"]
         .as_array()
         .ok_or_else(|| opencode_preflight_error("resolved agent list is unavailable"))?;
@@ -1837,7 +1953,7 @@ pub(crate) fn opencode_env(t: &TurnInput<'_>) -> Vec<(String, String)> {
     env
 }
 
-pub(crate) fn opencode_check(command: &AgentCommand) -> Result<(), crate::error::RunError> {
+pub(crate) fn opencode_check(command: &AgentCommand) -> Result<(), mdkg_session::error::RunError> {
     if command.opencode_worker {
         opencode_preflight(command, std::time::Duration::from_secs(30))?;
     }
@@ -2204,6 +2320,101 @@ mod tests {
         args.windows(2).any(|w| w[0] == flag && w[1] == value)
     }
 
+    #[test]
+    fn managed_codex_argv_disables_the_same_plugins_on_start_and_resume() {
+        for resume in [None, Some("existing-session")] {
+            let mut launch = command(&input(Harness::Codex, Role::Worker, resume));
+            launch.environment = launch
+                .environment
+                .from_source(mdkg_session::env::Source::Given(Vec::new()));
+            launch.disable_codex_desktop_helpers();
+            let overrides: Vec<_> = launch
+                .args
+                .windows(2)
+                .filter(|w| w[0] == "-c" && w[1].starts_with("plugins."))
+                .map(|w| w[1].as_str())
+                .collect();
+            assert_eq!(
+                overrides,
+                [
+                    "plugins.computer-use@openai-bundled.enabled=false",
+                    "plugins.unified-computer-use@openai-bundled.enabled=false",
+                    "plugins.computer-history@openai-bundled.enabled=false",
+                    "plugins.chrome@openai-bundled.enabled=false",
+                    "plugins.browser@openai-bundled.enabled=false",
+                ]
+            );
+            assert_eq!(launch.args.last().unwrap(), "-");
+        }
+    }
+
+    #[test]
+    fn managed_codex_argv_disables_only_helper_servers_defined_by_the_turn_config() {
+        let fixture = PathFixture::new();
+        let dir = &fixture.0;
+        let codex_home = dir.join("explicit");
+        let default_home = dir.join(".codex");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::fs::create_dir(&default_home).unwrap();
+        let config = codex_home.join("config.toml");
+        std::fs::write(
+            &config,
+            "[mcp_servers.node_repl]\ncommand = \"fixture-node\"\n\
+             [mcp_servers.node_repl.env]\nEXAMPLE = \"fixture-only\"\n\
+             [mcp_servers.\"computer-use\"]\nurl = \"https://example.invalid/mcp\"\n\
+             [mcp_servers.other]\ncommand = \"fixture-other\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            default_home.join("config.toml"),
+            "mcp_servers = { computer-use = { url = 'https://example.invalid/mcp' } }\n",
+        )
+        .unwrap();
+        let server_args = |explicit_home: Option<&Path>| {
+            let mut vars = vec![("HOME".into(), dir.as_os_str().to_owned())];
+            vars.extend(
+                explicit_home.map(|home| ("CODEX_HOME".into(), home.as_os_str().to_owned())),
+            );
+            let mut launch = command(&input(Harness::Codex, Role::Worker, None));
+            launch.cwd.clone_from(dir);
+            launch.environment = launch
+                .environment
+                .from_source(mdkg_session::env::Source::Given(vars));
+            launch.disable_codex_desktop_helpers();
+            assert!(!launch.args.iter().any(|arg| arg.contains("fixture-only")));
+            launch
+                .args
+                .windows(2)
+                .filter(|w| {
+                    w[0] == "-c"
+                        && w[1].starts_with("mcp_servers.")
+                        && !w[1].starts_with("mcp_servers.mdkg.")
+                })
+                .map(|w| w[1].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            server_args(Some(&codex_home)),
+            [
+                "mcp_servers.node_repl.enabled=false",
+                "mcp_servers.computer-use.enabled=false"
+            ]
+        );
+        assert_eq!(
+            server_args(None),
+            ["mcp_servers.computer-use.enabled=false"]
+        );
+        assert_eq!(server_args(Some(Path::new(""))), server_args(None));
+        assert!(server_args(Some(&dir.join("missing"))).is_empty());
+        for invalid in ["[not TOML", "mcp_servers = 5", "[unrelated.node_repl]\n"] {
+            std::fs::write(&config, invalid).unwrap();
+            assert!(server_args(Some(&codex_home)).is_empty());
+        }
+        std::fs::remove_file(&config).unwrap();
+        std::os::unix::fs::symlink(default_home.join("config.toml"), &config).unwrap();
+        assert!(server_args(Some(&codex_home)).is_empty());
+    }
+
     fn json_after(args: &[String], flag: &str) -> serde_json::Value {
         let i = args.iter().position(|a| a == flag).expect(flag);
         serde_json::from_str(&args[i + 1]).expect("inline json")
@@ -2244,7 +2455,9 @@ mod tests {
             assert!(
                 denied.iter().all(|rule| refusal(rule)
                     || rule == "mcp__mdkg__agents_use_key"
-                    || rule == "mcp__mdkg__req_verdict"),
+                    || rule == "mcp__mdkg__req_verdict"
+                    || rule == "mcp__mdkg__review_finding"
+                    || rule == "mcp__mdkg__review_complete"),
                 "{denied:?}"
             );
 
@@ -2269,7 +2482,8 @@ mod tests {
             );
             assert_eq!(
                 cfg["tools"],
-                serde_json::json!({"mdkg_agents_use_key": false, "mdkg_req_verdict": false}),
+                serde_json::json!({"mdkg_agents_use_key": false, "mdkg_req_verdict": false,
+                    "mdkg_review_finding": false, "mdkg_review_complete": false}),
                 "{cfg}"
             );
             assert_eq!(cfg["mcp"]["mdkg"]["enabled"], true);
@@ -2299,17 +2513,37 @@ mod tests {
         assert!(has_pair(&first.args, "--output-format", "stream-json"));
         let cfg = json_after(&first.args, "--mcp-config");
         let env = &cfg["mcpServers"]["mdkg"]["env"];
-        assert_eq!(env["MDKG_ACTOR"], "lane");
-        assert_eq!(env["MDKG_TRUSTED_COMMON_DIR"], "/repo/.git");
-        assert_eq!(env["MDKG_TRUSTED_WORKTREE"], "/repo");
+        assert_eq!(env[ACTOR_ENV], "lane");
+        assert_eq!(env[TRUSTED_COMMON_DIR_ENV], "/repo/.git");
+        assert_eq!(env[TRUSTED_WORKTREE_ENV], "/repo");
         assert_eq!(env["HOME"], "/Users/u");
         assert_eq!(env["XDG_CONFIG_HOME"], "/Users/u/.config");
-        assert_eq!(env["MDKG_MAIN_REF"], "main");
-        assert_eq!(env["MDKG_RUN_TURN"], "0199a0a0-0000-7000-8000-000000000001");
+        assert_eq!(env[MAIN_REF_ENV], "main");
+        assert_eq!(env[TURN_MARK], "0199a0a0-0000-7000-8000-000000000001");
         let next = command(&input(Harness::Claude, Role::Worker, Some("s-1")));
         assert!(has_pair(&next.args, "--resume", "s-1"));
         assert!(!next.args.contains(&"--session-id".to_string()));
         assert!(first.prompt_on_stdin);
+    }
+
+    /// A launcher under the host's refuse-upgrade switch names it in its
+    /// agent's MCP server environment, which Codex passes on only by name;
+    /// one without the switch adds nothing.
+    #[test]
+    fn the_refuse_upgrade_switch_reaches_the_agents_mcp_server() {
+        let t = input(Harness::Codex, Role::Worker, None);
+        let mut env = mcp_env(&t);
+        assert_eq!(
+            env.contains_key(mdkg_api::host::REFUSE_UPGRADE_ENV),
+            mdkg_api::store::store_upgrade_switch(),
+            "the launcher's own switch: {env:?}"
+        );
+        env.remove(mdkg_api::host::REFUSE_UPGRADE_ENV);
+        let without = env.clone();
+        pass_upgrade_switch(&mut env, false);
+        assert_eq!(env, without);
+        pass_upgrade_switch(&mut env, true);
+        assert_eq!(env[mdkg_api::host::REFUSE_UPGRADE_ENV], "1");
     }
 
     #[test]
@@ -2333,6 +2567,122 @@ mod tests {
     }
 
     #[test]
+    fn a_reviewers_shell_note_names_every_command_its_rules_allow() {
+        for (harness, files) in [
+            (Harness::Claude, "Read, Glob and Grep"),
+            (Harness::OpenCode, "read, glob and grep"),
+        ] {
+            let note = reviewer_shell_note(harness).expect("note");
+            // Every shell command the reviewer's rules allow, by mdkg's
+            // plain name, is named in the note: the note can't drift.
+            let (allow, _) = claude_rules(Role::Reviewer, &[], &["mdkg".to_string()]);
+            let commands: Vec<&str> = allow
+                .iter()
+                .filter_map(|r| r.strip_prefix("Bash(")?.strip_suffix(')'))
+                .map(|c| c.strip_suffix(" *").unwrap_or(c))
+                .collect();
+            assert!(commands.contains(&"git show"), "{commands:?}");
+            assert!(commands.contains(&"mdkg validate"), "{commands:?}");
+            for c in commands {
+                assert!(note.contains(&format!("`{c}`")), "{harness:?} {c}: {note}");
+            }
+            for rule in [
+                "one plain command",
+                "one command per call",
+                "pipes (`|`)",
+                "`&&`",
+                "`cd`",
+                "`git -C`",
+                "`$VARIABLES`",
+                files,
+                "mdkg MCP tools",
+            ] {
+                assert!(note.contains(rule), "{harness:?} {rule}: {note}");
+            }
+        }
+        // A Codex reviewer's sandbox limits writes, not a command's shape.
+        assert_eq!(reviewer_shell_note(Harness::Codex), None);
+    }
+
+    #[test]
+    fn a_reviewers_shell_refusal_names_the_plain_forms() {
+        let names = vec!["mdkg".to_string(), "mdkg-next".to_string()];
+        let refused = reviewer_shell_refusal("git log | head", &names).expect("refused");
+        for part in [
+            "`git log`",
+            "`git show`",
+            "one command per call",
+            "pipes (`|`)",
+        ] {
+            assert!(refused.contains(part), "{part}: {refused}");
+        }
+        for plain in [
+            "git log",
+            "git status",
+            "  git log --oneline -5 ",
+            "git show HEAD:crates/x.rs",
+            "git log --grep='a|b; $c'",
+            "git diff \"a b\"",
+            "git blame -L 1,20 -- src/lib.rs",
+            "mdkg validate",
+            "mdkg-next validate --json",
+        ] {
+            assert_eq!(reviewer_shell_refusal(plain, &names), None, "{plain}");
+        }
+        for compound in [
+            "git log | head",
+            "git log && git status",
+            "git log; git status",
+            "cd crates && git log",
+            "git -C crates log",
+            "git log > out.txt",
+            "git log $REF",
+            "git log \"$REF\"",
+            "git log `id`",
+            "git log $(id)",
+            "\"$MDKG_BIN\" validate",
+            "cat src/lib.rs",
+            "git logx",
+            "git log 'unterminated",
+            "git log\ngit status",
+            "mdkg-rc validate",
+        ] {
+            assert!(
+                reviewer_shell_refusal(compound, &names).is_some(),
+                "{compound}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_claude_reviewers_hook_runs_the_turns_mdkg_and_nothing_from_the_checkout() {
+        let settings_of = |c: &AgentCommand| -> Option<serde_json::Value> {
+            let at = c.args.iter().position(|a| a == "--settings")?;
+            Some(serde_json::from_str(&c.args[at + 1]).expect("settings json"))
+        };
+        let t = input(Harness::Claude, Role::Reviewer, None);
+        let c = command(&t);
+        assert_eq!(c.args.iter().filter(|a| *a == "--settings").count(), 1);
+        let s = settings_of(&c).expect("reviewer settings");
+        let entry = &s["hooks"]["PreToolUse"][0];
+        assert_eq!(entry["matcher"], "Bash");
+        let hook = entry["hooks"][0]["command"].as_str().expect("command");
+        assert!(
+            hook.starts_with(
+                "'/bin/mdkg' hook run --harness claude --native PreToolUse --reviewer"
+            ),
+            "{hook}"
+        );
+        assert!(hook.contains("--mdkg-name 'mdkg'"), "{hook}");
+        // Nothing in the launch names the checkout but its working folder.
+        let checkout = t.cwd.display().to_string();
+        assert!(!s.to_string().contains(&checkout), "{s}");
+        // Workers keep their own hooks: no inline ones.
+        let w = command(&input(Harness::Claude, Role::Worker, None));
+        assert!(settings_of(&w).is_none_or(|s| s.get("hooks").is_none()));
+    }
+
+    #[test]
     fn a_claude_reviewer_has_no_write_tools_and_no_slash_commands() {
         let c = command(&input(Harness::Claude, Role::Reviewer, None));
         assert!(has_pair(&c.args, "--tools", "Read,Glob,Grep,Bash"));
@@ -2353,15 +2703,63 @@ mod tests {
     }
 
     #[test]
+    fn every_role_on_every_harness_may_read_mail_health_and_its_sent_mail() {
+        for (harness, tool) in [Harness::Claude, Harness::Codex, Harness::OpenCode]
+            .into_iter()
+            .flat_map(|h| [(h, "mail_health"), (h, "mail_sent")])
+        {
+            for role in [Role::Worker, Role::Reviewer] {
+                for resume in [None, Some("fixture-session")] {
+                    let t = input(harness, role, resume);
+                    let launched = command(&t);
+                    assert!(mcp_tools(role).contains(&tool), "{harness:?} {role:?}");
+                    match harness {
+                        Harness::Claude => {
+                            let (allow, deny) = claude_rules(role, &[], &names());
+                            let rule = format!("mcp__mdkg__{tool}");
+                            assert!(!deny.contains(&rule), "{role:?}");
+                            if role == Role::Reviewer {
+                                assert!(allow.contains(&rule), "{role:?}");
+                            }
+                        }
+                        Harness::Codex => assert!(
+                            has_pair(
+                                &launched.args,
+                                "-c",
+                                &format!("mcp_servers.mdkg.tools.{tool}.approval_mode=\"approve\"")
+                            ),
+                            "{role:?} {resume:?}"
+                        ),
+                        Harness::OpenCode => assert_ne!(
+                            opencode_21_effect(
+                                &serde_json::json!({}),
+                                &launched,
+                                &format!("mdkg_{tool}"),
+                                "*"
+                            ),
+                            "deny",
+                            "{role:?} {resume:?}"
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reviewers_write_only_their_own_verdicts_on_every_harness() {
         for harness in [Harness::Claude, Harness::Codex, Harness::OpenCode] {
             for resume in [None, Some("fixture-session")] {
                 let t = input(harness, Role::Reviewer, resume);
                 let launched = command(&t);
                 assert!(!mcp_tools(t.role).contains(&"entry_update"));
-                // The ledger reads, and the one bound verdict write.
-                for tool in ["entry_list", "entry_show", "req_verdict"] {
-                    assert!(mcp_tools(t.role).contains(&tool), "{tool}");
+                // The ledger and requirement reads, and the bound reviewer
+                // writes.
+                for tool in ["entry_list", "entry_show", "req_list"]
+                    .iter()
+                    .chain(MCP_REVIEW)
+                {
+                    assert!(mcp_tools(t.role).contains(tool), "{tool}");
                     match harness {
                         Harness::Claude => {
                             let (allow, deny) = claude_rules(t.role, &[], &names());
@@ -2388,17 +2786,21 @@ mod tests {
                         ),
                     }
                 }
-                // A worker never gets the reviewer's verdict tool.
+                // A worker never gets the reviewer's tools.
                 let worker = input(harness, Role::Worker, resume);
-                assert!(!mcp_tools(worker.role).contains(&"req_verdict"));
-                match harness {
-                    Harness::Claude => {
-                        let (_, deny) = claude_rules(worker.role, &[], &names());
-                        assert!(deny.contains(&"mcp__mdkg__req_verdict".to_string()));
-                    }
-                    Harness::Codex => {}
-                    Harness::OpenCode => {
-                        assert_eq!(opencode_config(&worker)["tools"]["mdkg_req_verdict"], false)
+                for tool in MCP_REVIEW {
+                    assert!(!mcp_tools(worker.role).contains(tool), "{tool}");
+                    match harness {
+                        Harness::Claude => {
+                            let (_, deny) = claude_rules(worker.role, &[], &names());
+                            assert!(deny.contains(&format!("mcp__mdkg__{tool}")), "{tool}");
+                        }
+                        Harness::Codex => {}
+                        Harness::OpenCode => assert_eq!(
+                            opencode_config(&worker)["tools"][format!("mdkg_{tool}")],
+                            false,
+                            "{tool}"
+                        ),
                     }
                 }
                 for tool in MCP_WRITE.iter().copied().chain(["entry_update"]) {
@@ -2700,7 +3102,7 @@ mod tests {
             let c = command(&input(h, Role::Worker, None));
             let env = |k: &str| c.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
             assert_eq!(env(TURN_MARK), Some("0199a0a0-0000-7000-8000-000000000001"));
-            assert_eq!(env("MDKG_ACTOR"), Some("lane"));
+            assert_eq!(env(ACTOR_ENV), Some("lane"));
         }
     }
 
@@ -2786,7 +3188,9 @@ mod tests {
             &profile,
             format!(
                 "export PATH={}:/usr/bin:/bin\n",
-                shell_word(&old.parent().expect("folder").display().to_string())
+                mdkg_format::shell::quote_posix(
+                    &old.parent().expect("folder").display().to_string()
+                )
             ),
         )
         .expect("profile");
@@ -3338,7 +3742,17 @@ mod tests {
                     common.join("objects"),
                     common.join("refs"),
                     common.join("logs"),
-                ],
+                ]
+                .into_iter()
+                // Both absent in this fixture: git creates them, and only
+                // macOS grants a missing one.
+                .chain(
+                    ["packed-refs", "packed-refs.lock"]
+                        .into_iter()
+                        .map(|name| common.join(name))
+                        .filter(|_| GRANT_MISSING_PACKED_FILES),
+                )
+                .collect(),
             ),
         ] {
             for role in [Role::Worker, Role::Reviewer] {
@@ -3350,7 +3764,7 @@ mod tests {
                     // which differs from a linked worker's cwd.
                     t.trusted_worktree = Some(&repo);
                     assert_eq!(
-                        mcp_env(&t)[TRUSTED_WORKTREE],
+                        mcp_env(&t)[TRUSTED_WORKTREE_ENV],
                         repo.display().to_string(),
                         "the MCP pin still names the launcher's graph checkout"
                     );
@@ -3400,6 +3814,99 @@ mod tests {
         t.cwd = &fixture.0;
         t.common_dir = Some(&common);
         assert!(codex_git_writable_roots(&t).is_empty());
+
+        // The two packed-refs files: exact paths when present, and when
+        // missing only on macOS; never a symlink or a folder in their place.
+        t.cwd = &lane;
+        let packed = common.join("packed-refs");
+        let lock = common.join("packed-refs.lock");
+        let files = |t: &TurnInput<'_>| -> Vec<PathBuf> {
+            let roots = codex_git_writable_roots(t);
+            assert!(!roots.contains(&common), "{roots:?}");
+            for forbidden in ["config", "hooks", "mdkg"] {
+                assert!(
+                    !roots
+                        .iter()
+                        .any(|root| common.join(forbidden).starts_with(root)),
+                    "{forbidden} must not be writable: {roots:?}"
+                );
+            }
+            roots
+                .into_iter()
+                .filter(|p| p == &packed || p == &lock)
+                .collect()
+        };
+        // A missing file is granted only where GRANT_MISSING_PACKED_FILES
+        // says so; `grantable_packed_file_*` checks both settings.
+        let when_missing = |path: &PathBuf| -> Vec<PathBuf> {
+            if GRANT_MISSING_PACKED_FILES {
+                vec![path.clone()]
+            } else {
+                Vec::new()
+            }
+        };
+        std::fs::write(&packed, "# pack-refs with: peeled fully-peeled sorted \n").unwrap();
+        std::fs::write(&lock, "").unwrap();
+        assert_eq!(
+            files(&t),
+            vec![packed.clone(), lock.clone()],
+            "both present"
+        );
+        std::fs::remove_file(&lock).unwrap();
+        let expected: Vec<PathBuf> = [vec![packed.clone()], when_missing(&lock)].concat();
+        assert_eq!(files(&t), expected, "the lock missing");
+        std::fs::remove_file(&packed).unwrap();
+        let expected: Vec<PathBuf> = [when_missing(&packed), when_missing(&lock)].concat();
+        assert_eq!(files(&t), expected, "both missing");
+        let outside = fixture.0.join("outside");
+        std::fs::write(&outside, "").unwrap();
+        std::fs::write(&lock, "").unwrap();
+        std::os::unix::fs::symlink(&outside, &packed).unwrap();
+        assert_eq!(files(&t), vec![lock.clone()], "a symlinked packed-refs");
+        std::fs::remove_file(&lock).unwrap();
+        std::os::unix::fs::symlink(&outside, &lock).unwrap();
+        assert!(files(&t).is_empty(), "a symlinked lock");
+        std::fs::remove_file(&packed).unwrap();
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::write(&packed, "").unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(
+            files(&t),
+            vec![packed.clone()],
+            "a folder where the lock goes"
+        );
+        std::fs::remove_file(&packed).unwrap();
+        std::fs::remove_dir(&lock).unwrap();
+        // A main-checkout worker still gets none of them.
+        t.cwd = &repo;
+        assert!(codex_git_writable_roots(&t).is_empty());
+    }
+
+    #[test]
+    fn grantable_packed_file_grants_a_missing_file_only_when_asked() {
+        let fixture = PathFixture::new();
+        let file = fixture.0.join("packed-refs");
+        let folder = fixture.0.join("packed-refs.lock");
+        let link = fixture.0.join("link");
+        std::fs::write(&file, "").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let missing = fixture.0.join("missing");
+        let meta = |p: &Path| std::fs::symlink_metadata(p);
+        // Both settings: macOS builds use `true`, every other `false`.
+        for grant_missing in [true, false] {
+            assert!(grantable_packed_file(meta(&file), grant_missing));
+            assert!(!grantable_packed_file(meta(&folder), grant_missing));
+            assert!(!grantable_packed_file(meta(&link), grant_missing));
+            assert_eq!(
+                grantable_packed_file(meta(&missing), grant_missing),
+                grant_missing,
+                "a missing file"
+            );
+            let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+            assert!(!grantable_packed_file(Err(denied), grant_missing));
+        }
+        assert_eq!(GRANT_MISSING_PACKED_FILES, cfg!(target_os = "macos"));
     }
 
     #[test]
@@ -3432,7 +3939,7 @@ mod tests {
         assert!(has_pair(
             &first.args,
             "-c",
-            "mcp_servers.mdkg.enabled_tools=[\"channel_read\",\"room_read\",\"inbox\",\"show\",\"list\",\"search\",\"pack\",\"next\",\"scratch_path\",\"entry_list\",\"entry_show\",\"req_verdict\"]"
+            "mcp_servers.mdkg.enabled_tools=[\"channel_read\",\"room_read\",\"inbox\",\"show\",\"list\",\"search\",\"pack\",\"next\",\"scratch_path\",\"entry_list\",\"entry_show\",\"req_list\",\"mail_health\",\"mail_sent\",\"req_verdict\",\"review_finding\",\"review_complete\"]"
         ));
         // Each tool the role may call is approved for Codex, and only those.
         let approved = |c: &AgentCommand| -> Vec<String> {
@@ -4016,6 +4523,24 @@ esac
     }
 
     #[test]
+    fn each_opencode_process_the_preflight_starts_counts_as_a_harness_start() {
+        use mdkg_git::children::{Kind, starts};
+        let fixture = PathFixture::new();
+        let cmd = opencode_probe_fixture(&fixture, None);
+        std::fs::write(fixture.0.join("probe-mode"), "normal").unwrap();
+        let before = starts(Kind::Harness);
+        cmd.preflight().expect("a qualified fixture passes");
+        let after = starts(Kind::Harness);
+        // --version, serve, then four API calls: six OpenCode processes.
+        // Counters are process-wide, so another test's starts may add more.
+        assert!(
+            after.attempts - before.attempts >= 6,
+            "{before:?} {after:?}"
+        );
+        assert!(after.started - before.started >= 6, "{before:?} {after:?}");
+    }
+
+    #[test]
     fn opencode_preflight_refuses_unqualified_versions_before_server_start() {
         // Exact releases only: no other 2.2 patch, pre-release or prefix.
         for mode in [
@@ -4031,7 +4556,7 @@ esac
             let cmd = opencode_probe_fixture(&fixture, None);
             std::fs::write(fixture.0.join("probe-mode"), mode).unwrap();
             let error = cmd.preflight().expect_err(mode);
-            assert_eq!(error.code, crate::error::CODE_AGENT_FAILED);
+            assert_eq!(error.code, mdkg_session::error::CODE_AGENT_FAILED);
             if mode != "error-cli" {
                 assert!(
                     error.message.contains("(qualified: 2.1.0, 2.2.5)"),
@@ -4093,7 +4618,7 @@ esac
         ] {
             std::fs::write(fixture.0.join("probe-mode"), mode).expect("mode");
             let error = cmd.preflight().expect_err(mode);
-            assert_eq!(error.code, crate::error::CODE_AGENT_FAILED);
+            assert_eq!(error.code, mdkg_session::error::CODE_AGENT_FAILED);
             assert!(
                 error
                     .message
@@ -4225,7 +4750,8 @@ esac
                     // tool, are turned off for a worker.
                     assert_eq!(
                         cfg["tools"],
-                        serde_json::json!({"mdkg_agents_use_key": false, "mdkg_req_verdict": false})
+                        serde_json::json!({"mdkg_agents_use_key": false, "mdkg_req_verdict": false,
+                    "mdkg_review_finding": false, "mdkg_review_complete": false})
                     );
                     assert!(cfg["agent"][&selected].get("model").is_none());
                 }
@@ -4317,8 +4843,8 @@ esac
         assert_eq!(cfg["tools"]["mdkg_lease_claim"], false);
         assert_eq!(cfg["mcp"]["mdkg"]["command"][0], "/bin/mdkg");
         let menv = &cfg["mcp"]["mdkg"]["environment"];
-        assert_eq!(menv["MDKG_TRUSTED_COMMON_DIR"], "/repo/.git");
-        assert_eq!(menv["MDKG_TRUSTED_WORKTREE"], "/repo");
+        assert_eq!(menv[TRUSTED_COMMON_DIR_ENV], "/repo/.git");
+        assert_eq!(menv[TRUSTED_WORKTREE_ENV], "/repo");
         assert_eq!(menv["XDG_CONFIG_HOME"], "/Users/u/.config");
         let w = opencode_permissions(Role::Worker, &names());
         assert!(w["permission"].get("edit").is_none());
@@ -4412,75 +4938,13 @@ esac
         let output = std::process::Command::new("/bin/sh")
             .args(["-c", &key_helper(&helper, "mdkg-anthropic")])
             .env(TURN_MARK, "outer-turn")
-            .env("MDKG_ACTOR", "worker")
+            .env(ACTOR_ENV, "worker")
             .output()
             .expect("helper");
         assert!(output.status.success());
         assert_eq!(
             String::from_utf8(output.stdout).expect("utf8"),
             "unmarked\nworker\nauth key anthropic\n"
-        );
-    }
-
-    #[test]
-    fn the_main_branch_is_always_protected() {
-        assert_eq!(
-            protected("refs/heads/trunk", &[]),
-            ["main", "master", "trunk"]
-        );
-        assert_eq!(
-            protected("main", &["release".into()]),
-            ["main", "master", "release"]
-        );
-        // A remote-tracking main ref is its branch's short name (R33).
-        assert_eq!(
-            protected("refs/remotes/origin/trunk", &[]),
-            ["main", "master", "trunk"]
-        );
-        assert_eq!(protected("refs/remotes/origin", &[]), ["main", "master"]);
-        // The short form mainRef may mean as a remote-tracking ref
-        // protects its branch too (review of 68846039), and a remote whose
-        // name holds a `/` protects every tail.
-        assert_eq!(
-            protected("origin/trunk", &[]),
-            ["main", "master", "origin/trunk", "trunk"]
-        );
-        assert_eq!(
-            protected("refs/remotes/team/up/trunk", &[]),
-            ["main", "master", "up/trunk", "trunk"]
-        );
-        assert_eq!(
-            protected("release/1.0", &[]),
-            ["main", "master", "release/1.0", "1.0"]
-        );
-    }
-
-    #[test]
-    fn the_graph_ref_and_its_remote_ref_are_protected() {
-        let refs = ProtectedRefs {
-            main_ref: Some("refs/remotes/upstream/trunk"),
-            graph_ref: Some("refs/heads/mdkg-graph"),
-            remote_ref: Some("refs/heads/team-graph"),
-        };
-        assert_eq!(
-            protected_refs(&refs, &["release".into(), "trunk".into()]),
-            [
-                "main",
-                "master",
-                "trunk",
-                "mdkg-graph",
-                "team-graph",
-                "release"
-            ]
-        );
-        // A graph ref outside `refs/heads/` is kept whole.
-        let refs = ProtectedRefs {
-            graph_ref: Some("refs/graphs/mdkg"),
-            ..ProtectedRefs::default()
-        };
-        assert_eq!(
-            protected_refs(&refs, &[]),
-            ["main", "master", "refs/graphs/mdkg"]
         );
     }
 }

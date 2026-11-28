@@ -13,8 +13,8 @@ use mdkg_format::settings::{self, Effective, Environment, Layers};
 use mdkg_graph::config::layers::Project;
 use serde_json::Value;
 
-use super::agent::{self, Definition};
-use crate::RunError;
+use super::agent;
+use mdkg_session::RunError;
 
 /// A captured configuration for runtime consumers. Management commands must
 /// keep using `load_agent_config`, which contains authored project values only.
@@ -35,11 +35,13 @@ pub struct Snapshot {
 fn graph_error(error: mdkg_graph::GraphError) -> RunError {
     let diagnostic = error.diagnostic;
     RunError {
-        kind: crate::error::ErrorKind::from_exit(i32::from(error.kind.exit_code())),
+        kind: mdkg_session::error::ErrorKind::from_exit(i32::from(error.kind.exit_code())),
         code: diagnostic.code.as_str().into(),
         message: diagnostic.message,
         hint: diagnostic.hint,
         path: diagnostic.path,
+        cause: None,
+        facts: Some(Box::new(diagnostic.facts)).filter(|f| !f.is_empty()),
     }
 }
 
@@ -96,7 +98,7 @@ pub fn capture_with(
     // Optional execution settings cannot repair a malformed committed
     // definition or conceal an invalid authority field.
     agent::validate_authority(&authority)?;
-    let definitions = agent::authority_layer_inputs(&authority)?;
+    let definitions = mdkg_session::orchestration::agent::authority_layer_inputs(&authority)?;
     let files: BTreeSet<_> = definitions
         .iter()
         .filter_map(|input| input.value.get("agents").and_then(Value::as_object))
@@ -115,7 +117,8 @@ pub fn capture_with(
         .map(|(name, _)| name.clone())
         .collect();
     let mut resolved =
-        agent::resolve_layers(&project, &definitions, None, None).map_err(graph_error)?;
+        mdkg_session::orchestration::agent::resolve_layers(&project, &definitions, None, None)
+            .map_err(graph_error)?;
     // Rebuild agents and projections from built-in and authored project
     // settings, then copy the fully layered agent entries for captured files. This
     // neither rereads sources nor lets an optional root replacement erase a
@@ -139,7 +142,7 @@ pub fn capture_with(
                     "agent {name}: a local override removed its definition"
                 ))
             })?;
-        Definition::parse(name, entry.clone())?;
+        agent::parse(name, entry.clone())?;
         let agents = &mut authored.values["agents"];
         if agents.is_null() {
             *agents = serde_json::json!({});
@@ -304,7 +307,7 @@ mod tests {
             self.write(
                 "project/.mdkg/agents/worker.json",
                 &json!({
-                    "schema":agent::SCHEMA, "harness":harness, "role":"worker"
+                    "schema":mdkg_session::orchestration::agent::SCHEMA, "harness":harness, "role":"worker"
                 }),
             )
         }
@@ -428,9 +431,9 @@ mod tests {
                 },
             )
             .unwrap();
-            let display = agent::resolve_layers(
+            let display = mdkg_session::orchestration::agent::resolve_layers(
                 &captured,
-                &agent::authority_layer_inputs(&authority).unwrap(),
+                &mdkg_session::orchestration::agent::authority_layer_inputs(&authority).unwrap(),
                 None,
                 None,
             )
@@ -477,14 +480,14 @@ mod tests {
         f.write(
             "home/.config/mdkg/config.json",
             &json!({"agents":{
-                "from_user":{"schema":agent::SCHEMA,"harness":"claude","role":"worker"},
+                "from_user":{"schema":mdkg_session::orchestration::agent::SCHEMA,"harness":"claude","role":"worker"},
                 "legacy_partial":{"model":"override"}
             }}),
         );
         f.write(
             "project/.git/mdkg/config.local.json",
             &json!({"agents":{
-                "from_local":{"schema":agent::SCHEMA,"harness":"opencode","role":"worker"}
+                "from_local":{"schema":mdkg_session::orchestration::agent::SCHEMA,"harness":"opencode","role":"worker"}
             }}),
         );
         let loaded = f.read().unwrap();
@@ -662,9 +665,10 @@ mod tests {
                             .collect::<std::collections::BTreeMap<_, _>>()
                     };
                     assert_eq!(origins(&snapshot.effective), origins(&baseline.effective));
-                    let expected = crate::projection::Projections::read(&f.root());
-                    let actual =
-                        crate::projection::Projections::from_config(&snapshot.effective.values);
+                    let expected = mdkg_session::projection::Projections::read(&f.root());
+                    let actual = mdkg_session::projection::Projections::from_config(
+                        &snapshot.effective.values,
+                    );
                     match (actual, expected) {
                         (Ok(actual), Ok(expected)) => {
                             assert_eq!(actual.names(), expected.names());

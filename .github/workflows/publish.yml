@@ -71,6 +71,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      # The publisher's ordering, output parsing and argument refusals,
+      # before the crates-io job trusts it with the token (no cargo, no
+      # network).
+      - name: Self-test the crate publisher
+        run: python3 scripts/publish-crates.py --self-test
       - name: Install the toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       # mdkg-presence builds hidapi's hidraw backend against libudev, found

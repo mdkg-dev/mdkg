@@ -18,8 +18,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use mdkg_api::ErrorKind;
 use mdkg_format::{Code, Diagnostic};
-use mdkg_graph::ErrorKind;
 use mdkg_run::builds::BinaryWatch;
 use mdkg_wire::codec::Response;
 
@@ -88,8 +88,7 @@ impl Binary {
         now
     }
 
-    /// serve-ops' pre-spawn check for the op routes
-    /// (`SubprocessBackend::with_check`): the same check as
+    /// serve's check before each operation's call (`Ops`): the same check as
     /// [`Binary::program`], one function for both (orchestrator #12136).
     pub fn check(&self) -> Result<(), crate::ops_exec::served::Refused> {
         if self.replaced() {

@@ -20,8 +20,8 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::RunError;
-use crate::builds::Build;
+use mdkg_session::RunError;
+use mdkg_session::builds::Build;
 
 const SCHEMA: &str = "mdkg.run.supervisor.v1";
 /// A record's size limit: room for thousands of long agent names, so a
@@ -57,7 +57,15 @@ pub struct Record {
     pub pid_started_at: Option<String>,
     /// When the supervisor started, in ms since the epoch; a re-exec keeps it.
     pub started_ms: u64,
+    /// The build compiled into this process image, never a re-read of the
+    /// executable on disk.
     pub build: Option<Build>,
+    /// When this process image registered, in ms since the epoch: its
+    /// start, or its latest re-exec onto a replaced binary. The pid, its
+    /// start time and `started_ms` all survive an exec, so this is what
+    /// says how long `build` has been running. Older records lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_since_ms: Option<u64>,
     pub agents: BTreeMap<String, AgentState>,
     /// Whether this supervisor's build starts turns with the policy's
     /// environment (0.7.2 and later): it re-execs at a turn boundary when
@@ -66,6 +74,277 @@ pub struct Record {
     /// launcher's whole environment.
     #[serde(default)]
     pub env_tracked: bool,
+    /// Set once when this supervisor finds the coordinator store at a
+    /// newer build's versions than it reads: what it found, for `agents
+    /// status`. Its mail looks are then CLI reads at the doorbell's safety
+    /// poll, until it restarts on a build that reads the store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_newer: Option<String>,
+    /// This process's child starts and wakes (`mdkg.run.supervisor_counts.v1`),
+    /// refreshed with every write and at least every 30 s while `agents up`
+    /// runs. Older builds' records lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<Counts>,
+    /// How this supervisor's start waited for a graph writer mid-commit,
+    /// for `agents status`: absent when its start found the graph
+    /// checkout writable at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_wait: Option<SyncWait>,
+    /// This process image's incarnation, as its lifecycle events name it.
+    /// Older builds' records lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incarnation: Option<String>,
+    /// The holder this supervisor holds the room-supervisor lease as
+    /// ([`lease_holder`]), once it has recorded it ([`Registered::hold_room`]):
+    /// the evidence [`holder_gone`] needs to tie that lease to this record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_holder: Option<String>,
+}
+
+/// A supervisor start that found the graph checkout frozen by a graph
+/// writer mid-commit, and how the wait ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SyncWait {
+    /// Whole seconds it waited.
+    pub waited_s: u64,
+    /// `waited`: the writer finished and the supervisor started.
+    /// `failed`: the checkout was still frozen at the bound
+    /// (`coordination.agents.sync_lock_wait_s`), and the supervisor ended.
+    pub outcome: SyncOutcome,
+    /// The freeze's diagnostic code, with `failed` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncOutcome {
+    Waited,
+    Failed,
+}
+
+pub const COUNTS_SCHEMA: &str = "mdkg.run.supervisor_counts.v1";
+
+/// A supervisor's counters since its process began (a re-exec starts them
+/// again, with a new `since_ms`). Counting reads atomics only: it starts
+/// nothing and polls nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Counts {
+    pub schema: String,
+    /// When counting began, in ms since the epoch: this process's image.
+    pub since_ms: u64,
+    /// When these counts were taken, in ms since the epoch.
+    pub at_ms: u64,
+    pub spawns: Spawns,
+    pub wakes: Wakes,
+}
+
+/// Child processes started, by kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Spawns {
+    /// Harness processes: each turn's harness (`claude`, `codex`,
+    /// `opencode`, or a launch wrapper), each login or version check
+    /// (`claude auth status`, `codex login status`, `--version`), and each
+    /// OpenCode process its preflight starts (version check, private
+    /// server, API calls).
+    pub harness: Starts,
+    /// mdkg CLI calls (a program named `mdkg` or `mdkg-*`).
+    pub mdkg_cli: Starts,
+    pub git: Starts,
+}
+
+/// Attempts to start a child, and how many started or failed to start.
+/// A child that started and then exited non-zero counts as started.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+pub struct Starts {
+    pub attempts: u64,
+    pub started: u64,
+    pub failed: u64,
+}
+
+/// Mail-wait wakes, and how the latest wait was woken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Wakes {
+    /// Wakes by a commit's ring.
+    pub rings: u64,
+    /// Wakes by the safety poll (only on a machine that sets
+    /// `MDKG_WAKE_SAFETY_MS`), or by the poll interval while polling.
+    pub safety_polls: u64,
+    /// `socket` (the doorbell) or `polling`, as of the latest wait; null
+    /// before the first.
+    pub mode: Option<WakeMode>,
+    /// Why the latest wait polls; null when it doesn't.
+    pub mode_reason: Option<String>,
+    /// Every timer that wakes this process when nothing happens, by name:
+    /// its interval, its wakes so far and why it exists. The mail wait's
+    /// are `mail_safety_poll` (its wakes as `safety_polls`), its deadline
+    /// (`mail_wait_deadline`) and, while it polls, `mail_stop_look`.
+    /// Absent from a record an older build wrote.
+    #[serde(default)]
+    pub timers: Vec<Timer>,
+}
+
+/// One timer of a supervisor's: the only periodic wakes an idle
+/// supervisor has, each named with its reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Timer {
+    pub name: String,
+    /// Its interval now, in ms.
+    pub every_ms: u64,
+    /// Its wakes since this process began.
+    pub wakes: u64,
+    pub reason: String,
+}
+
+/// The doorbell mailbox a supervisor's counts writer waits on: no agent's,
+/// so only [`ask_counts`] and an untargeted commit ring it.
+pub fn counts_mailbox(supervisor_id: &str) -> String {
+    format!("supervisor-counts:{supervisor_id}")
+}
+
+/// Asks supervisor `supervisor_id`, of the store at `store`, to write its
+/// record's counts now: one ring of its counts writer's doorbell. Its
+/// `at_ms` then moves on; an older build has no such writer and nothing
+/// happens. How many sockets it rang.
+pub fn ask_counts(store: &Path, supervisor_id: &str) -> usize {
+    mdkg_api::wake::ring_mailboxes(store, [counts_mailbox(supervisor_id)])
+}
+
+/// A supervisor's timer, counted in its [`Counts`] as a [`Timer`]. Call
+/// [`TimedWake::every`] when the timer starts or its interval changes, and
+/// [`TimedWake::woke`] each time it wakes the process.
+#[derive(Debug)]
+pub struct TimedWake {
+    name: &'static str,
+    reason: &'static str,
+}
+
+/// Each timer's interval (ms) and wakes, with its reason, by name.
+type Timers = BTreeMap<&'static str, (&'static str, u64, u64)>;
+static TIMERS: Mutex<Timers> = Mutex::new(BTreeMap::new());
+
+impl TimedWake {
+    pub const fn new(name: &'static str, reason: &'static str) -> Self {
+        Self { name, reason }
+    }
+
+    /// Records the timer's interval now, listing it from here on.
+    pub fn every(&self, every: std::time::Duration) {
+        let ms = u64::try_from(every.as_millis()).unwrap_or(u64::MAX);
+        let mut timers = TIMERS.lock().unwrap_or_else(|e| e.into_inner());
+        timers.entry(self.name).or_insert((self.reason, 0, 0)).1 = ms;
+    }
+
+    /// Counts one wake.
+    pub fn woke(&self) {
+        let mut timers = TIMERS.lock().unwrap_or_else(|e| e.into_inner());
+        timers.entry(self.name).or_insert((self.reason, 0, 0)).2 += 1;
+    }
+}
+
+/// The mail wait's own timers, as [`Timer`]s. Its safety poll's wakes are
+/// the wake channel's `safety_polls`; its interval is the latest wait's
+/// longest block, which is the poll gap while it polls.
+const MAIL_SAFETY_POLL: &str = "mail_safety_poll";
+const MAIL_SAFETY_REASON: &str = "an idle mail wait looks again in case a writer didn't ring the \
+     doorbell, only when the machine sets MDKG_WAKE_SAFETY_MS; while it polls, this is its every \
+     look, backing off while it finds nothing";
+const MAIL_STOP_LOOK: &str = "mail_stop_look";
+const MAIL_STOP_REASON: &str =
+    "a mail wait with no doorbell to ring asks whether it should stop, between its looks";
+const MAIL_DEADLINE: &str = "mail_wait_deadline";
+const MAIL_DEADLINE_REASON: &str = "the mail wait ends at its deadline and the supervisor waits again: \
+     agents up --wait (at least 30 s under a supervisor), else a week, sooner for a retry or \
+     cooldown it set";
+
+fn timers(wake: &mdkg_api::wake::Health) -> Vec<Timer> {
+    // Listed while the latest wait has one (a safety poll the machine set,
+    // or a polling waiter's gap), or once it has woken.
+    let safety = wake
+        .period_ms
+        .or_else(|| (wake.safety_polls > 0).then_some(0));
+    let mail = [
+        safety.map(|every_ms| Timer {
+            name: MAIL_SAFETY_POLL.into(),
+            every_ms,
+            wakes: wake.safety_polls,
+            reason: MAIL_SAFETY_REASON.into(),
+        }),
+        (wake.polls == Some(true) || wake.stop_looks > 0).then(|| Timer {
+            name: MAIL_STOP_LOOK.into(),
+            every_ms: mdkg_api::wake::STOP_LOOK_MS,
+            wakes: wake.stop_looks,
+            reason: MAIL_STOP_REASON.into(),
+        }),
+        wake.span_ms.map(|span| Timer {
+            name: MAIL_DEADLINE.into(),
+            every_ms: span,
+            wakes: wake.deadlines,
+            reason: MAIL_DEADLINE_REASON.into(),
+        }),
+    ];
+    let timers = TIMERS.lock().unwrap_or_else(|e| e.into_inner());
+    mail.into_iter()
+        .flatten()
+        .chain(
+            timers
+                .iter()
+                .map(|(name, (reason, every_ms, wakes))| Timer {
+                    name: (*name).into(),
+                    every_ms: *every_ms,
+                    wakes: *wakes,
+                    reason: (*reason).into(),
+                }),
+        )
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeMode {
+    Socket,
+    Polling,
+}
+
+impl Counts {
+    /// This process's counts now.
+    pub fn now(since_ms: u64) -> Self {
+        use mdkg_git::children::{Kind, starts};
+        let s = |kind| {
+            let n = starts(kind);
+            Starts {
+                attempts: n.attempts,
+                started: n.started,
+                failed: n.failed,
+            }
+        };
+        let wake = mdkg_api::wake::health();
+        Counts {
+            schema: COUNTS_SCHEMA.into(),
+            since_ms,
+            at_ms: mdkg_format::time::now_ms(),
+            spawns: Spawns {
+                harness: s(Kind::Harness),
+                mdkg_cli: s(Kind::Cli),
+                git: s(Kind::Git),
+            },
+            wakes: Wakes {
+                rings: wake.rings,
+                safety_polls: wake.safety_polls,
+                mode: wake.polls.map(|p| {
+                    if p {
+                        WakeMode::Polling
+                    } else {
+                        WakeMode::Socket
+                    }
+                }),
+                timers: timers(&wake),
+                mode_reason: wake.reason,
+            },
+        }
+    }
 }
 
 /// What the supervisor hands its re-exec ([`ENV`]).
@@ -100,6 +379,65 @@ pub fn handoff(supervisor_id: &str, stopped: &[String]) -> String {
     .unwrap_or_default()
 }
 
+/// What a supervisor's room-lease holder name carries before its id.
+const LEASE_HOLDER: &str = "mdkg-supervisor-";
+
+/// The holder a supervisor with `supervisor_id` takes the room-supervisor
+/// lease as (`mdkg_api::leases::supervisor`): `mdkg-supervisor-<id>`, the
+/// id's 32 hex digits, 48 bytes whatever the launcher is called. A re-exec
+/// keeps the id, so it renews the lease it holds rather than claiming it
+/// again. `None` for an id that isn't a supervisor's (a UUID).
+pub fn lease_holder(supervisor_id: &str) -> Option<String> {
+    let id = uuid::Uuid::parse_str(supervisor_id).ok()?;
+    Some(format!("{LEASE_HOLDER}{}", id.simple()))
+}
+
+/// Whether the room-supervisor lease `holder` has is a supervisor's of
+/// `run_dir` that's provably gone, so it may be released as that holder.
+/// It takes evidence, never a name: a record whose id is the holder's and
+/// that names this holder ([`Record::room_holder`]), whose lock nothing
+/// holds, and whose process is provably absent ([`process_absent`]). No
+/// record, a record that doesn't name the holder, a held lock or a process
+/// that can't be told apart from a live one is never gone: the lease then
+/// waits for its TTL.
+pub fn holder_gone(run_dir: &Path, holder: &str) -> bool {
+    let Some(id) = holder
+        .strip_prefix(LEASE_HOLDER)
+        .and_then(|hex| uuid::Uuid::try_parse(hex).ok())
+        .map(|id| id.hyphenated().to_string())
+    else {
+        return false;
+    };
+    let Ok(Some(dir)) = super::files::folder(run_dir, "supervisors", false) else {
+        return false;
+    };
+    if live_lock(&dir.join(format!("{id}.lock"))) != Some(false) {
+        return false;
+    }
+    read_record(&dir.join(format!("{id}.json"))).is_ok_and(|record| {
+        record.supervisor_id == id
+            && record.room_holder.as_deref() == Some(holder)
+            && process_absent(&record)
+    })
+}
+
+/// Whether `record`'s process is provably gone: no process runs with its
+/// pid, or one runs that started at another time than the record holds
+/// (the pid was reused). A record without a start time, or a process whose
+/// start time can't be read, proves nothing unless `kill(pid, 0)` finds no
+/// such process.
+fn process_absent(record: &Record) -> bool {
+    use mdkg_session::seam::classify::{Starts, compare_starts};
+    match mdkg_session::host::started(record.pid) {
+        Ok(None) => true,
+        Ok(Some(now)) => record
+            .pid_started_at
+            .as_deref()
+            .is_some_and(|then| compare_starts(&now, then) == Starts::Other),
+        Err(_) => mdkg_session::host::pid_absent(record.pid),
+    }
+}
+
 /// A registered supervisor. Dropping it removes its record and lock; an
 /// exec, which runs no Drop, leaves both for the next image to take over.
 #[derive(Debug)]
@@ -107,11 +445,19 @@ pub struct Registered {
     lock: File,
     dir: PathBuf,
     record: Mutex<Record>,
+    /// When this image registered: its counts start here.
+    since_ms: u64,
 }
 
 impl Drop for Registered {
     fn drop(&mut self) {
         let id = self.id().to_string();
+        super::events::warn(super::events::record(
+            self.run_dir(),
+            &id,
+            super::events::Kind::Stopped,
+            super::events::Note::default(),
+        ));
         fs::remove_file(self.dir.join(format!("{id}.json"))).ok();
         fs::remove_file(self.dir.join(format!("{id}.lock"))).ok();
         let _ = self.lock.unlock();
@@ -136,7 +482,7 @@ impl Registered {
             .map(str::to_string)
             .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
         let earlier = read_record(&dir.join(format!("{id}.json"))).ok();
-        prune(&dir, &id);
+        let vanished = prune(&dir, &id);
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -146,34 +492,69 @@ impl Registered {
             .custom_flags(super::files::flags())
             .open(dir.join(format!("{id}.lock")))
             .map_err(|e| RunError::io("can't open the supervisor record lock", e))?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "serializes publication of a supervisor record"
+        )]
         lock.try_lock().map_err(|e| {
             RunError::failure(
                 "io.write_failed",
                 format!("can't lock the supervisor record: {e}"),
             )
         })?;
-        let started_ms = earlier
-            .filter(|r| r.supervisor_id == id)
-            .map_or_else(crate::state::now_ms, |r| r.started_ms);
+        let earlier = earlier.filter(|r| r.supervisor_id == id);
+        let re_exec = earlier.is_some();
+        let started_ms = earlier.map_or_else(mdkg_format::time::now_ms, |r| r.started_ms);
         let record = Record {
             schema: SCHEMA.into(),
             supervisor_id: id,
             pid: std::process::id(),
-            pid_started_at: crate::turn::started(std::process::id()).ok().flatten(),
+            pid_started_at: mdkg_session::host::started(std::process::id())
+                .ok()
+                .flatten(),
             started_ms,
             build,
+            build_since_ms: Some(mdkg_format::time::now_ms()),
             agents: agents
                 .iter()
                 .map(|a| (a.clone(), AgentState::Idle))
                 .collect(),
             env_tracked: true,
+            counts: None,
+            store_newer: None,
+            sync_wait: None,
+            incarnation: Some(super::events::incarnation().into()),
+            room_holder: None,
         };
         let registered = Self {
             lock,
             dir,
             record: Mutex::new(record.clone()),
+            since_ms: mdkg_format::time::now_ms(),
         };
-        registered.write(&record)?;
+        registered.refresh_counts()?;
+        let run_dir = registered.run_dir();
+        for gone in vanished {
+            super::events::warn(super::events::record_vanished(
+                run_dir,
+                &gone.supervisor_id,
+                gone.pid,
+                gone.pid_started_at,
+            ));
+        }
+        super::events::warn(super::events::record(
+            run_dir,
+            &record.supervisor_id,
+            super::events::Kind::Started,
+            super::events::Note {
+                reason: re_exec.then_some("re_exec"),
+                ..super::events::Note::default()
+            },
+        ));
+        // Every agent starts idle.
+        for agent in record.agents.keys() {
+            registered.event(super::events::Kind::Idle, agent, None, None);
+        }
         Ok(Some(registered))
     }
 
@@ -183,6 +564,15 @@ impl Registered {
             .unwrap_or_else(|e| e.into_inner())
             .supervisor_id
             .clone()
+    }
+
+    /// Records that this supervisor holds the room-supervisor lease as
+    /// `holder`, so a later start can prove that lease gone with it
+    /// ([`holder_gone`]). Until it's written, nobody can.
+    pub fn hold_room(&self, holder: &str) -> Result<(), RunError> {
+        let mut record = self.record.lock().unwrap_or_else(|e| e.into_inner());
+        record.room_holder = Some(holder.to_string());
+        self.write(&mut record)
     }
 
     pub fn run_dir(&self) -> &Path {
@@ -204,6 +594,33 @@ impl Registered {
 
     /// Records `agent`'s state. A stopped agent stays stopped.
     pub fn set(&self, agent: &str, state: AgentState) -> Result<(), RunError> {
+        self.set_at(agent, state, None)
+    }
+
+    /// [`Registered::set`], with the number of the turn a `running` state
+    /// starts, for its lifecycle event.
+    pub fn set_at(
+        &self,
+        agent: &str,
+        state: AgentState,
+        turn: Option<u64>,
+    ) -> Result<(), RunError> {
+        self.set_for(agent, state, turn, None, None)
+    }
+
+    /// [`Registered::set_at`], with the reason a `running` state's
+    /// lifecycle event gives (a diagnostic code): `resumed_after_restart`
+    /// for a turn a restarted supervisor runs with no new mail, and
+    /// `claimed_task` for one that starts a task the last turn claimed.
+    /// A `running` state's event names `turn_id`, the turn's id, too.
+    pub fn set_for(
+        &self,
+        agent: &str,
+        state: AgentState,
+        turn: Option<u64>,
+        reason: Option<&str>,
+        turn_id: Option<&str>,
+    ) -> Result<(), RunError> {
         let mut record = self.record.lock().unwrap_or_else(|e| e.into_inner());
         match record.agents.get(agent) {
             Some(AgentState::Stopped) => return Ok(()),
@@ -211,10 +628,104 @@ impl Registered {
             _ => (),
         }
         record.agents.insert(agent.into(), state);
-        self.write(&record)
+        self.write(&mut record)?;
+        // `event` reads the id under the same lock.
+        drop(record);
+        let kind = match state {
+            AgentState::Idle => super::events::Kind::Idle,
+            AgentState::Running => super::events::Kind::TurnStarted,
+            AgentState::Stopped => super::events::Kind::Stopped,
+        };
+        let running = state == AgentState::Running;
+        self.event_note(
+            kind,
+            agent,
+            super::events::Note {
+                turn: turn.filter(|_| running),
+                turn_id: turn_id.filter(|_| running),
+                reason: reason.filter(|_| running),
+                ..super::events::Note::default()
+            },
+        );
+        Ok(())
     }
 
-    fn write(&self, record: &Record) -> Result<(), RunError> {
+    /// Writes the record with this process's counts now. `agents up` calls
+    /// it when a reader asks ([`ask_counts`]) and at each untargeted commit
+    /// to the store, never on a timer; turns and state changes write the
+    /// record too.
+    pub fn refresh_counts(&self) -> Result<(), RunError> {
+        let mut record = self.record.lock().unwrap_or_else(|e| e.into_inner());
+        self.write(&mut record)
+    }
+
+    /// Records a lifecycle event about `agent`; best effort.
+    pub fn event(
+        &self,
+        kind: super::events::Kind,
+        agent: &str,
+        turn: Option<u64>,
+        reason: Option<&str>,
+    ) {
+        self.event_note(
+            kind,
+            agent,
+            super::events::Note {
+                turn,
+                reason,
+                ..super::events::Note::default()
+            },
+        );
+    }
+
+    /// Records `kind` about `agent` with `note`'s turn, reason and cause.
+    pub fn event_note(
+        &self,
+        kind: super::events::Kind,
+        agent: &str,
+        note: super::events::Note<'_>,
+    ) {
+        super::events::warn(super::events::record(
+            self.run_dir(),
+            &self.id(),
+            kind,
+            super::events::Note {
+                agent: Some(agent),
+                ..note
+            },
+        ));
+    }
+
+    /// Records, once, that this supervisor found the store at a newer
+    /// build's versions (`what`); a later call keeps the first. A failed
+    /// write records nothing, so the next call writes again.
+    pub fn note_store_newer(&self, what: &str) -> Result<(), RunError> {
+        let mut record = self.record.lock().unwrap_or_else(|e| e.into_inner());
+        if record.store_newer.is_some() {
+            return Ok(());
+        }
+        record.store_newer = Some(what.into());
+        let written = self.write(&mut record);
+        if written.is_err() {
+            record.store_newer = None;
+        }
+        written
+    }
+
+    /// Records that this supervisor's start waited `waited_s` seconds for
+    /// a graph writer mid-commit before it went on.
+    pub fn note_sync_waited(&self, waited_s: u64) -> Result<(), RunError> {
+        let mut record = self.record.lock().unwrap_or_else(|e| e.into_inner());
+        record.sync_wait = Some(SyncWait {
+            waited_s,
+            outcome: SyncOutcome::Waited,
+            code: None,
+        });
+        self.write(&mut record)
+    }
+
+    fn write(&self, record: &mut Record) -> Result<(), RunError> {
+        record.counts = Some(Counts::now(self.since_ms));
         let bytes = serde_json::to_vec(record)
             .map_err(|e| RunError::failure("io.write_failed", e.to_string()))?;
         super::files::replace(
@@ -223,6 +734,55 @@ impl Registered {
         )
         .map_err(|e| RunError::io("can't write the supervisor record", e))
     }
+}
+
+/// Records on supervisor `supervisor_id`'s record that its re-exec, this
+/// process, ended after waiting `waited_s` seconds for a graph writer
+/// that was still mid-commit (`code`), so `agents status` shows why it's
+/// gone. Only the record this process wrote before its exec (same id, same
+/// pid) is changed, under its lock, which the exec let go; anything else
+/// is left alone. Best effort: the caller warns on an error.
+pub fn note_sync_failed(
+    run_dir: &Path,
+    supervisor_id: &str,
+    waited_s: u64,
+    code: &str,
+) -> Result<(), RunError> {
+    let Some(dir) = super::files::folder(run_dir, "supervisors", false)? else {
+        return Ok(());
+    };
+    let path = dir.join(format!("{supervisor_id}.json"));
+    let Ok(mut record) = read_record(&path) else {
+        return Ok(());
+    };
+    if record.supervisor_id != supervisor_id || record.pid != std::process::id() {
+        return Ok(());
+    }
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(super::files::flags())
+        .open(dir.join(format!("{supervisor_id}.lock")))
+        .map_err(|e| RunError::io("can't open the supervisor record lock", e))?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "serializes removal of a supervisor record"
+    )]
+    lock.try_lock().map_err(|e| {
+        RunError::failure(
+            "io.write_failed",
+            format!("can't lock the supervisor record: {e}"),
+        )
+    })?;
+    record.sync_wait = Some(SyncWait {
+        waited_s,
+        outcome: SyncOutcome::Failed,
+        code: Some(code.into()),
+    });
+    let bytes = serde_json::to_vec(&record)
+        .map_err(|e| RunError::failure("io.write_failed", e.to_string()))?;
+    super::files::replace(&path, &bytes)
+        .map_err(|e| RunError::io("can't write the supervisor record", e))
 }
 
 /// Why a supervisor ended, kept per agent once its process is gone, so a
@@ -277,8 +837,8 @@ pub struct Exit {
 /// `..`, an absolute name from a forged handoff) is refused, so a record
 /// is only ever written inside `dir` (#20977).
 fn exit_path(dir: &Path, agent: &str) -> Result<PathBuf, RunError> {
-    crate::state::check_name(agent)?;
-    Ok(dir.join(format!("{}.json", crate::state::file_name(agent))))
+    mdkg_session::state::check_name(agent)?;
+    Ok(dir.join(format!("{}.json", mdkg_session::state::file_name(agent))))
 }
 
 /// Records why supervisor `supervisor_id` is letting go of the agent
@@ -308,13 +868,32 @@ pub fn record_exit(
         supervisor_id: supervisor_id.into(),
         reason,
         code: code.map(str::to_string),
-        at_ms: crate::state::now_ms(),
+        at_ms: mdkg_format::time::now_ms(),
         watch_id: Some(record.watch_id.clone()),
     };
     let bytes = serde_json::to_vec(&exit)
         .map_err(|e| RunError::failure("io.write_failed", e.to_string()))?;
     super::files::replace(&path, &bytes)
-        .map_err(|e| RunError::io("can't record why the supervisor exited", e))
+        .map_err(|e| RunError::io("can't record why the supervisor exited", e))?;
+    let why = serde_json::to_value(reason)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let why = match code {
+        Some(code) => format!("{why}:{code}"),
+        None => why,
+    };
+    super::events::warn(super::events::record(
+        run_dir,
+        supervisor_id,
+        super::events::Kind::Exited,
+        super::events::Note {
+            agent: Some(&record.agent),
+            reason: Some(&why),
+            ..super::events::Note::default()
+        },
+    ));
+    Ok(())
 }
 
 /// Whether a live supervisor runs `agent` and hasn't drained it: then its
@@ -348,17 +927,20 @@ pub fn last_exit(run_dir: &Path, agent: &str) -> Option<Exit> {
 pub fn current_exit(
     run_dir: &Path,
     agent: &str,
-    progress: Option<&super::progress::Record>,
+    progress: Option<&mdkg_session::progress::Record>,
 ) -> Option<Exit> {
     let progress = progress.filter(|p| p.finished && p.agent == agent)?;
     last_exit(run_dir, agent).filter(|e| e.watch_id.as_deref() == Some(progress.watch_id.as_str()))
 }
 
 /// Removes the records and locks of supervisors that are gone, except
-/// `keep`'s, which this process is about to take over.
-fn prune(dir: &Path, keep: &str) {
+/// `keep`'s, which this process is about to take over, and returns the
+/// records it removed: supervisors that ended without dropping theirs
+/// (killed, or crashed).
+fn prune(dir: &Path, keep: &str) -> Vec<Record> {
+    let mut gone = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
-        return;
+        return gone;
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -372,13 +954,16 @@ fn prune(dir: &Path, keep: &str) {
         if id == keep || uuid::Uuid::parse_str(id).is_err() {
             continue;
         }
-        if live_lock(&dir.join(format!("{id}.lock"))) == Some(false)
-            && read_record(&path).map_or(Some(false), |r| re_execing(&r)) == Some(false)
-        {
-            fs::remove_file(&path).ok();
-            fs::remove_file(dir.join(format!("{id}.lock"))).ok();
+        if live_lock(&dir.join(format!("{id}.lock"))) == Some(false) {
+            let record = read_record(&path).ok();
+            if record.as_ref().map_or(Some(false), re_execing) == Some(false) {
+                fs::remove_file(&path).ok();
+                fs::remove_file(dir.join(format!("{id}.lock"))).ok();
+                gone.extend(record.filter(|r| r.supervisor_id == id));
+            }
         }
     }
+    gone
 }
 
 /// Whether a record whose lock is free belongs to a supervisor in the
@@ -388,7 +973,7 @@ fn re_execing(record: &Record) -> Option<bool> {
     let Some(recorded) = &record.pid_started_at else {
         return Some(false);
     };
-    match crate::turn::started(record.pid) {
+    match mdkg_session::host::started(record.pid) {
         Ok(now) => Some(now.as_ref() == Some(recorded)),
         Err(_) => None,
     }
@@ -406,7 +991,8 @@ fn live_lock(path: &Path) -> Option<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
         Err(_) => return None,
     };
-    match lock.try_lock_shared() {
+    let acquired = lock.try_lock_shared();
+    match acquired {
         Ok(()) => Some(false),
         Err(fs::TryLockError::WouldBlock) => Some(true),
         Err(fs::TryLockError::Error(_)) => None,
@@ -541,6 +1127,33 @@ pub fn unconfirmed_env(found: &[Found], processes: &[crate::builds::Process]) ->
     names
 }
 
+/// One line per live supervisor that found the coordinator store at a
+/// newer build's versions than it reads ([`Record::store_newer`]): its
+/// id, pid, build and agents, and what it found.
+pub fn store_newer(found: &[Found]) -> Vec<String> {
+    found
+        .iter()
+        .filter(|f| f.live)
+        .filter_map(|f| {
+            let what = f.record.store_newer.as_deref()?;
+            let build = f.record.build.as_ref().map_or_else(String::new, |b| {
+                format!(", mdkg {} at {}", b.version, b.commit)
+            });
+            let agents = f
+                .record
+                .agents
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(format!(
+                "supervisor {} (pid {}{build}; agents {agents}): {what}",
+                f.record.supervisor_id, f.record.pid
+            ))
+        })
+        .collect()
+}
+
 /// The live supervisor running `agent`, with its state there.
 pub fn running(found: &[Found], agent: &str) -> Option<(Record, AgentState)> {
     found.iter().rev().filter(|f| f.live).find_map(|f| {
@@ -572,7 +1185,7 @@ mod tests {
         use super::super::progress::Locked;
         let (_scratch, run) = run_dir();
         let graph = uuid::Uuid::now_v7();
-        let inspect = |agent: &str| super::super::progress::inspect(&run, graph, agent).unwrap();
+        let inspect = |agent: &str| mdkg_session::progress::inspect(&run, graph, agent).unwrap();
         let shown = |agent: &str| current_exit(&run, agent, inspect(agent).as_ref());
 
         // A run ends with a cap: shown once its watch is finished.
@@ -656,7 +1269,7 @@ mod tests {
         // A group-writable record isn't trusted.
         let path = run
             .join(EXITS)
-            .join(format!("{}.json", crate::state::file_name("b:ob")));
+            .join(format!("{}.json", mdkg_session::state::file_name("b:ob")));
         fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o666)).unwrap();
         assert!(last_exit(&run, "b:ob").is_none());
     }
@@ -717,6 +1330,129 @@ mod tests {
         assert_eq!(unconfirmed_env(&found, &processes), ["alice", "bob"]);
     }
 
+    /// A room-lease holder is gone only on evidence (P3LEASE review 1 F5,
+    /// F6): a record of its id that names it, its lock free, and its
+    /// process provably absent. A live supervisor, a holder with no record
+    /// or with a record that doesn't name it, a record whose process runs
+    /// with no recorded start time, and any other name are never gone. A
+    /// pid that runs with another start time (reused) is.
+    #[test]
+    fn a_room_lease_holder_is_gone_only_on_evidence() {
+        let (_scratch, run) = run_dir();
+        let dir = run.join("supervisors");
+        let reg = Registered::register(&run, &["alice".to_string()], None, None)
+            .unwrap()
+            .unwrap();
+        let id = reg.id();
+        let holder = lease_holder(&id).expect("a supervisor id");
+        assert_eq!(holder.len(), 48, "{holder}");
+        assert!(holder.starts_with("mdkg-supervisor-"), "{holder}");
+        assert!(!holder_gone(&run, &holder), "not recorded yet");
+        reg.hold_room(&holder).unwrap();
+        assert!(!holder_gone(&run, &holder), "a live supervisor's");
+        let json = dir.join(format!("{id}.json"));
+        let mut record: Record = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+        drop(reg);
+        assert!(
+            !holder_gone(&run, &holder),
+            "no record left: wait for the TTL"
+        );
+        let leave = |r: &Record| {
+            fs::write(&json, serde_json::to_vec(r).unwrap()).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&json, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        // This process runs, with its recorded start time: alive.
+        leave(&record);
+        assert!(!holder_gone(&run, &holder), "its process runs");
+        // No start time recorded, and the pid runs: alive (F6).
+        let started = record.pid_started_at.take();
+        leave(&record);
+        assert!(!holder_gone(&run, &holder), "no start time, pid running");
+        // The pid runs with another start time: reused, so gone.
+        record.pid_started_at = Some("Thu Jan  1 00:00:00 1970".into());
+        leave(&record);
+        assert!(holder_gone(&run, &holder), "a reused pid");
+        // A pid no process has: gone.
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        record.pid = dead;
+        record.pid_started_at = started;
+        leave(&record);
+        assert!(holder_gone(&run, &holder), "an absent pid");
+        // A record that doesn't name this holder is no evidence (F5).
+        record.room_holder = None;
+        leave(&record);
+        assert!(!holder_gone(&run, &holder), "the record names no holder");
+        for other in ["root", "omni", "mdkg-supervisor-", "peer@supervisor-x"] {
+            assert!(!holder_gone(&run, other), "{other}");
+        }
+        assert!(lease_holder("not-a-uuid").is_none());
+    }
+
+    /// A failed write of the newer-store note records nothing, so the next
+    /// call, once writes work again, writes it.
+    #[test]
+    fn a_newer_store_note_whose_write_failed_is_written_by_the_next_call() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_scratch, run) = run_dir();
+        let reg = Registered::register(&run, &["alice".to_string()], None, None)
+            .unwrap()
+            .unwrap();
+        let folder = run.join("supervisors");
+        let mode = |m| fs::set_permissions(&folder, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        let failed = reg.note_store_newer("store 6+msg5, this build reads 5+msg5");
+        mode(0o700);
+        assert!(failed.is_err(), "the write into a read-only folder failed");
+        assert!(store_newer(&list(&run).unwrap().0).is_empty());
+        reg.note_store_newer("store 6+msg5, this build reads 5+msg5")
+            .unwrap();
+        let lines = store_newer(&list(&run).unwrap().0);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    /// A supervisor that found a newer build's store says so once, in its
+    /// live record; a record without the field (an older build's) reads
+    /// as none.
+    #[test]
+    fn a_newer_store_is_recorded_once_and_listed_while_live() {
+        let (_scratch, run) = run_dir();
+        let agents = vec!["alice".to_string(), "bob".to_string()];
+        let reg = Registered::register(&run, &agents, None, None)
+            .unwrap()
+            .unwrap();
+        let (found, _) = list(&run).unwrap();
+        assert!(store_newer(&found).is_empty());
+        reg.note_store_newer("store 6+msg5, this build reads 5+msg5")
+            .unwrap();
+        reg.note_store_newer("a later finding").unwrap();
+        let (found, problems) = list(&run).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        let lines = store_newer(&found);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains(&reg.id())
+                && lines[0].contains("agents alice, bob")
+                && lines[0].ends_with(": store 6+msg5, this build reads 5+msg5"),
+            "{}",
+            lines[0]
+        );
+        // An older build's record has no field: nothing to report.
+        let path = run.join("supervisors").join(format!("{}.json", reg.id()));
+        let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("store_newer");
+        fs::write(&path, old.to_string()).unwrap();
+        let (found, problems) = list(&run).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(store_newer(&found).is_empty());
+        // Gone: not listed.
+        drop(reg);
+        let (found, _) = list(&run).unwrap();
+        assert!(store_newer(&found).is_empty());
+    }
+
     #[test]
     fn a_record_of_many_long_named_agents_still_reads() {
         let (_scratch, run) = run_dir();
@@ -731,6 +1467,38 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(found.len(), 1);
         assert!(found[0].live);
+    }
+
+    #[test]
+    fn the_record_carries_this_processs_counts_and_a_refresh_rewrites_them() {
+        let (_scratch, run) = run_dir();
+        let reg = Registered::register(&run, &["alice".into()], None, None)
+            .unwrap()
+            .unwrap();
+        let first = list(&run).unwrap().0[0]
+            .record
+            .counts
+            .clone()
+            .expect("counts");
+        assert_eq!(first.schema, COUNTS_SCHEMA);
+        assert!(first.since_ms <= first.at_ms);
+        mdkg_git::children::count_start(mdkg_git::children::Kind::Harness, true);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        reg.refresh_counts().unwrap();
+        let next = list(&run).unwrap().0[0]
+            .record
+            .counts
+            .clone()
+            .expect("counts");
+        assert_eq!(next.since_ms, first.since_ms);
+        assert!(next.at_ms > first.at_ms);
+        assert!(next.spawns.harness.started > first.spawns.harness.started);
+        // An older build's record has none, and still reads.
+        let path = run.join(format!("supervisors/{}.json", reg.id()));
+        let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("counts");
+        fs::write(&path, old.to_string()).unwrap();
+        assert!(list(&run).unwrap().0[0].record.counts.is_none());
     }
 
     #[test]
@@ -764,7 +1532,7 @@ mod tests {
     fn crash(reg: Registered) {
         let mut record = reg.record.lock().unwrap().clone();
         record.pid_started_at = Some("Thu Jan  1 00:00:00 1970".into());
-        reg.write(&record).unwrap();
+        reg.write(&mut record).unwrap();
         reg.lock.unlock().unwrap();
         std::mem::forget(reg);
     }
@@ -843,5 +1611,132 @@ mod tests {
         let (found, _) = list(&run).unwrap();
         assert_eq!(found.len(), 1);
         assert!(found[0].live);
+    }
+
+    /// A supervisor reports the build it recorded at start, not the binary
+    /// later installed over it. Status flags it, naming both builds, until
+    /// its re-exec onto the new binary records that build. The re-exec
+    /// keeps the pid and start time, so `build_since` is what moves.
+    #[test]
+    fn a_replaced_binary_flags_the_supervisor_until_its_re_exec_records_the_new_build() {
+        let build = |commit: &str| Build {
+            version: "0.7.5".into(),
+            commit: commit.into(),
+            dirty: Some(false),
+            built: "2026-11-13T00:00:00Z".into(),
+        };
+        let (old, new) = (build(&"a".repeat(40)), build(&"b".repeat(40)));
+        let (_scratch, run) = run_dir();
+        let reg = Registered::register(&run, &["alice".into()], Some(old.clone()), None)
+            .unwrap()
+            .unwrap();
+        let id = reg.id();
+        let view = || crate::turn::observe::supervisor(&list(&run).unwrap().0, "alice").unwrap();
+        let first = view();
+        assert_eq!(first.build.as_ref(), Some(&old));
+        let since = first.build_since.clone().expect("build_since");
+        let mut same = first.clone();
+        same.compare_build(&old);
+        assert_eq!(same.stale_build, None);
+        // The binary on disk is replaced: the build reading the status is
+        // the new one, and this supervisor still runs the old.
+        let mut replaced = first.clone();
+        replaced.compare_build(&new);
+        let stale = replaced.stale_build.clone().expect("stale_build");
+        assert_eq!((stale.running, stale.current), (old.clone(), new.clone()));
+        let json = serde_json::to_value(&replaced).unwrap();
+        assert_eq!(json["stale_build"]["running"]["commit"], old.commit);
+        assert_eq!(json["stale_build"]["current"]["commit"], new.commit);
+        assert!(
+            serde_json::to_value(&same)
+                .unwrap()
+                .get("stale_build")
+                .is_none()
+        );
+
+        // Its re-exec onto the new binary, as an exec leaves the files.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        reg.lock.unlock().unwrap();
+        std::mem::forget(reg);
+        let next = Registered::register(&run, &["alice".into()], Some(new.clone()), Some(&id))
+            .unwrap()
+            .unwrap();
+        let mut after = view();
+        assert_eq!(
+            (after.pid, &after.started_at),
+            (first.pid, &first.started_at)
+        );
+        assert_eq!(after.build.as_ref(), Some(&new));
+        let moved = after.build_since.clone().expect("build_since");
+        assert!(moved > since, "{since} -> {moved}");
+        after.compare_build(&new);
+        assert_eq!(after.stale_build, None);
+
+        // A gone supervisor's record is never flagged.
+        drop(next);
+        let reg = Registered::register(&run, &["alice".into()], Some(old.clone()), None)
+            .unwrap()
+            .unwrap();
+        let path = reg.dir.join(format!("{}.json", reg.id()));
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        drop(reg);
+        // Its process is gone: the pid now names another process.
+        value["pid"] = 1.into();
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let mut gone = view();
+        assert_eq!(gone.state, "stale");
+        gone.compare_build(&new);
+        assert_eq!(gone.stale_build, None);
+
+        // An older build's record has no build_since, and still reads.
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("build_since_ms");
+        fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(view().build_since, None);
+    }
+
+    /// A start that waited for a graph writer keeps that on its live
+    /// record; a re-exec that gave up at the bound marks the record it left
+    /// before its exec, and `agents status`'s supervisor view shows both.
+    #[test]
+    fn a_sync_wait_and_a_failed_one_are_kept_on_the_record_for_status() {
+        let (_scratch, run) = run_dir();
+        let reg = Registered::register(&run, &["alice".into()], None, None)
+            .unwrap()
+            .unwrap();
+        let id = reg.id();
+        let view = || crate::turn::observe::supervisor(&list(&run).unwrap().0, "alice").unwrap();
+        assert!(view().sync_wait.is_none());
+        reg.note_sync_waited(3).unwrap();
+        assert_eq!(
+            view().sync_wait,
+            Some(SyncWait {
+                waited_s: 3,
+                outcome: SyncOutcome::Waited,
+                code: None
+            })
+        );
+        // Another process's record (a pid that isn't this one) is left
+        // alone, and so is an id with no record.
+        note_sync_failed(&run, "0190f9c6-0000-7000-8000-000000000000", 30, "x").unwrap();
+        // While this image holds the lock, the failed note can't be written.
+        assert!(note_sync_failed(&run, &id, 30, "io.write_failed").is_err());
+        // As an exec leaves it: the lock let go, the record kept.
+        reg.lock.unlock().unwrap();
+        std::mem::forget(reg);
+        note_sync_failed(&run, &id, 30, "io.write_failed").unwrap();
+        let shown = view().sync_wait.unwrap();
+        assert_eq!(shown.outcome, SyncOutcome::Failed);
+        assert_eq!(shown.waited_s, 30);
+        assert_eq!(shown.code.as_deref(), Some("io.write_failed"));
+        let path = run.join("supervisors").join(format!("{id}.json"));
+        let mut record = read_record(&path).unwrap();
+        record.pid = std::process::id() + 1;
+        record.sync_wait = None;
+        super::super::files::replace(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+        note_sync_failed(&run, &id, 30, "io.write_failed").unwrap();
+        assert!(read_record(&path).unwrap().sync_wait.is_none());
     }
 }

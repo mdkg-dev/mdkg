@@ -26,17 +26,17 @@ pub fn fingerprint(key: &PublicKey) -> String {
     mdkg_wire::keys::fingerprint(key.as_bytes())
 }
 
-/// The name part of `human:<name>`, if it is safe as a folder name and a
-/// keychain label: lowercase ASCII letters, digits, `-`, `_` and `.`, not
-/// starting with `.`.
+/// The name part of a person's `human:<name>` ([`mdkg_format::actor::is_person`]),
+/// if a device key may also be kept under it, as a folder name and a
+/// keychain label: at most 64 bytes, no `:`, and not starting with `.`
+/// (so never `.` or `..`; the person grammar has no `/`). The key
+/// namespace stays as narrow as it was before the shared grammar.
 pub fn person_name(human: &str) -> Option<&str> {
-    let name = human.strip_prefix("human:")?;
-    let ok = !name.is_empty()
+    let name = human.strip_prefix(mdkg_format::actor::PERSON_PREFIX)?;
+    let ok = mdkg_format::actor::is_person(human)
         && name.len() <= 64
-        && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b));
+        && !name.contains(':')
+        && !name.starts_with('.');
     ok.then_some(name)
 }
 
@@ -589,7 +589,7 @@ fn sync_open_dir(f: &Option<fs::File>, dir: &Path) -> std::io::Result<()> {
     #[cfg(not(test))]
     let _ = dir;
     match f {
-        Some(f) => f.sync_all(),
+        Some(f) => mdkg_format::fs::sync_open_dir(f),
         None => Ok(()),
     }
 }
@@ -609,15 +609,28 @@ mod tests {
 
     #[test]
     fn person_names_are_safe_path_parts() {
-        assert_eq!(person_name("human:nick"), Some("nick"));
+        assert_eq!(person_name("human:peer"), Some("peer"));
         assert_eq!(person_name("human:a.b-c_1"), Some("a.b-c_1"));
+        // Persons by the shared grammar whose names a key can't have: a
+        // `:` or more than 64 bytes, as before it (KERNELFIRST M1, F3).
+        let longest = format!("human:{}", "a".repeat(64));
+        assert_eq!(person_name(&longest), Some(&longest[6..]));
+        let too_long = format!("human:{}", "a".repeat(65));
+        let a_person = format!("human:{}", "a".repeat(120));
+        assert!(mdkg_format::actor::is_person(&a_person));
         for bad in [
-            "nick",
+            "peer",
             "human:",
             "human:../x",
             "human:a/b",
             "human:.x",
+            "human:..",
+            "human:.",
             "human:Ana",
+            "HUMAN:ana",
+            "human:a:b",
+            too_long.as_str(),
+            a_person.as_str(),
         ] {
             assert_eq!(person_name(bad), None, "{bad}");
         }
@@ -629,9 +642,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let tmp = crate::testutil::TempDir::new("device");
         let (_l, held) = crate::testutil::held();
-        let dir = PersonDir::open(tmp.path(), "nick", true, &held).expect("dir");
+        let dir = PersonDir::open(tmp.path(), "peer", true, &held).expect("dir");
         let resolved = fs::canonicalize(tmp.path()).expect("resolve");
-        assert_eq!(dir.path(), person_dir(&resolved, "nick"));
+        assert_eq!(dir.path(), person_dir(&resolved, "peer"));
         dir.write_new(&held, "k", b"x").expect("write");
         assert!(dir.write_new(&held, "k", b"y").is_err(), "never replaced");
         assert_eq!(dir.read_private(&held, "k").expect("read"), b"x");
@@ -647,7 +660,7 @@ mod tests {
             .expect("chmod");
         assert!(dir.read_private(&held, "k").is_err());
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).expect("chmod");
-        assert!(PersonDir::open(tmp.path(), "nick", false, &held).is_err());
+        assert!(PersonDir::open(tmp.path(), "peer", false, &held).is_err());
     }
 
     #[cfg(unix)]
@@ -661,17 +674,17 @@ mod tests {
         fs::create_dir_all(&elsewhere).expect("dir");
         // The person folder, then the `person` folder, as a link to a
         // folder of this user's: the key must never land there.
-        for link in ["mdkg/person/nick", "mdkg/person"] {
+        for link in ["mdkg/person/peer", "mdkg/person"] {
             let _ = fs::remove_dir_all(&state);
             let at = state.join(link);
             fs::create_dir_all(at.parent().expect("parent")).expect("dir");
             symlink(&elsewhere, &at).expect("link");
-            let err = PersonDir::open(&state, "nick", true, &held).expect_err("refused");
+            let err = PersonDir::open(&state, "peer", true, &held).expect_err("refused");
             assert!(err.message.contains("is a link"), "{link}: {}", err.message);
         }
         // A key file that is a link isn't read.
         let _ = fs::remove_dir_all(&state);
-        let dir = PersonDir::open(&state, "nick", true, &held).expect("dir");
+        let dir = PersonDir::open(&state, "peer", true, &held).expect("dir");
         fs::write(elsewhere.join("secret"), b"s").expect("write");
         symlink(elsewhere.join("secret"), dir.path().join("k")).expect("link");
         assert!(dir.read_private(&held, "k").is_err());
@@ -690,7 +703,7 @@ mod tests {
         let state = tmp.path().join("state");
         fs::create_dir_all(&state).expect("dir");
         fs::set_permissions(&state, fs::Permissions::from_mode(0o777)).expect("chmod");
-        assert!(PersonDir::open(&state, "nick", true, &held).is_err());
+        assert!(PersonDir::open(&state, "peer", true, &held).is_err());
         assert!(
             PersonDir::open(tmp.path(), "../x", true, &held).is_err(),
             "a name, not a path"
@@ -711,7 +724,7 @@ mod tests {
                 std::thread::spawn(move || {
                     // Each creator takes the lock, as each process would.
                     let held = lock.hold().expect("hold");
-                    let dir = PersonDir::open(&state, "nick", true, &held).expect("dir");
+                    let dir = PersonDir::open(&state, "peer", true, &held).expect("dir");
                     let bytes = vec![i; 64 * 1024];
                     dir.write_new(&held, "k", &bytes).is_ok().then_some(bytes)
                 })
@@ -723,7 +736,7 @@ mod tests {
             .collect();
         assert_eq!(winners.len(), 1, "one creator wins");
         let held = lock.hold().expect("hold");
-        let dir = PersonDir::open(&state, "nick", false, &held).expect("dir");
+        let dir = PersonDir::open(&state, "peer", false, &held).expect("dir");
         assert_eq!(
             dir.read_private(&held, "k").expect("read"),
             winners[0],
@@ -736,7 +749,7 @@ mod tests {
     fn a_fifo_is_refused_without_blocking() {
         let tmp = crate::testutil::TempDir::new("fifo");
         let (_l, held) = crate::testutil::held();
-        let dir = PersonDir::open(tmp.path(), "nick", true, &held).expect("dir");
+        let dir = PersonDir::open(tmp.path(), "peer", true, &held).expect("dir");
         let fifo = dir.path().join("k");
         let made = std::process::Command::new("mkfifo")
             .arg(&fifo)
@@ -760,13 +773,13 @@ mod tests {
         let tmp = crate::testutil::TempDir::new("repo");
         let repo = tmp.path().join("checkout");
         fs::create_dir_all(repo.join(".git")).expect("dir");
-        let err = PersonDir::open(&repo.join("state"), "nick", true, &held).expect_err("refused");
+        let err = PersonDir::open(&repo.join("state"), "peer", true, &held).expect_err("refused");
         assert!(err.message.contains("git work tree"), "{}", err.message);
         // A .git file (a worktree or submodule) counts too.
         let wt = tmp.path().join("worktree");
         fs::create_dir_all(&wt).expect("dir");
         fs::write(wt.join(".git"), b"gitdir: elsewhere").expect("write");
-        assert!(PersonDir::open(&wt.join("deep/state"), "nick", true, &held).is_err());
+        assert!(PersonDir::open(&wt.join("deep/state"), "peer", true, &held).is_err());
     }
 
     #[cfg(unix)]
@@ -778,7 +791,7 @@ mod tests {
         let shared = tmp.path().join("shared");
         fs::create_dir_all(shared.join("state")).expect("dir");
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).expect("chmod");
-        let err = PersonDir::open(&shared.join("state"), "nick", true, &held).expect_err("refused");
+        let err = PersonDir::open(&shared.join("state"), "peer", true, &held).expect_err("refused");
         assert!(
             err.message.contains("above the state folder"),
             "{}",
@@ -786,23 +799,23 @@ mod tests {
         );
         // Sticky, as /tmp is: allowed.
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).expect("chmod");
-        PersonDir::open(&shared.join("state"), "nick", true, &held).expect("sticky is fine");
+        PersonDir::open(&shared.join("state"), "peer", true, &held).expect("sticky is fine");
     }
 
     #[test]
     fn a_work_tree_root_below_the_state_folder_is_refused() {
         let (_l, held) = crate::testutil::held();
         let tmp = crate::testutil::TempDir::new("repo-below");
-        for part in ["mdkg", "mdkg/person", "mdkg/person/nick"] {
+        for part in ["mdkg", "mdkg/person", "mdkg/person/peer"] {
             let state = tmp.path().join(format!("s-{}", part.len()));
             fs::create_dir_all(state.join(part).join(".git")).expect("dir");
             #[cfg(unix)]
-            if part.ends_with("nick") {
+            if part.ends_with("peer") {
                 use std::os::unix::fs::PermissionsExt;
-                let nick = state.join(part);
-                fs::set_permissions(&nick, fs::Permissions::from_mode(0o700)).expect("chmod");
+                let peer = state.join(part);
+                fs::set_permissions(&peer, fs::Permissions::from_mode(0o700)).expect("chmod");
             }
-            let err = PersonDir::open(&state, "nick", true, &held).expect_err("refused");
+            let err = PersonDir::open(&state, "peer", true, &held).expect_err("refused");
             assert!(
                 err.message.contains("git work tree"),
                 "{part}: {}",
@@ -816,7 +829,7 @@ mod tests {
         let (_l, held) = crate::testutil::held();
         let tmp = crate::testutil::TempDir::new("deep");
         let state = tmp.path().join("a/b/c/state");
-        let dir = PersonDir::open(&state, "nick", true, &held).expect("dir");
+        let dir = PersonDir::open(&state, "peer", true, &held).expect("dir");
         dir.write_new(&held, "k", b"x").expect("write");
         assert_eq!(dir.read_private(&held, "k").expect("read"), b"x");
     }
@@ -825,7 +838,7 @@ mod tests {
     fn the_sweep_touches_only_this_files_own_temporaries() {
         let tmp = crate::testutil::TempDir::new("sweep");
         let (_l, held) = crate::testutil::held();
-        let dir = PersonDir::open(tmp.path(), "nick", true, &held).expect("dir");
+        let dir = PersonDir::open(tmp.path(), "peer", true, &held).expect("dir");
         let keep = [
             ".k.backup.partial",
             ".k.0011223344556677.partial.bak",
@@ -863,11 +876,11 @@ mod tests {
         ] {
             let tmp = crate::testutil::TempDir::new("crash");
             let (_l, held) = crate::testutil::held();
-            let dir = PersonDir::open(tmp.path(), "nick", true, &held).expect("dir");
+            let dir = PersonDir::open(tmp.path(), "peer", true, &held).expect("dir");
             CRASH_AT.with(|c| c.set(Some(step)));
             assert!(dir.write_new(&held, "k", b"whole key").is_err(), "{step:?}");
             CRASH_AT.with(|c| c.set(None));
-            let dir = PersonDir::open(tmp.path(), "nick", false, &held).expect("reopen");
+            let dir = PersonDir::open(tmp.path(), "peer", false, &held).expect("reopen");
             if step == Step::Renamed {
                 assert_eq!(dir.read_private(&held, "k").expect("read"), b"whole key");
                 assert!(
@@ -896,9 +909,9 @@ mod tests {
         let tmp = crate::testutil::TempDir::new("deep-open");
         let (_l, held) = crate::testutil::held();
         let state = tmp.path().join("a/b/c/state");
-        PersonDir::open(&state, "nick", true, &held).expect("creator");
-        let dir = PersonDir::open(&state, "nick", false, &held).expect("opener");
-        assert!(dir.path().ends_with("a/b/c/state/mdkg/person/nick"));
+        PersonDir::open(&state, "peer", true, &held).expect("creator");
+        let dir = PersonDir::open(&state, "peer", false, &held).expect("opener");
+        assert!(dir.path().ends_with("a/b/c/state/mdkg/person/peer"));
     }
 
     fn synced() -> Vec<PathBuf> {
@@ -918,12 +931,12 @@ mod tests {
         let ancestor = real.parent().expect("b").to_path_buf();
         FAIL_SYNC.with(|f| *f.borrow_mut() = Some(ancestor.clone()));
         assert!(
-            PersonDir::open(&state, "nick", true, &held).is_err(),
+            PersonDir::open(&state, "peer", true, &held).is_err(),
             "the barrier failed"
         );
         FAIL_SYNC.with(|f| *f.borrow_mut() = None);
         let _ = synced();
-        PersonDir::open(&state, "nick", true, &held).expect("next opener");
+        PersonDir::open(&state, "peer", true, &held).expect("next opener");
         let done = synced();
         let owned: Vec<&Path> = real
             .ancestors()
@@ -939,8 +952,8 @@ mod tests {
                 "the first folder above is synced"
             );
         }
-        let nick = real.join("mdkg/person/nick");
-        assert!(done.contains(&nick));
+        let peer = real.join("mdkg/person/peer");
+        assert!(done.contains(&peer));
     }
 
     /// A publication whose folder sync fails leaves a key; a read through
@@ -949,7 +962,7 @@ mod tests {
     fn a_read_after_a_failed_publication_barrier_syncs_first() {
         let tmp = crate::testutil::TempDir::new("read-barrier");
         let (_l, held) = crate::testutil::held();
-        let dir = PersonDir::open(tmp.path(), "nick", true, &held).expect("dir");
+        let dir = PersonDir::open(tmp.path(), "peer", true, &held).expect("dir");
         FAIL_SYNC.with(|f| *f.borrow_mut() = Some(dir.path().to_path_buf()));
         assert!(
             dir.write_new(&held, "k", b"key").is_err(),
@@ -964,7 +977,7 @@ mod tests {
             "the barrier ran first"
         );
         // A second handle on the same folder syncs before its read too.
-        let other = PersonDir::open(tmp.path(), "nick", false, &held).expect("dir");
+        let other = PersonDir::open(tmp.path(), "peer", false, &held).expect("dir");
         let _ = synced();
         let _ = other.read_private(&held, "k").expect("read");
         assert_eq!(synced(), vec![dir.path().to_path_buf()], "every read");
@@ -977,7 +990,7 @@ mod tests {
     fn a_removal_retry_syncs_the_folder() {
         let tmp = crate::testutil::TempDir::new("remove-retry");
         let (_l, held) = crate::testutil::held();
-        let dir = PersonDir::open(tmp.path(), "nick", true, &held).expect("dir");
+        let dir = PersonDir::open(tmp.path(), "peer", true, &held).expect("dir");
         dir.write_new(&held, "k", b"key").expect("write");
         FAIL_SYNC.with(|f| *f.borrow_mut() = Some(dir.path().to_path_buf()));
         assert!(dir.remove(&held, "k").is_err(), "the unlink's sync failed");
@@ -1005,7 +1018,7 @@ mod tests {
             return; // an unreadable folder above (a 0711 /home) is skipped, by design (Terra #9628)
         }
         FAIL_SYNC.with(|f| *f.borrow_mut() = Some(first_other.to_path_buf()));
-        let err = PersonDir::open(tmp.path(), "nick", true, &held).expect_err("refused");
+        let err = PersonDir::open(tmp.path(), "peer", true, &held).expect_err("refused");
         FAIL_SYNC.with(|f| *f.borrow_mut() = None);
         assert!(err.message.contains("can't sync"), "{}", err.message);
     }

@@ -340,6 +340,102 @@ fn an_approved_remote_pushes_and_another_clone_pulls() {
     assert!(!out.pushed && !out.ahead);
 }
 
+/// GITSPAWNS: a sync's local reads (merge bases, ancestry, tips, a
+/// personal push's held heads) run in-process; git runs for the fetch and
+/// push, the backup ref, and the local plumbing mdkg-git doesn't answer
+/// (`merge-tree`, the outgoing `rev-list`s, the tree listings).
+/// Counted on this thread's git runner. Lower a ceiling when a call goes;
+/// never raise one.
+#[test]
+fn a_sync_starts_git_only_for_what_mdkg_git_does_not_answer() {
+    // Measured 2026-11-21, before and after GITSPAWNS slice 1: a first
+    // push 75 -> 71, an up-to-date sync 74 -> 62, an adoption 90 -> 66 (its
+    // backup ref still git's), a personal push 59 -> 53. HOOKCACHE then
+    // keeps the runner's read of the hooks config per config stamp: 36,
+    // 31, 33 and 27. Most of what's left is the remote's config reads.
+    const FIRST_PUSH: u64 = 36;
+    const UP_TO_DATE: u64 = 31;
+    const ADOPTION: u64 = 33;
+    const PERSONAL_PUSH: u64 = 27;
+    // Each count starts with the clone's hooks answer kept, so it counts
+    // the sync alone. The setup just wrote the clone's config, and a hooks
+    // answer read within mdkg-git's racy-clean margin of that write isn't
+    // kept: on a machine fast enough to finish the setup inside the margin
+    // (the Linux leg), the sync's first command would read it once more.
+    // So the count waits out the margin and reads the answer first.
+    let runs = |world: &World, clone: &Clone, f: &dyn Fn()| {
+        past_the_racy_margin(&world.path("racy-probe"));
+        let common = mdkg_git::common_dir(&clone.dir).expect("common dir");
+        drop(mdkg_git::common_command(&common));
+        let before = mdkg_git::git_runs();
+        f();
+        mdkg_git::git_runs() - before
+    };
+    let world = World::new();
+    let a = world.first("a");
+    a.approve();
+    let first = runs(&world, &a, &|| {
+        assert!(a.sync(Who::Person, true).expect("push").pushed)
+    });
+    let idle = runs(&world, &a, &|| {
+        assert!(!a.sync(Who::Person, true).expect("idle").pushed)
+    });
+
+    // An accepted rewrite keeps the local graph under a backup ref.
+    let old = a.tip();
+    a.put(".mdkg/notes.txt", "two\n");
+    a.sync(Who::Person, true).expect("second");
+    git(&world.path("graphs.git"), &["update-ref", GRAPH, &old]);
+    let adoption = runs(&world, &a, &|| {
+        let out = a
+            .sync_with(Who::Person, true, Some(&Marker), true)
+            .expect("adopted");
+        assert!(out.backup.is_some());
+    });
+
+    // The personal setup: the code remote holds the graph, and a push
+    // first reads which of the destination's heads this clone holds.
+    let personal_world = World::new();
+    let p = personal_world.first("p");
+    p.git(&["config", "mdkg.graph.remote", "origin"]);
+    p.approve();
+    let personal = runs(&personal_world, &p, &|| {
+        assert!(p.sync(Who::Person, true).expect("push").pushed)
+    });
+
+    eprintln!(
+        "sync git runs: first push {first}, up to date {idle}, adoption {adoption}, personal push {personal}"
+    );
+    assert!(first <= FIRST_PUSH, "first push started {first}");
+    assert!(idle <= UP_TO_DATE, "an up-to-date sync started {idle}");
+    assert!(adoption <= ADOPTION, "an adoption started {adoption}");
+    assert!(
+        personal <= PERSONAL_PUSH,
+        "a personal push started {personal}"
+    );
+}
+
+/// Waits out mdkg-git's racy-clean margin for files written before now
+/// (`config_files::racy`: 50 ms for nanosecond timestamps, 2 s for
+/// whole-second ones), judging the filesystem's granularity by a probe
+/// file written at `probe`.
+fn past_the_racy_margin(probe: &Path) {
+    use std::time::{Duration, UNIX_EPOCH};
+    std::fs::write(probe, "").expect("probe");
+    let written = std::fs::metadata(probe)
+        .and_then(|m| m.modified())
+        .expect("probe time");
+    std::fs::remove_file(probe).expect("probe gone");
+    let whole_seconds = written
+        .duration_since(UNIX_EPOCH)
+        .is_ok_and(|d| d.subsec_nanos() == 0);
+    std::thread::sleep(Duration::from_millis(if whole_seconds {
+        2_100
+    } else {
+        100
+    }));
+}
+
 #[test]
 fn a_changed_destination_is_refused_until_approved_again() {
     let world = World::new();
@@ -553,11 +649,14 @@ fn an_unresolvable_hooks_path_cannot_be_approved() {
 }
 
 /// Sets `core.hooksPath` to a `~user` path no account has and checks that
-/// approving refuses it and pins nothing. Some git versions (2.43, as on
-/// Ubuntu) die in every command such a checkout runs, so approving fails
-/// at its first git call (`graph.git`, with git's message naming the
-/// path); others (Apple's 2.50) read it, and the hooks guard refuses it
-/// (`graph.remote_invalid`). The setting stays set for the caller.
+/// approving refuses it, naming the path, and pins nothing. Some git
+/// versions (2.43, as on Ubuntu) die in every command such a checkout runs;
+/// others (Apple's 2.50) read it. Where git reads it, the hooks guard is
+/// what refuses (`graph.remote_invalid`). Where git dies, the refusal comes
+/// from whichever step meets it first: a git call (`graph.git`, git's
+/// message naming the path), or the guard, when every step before it reads
+/// in-process and the guard's own `git config` is the first to die. The
+/// setting stays set for the caller.
 fn unresolvable_hooks_path_is_refused(a: &Clone) {
     const HOOKS: &str = "~nosuchuser-mdkg-test/hooks";
     let graph = a.graph();
@@ -567,11 +666,16 @@ fn unresolvable_hooks_path_is_refused(a: &Clone) {
     let error = sync::approve(&a.dir, &graph, &[]).expect_err("unresolvable");
     let git_refuses = !git_in(&a.dir, &["rev-parse", "--git-dir"]).status.success();
     if git_refuses {
-        assert_eq!(error.code, "graph.git", "{}", error.message);
-        assert!(error.message.contains(HOOKS), "{}", error.message);
+        assert!(
+            ["graph.git", "graph.remote_invalid"].contains(&error.code),
+            "{}: {}",
+            error.code,
+            error.message
+        );
     } else {
         assert_eq!(error.code, "graph.remote_invalid", "{}", error.message);
     }
+    assert!(error.message.contains(HOOKS), "{}", error.message);
     assert_eq!(std::fs::read(&pin).ok(), pinned, "nothing is pinned");
 }
 
@@ -614,6 +718,33 @@ fn a_code_remote_as_the_destination_is_refused() {
         "graph.remote_unapproved"
     );
     assert_eq!(remote_tip(&world, "graphs.git"), None);
+}
+
+#[test]
+fn graph_approval_refuses_equivalent_spellings_of_the_code_remote() {
+    let world = World::new();
+    let a = world.first("a");
+    let pin = a.dir.join(".git/mdkg/graph/remote.json");
+    for (code_url, graph_url) in [
+        (
+            "ssh://git@example.invalid/org/app.git",
+            "ssh://git@example.invalid:0022/org/app.git",
+        ),
+        (
+            "ssh://git@[2001:db8::1]/org/app.git",
+            "ssh://git@[2001:0db8:0:0:0:0:0:1]/org/app.git",
+        ),
+    ] {
+        a.git(&["remote", "set-url", "origin", code_url]);
+        a.git(&["remote", "set-url", "mine", graph_url]);
+        let result = sync::approve(&a.dir, &a.graph(), &[]);
+        assert_eq!(
+            result.as_ref().err().map(|error| error.code),
+            Some("graph.remote_is_code"),
+            "{code_url} vs {graph_url}: {result:?}"
+        );
+        assert!(!pin.exists(), "refused destination must not be pinned");
+    }
 }
 
 #[test]

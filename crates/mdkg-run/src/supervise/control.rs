@@ -6,29 +6,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use super::registry::{AgentState, Registered};
-use crate::RunError;
-use serde::{Deserialize, Serialize};
-
-/// Watch progress, independent of the agent's lifetime cursor/session state.
-/// Keeping it across exec preserves the turn budget and a failed turn's wait
-/// for newer mail. `ran` also prevents repeating a first-turn `--fresh`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Progress {
-    pub ran: u64,
-    pub seen: Option<u64>,
-    pub check_inbox: bool,
-}
-
-impl Default for Progress {
-    fn default() -> Self {
-        Self {
-            ran: 0,
-            seen: None,
-            check_inbox: true,
-        }
-    }
-}
+use mdkg_session::RunError;
+use mdkg_session::progress::Progress;
 
 #[derive(Debug, Default)]
 struct Shared {
@@ -48,6 +27,32 @@ struct Shared {
     watch: Option<Arc<super::reload::Watch>>,
     /// The first reason that check found: the watch drains and re-execs.
     restart: Option<super::reload::Reason>,
+    /// The supervisor's `draining` event is recorded ([`Control::note_draining`]).
+    draining: bool,
+    /// What a stop rings ([`Control::rings`]); none: waits ask their stop
+    /// every 200 ms, as before the ring.
+    ring: Option<Ring>,
+}
+
+/// What a stop rings, so every wait of the supervisor wakes at once: the
+/// doorbell of the store its mail waits block on, and the watcher's own
+/// socket (`agents up`'s, which SIGTERM's handler also rings).
+#[derive(Debug, Clone)]
+struct Ring {
+    run_dir: std::path::PathBuf,
+    /// The supervisor's agents, whose waits are armed for their mailboxes.
+    agents: Vec<String>,
+    watcher: Option<Arc<std::os::unix::net::UnixDatagram>>,
+}
+
+impl Ring {
+    /// Never fails and never blocks: a full queue already holds a wake.
+    fn ring(&self) {
+        super::stop::ring(&self.run_dir, &self.agents);
+        if let Some(watcher) = &self.watcher {
+            let _ = watcher.send(&[1]);
+        }
+    }
 }
 
 /// Why a worker returned on its own, not on a stop: kept so the
@@ -79,23 +84,34 @@ impl Shared {
 /// a harness or interrupts a queue reservation; workers finish that work and
 /// return at the next loop boundary.
 #[derive(Debug, Clone, Default)]
-pub struct Control(Arc<(Mutex<Shared>, Condvar)>);
+pub struct Control(Arc<(Mutex<Shared>, Condvar)>, Option<Duration>);
 
 impl Control {
     pub fn from_progress(progress: BTreeMap<String, Progress>) -> Self {
-        Self(Arc::new((
-            Mutex::new(Shared {
-                stopped: false,
-                failure: None,
-                progress,
-                supervisor: None,
-                external: None,
-                ends: BTreeMap::new(),
-                watch: None,
-                restart: None,
-            }),
-            Condvar::new(),
-        )))
+        Self(
+            Arc::new((
+                Mutex::new(Shared {
+                    stopped: false,
+                    failure: None,
+                    progress,
+                    supervisor: None,
+                    external: None,
+                    ends: BTreeMap::new(),
+                    watch: None,
+                    restart: None,
+                    ring: None,
+                    draining: false,
+                }),
+                Condvar::new(),
+            )),
+            None,
+        )
+    }
+
+    /// Supplies the doorbell safety interval for pauses under this control.
+    pub fn with_wake_safety_poll(mut self, interval: Option<Duration>) -> Self {
+        self.1 = interval;
+        self
     }
 
     /// Lets each agent's worker drain on its own stop request
@@ -130,8 +146,46 @@ impl Control {
 
     pub fn request_stop(&self) {
         let (shared, wake) = &*self.0;
-        shared.lock().unwrap_or_else(|e| e.into_inner()).stopped = true;
+        let ring = {
+            let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+            shared.stopped = true;
+            shared.ring.clone()
+        };
         wake.notify_all();
+        ring_now(ring);
+    }
+
+    /// Makes every stop ring ([`Ring`]): the doorbell of the store beside
+    /// `run_dir`, for the waits armed for `agents` (the agents this
+    /// supervisor runs) first, and `watcher`, a socket the watcher blocks on. The
+    /// supervisor's waits then block until a ring, asking their stop after
+    /// each wake rather than every 200 ms. Every way this control stops
+    /// rings: a request, a failure, a restart found before a turn, and a
+    /// drain request (`agents stop`, which rings after persisting it). A
+    /// SIGTERM's handler rings `watcher`, which stops this control.
+    pub fn rings(
+        &self,
+        run_dir: &std::path::Path,
+        agents: &[String],
+        watcher: Option<Arc<std::os::unix::net::UnixDatagram>>,
+    ) {
+        self.0.0.lock().unwrap_or_else(|e| e.into_inner()).ring = Some(Ring {
+            run_dir: run_dir.to_path_buf(),
+            agents: agents.to_vec(),
+            watcher,
+        });
+    }
+
+    /// The store whose doorbell this control's stops ring, if they do.
+    fn rung_store(&self) -> Option<std::path::PathBuf> {
+        let ring = self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ring
+            .clone();
+        ring.and_then(|r| super::stop::store_beside(&r.run_dir))
     }
 
     /// Stops when `flag` is set (a SIGTERM handler's), with no copy step:
@@ -141,6 +195,23 @@ impl Control {
         let (shared, wake) = &*self.0;
         shared.lock().unwrap_or_else(|e| e.into_inner()).external = Some(flag);
         wake.notify_all();
+    }
+
+    /// The room-supervisor lease renewed before a turn is admitted
+    /// ([`super::room`]): one another holder took meanwhile (it lapsed
+    /// while this supervisor was idle) stops this supervisor, which drains
+    /// and fails; any other failure keeps the turn waiting, as an
+    /// unreadable definition does.
+    fn renew_room(&self) -> Admit {
+        match super::room::renew() {
+            Ok(()) => Admit::Yes,
+            Err(e) if super::room::lost_to_another(&e) => {
+                self.note_draining("room_lease");
+                self.fail(e);
+                Admit::Stop
+            }
+            Err(e) => Admit::Unreadable(e),
+        }
     }
 
     /// Checks `watch` before admitting each turn ([`admit_turn`]).
@@ -177,12 +248,44 @@ impl Control {
         let Some(reason) = watch.changed_now()? else {
             return Ok(None);
         };
-        let (shared, wake) = &*self.0;
-        let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
-        shared.restart.get_or_insert(reason.clone());
-        shared.stopped = true;
-        wake.notify_all();
+        let ring = {
+            let (shared, wake) = &*self.0;
+            let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+            shared.restart.get_or_insert(reason.clone());
+            shared.stopped = true;
+            wake.notify_all();
+            shared.ring.clone()
+        };
+        ring_now(ring);
+        // Readers see the drain a restart found here begins, as they do
+        // one the watcher's poll finds.
+        self.note_draining("restart");
         Ok(Some(reason))
+    }
+
+    /// Records the supervisor's `draining` event with `reason`, once: the
+    /// watcher (a signal or a restart it polled) and the check before a
+    /// turn ([`admit_turn`]) both call it, and only the first records.
+    /// Best effort, like every lifecycle event.
+    pub fn note_draining(&self, reason: &str) {
+        let supervisor = {
+            let mut shared = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
+            if std::mem::replace(&mut shared.draining, true) {
+                return;
+            }
+            shared.supervisor.clone()
+        };
+        if let Some(supervisor) = supervisor {
+            super::events::warn(super::events::record(
+                supervisor.run_dir(),
+                &supervisor.id(),
+                super::events::Kind::Draining,
+                super::events::Note {
+                    reason: Some(reason),
+                    ..super::events::Note::default()
+                },
+            ));
+        }
     }
 
     pub fn stopped(&self) -> bool {
@@ -198,10 +301,14 @@ impl Control {
     /// return this error and must not exec a replacement process.
     pub fn fail(&self, error: RunError) {
         let (shared, wake) = &*self.0;
-        let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
-        shared.failure.get_or_insert(error);
-        shared.stopped = true;
+        let ring = {
+            let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+            shared.failure.get_or_insert(error);
+            shared.stopped = true;
+            shared.ring.clone()
+        };
         wake.notify_all();
+        ring_now(ring);
     }
 
     pub fn failure(&self) -> Option<RunError> {
@@ -223,10 +330,17 @@ impl Control {
     }
 
     /// Waits up to `duration`, waking on a stop, and on the agent's own
-    /// stop request within [`DRAIN_POLL`].
+    /// stop request: at its ring when this control rings ([`Control::rings`]),
+    /// else within [`DRAIN_POLL`].
     fn pause(&self, duration: Duration) {
-        let (shared, wake) = &*self.0;
         let until = std::time::Instant::now() + duration;
+        if let Some(store) = self.rung_store() {
+            let agent = AGENT.with(|a| a.borrow().clone());
+            let stop = || self.stopped() || drain_requested();
+            rung_wait(&store, agent.as_deref(), until, self.1, &stop);
+            return;
+        }
+        let (shared, wake) = &*self.0;
         loop {
             let left = until.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() || drain_requested() {
@@ -243,8 +357,39 @@ impl Control {
     }
 }
 
-/// How often a pause looks for the agent's stop request.
+/// How often a pause looks for the agent's stop request, when stops don't
+/// ring.
 const DRAIN_POLL: Duration = Duration::from_millis(250);
+
+fn ring_now(ring: Option<Ring>) {
+    if let Some(ring) = ring {
+        ring.ring();
+    }
+}
+
+/// Blocks on the doorbell of `store`, armed for `agent`'s mailbox, until
+/// `until` or `stop`, which it asks only when woken while it has a doorbell
+/// ([`mdkg_api::wake::wait_for_mailbox_rung`]). For a wait whose
+/// every stop rings ([`Control::rings`]). Whether it stopped.
+pub(crate) fn rung_wait(
+    store: &std::path::Path,
+    agent: Option<&str>,
+    until: std::time::Instant,
+    safety_poll: Option<Duration>,
+    stop: &dyn Fn() -> bool,
+) -> bool {
+    use mdkg_api::wake::{Waited, wait_for_mailbox_rung};
+    let waited = wait_for_mailbox_rung(store, agent, until, safety_poll, stop, &mut |_| {}, || {
+        Ok::<Option<()>, std::convert::Infallible>(None)
+    });
+    matches!(waited, Ok(Waited::Stopped))
+}
+
+/// Whether this thread's supervisor rings its stops ([`Control::rings`]):
+/// its waits may then block until a ring. The store it rings, if so.
+pub(crate) fn rung_store() -> Option<std::path::PathBuf> {
+    CURRENT.with(|c| c.borrow().as_ref().and_then(Control::rung_store))
+}
 
 thread_local! {
     static CURRENT: RefCell<Option<Control>> = const { RefCell::new(None) };
@@ -279,6 +424,14 @@ pub fn drain_requested() -> bool {
     })
 }
 
+/// Whether `agents stop --now` asked this worker's supervisor to interrupt
+/// its agent's turn in flight. False outside a supervisor's worker.
+pub fn stop_now_requested() -> bool {
+    agent_supervisor().is_some_and(|(agent, supervisor)| {
+        super::stop::now_requested(supervisor.run_dir(), &agent, &supervisor.id())
+    })
+}
+
 /// Notes why this worker's agent is returning on its own ([`End`]).
 pub(crate) fn note_end(end: End) {
     let Some(agent) = AGENT.with(|a| a.borrow().clone()) else {
@@ -297,6 +450,12 @@ pub(crate) fn note_end(end: End) {
     });
 }
 
+/// Whether this thread works for a supervisor (`agents up`), registered or
+/// not, rather than for a one-shot run.
+pub(crate) fn supervised() -> bool {
+    CURRENT.with(|c| c.borrow().is_some())
+}
+
 /// The id of the supervisor this thread works for, if it registered.
 pub fn supervisor_id() -> Option<String> {
     CURRENT
@@ -304,10 +463,37 @@ pub fn supervisor_id() -> Option<String> {
         .map(|s| s.id())
 }
 
-/// Records this worker's agent's state in its supervisor's record.
-pub(crate) fn set_state(state: AgentState) -> Result<(), RunError> {
+/// Records this worker's agent's state in its supervisor's record, with
+/// the number of the turn a `running` state starts.
+///
+/// `reason` is the diagnostic code a `running` state's event gives, when
+/// its turn started with no mail.
+pub(crate) fn set_state_for(
+    state: AgentState,
+    turn: Option<u64>,
+    reason: Option<&str>,
+    turn_id: Option<&str>,
+) -> Result<(), RunError> {
     match agent_supervisor() {
-        Some((agent, supervisor)) => supervisor.set(&agent, state),
+        Some((agent, supervisor)) => supervisor.set_for(&agent, state, turn, reason, turn_id),
+        None => Ok(()),
+    }
+}
+
+/// Records a lifecycle event about this worker's agent, where it has a
+/// registered supervisor; best effort.
+pub(crate) fn note_event(kind: super::events::Kind, note: super::events::Note<'_>) {
+    if let Some((agent, supervisor)) = agent_supervisor() {
+        supervisor.event_note(kind, &agent, note);
+    }
+}
+
+/// Records, once, in this thread's supervisor's record that it found the
+/// store at a newer build's versions (`what`), for `agents status`. Without
+/// a registered supervisor, nothing.
+pub fn note_store_newer(what: &str) -> Result<(), RunError> {
+    match CURRENT.with(|c| c.borrow().as_ref().and_then(Control::supervisor)) {
+        Some(supervisor) => supervisor.note_store_newer(what),
         None => Ok(()),
     }
 }
@@ -327,6 +513,18 @@ pub(crate) fn with_control<T>(control: Option<&Control>, run: impl FnOnce() -> T
 /// after a reminder reservation has been made. True on a stop of the whole
 /// supervisor, and once `agents stop` asked it to drain this worker's agent.
 pub fn stop_requested() -> bool {
+    // A supervisor's worker past its spawn-rate guard stops the whole
+    // supervisor (crate::spawn_guard): every loop and idle wait asks here.
+    CURRENT.with(|c| {
+        if let Some(control) = c.borrow().as_ref()
+            && !control.stopped()
+            && let Some(error) =
+                crate::spawn_guard::tripped(AGENT.with(|a| a.borrow().clone()).as_deref())
+                    .or_else(super::room::lost)
+        {
+            control.fail(error);
+        }
+    });
     CURRENT.with(|c| c.borrow().as_ref().is_some_and(Control::stopped)) || drain_requested()
 }
 
@@ -355,7 +553,7 @@ pub(crate) fn admit_turn() -> Admit {
         return Admit::Yes;
     };
     match control.stale() {
-        Ok(None) => Admit::Yes,
+        Ok(None) => control.renew_room(),
         Ok(Some(_)) => Admit::Stop,
         Err(e) => Admit::Unreadable(e),
     }
@@ -373,8 +571,51 @@ pub fn wait_secs(requested: u64) -> u64 {
     })
 }
 
+/// An idle wait's length: [`wait_secs`]'s floor, cut short by a loop
+/// guard's next cooldown, rounded up to whole seconds and at least one. The
+/// floor stays for idle waits (each wake of a receiver runs CLI children
+/// and git), but a cooldown ends once per cooldown, so waking at its end
+/// can't make a storm.
+pub fn idle_wait_secs(requested: u64, cooldown: Option<Duration>) -> u64 {
+    let floored = wait_secs(requested);
+    cooldown.map_or(floored, |c| {
+        let secs = u64::try_from(c.as_millis().div_ceil(1000)).unwrap_or(u64::MAX);
+        floored.min(secs.max(1))
+    })
+}
+
+/// Whether this supervisor must stop now: a stop was asked, or its reload
+/// watch, read now, finds its definitions, binary or store changed. Reads
+/// the committed definitions through git, so it is for rare signals only
+/// (a mail look that found the store at another build's versions).
+pub(crate) fn restart_due_now() -> bool {
+    matches!(admit_turn(), Admit::Stop)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// This thread's pauses, recorded instead of waited ([`recording_pauses`]).
+    static PAUSES: RefCell<Option<Vec<Duration>>> = const { RefCell::new(None) };
+}
+
+/// Runs `run` with this thread's pauses recorded instead of waited, and
+/// returns them in order (tests).
+#[cfg(test)]
+pub(crate) fn recording_pauses<T>(run: impl FnOnce() -> T) -> (T, Vec<Duration>) {
+    PAUSES.with(|p| *p.borrow_mut() = Some(Vec::new()));
+    let out = run();
+    (
+        out,
+        PAUSES.with(|p| p.borrow_mut().take().unwrap_or_default()),
+    )
+}
+
 /// Retry backoff that wakes immediately on a cooperative stop.
 pub fn pause(duration: Duration) {
+    #[cfg(test)]
+    if PAUSES.with(|p| p.borrow_mut().as_mut().map(|v| v.push(duration)).is_some()) {
+        return;
+    }
     let control = CURRENT.with(|c| c.borrow().clone());
     match control {
         Some(c) => c.pause(duration),
@@ -521,6 +762,86 @@ mod tests {
 
     use super::*;
 
+    /// A wait whose stops ring asks its stop only when woken: over a quiet
+    /// second, before its first block and after its deadline, not every
+    /// 200 ms. A ring after the stop is set ends it at once.
+    #[test]
+    fn a_rung_wait_asks_its_stop_only_when_woken() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let scratch = super::super::files::Scratch::new("supervise-rung-wait");
+        let run = scratch.run_dir();
+        let store = super::super::stop::store_beside(&run).unwrap();
+        if mdkg_api::wake::Waiter::arm_for(&store, Some("alice")).polls() {
+            // No doorbell here (a sandbox): such a wait asks every 200 ms.
+            return;
+        }
+        let asked = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let check = || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            stop.load(Ordering::SeqCst)
+        };
+        let until = std::time::Instant::now() + Duration::from_secs(1);
+        assert!(!rung_wait(&store, Some("alice"), until, None, &check));
+        assert!(asked.load(Ordering::SeqCst) <= 2, "{asked:?}");
+
+        // Set, then rung: the wait ends well before its deadline.
+        let started = std::time::Instant::now();
+        let stopped = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                stop.store(true, Ordering::SeqCst);
+                super::super::stop::ring(&run, ["alice"]);
+            });
+            rung_wait(
+                &store,
+                Some("alice"),
+                started + Duration::from_secs(20),
+                None,
+                &check,
+            )
+        });
+        assert!(stopped);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// Every in-process stop rings: a pause of a control that rings ends
+    /// at a request from another thread, and at a failure, at once.
+    #[test]
+    fn a_ringing_controls_pause_ends_at_its_stop() {
+        let scratch = super::super::files::Scratch::new("supervise-rung-pause");
+        let run = scratch.run_dir();
+        let store = super::super::stop::store_beside(&run).unwrap();
+        if mdkg_api::wake::Waiter::arm_for(&store, None).polls() {
+            return;
+        }
+        for fail in [false, true] {
+            let control = Control::default();
+            control.rings(&run, &["alice".to_owned()], None);
+            let started = std::time::Instant::now();
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    with_control(Some(&control), || pause(Duration::from_secs(600)));
+                });
+                std::thread::sleep(Duration::from_millis(200));
+                if fail {
+                    control.fail(RunError::failure("run.agent_failed", "a test"));
+                } else {
+                    control.request_stop();
+                }
+            });
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{fail}: {:?}",
+                started.elapsed()
+            );
+        }
+    }
+
     #[test]
     fn bounded_test_rejects_a_filter_that_runs_no_tests() {
         let error = std::panic::catch_unwind(|| {
@@ -570,6 +891,45 @@ mod tests {
         });
         assert!(!stop_requested());
         assert_eq!(wait_secs(600), 600);
+    }
+
+    /// The room-supervisor lease is renewed before each turn is admitted:
+    /// a renewal admits it, a busy store keeps it waiting, and a lease
+    /// another holder took stops the supervisor with that error, so it
+    /// drains and fails rather than drive the room beside them; every
+    /// worker's next stop check then stops too.
+    #[test]
+    fn each_admission_renews_the_room_lease_and_a_lost_one_stops_the_supervisor() {
+        let renewals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let answer = Arc::new(Mutex::new(Ok::<(), RunError>(())));
+        let (counted, answered) = (renewals.clone(), answer.clone());
+        super::super::room::hold(Arc::new(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            answered.lock().unwrap().clone()
+        }));
+        let c = Control::default();
+        let other = Control::default();
+        with_control(Some(&c), || {
+            assert!(matches!(admit_turn(), Admit::Yes));
+            *answer.lock().unwrap() = Err(RunError::failure("coord.store_failed", "busy"));
+            assert!(matches!(admit_turn(), Admit::Unreadable(e) if e.code == "coord.store_failed"));
+            assert!(!c.stopped());
+            *answer.lock().unwrap() = Err(RunError::new(
+                mdkg_session::error::ErrorKind::Conflict,
+                "coord.lease_held",
+                "taken",
+            ));
+            assert!(matches!(admit_turn(), Admit::Stop));
+        });
+        with_control(Some(&other), || assert!(stop_requested()));
+        super::super::room::let_go();
+        assert_eq!(renewals.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert!(c.stopped());
+        assert_eq!(c.failure().map(|e| e.code), Some("coord.lease_held".into()));
+        assert_eq!(
+            other.failure().map(|e| e.code),
+            Some("coord.lease_held".into())
+        );
     }
 
     #[test]

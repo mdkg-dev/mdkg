@@ -3,10 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use mdkg_run::{
-    Harness, Role,
-    state::{self, SpecFlags},
-};
+use mdkg_run::state::{self, SpecFlags};
+use mdkg_session::{Harness, Role};
 use serde_json::{Value, json};
 
 struct Fixture {

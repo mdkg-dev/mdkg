@@ -1,0 +1,153 @@
+# Git processes each command may start on the real-scale graph (126
+# agents, 420 tasks, 7,000 commits, 7,000 messages), counted by a logging
+# `git` on PATH: `cargo nextest run -p mdkg --test git_spawns
+# real_scale_spawn_budgets` measures them and checks them here. Ceilings,
+# never exact counts: an in-process migration may shrink a count without
+# breaking the check. Lower a ceiling when a call goes; raising one needs
+# new evidence. `command` labels one measured call, with `<goal>` and
+# `<task>` for the scale graph's goal and first task, and `<first>` for
+# its history's first commit.
+# See README.md for owner task descriptions.
+
+[[budget]]
+command = "agents status"
+ceiling = 0
+reason = "agents status runs in the kernel, with no git process (0 since the in-process git reads of 2026-11-12; agents status, agents events, config show and msg inbox were 18, 8, 16 and 4 before them)"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "agents events"
+ceiling = 0
+reason = "agents events runs in the kernel, with no git process (0 since the in-process git reads of 2026-11-12; agents status, agents events, config show and msg inbox were 18, 8, 16 and 4 before them)"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "agents list"
+ceiling = 0
+reason = "agents list runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "agents turns w001"
+ceiling = 0
+reason = "agents turns for one agent runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "config show"
+ceiling = 0
+reason = "config show runs in the kernel, with no git process (0 since the in-process git reads of 2026-11-12; agents status, agents events, config show and msg inbox were 18, 8, 16 and 4 before them)"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "msg inbox --limit 50"
+ceiling = 0
+reason = "msg inbox --limit 50 runs in the kernel, with no git process (0 since the in-process git reads of 2026-11-12; agents status, agents events, config show and msg inbox were 18, 8, 16 and 4 before them)"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "goal next <goal>"
+ceiling = 0
+reason = "goal next on the scale graph's goal runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "entry list <task>"
+ceiling = 0
+reason = "the ledger's read of one node runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "entry list --all"
+ceiling = 0
+reason = "the ledger's read of every node runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "entry gate <task>"
+ceiling = 0
+reason = "the review gate's walk over the whole history runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "list"
+ceiling = 0
+reason = "the graph read of every node runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "show <goal>"
+ceiling = 0
+reason = "the graph read of one node runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "search synthetic requirement"
+ceiling = 0
+reason = "a full-text search runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "pack <goal> --query synthetic"
+ceiling = 0
+reason = "a pack of the goal runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "graph ready"
+ceiling = 0
+reason = "the ready set, with the ledger's holds, runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "graph critical-path <goal>"
+ceiling = 0
+reason = "the critical path to the scale graph's goal, with the ledger's holds, runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "graph changed-paths <first> refs/heads/main --three-dot"
+ceiling = 0
+reason = "a commit range's changed paths, from the merge base of the scale history's first commit and main, run in the kernel through the in-process history reads, with no git process (no fallback to git: what they can't read is refused)"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "index rebuild"
+ceiling = 0
+reason = "the derived index, dropped and built again from the whole graph and its pointer nodes' sources, runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."
+
+[[budget]]
+command = "goal pause <goal>"
+ceiling = 18
+reason = "runs in the kernel (goal.pause); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. One goal file. The same count as the CLI path it replaced, measured at 7a851357 (2026-11-17), less the 2 repeated hook-config reads HOOKCACHE keeps (2026-11-21)"
+owner = "task-01a1e948-233e-7353-81c6-c948767a9924"
+expires = 2026-12-10
+
+[[budget]]
+command = "goal activate <goal>"
+ceiling = 42
+reason = "runs in the kernel (goal.activate); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. Seven goal files: the scale graph's six other active goals are paused in the same commit. The same count as the CLI path it replaced, measured at 7a851357 (2026-11-17), less the 2 repeated hook-config reads HOOKCACHE keeps (2026-11-21)"
+owner = "task-01a1e948-233e-7353-81c6-c948767a9924"
+expires = 2026-12-10
+
+[[budget]]
+command = "goal done <goal>"
+ceiling = 18
+reason = "runs in the kernel (goal.done); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. One goal file; the anchor it writes after is uncommitted in a checkout and starts none. The same count as the CLI path it replaced, measured at 7a851357 (2026-11-17), less the 2 repeated hook-config reads HOOKCACHE keeps (2026-11-21)"
+owner = "task-01a1e948-233e-7353-81c6-c948767a9924"
+expires = 2026-12-10
+
+[[budget]]
+command = "node edit <task>"
+ceiling = 2
+reason = "runs in the kernel (node.edit); its git processes are the copy folder's exclusion check (`setup::exclude`: the hook-config read and `check-ignore --no-index .mdkg-edit/probe`), pending KGITLIB. The blob id is in-process. The same 2 processes as the CLI path it replaced, measured at ee09e42a (2026-11-17)"
+# GSWRITESB-REST covers the edit-copy exclusion check in setup.
+owner = "task-01a20b91-7cff-760d-b9ef-fc585af73d8a"
+expires = 2026-12-31
+
+[[budget]]
+command = "main observe"
+ceiling = 0
+reason = "code main's first observation, which walks its whole history runs in the kernel, with no git process"
+permanent = "This zero ceiling protects the in-process path."

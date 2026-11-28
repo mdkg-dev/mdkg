@@ -654,7 +654,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::testutil::TempDir;
 
-    const LABEL: &str = "dev.mdkg.person.nick";
+    const LABEL: &str = "dev.mdkg.person.peer";
 
     /// A person-key lock in a temporary folder, removed with the guard.
     pub(crate) fn lock() -> (TempDir, UserLock) {
@@ -861,7 +861,7 @@ pub(crate) mod tests {
             .map(|_| {
                 let (racy, lock) = (racy.clone(), lock.clone());
                 std::thread::spawn(move || {
-                    EnclaveKey::open_or_create(Box::new(racy), "nick", &lock)
+                    EnclaveKey::open_or_create(Box::new(racy), "peer", &lock)
                         .map(|k| k.public_key().clone())
                 })
             })
@@ -870,7 +870,7 @@ pub(crate) mod tests {
         let opener = {
             let (racy, lock) = (racy.clone(), lock.clone());
             std::thread::spawn(move || {
-                EnclaveKey::open(Box::new(racy), "nick", &lock).map(|k| k.public_key().clone())
+                EnclaveKey::open(Box::new(racy), "peer", &lock).map(|k| k.public_key().clone())
             })
         };
         let keys: Vec<PublicKey> = creators
@@ -895,7 +895,7 @@ pub(crate) mod tests {
     fn signs_as_ecdsa_p256_under_the_keys_fingerprint() {
         let (_st, lock) = lock();
         let key =
-            EnclaveKey::open_or_create(Box::new(Fake::default()), "nick", &lock).expect("create");
+            EnclaveKey::open_or_create(Box::new(Fake::default()), "peer", &lock).expect("create");
         assert_eq!(key.alg(), "ecdsa-p256-sha256");
         assert_eq!(key.key_id(), device::fingerprint(key.public_key()));
         let sig = key.sign(b"base").expect("sign");
@@ -907,10 +907,10 @@ pub(crate) mod tests {
         // The record and no intent, beside the lock (#9869 D2).
         let dir = records_at(&lock);
         assert_eq!(
-            std::fs::read(dir.join(record_file("nick"))).expect("record"),
+            std::fs::read(dir.join(record_file("peer"))).expect("record"),
             key.public_key().as_bytes()
         );
-        assert!(!dir.join(intent_file("nick")).exists());
+        assert!(!dir.join(intent_file("peer")).exists());
     }
 
     #[test]
@@ -920,10 +920,10 @@ pub(crate) mod tests {
             refuse: true,
             ..Fake::default()
         };
-        let key = EnclaveKey::open_or_create(Box::new(fake), "nick", &lock).expect("create");
+        let key = EnclaveKey::open_or_create(Box::new(fake), "peer", &lock).expect("create");
         let err = key.sign(b"base").expect_err("cancelled");
         assert_eq!(err.code, Code::ApiPersonSignatureRequired);
-        let err = EnclaveKey::open(Box::new(Fake::default()), "nick", &lock).expect_err("none");
+        let err = EnclaveKey::open(Box::new(Fake::default()), "peer", &lock).expect_err("none");
         assert_eq!(unavailable(&err).code, Code::ApiPersonUnknown);
         assert_eq!(
             unavailable(&EnclaveError::NotEntitled).code,
@@ -942,7 +942,7 @@ pub(crate) mod tests {
             .status()
             .expect("mkfifo");
         assert!(made.success());
-        let err = EnclaveKey::open_or_create(Box::new(Fake::default()), "nick", &lock)
+        let err = EnclaveKey::open_or_create(Box::new(Fake::default()), "peer", &lock)
             .expect_err("refused");
         assert!(matches!(err, EnclaveError::Lock(_)));
     }
@@ -955,13 +955,13 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::default());
         fake.plant_software(LABEL);
         let planted = fake.key_of(LABEL).expect("planted");
-        let err = EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect_err("refused");
+        let err = EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect_err("refused");
         assert_eq!(err, EnclaveError::NotSecureEnclave(LABEL.into()));
         let d = unavailable(&err);
         assert!(d.message.contains(LABEL) && d.message.contains("can't establish"));
         let hint = d.hint.as_deref().expect("hint");
         assert!(
-            hint.contains("remove-device-key human:nick")
+            hint.contains("remove-device-key human:peer")
                 && hint.contains("every graph")
                 && hint.contains("mdkg person revoke")
         );
@@ -970,8 +970,8 @@ pub(crate) mod tests {
         assert!(at("revoke") < at("remove-device-key"));
         assert_eq!(fake.key_of(LABEL), Some(planted), "nothing changed");
         // Removed, then a fresh key is made.
-        EnclaveKey::remove(&Shared(fake.clone()), "nick", &lock).expect("removed");
-        let key = EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("created");
+        EnclaveKey::remove(&Shared(fake.clone()), "peer", &lock).expect("removed");
+        let key = EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("created");
         assert_ne!(key.public_key().as_bytes(), &planted[..]);
     }
 
@@ -982,10 +982,10 @@ pub(crate) mod tests {
         let (_st, lock) = lock();
         let fake = Arc::new(Fake::default());
         let made =
-            EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("created and recorded");
-        let again = EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("reused");
+            EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("created and recorded");
+        let again = EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("reused");
         assert_eq!(again.public_key(), made.public_key());
-        let opened = EnclaveKey::open(shared(&fake), "nick", &lock).expect("opened");
+        let opened = EnclaveKey::open(shared(&fake), "peer", &lock).expect("opened");
         assert_eq!(opened.public_key(), made.public_key());
     }
 
@@ -999,8 +999,8 @@ pub(crate) mod tests {
         fake.create(LABEL).expect("made by someone else");
         let theirs = fake.key_of(LABEL);
         for err in [
-            EnclaveKey::open(shared(&fake), "nick", &lock).map(|_| ()),
-            EnclaveKey::open_or_create(shared(&fake), "nick", &lock).map(|_| ()),
+            EnclaveKey::open(shared(&fake), "peer", &lock).map(|_| ()),
+            EnclaveKey::open_or_create(shared(&fake), "peer", &lock).map(|_| ()),
         ] {
             let err = err.expect_err("refused");
             assert_eq!(err, EnclaveError::Unrecorded(LABEL.into()));
@@ -1015,10 +1015,10 @@ pub(crate) mod tests {
     fn a_swapped_key_doesnt_match_the_record() {
         let (_st, lock) = lock();
         let fake = Arc::new(Fake::default());
-        EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("recorded");
+        EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("recorded");
         fake.delete(LABEL).expect("swap out");
         fake.create(LABEL).expect("swap in");
-        let err = EnclaveKey::open(shared(&fake), "nick", &lock).expect_err("refused");
+        let err = EnclaveKey::open(shared(&fake), "peer", &lock).expect_err("refused");
         assert_eq!(err, EnclaveError::NotRecorded(LABEL.into()));
     }
 
@@ -1029,7 +1029,7 @@ pub(crate) mod tests {
         let (_st, lock) = lock();
         let fake = Fake::default();
         fake.plant_software(LABEL);
-        let err = EnclaveKey::open(Box::new(fake), "nick", &lock).expect_err("refused");
+        let err = EnclaveKey::open(Box::new(fake), "peer", &lock).expect_err("refused");
         assert_eq!(err, EnclaveError::NotSecureEnclave(LABEL.into()));
     }
 
@@ -1041,9 +1041,9 @@ pub(crate) mod tests {
     fn a_signer_uses_only_the_key_it_checked() {
         let (_st, lock) = lock();
         let fake = Arc::new(Fake::default());
-        EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("create");
+        EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("create");
         let before = fake.searches();
-        let signer = EnclaveKey::open(shared(&fake), "nick", &lock).expect("open");
+        let signer = EnclaveKey::open(shared(&fake), "peer", &lock).expect("open");
         assert_eq!(fake.searches(), before + 1, "one lookup");
         // The label is swapped after the lookup.
         fake.delete(LABEL).expect("swap out");
@@ -1098,12 +1098,12 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::default());
         let dir = records_at(&lock);
         // (a) and (b), then the crash; or a key appearing under the label.
-        std::fs::write(dir.join(intent_file("nick")), LABEL).expect("intent");
+        std::fs::write(dir.join(intent_file("peer")), LABEL).expect("intent");
         fake.create(LABEL).expect("created");
         let orphan = fake.key_of(LABEL).expect("orphan");
         for err in [
-            EnclaveKey::open(shared(&fake), "nick", &lock).map(|_| ()),
-            EnclaveKey::open_or_create(shared(&fake), "nick", &lock).map(|_| ()),
+            EnclaveKey::open(shared(&fake), "peer", &lock).map(|_| ()),
+            EnclaveKey::open_or_create(shared(&fake), "peer", &lock).map(|_| ()),
         ] {
             let err = err.expect_err("refused");
             assert_eq!(err, EnclaveError::Interrupted(LABEL.into()));
@@ -1111,16 +1111,16 @@ pub(crate) mod tests {
             // Revoke first, as for an unrecorded key: mdkg can't tell the
             // key was never enrolled (Terra #10276).
             let at = |s: &str| hint.find(s).unwrap_or_else(|| panic!("{s} in {hint}"));
-            assert!(at("mdkg person revoke") < at("mdkg person remove-device-key human:nick"));
-            assert!(at("remove-device-key") < at("mdkg person enroll human:nick"));
+            assert!(at("mdkg person revoke") < at("mdkg person remove-device-key human:peer"));
+            assert!(at("remove-device-key") < at("mdkg person enroll human:peer"));
         }
         assert_eq!(fake.key_of(LABEL), Some(orphan), "nothing deleted");
-        assert!(dir.join(intent_file("nick")).exists(), "the intent stays");
-        EnclaveKey::remove(&Shared(fake.clone()), "nick", &lock).expect("removed");
-        assert!(!dir.join(intent_file("nick")).exists());
-        let key = EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("fresh");
+        assert!(dir.join(intent_file("peer")).exists(), "the intent stays");
+        EnclaveKey::remove(&Shared(fake.clone()), "peer", &lock).expect("removed");
+        assert!(!dir.join(intent_file("peer")).exists());
+        let key = EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("fresh");
         assert_ne!(key.public_key().as_bytes(), &orphan[..]);
-        EnclaveKey::open(shared(&fake), "nick", &lock).expect("recorded now");
+        EnclaveKey::open(shared(&fake), "peer", &lock).expect("recorded now");
     }
 
     /// An intent and no key: a crash before (b) left nothing under the
@@ -1129,10 +1129,10 @@ pub(crate) mod tests {
     fn an_intent_with_no_key_is_stale() {
         let (_st, lock) = lock();
         let fake = Arc::new(Fake::default());
-        std::fs::write(records_at(&lock).join(intent_file("nick")), LABEL).expect("intent");
-        EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("made");
-        assert!(!records_at(&lock).join(intent_file("nick")).exists());
-        EnclaveKey::open(shared(&fake), "nick", &lock).expect("recorded");
+        std::fs::write(records_at(&lock).join(intent_file("peer")), LABEL).expect("intent");
+        EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("made");
+        assert!(!records_at(&lock).join(intent_file("peer")).exists());
+        EnclaveKey::open(shared(&fake), "peer", &lock).expect("recorded");
     }
 
     /// A crash after the record (c) but before the intent is cleared: the
@@ -1143,12 +1143,12 @@ pub(crate) mod tests {
     fn a_creation_interrupted_after_its_record_keeps_the_key() {
         let (_st, lock) = lock();
         let fake = Arc::new(Fake::default());
-        let made = EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("create");
+        let made = EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("create");
         let dir = records_at(&lock);
-        std::fs::write(dir.join(intent_file("nick")), LABEL).expect("intent");
-        let again = EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("reused");
+        std::fs::write(dir.join(intent_file("peer")), LABEL).expect("intent");
+        let again = EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("reused");
         assert_eq!(again.public_key(), made.public_key());
-        assert!(!dir.join(intent_file("nick")).exists());
+        assert!(!dir.join(intent_file("peer")).exists());
     }
 
     /// A record left by a removal that stopped halfway, with the keychain
@@ -1157,11 +1157,11 @@ pub(crate) mod tests {
     fn a_stale_record_doesnt_block_a_new_key() {
         let (_st, lock) = lock();
         let fake = Arc::new(Fake::default());
-        let old = EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("create");
+        let old = EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("create");
         fake.delete(LABEL).expect("the keychain half of a removal");
-        let new = EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("a new key");
+        let new = EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("a new key");
         assert_ne!(new.public_key(), old.public_key());
-        EnclaveKey::open(shared(&fake), "nick", &lock).expect("recorded");
+        EnclaveKey::open(shared(&fake), "peer", &lock).expect("recorded");
     }
 
     /// A record that can't be read is reported as the record's error,
@@ -1173,10 +1173,10 @@ pub(crate) mod tests {
         use std::os::unix::fs::PermissionsExt;
         let (_st, lock) = lock();
         let fake = Arc::new(Fake::default());
-        EnclaveKey::open_or_create(shared(&fake), "nick", &lock).expect("create");
-        let record = records_at(&lock).join(record_file("nick"));
+        EnclaveKey::open_or_create(shared(&fake), "peer", &lock).expect("create");
+        let record = records_at(&lock).join(record_file("peer"));
         std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-        let err = EnclaveKey::open(shared(&fake), "nick", &lock).expect_err("refused");
+        let err = EnclaveKey::open(shared(&fake), "peer", &lock).expect_err("refused");
         assert!(
             matches!(&err, EnclaveError::Record(why) if why.contains("readable by others")),
             "{err}"

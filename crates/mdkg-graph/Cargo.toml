@@ -1,7 +1,7 @@
 [package]
 name = "mdkg-graph"
-version = "0.7.4"
-description = "Load, index, query and validate mdkg graphs. Internal to mdkg, no stable API; depend on the mdkg binary"
+version = "0.7.5"
+description = "Shared memory and traffic control for coding agents. Load, index, query and validate mdkg graphs. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -11,8 +11,8 @@ readme = "README.md"
 
 [dependencies]
 # Read immutable graph objects through the shared hardened Git boundary.
-mdkg-git = { path = "../mdkg-git", version = "0.7.4" }
-mdkg-format = { path = "../mdkg-format", version = "0.7.4", features = ["settings-fs"] }
+mdkg-git = { path = "../mdkg-git", version = "0.7.5" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.5", features = ["settings-fs"] }
 serde_json.workspace = true
 # Graph sync pins git setup as digests, never values (Terra #18946).
 sha2.workspace = true

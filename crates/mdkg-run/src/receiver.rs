@@ -7,12 +7,14 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use mdkg_coord_sqlite::git;
+use mdkg_git as git;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::hooks::{self, Mail as Header};
-use crate::{Mail, RunError, state, turn};
+use crate::{state, turn};
+use mdkg_api::hook::mail::{self as hook_mail, Mail as Header};
+use mdkg_session::RunError;
+use mdkg_session::mail::Mail;
 
 mod dispatch;
 mod evidence;
@@ -33,7 +35,7 @@ pub enum Mode {
 }
 
 fn invalid(message: &str) -> RunError {
-    RunError::failure(crate::error::CODE_UNKNOWN_AGENT, message)
+    RunError::failure(mdkg_session::error::CODE_UNKNOWN_AGENT, message)
 }
 
 /// Missing is distinct from unreadable. Do not follow links or block on
@@ -59,19 +61,38 @@ fn read_json(path: &Path) -> Result<Option<Value>, RunError> {
 }
 
 pub fn mode(root: &Path, dir: &Path, actor: &str) -> Result<Mode, RunError> {
-    state::check_name(actor)?;
-    let saved = match read_json(&state::state_path(dir, actor))? {
-        None => false,
-        Some(value) => {
-            let agent: state::AgentState = serde_json::from_value(value)
-                .map_err(|_| invalid("receiver mode evidence isn't valid launcher state"))?;
-            if agent.spec.name != actor {
-                return Err(invalid("receiver mode evidence names another actor"));
-            }
-            true
-        }
-    };
+    let saved = saved(dir, actor)?;
     let cfg = crate::orchestration::load_agent_config(root)?;
+    decide(saved, &cfg, actor)
+}
+
+/// [`mode`] with the agent config already loaded
+/// ([`crate::orchestration::load_agent_config`], or its error): a caller
+/// asking for many actors reads the config, and the graph's authority, once.
+pub fn mode_in(cfg: Result<&Value, &RunError>, dir: &Path, actor: &str) -> Result<Mode, RunError> {
+    let saved = saved(dir, actor)?;
+    decide(saved, cfg.map_err(Clone::clone)?, actor)
+}
+
+/// Whether the launcher saved state for `actor`.
+fn saved(dir: &Path, actor: &str) -> Result<bool, RunError> {
+    mdkg_session::state::check_name(actor)?;
+    Ok(
+        match read_json(&mdkg_session::state::state_path(dir, actor))? {
+            None => false,
+            Some(value) => {
+                let agent: state::AgentState = serde_json::from_value(value)
+                    .map_err(|_| invalid("receiver mode evidence isn't valid launcher state"))?;
+                if agent.spec.name != actor {
+                    return Err(invalid("receiver mode evidence names another actor"));
+                }
+                true
+            }
+        },
+    )
+}
+
+fn decide(saved: bool, cfg: &Value, actor: &str) -> Result<Mode, RunError> {
     let configured = match cfg.get("agents") {
         None | Some(Value::Null) => false,
         Some(Value::Object(agents)) => match agents.get(actor).filter(|_| actor != "defaults") {
@@ -157,7 +178,7 @@ fn with_mode_inner<T>(
     renewal_failure: impl FnOnce(RunError) -> Result<T, RunError>,
     f: impl FnOnce(Mode, &mut dyn Mail) -> Result<T, RunError>,
 ) -> Result<T, RunError> {
-    state::check_name(actor)?;
+    mdkg_session::state::check_name(actor)?;
     let begun = Instant::now();
     let budget = retry.map_or(crate::mail::RECEIVER_RENEWAL_BUDGET, |r| r.budget);
     let mut pause = retry.map_or(Duration::ZERO, |r| r.first);
@@ -278,15 +299,15 @@ fn reminder_id(session: &Uuid, seq: u64) -> String {
 }
 
 /// A header page as the wake filter reads it: a note replying to `actor`'s
-/// own message is marked, so it never wakes the agent ([`hooks::wakes`]).
+/// own message is marked, so it never wakes the agent ([`hook_mail::wakes`]).
 pub fn wake_headers(
     mail: &mut dyn Mail,
     actor: &str,
-    page: Vec<crate::mail::Header>,
+    page: Vec<mdkg_session::mail::Header>,
 ) -> Vec<Header> {
     page.into_iter()
         .map(|h| Header {
-            own_reply: hooks::own_reply(&h.kind, &h.reference_ids, actor, |id| {
+            own_reply: hook_mail::own_reply(&h.kind, &h.reference_ids, actor, |id| {
                 sender_of(mail, actor, id)
             }),
             seq: h.seq,
@@ -360,18 +381,22 @@ pub(crate) fn wake_page_for(
         let more = page.more;
         let next = page.messages.iter().map(|h| h.seq).max().or(page.cursor);
         let headers = wake_headers(mail, actor, page.messages);
-        let woke = headers.iter().any(|m| hooks::wakes_for(m, kinds));
+        let woke = headers.iter().any(|m| hook_mail::wakes_for(m, kinds));
         if kinds.is_some() {
             // Deferred headers remain unread. Do not retain every excluded
             // page or turn an excluded kind into a wake at the legacy cap.
-            out.extend(headers.into_iter().filter(|m| hooks::wakes_for(m, kinds)));
+            out.extend(
+                headers
+                    .into_iter()
+                    .filter(|m| hook_mail::wakes_for(m, kinds)),
+            );
         } else {
             // Notices remain readable in the mailbox, but cannot become
             // the legacy cap's fallback wake or hide a later actionable page.
             out.extend(
                 headers
                     .into_iter()
-                    .filter(|h| h.kind != mdkg_coord_sqlite::mail::NOTICE_KIND),
+                    .filter(|h| h.kind != mdkg_session::mail::NOTICE_KIND),
             );
         }
         match next {
@@ -413,18 +438,18 @@ pub(crate) fn reserve_payload_for(
     unread: &[Header],
     kinds: Option<&[String]>,
 ) -> Option<Reserved> {
-    state::check_name(actor).ok()?;
+    mdkg_session::state::check_name(actor).ok()?;
     let mut eligible: Vec<Header> = unread
         .iter()
-        .filter(|m| hooks::wakes_for(m, kinds))
+        .filter(|m| hook_mail::wakes_for(m, kinds))
         .cloned()
         .collect();
     eligible.sort_by_key(|m| m.seq);
     eligible.dedup_by_key(|m| m.seq);
     let through = eligible.last()?.seq;
-    let previous = hooks::reserve_reminder(common, actor, &session.to_string(), through)?;
+    let previous = hook_mail::reserve_reminder(common, actor, &session.to_string(), through)?;
     eligible.retain(|m| m.seq > previous);
-    let mut line = hooks::mail_line(&eligible)?;
+    let mut line = hook_mail::mail_line(&eligible)?;
     line.push_str(" Reminder IDs (mail number = thread-specific ID): ");
     line.push_str(
         &eligible
@@ -443,7 +468,7 @@ pub(crate) fn reserve_payload_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mail::{Import, Inbox, Note};
+    use mdkg_session::mail::{Import, Inbox, Note};
     use std::cell::Cell;
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -521,8 +546,8 @@ mod tests {
                 name,
                 None,
                 state::SpecFlags {
-                    harness: Some(crate::Harness::Codex),
-                    role: Some(crate::Role::Worker),
+                    harness: Some(mdkg_session::Harness::Codex),
+                    role: Some(mdkg_session::Role::Worker),
                     ..Default::default()
                 },
                 &self.0,
@@ -567,7 +592,7 @@ mod tests {
         }
         fn renew_held(&mut self, _: &str) -> Result<u64, RunError> {
             if self.held.get() {
-                Ok(state::now_ms() + 30_000)
+                Ok(mdkg_format::time::now_ms() + 30_000)
             } else {
                 Err(invalid("lease lost"))
             }
@@ -576,10 +601,10 @@ mod tests {
             &mut self,
             scope: &str,
             budget: Duration,
-        ) -> Result<u64, crate::mail::Renewal> {
+        ) -> Result<u64, mdkg_session::mail::Renewal> {
             self.budgets.push(budget);
             std::thread::sleep(self.slow);
-            let fail = |timed_out| crate::mail::Renewal {
+            let fail = |timed_out| mdkg_session::mail::Renewal {
                 error: RunError::failure("run.mail_failed", "turn lease check timed out"),
                 timed_out,
             };
@@ -592,7 +617,7 @@ mod tests {
                 return Err(fail(false));
             }
             self.renew_held(scope)
-                .map_err(|error| crate::mail::Renewal {
+                .map_err(|error| mdkg_session::mail::Renewal {
                     error,
                     timed_out: false,
                 })
@@ -637,7 +662,7 @@ mod tests {
     struct Senders {
         known: Vec<(&'static str, &'static str)>,
         asked: Vec<String>,
-        unread: Vec<crate::mail::Header>,
+        unread: Vec<mdkg_session::mail::Header>,
         pages: usize,
     }
     impl Mail for Senders {
@@ -646,7 +671,7 @@ mod tests {
             _: &str,
             after: Option<u64>,
             limit: usize,
-        ) -> Result<crate::mail::Headers, RunError> {
+        ) -> Result<mdkg_session::mail::Headers, RunError> {
             self.pages += 1;
             let newer: Vec<_> = self
                 .unread
@@ -655,7 +680,7 @@ mod tests {
                 .cloned()
                 .collect();
             let messages: Vec<_> = newer.iter().take(limit.min(5)).cloned().collect();
-            Ok(crate::mail::Headers {
+            Ok(mdkg_session::mail::Headers {
                 cursor: messages.iter().map(|h| h.seq).max(),
                 more: newer.len() > messages.len(),
                 messages,
@@ -707,7 +732,7 @@ mod tests {
 
     #[test]
     fn a_note_replying_to_the_agents_own_message_never_wakes_the_receiver() {
-        let page = |kind: &str, refs: &[&str]| crate::mail::Header {
+        let page = |kind: &str, refs: &[&str]| mdkg_session::mail::Header {
             seq: 7,
             kind: kind.into(),
             sender: "orchestrator".into(),
@@ -730,7 +755,7 @@ mod tests {
                 page("question", &["mine"]),
             ],
         );
-        let woke: Vec<bool> = got.iter().map(hooks::wakes).collect();
+        let woke: Vec<bool> = got.iter().map(hook_mail::wakes).collect();
         assert_eq!(woke, [false, true, true, true, true, true]);
         // Only a note that replies is looked up.
         assert_eq!(mail.asked, ["mine", "theirs", "unknown", "broken"]);
@@ -741,7 +766,7 @@ mod tests {
     fn passive_notices_never_become_the_receiver_cap_fallback_or_hide_questions() {
         let count = (WAKE_PAGES + 1) * 5;
         let mut unread: Vec<_> = (1..=count as u64)
-            .map(|seq| crate::mail::Header {
+            .map(|seq| mdkg_session::mail::Header {
                 seq,
                 kind: "notice".into(),
                 sender: "peer".into(),
@@ -754,7 +779,7 @@ mod tests {
             ..Senders::default()
         };
         assert!(wake_page(&mut mail, "alice", 0, 200).unwrap().is_empty());
-        unread.push(crate::mail::Header {
+        unread.push(mdkg_session::mail::Header {
             seq: count as u64 + 1,
             kind: "question".into(),
             sender: "peer".into(),
@@ -765,7 +790,7 @@ mod tests {
         let got = wake_page(&mut mail, "alice", 0, 200).unwrap();
         assert_eq!(
             got.iter()
-                .filter(|h| hooks::wakes(h))
+                .filter(|h| hook_mail::wakes(h))
                 .map(|h| h.seq)
                 .collect::<Vec<_>>(),
             [count as u64 + 1]
@@ -776,7 +801,7 @@ mod tests {
     fn wake_kinds_receiver_scans_past_excluded_pages_without_a_false_wake() {
         let excluded = 5 * (WAKE_PAGES + 1) as u64;
         let mut unread: Vec<_> = (1..=excluded)
-            .map(|seq| crate::mail::Header {
+            .map(|seq| mdkg_session::mail::Header {
                 seq,
                 kind: "note".into(),
                 sender: "peer".into(),
@@ -784,7 +809,7 @@ mod tests {
                 reference_ids: vec![],
             })
             .collect();
-        unread.push(crate::mail::Header {
+        unread.push(mdkg_session::mail::Header {
             seq: excluded + 1,
             kind: "question".into(),
             sender: "peer".into(),
@@ -817,7 +842,7 @@ mod tests {
 
     #[test]
     fn notes_that_dont_wake_never_hide_a_later_wake_behind_a_page() {
-        let header = |seq: u64, kind: &str, refs: &[&str]| crate::mail::Header {
+        let header = |seq: u64, kind: &str, refs: &[&str]| mdkg_session::mail::Header {
             seq,
             kind: kind.into(),
             sender: "peer".into(),
@@ -840,7 +865,7 @@ mod tests {
         assert_eq!(mail.pages, 3, "paged until the question");
         let woke: Vec<u64> = got
             .iter()
-            .filter(|h| hooks::wakes(h))
+            .filter(|h| hook_mail::wakes(h))
             .map(|h| h.seq)
             .collect();
         assert_eq!(woke, [13]);
@@ -857,7 +882,7 @@ mod tests {
         };
         let got = wake_page(&mut quiet, "alice", 0, 200).expect("pages");
         assert_eq!((got.len(), quiet.pages), (7, 2));
-        assert!(!got.iter().any(hooks::wakes));
+        assert!(!got.iter().any(hook_mail::wakes));
         // More notes than the pages it reads, then a question: it fails
         // open on the newest note read, so the floor moves past them.
         let many = WAKE_PAGES as u64 * 5 + 3;
@@ -874,7 +899,7 @@ mod tests {
         assert_eq!(flooded.pages, WAKE_PAGES);
         let woke: Vec<u64> = got
             .iter()
-            .filter(|h| hooks::wakes(h))
+            .filter(|h| hook_mail::wakes(h))
             .map(|h| h.seq)
             .collect();
         assert_eq!(woke, [WAKE_PAGES as u64 * 5]);
@@ -893,6 +918,31 @@ mod tests {
         f.saved("codex:alice");
         assert_eq!(mode(&f.0, &f.dir(), "codex:alice").unwrap(), Mode::Headless);
         assert_eq!(mode(&f.0, &f.dir(), "alice").unwrap(), Mode::Interactive);
+    }
+
+    #[test]
+    fn mode_in_answers_as_mode_does_from_a_config_loaded_once() {
+        let f = Fixture::new();
+        f.config(r#"{"agents":{"alice":{},"defaults":{}}}"#);
+        f.saved("codex:bob");
+        let loaded = crate::orchestration::load_agent_config(&f.0);
+        let before = crate::orchestration::agent_config_loads();
+        for actor in ["alice", "codex:bob", "carol", "defaults", "../alice"] {
+            let once = mode_in(loaded.as_ref(), &f.dir(), actor);
+            assert_eq!(once.is_ok(), mode(&f.0, &f.dir(), actor).is_ok(), "{actor}");
+            assert_eq!(once.ok(), mode(&f.0, &f.dir(), actor).ok(), "{actor}");
+        }
+        // mode loads per call, but not for a bad name (eight here);
+        // mode_in never does.
+        assert_eq!(crate::orchestration::agent_config_loads() - before, 8);
+        let broken = crate::orchestration::load_agent_config(&f.0.join("missing"));
+        assert!(broken.is_err());
+        assert_eq!(
+            mode_in(broken.as_ref(), &f.dir(), "carol").unwrap_err(),
+            broken.clone().unwrap_err()
+        );
+        // Saved state answers before the config is read, as mode does.
+        assert!(mode_in(broken.as_ref(), &f.dir(), "../alice").is_err());
     }
 
     #[test]
@@ -942,15 +992,15 @@ mod tests {
         f.config("{}");
         f.saved("bob");
         fs::copy(
-            state::state_path(&f.dir(), "bob"),
-            state::state_path(&f.dir(), "alice"),
+            mdkg_session::state::state_path(&f.dir(), "bob"),
+            mdkg_session::state::state_path(&f.dir(), "alice"),
         )
         .unwrap();
         assert!(mode(&f.0, &f.dir(), "alice").is_err());
-        fs::write(state::state_path(&f.dir(), "alice"), "{").unwrap();
+        fs::write(mdkg_session::state::state_path(&f.dir(), "alice"), "{").unwrap();
         assert!(mode(&f.0, &f.dir(), "alice").is_err());
         fs::write(
-            state::state_path(&f.dir(), "alice"),
+            mdkg_session::state::state_path(&f.dir(), "alice"),
             vec![b' '; (1 << 20) + 1],
         )
         .unwrap();
@@ -963,7 +1013,11 @@ mod tests {
     fn mode_refuses_a_link_even_if_its_target_is_absent() {
         let f = Fixture::new();
         fs::create_dir_all(f.dir()).unwrap();
-        std::os::unix::fs::symlink("missing", state::state_path(&f.dir(), "alice")).unwrap();
+        std::os::unix::fs::symlink(
+            "missing",
+            mdkg_session::state::state_path(&f.dir(), "alice"),
+        )
+        .unwrap();
         assert!(mode(&f.0, &f.dir(), "alice").is_err());
     }
 
@@ -1002,7 +1056,8 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let after: state::LeaseRecord = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let after: mdkg_session::state::LeaseRecord =
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(after, replacement);
     }
 
@@ -1240,9 +1295,9 @@ mod tests {
     fn a_hook_between_preview_and_reservation_changes_the_payload_floor() {
         let f = Fixture::new();
         let session = Uuid::now_v7();
-        let preview = hooks::reminded_through(&f.0, "alice", &session.to_string());
+        let preview = hook_mail::reminded_through(&f.0, "alice", &session.to_string());
         assert_eq!(preview, 0);
-        assert!(hooks::claim_reminder(
+        assert!(hook_mail::claim_reminder(
             &f.0,
             "alice",
             &session.to_string(),
@@ -1259,7 +1314,7 @@ mod tests {
         let session = Uuid::now_v7();
         let s = session.to_string();
         let batch = reserve_payload(&f.0, "alice", &session, &[header(6)]).unwrap();
-        assert!(hooks::unclaim_reminder(
+        assert!(hook_mail::unclaim_reminder(
             &f.0,
             "alice",
             &s,
@@ -1267,8 +1322,8 @@ mod tests {
             batch.previous
         ));
         let retry = reserve_payload(&f.0, "alice", &session, &[header(6)]).unwrap();
-        assert!(hooks::claim_reminder(&f.0, "alice", &s, 7));
-        assert!(!hooks::unclaim_reminder(
+        assert!(hook_mail::claim_reminder(&f.0, "alice", &s, 7));
+        assert!(!hook_mail::unclaim_reminder(
             &f.0,
             "alice",
             &s,
@@ -1306,7 +1361,7 @@ mod tests {
         room_note.room = Some("release".into());
         assert!(reserve_payload(&f.0, "alice", &session, &[room_note.clone()]).is_none());
         assert_eq!(
-            hooks::reminded_through(&f.0, "alice", &session.to_string()),
+            hook_mail::reminded_through(&f.0, "alice", &session.to_string()),
             0
         );
         let mut review = header(7);

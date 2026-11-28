@@ -234,62 +234,68 @@ fn no_hint_writes_a_literal_mdkg_command() {
         // The migration's commit message: history, which names the
         // product, not the binary that wrote it.
         (
-            "mdkg-cli/src/migrate/apply.rs",
+            "mdkg-api/src/migrate/apply.rs",
             "`mdkg migrate --rollback`.",
         ),
         // localize's own pattern.
         ("mdkg-format/src/program.rs", "\"`mdkg \""),
         // The ref-mode README's replacements: they must match the generated
         // README's own text (init_readme.md), which names the public command.
-        ("mdkg-cli/src/init.rs", "run `mdkg skills sync` to refresh"),
+        ("mdkg-api/src/init.rs", "run `mdkg skills sync` to refresh"),
         (
-            "mdkg-cli/src/init.rs",
+            "mdkg-api/src/init.rs",
             "`mdkg install`\\nrefreshes the enabled mirrors",
         ),
         (
-            "mdkg-cli/src/init.rs",
+            "mdkg-api/src/init.rs",
             "add it later with\\n`mdkg skills add",
         ),
-        ("mdkg-cli/src/init.rs", "enabled (`mdkg install --enable"),
+        ("mdkg-api/src/init.rs", "enabled (`mdkg install --enable"),
         // The ref-mode README's lead for agents: human documentation in the
         // user's repository, where `mdkg` is the published command, like the
         // README's `mdkg doctor` line.
         (
-            "mdkg-cli/src/init.rs",
+            "mdkg-api/src/init.rs",
             "Agents: read `mdkg skills show mdkg-workflow` before any task",
         ),
         (
-            "mdkg-cli/src/init.rs",
+            "mdkg-api/src/init.rs",
             "`mdkg init` in an existing clone: it would start a second graph.",
         ),
         // The AGENTS.md block install writes: the public command on PATH.
         (
-            "mdkg-run/src/install.rs",
+            "mdkg-session/src/projection.rs",
             "This project uses mdkg for its graph",
         ),
         (
-            "mdkg-run/src/install.rs",
+            "mdkg-session/src/projection.rs",
             "- Start each turn with `mdkg msg inbox`",
         ),
         (
-            "mdkg-run/src/install.rs",
+            "mdkg-session/src/projection.rs",
             "- Before editing, claim the task and every file",
         ),
         (
-            "mdkg-run/src/install.rs",
+            "mdkg-session/src/projection.rs",
             "- Run relevant checks and `mdkg validate`",
         ),
         (
-            "mdkg-run/src/install.rs",
+            "mdkg-session/src/projection.rs",
             "- Send questions, findings and handoffs through",
         ),
-        ("mdkg-run/src/install.rs", "Use `mdkg --help` for commands."),
+        (
+            "mdkg-session/src/projection.rs",
+            "Use `mdkg --help` for commands.",
+        ),
         // The OpenCode plugin's own source, as written to disk.
         (
             "mdkg-run/src/hooks.rs",
             "written by `mdkg install` from .mdkg/hooks/",
         ),
         ("mdkg-run/src/hooks.rs", "console.warn(`mdkg hook ${event}"),
+        // MCP tool descriptions written down from the CLI (P2CLI-HOST):
+        // mcp/tools.rs lists each through program::localize.
+        ("mdkg-api/src/registry/tools.rs", "`, as an MCP tool: "),
     ];
     // Every crate's shipped source, the libraries' hints included (review
     // of 591a4913).

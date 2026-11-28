@@ -123,7 +123,7 @@ impl Dir {
                 return Err(other(format!(
                     "{} must be writable by no one else; run `chmod go-w {}`",
                     common.display(),
-                    shell_quoted(&common.display().to_string())
+                    mdkg_format::shell::quote_posix(&common.display().to_string())
                 )));
             }
             match rustix::fs::mkdirat(&parent, DIR, Mode::from_raw_mode(0o700)) {
@@ -251,6 +251,10 @@ impl Dir {
     /// A failed removal's sync is returned, for the caller to report.
     fn discard_new(&self, name: &str, fd: OwnedFd) -> io::Result<()> {
         let file = File::from(fd);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "checks a service state file is idle before removal"
+        )]
         if file.try_lock().is_err() {
             return Ok(());
         }
@@ -286,7 +290,8 @@ impl Dir {
         let Some(f) = self.existing(name, false)? else {
             return Ok(false);
         };
-        match f.try_lock_shared() {
+        let acquired = f.try_lock_shared();
+        match acquired {
             Ok(()) => Ok(false),
             Err(TryLockError::WouldBlock) => Ok(true),
             Err(TryLockError::Error(e)) => Err(e),
@@ -299,7 +304,8 @@ impl Dir {
         let Some(mut f) = self.existing(LIVE_FILE, false)? else {
             return Ok(None);
         };
-        let held = match f.try_lock_shared() {
+        let acquired = f.try_lock_shared();
+        let held = match acquired {
             Ok(()) => false,
             Err(TryLockError::WouldBlock) => true,
             Err(TryLockError::Error(e)) => return Err(e),
@@ -407,7 +413,12 @@ impl ServeLock {
     ) -> Result<Self, LockError> {
         for _ in 0..3 {
             let file = open(&dir).map_err(LockError::Io)?;
-            match file.try_lock() {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "takes exclusive ownership of the service instance"
+            )]
+            let acquired = file.try_lock();
+            match acquired {
                 Ok(()) => {}
                 Err(TryLockError::WouldBlock) => return Err(LockError::Held),
                 Err(TryLockError::Error(e)) => return Err(LockError::Io(e)),
@@ -605,24 +616,13 @@ fn sync_dir(fd: &OwnedFd) -> io::Result<()> {
     // EINTR is retried, as `File::sync_all` did (Terra 1 #9126). A test's
     // fault stands in for one attempt's result, so the retry itself is
     // what it exercises (Terra 3 #9195).
-    loop {
+    mdkg_format::fs::sync_dir_fd(fd, || {
         #[cfg(test)]
-        let injected = tests::SYNC_FAULT.with(|f| f.borrow_mut().pop_front());
-        #[cfg(not(test))]
-        let injected: Option<rustix::io::Errno> = None;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let barrier = || rustix::fs::fcntl_fullfsync(fd);
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        let barrier = || rustix::fs::fsync(fd);
-        let synced = match injected {
-            Some(e) => Err(e),
-            None => barrier(),
-        };
-        match synced {
-            Err(rustix::io::Errno::INTR) => continue,
-            r => return r.map_err(io::Error::from),
+        if let Some(e) = tests::SYNC_FAULT.with(|f| f.borrow_mut().pop_front()) {
+            return Err(e.into());
         }
-    }
+        Ok(())
+    })
 }
 
 /// `e`, saying so when the removal that followed it may not be durable.
@@ -694,12 +694,6 @@ fn chmod_dir(parent: &OwnedFd, name: &str) -> rustix::io::Result<()> {
     rustix::fs::chmodat(parent, name, Mode::from_raw_mode(0o700), AtFlags::empty())
 }
 
-/// `s` as one shell word: in single quotes, each `'` closed, escaped and
-/// reopened.
-fn shell_quoted(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 /// A temp file's name for `file`, unique per call: the pid and a counter,
 /// so no two writes ever share one (Terra 1 #7077). The start's sweep
 /// removes any a crash left.
@@ -730,7 +724,8 @@ pub fn switching(common: &Path) -> io::Result<bool> {
     let Some(f) = dir.existing(LEASE_MODE_LOCK, false)? else {
         return Ok(false);
     };
-    match f.try_lock_shared() {
+    let acquired = f.try_lock_shared();
+    match acquired {
         Ok(()) => Ok(false),
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(e)) => Err(e),
@@ -845,6 +840,10 @@ impl ServeState {
         let _ = rustix::fs::unlinkat(&dir.fd, tmp.as_str(), AtFlags::empty());
         let live = dir.file(&tmp, true, true)?;
         let placed = (|| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "serializes publication of the service liveness record"
+            )]
             live.try_lock().map_err(|e| match e {
                 TryLockError::WouldBlock => other("a new serve.live is locked".into()),
                 TryLockError::Error(e) => e,
@@ -1455,6 +1454,10 @@ mod tests {
                 .write(true)
                 .open(&path)
                 .expect("the other process's open");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "simulates another process holding the service lock"
+            )]
             f.try_lock().expect("the other process's lock");
             *keep.borrow_mut() = Some(f);
             Err(rustix::io::Errno::PERM)
@@ -1555,6 +1558,10 @@ mod tests {
                 .write(true)
                 .open(&path)
                 .expect("the other process's open");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "simulates another process taking the service lock"
+            )]
             f.try_lock().expect("its lock");
             *keep.borrow_mut() = Some(f);
             Err(rustix::io::Errno::ACCESS)
@@ -1766,12 +1773,6 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "{left:?}");
         fs::remove_dir_all(&common).ok();
-    }
-
-    #[test]
-    fn the_parent_hint_names_the_repair_that_fits() {
-        // Terra 6 #8208: a path with a space is quoted for the shell.
-        assert_eq!(shell_quoted("/a b/it's"), "'/a b/it'\\''s'");
     }
 
     #[test]
@@ -2019,6 +2020,10 @@ mod tests {
     fn hold_switch(common: &Path) -> (File, ServeLock) {
         let dir = Dir::open(common, true).expect("dir");
         let mode = dir.file(LEASE_MODE_LOCK, true, true).expect("mode lock");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "simulates an exclusive lease-mode switch"
+        )]
         mode.try_lock().expect("mode lock free");
         (mode, ServeLock::acquire(common).expect("serve lock"))
     }

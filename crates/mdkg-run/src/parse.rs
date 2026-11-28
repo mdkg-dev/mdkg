@@ -3,8 +3,10 @@
 
 use serde_json::Value;
 
-use crate::error::{CODE_AGENT_FAILED, CODE_NO_REPLY, CODE_SANDBOX_MISMATCH, RunError};
-use crate::profile::{CodexSettings, Harness, Role, codex_settings};
+use crate::harness::Adapted as _;
+use crate::profile::{CodexSettings, codex_settings};
+use mdkg_session::error::{CODE_AGENT_FAILED, CODE_NO_REPLY, CODE_SANDBOX_MISMATCH, RunError};
+use mdkg_session::{Harness, Role};
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Parsed {

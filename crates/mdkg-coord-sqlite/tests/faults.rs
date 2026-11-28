@@ -42,6 +42,11 @@ const LOOP: &str = "no thread of the agent stays paused";
 
 /// A fault body the way mdkg-run builds one, with a marker the store never
 /// reads.
+/// `build` as a body the caller never refuses.
+fn ok(build: impl Fn(&FaultTally) -> Value) -> impl Fn(&FaultTally) -> Result<Value, MailError> {
+    move |t| Ok(build(t))
+}
+
 fn body(
     fault_id: &str,
     agent: &str,
@@ -86,7 +91,7 @@ fn send(
             human_hold_days: 7,
             now_ms: now,
         },
-        body(fault_id, agent, code, clears, now),
+        ok(body(fault_id, agent, code, clears, now)),
     )
     .expect("fault send")
 }
@@ -456,7 +461,7 @@ fn another_row_under_a_fault_id_is_store_damage_never_the_alert() {
                 human_hold_days: 7,
                 now_ms: 2,
             },
-            body("f1", "lane", "run.agent_failed", TURN, 2),
+            ok(body("f1", "lane", "run.agent_failed", TURN, 2)),
         )
         .unwrap_err();
     assert!(matches!(e, MailError::Integrity(_)), "{e:?}");
@@ -735,4 +740,91 @@ fn a_reply_to_a_fault_or_a_receipt_joins_its_thread() {
             .expect("reply");
         assert_eq!(reply.context_id, context, "{replied}");
     }
+}
+
+/// The `limit.reached` records in the log, as JSON.
+fn limit_records(s: &Store) -> Vec<Value> {
+    s.log_texts()
+        .expect("log")
+        .iter()
+        .map(|t| serde_json::from_str::<Value>(t).expect("record"))
+        .filter(|r| r["kind"] == "limit.reached")
+        .collect()
+}
+
+/// A turn its login's usage limit refused: its fault's first copy records
+/// the limit as `limit.reached` (the 2026-11-09 weekly refusal's), and a
+/// resend or a re-route of the same occurrence records nothing more. A
+/// fault of another code, or one with no limit, records none.
+#[test]
+fn a_limit_faults_first_copy_records_limit_reached_once() {
+    let dir = Scratch::new("limit");
+    let mut s = dir.store();
+    let limit = json!({"login": "claude", "window": "weekly", "used_pct": 100.0,
+        "reset_at": "2026-11-10T06:00:00.000Z", "status": "rejected", "windows": [],
+        "reason": null});
+    let limited = |limit: Value| {
+        move |t: &FaultTally| {
+            let mut parts = body("l1", "lane", "run.limit_reached", TURN, 1)(t);
+            parts[1]["data"]["turn_id"] = json!("turn-1");
+            parts[1]["data"]["limit"] = limit.clone();
+            Ok::<_, MailError>(parts)
+        }
+    };
+    fn out<'a>(fault_id: &'a str, to: &'a [String]) -> FaultOut<'a> {
+        FaultOut {
+            fault_id,
+            agent: "lane",
+            code: "run.limit_reached",
+            to,
+            human_hold_days: 7,
+            now_ms: 1,
+        }
+    }
+    let boss = ["boss".to_string()];
+    let sent = s
+        .send_fault(&out("l1", &boss), limited(limit.clone()))
+        .unwrap();
+    let records = limit_records(&s);
+    assert_eq!(records.len(), 1, "{records:?}");
+    let r = &records[0];
+    assert_eq!(r["subject"], json!([format!("msg:{}", sent_id(&sent))]));
+    let b = &r["body"];
+    assert_eq!(
+        (
+            &b["agent"],
+            &b["login"],
+            &b["window"],
+            &b["reset_at"],
+            &b["turn_id"]
+        ),
+        (
+            &json!("lane"),
+            &json!("claude"),
+            &json!("weekly"),
+            &json!("2026-11-10T06:00:00.000Z"),
+            &json!("turn-1")
+        )
+    );
+    // The log holds integers only: the whole percent.
+    assert_eq!(b["used_pct"], 100);
+    // The same occurrence again, and routed elsewhere: no second record.
+    let again = s
+        .send_fault(&out("l1", &boss), limited(limit.clone()))
+        .unwrap();
+    assert!(matches!(again, FaultSent::Stood(_)), "{again:?}");
+    let elsewhere = ["boss".to_string(), "other".to_string()];
+    s.send_fault(&out("l1", &elsewhere), limited(limit.clone()))
+        .unwrap();
+    assert_eq!(limit_records(&s).len(), 1);
+    // A later refusal is a new occurrence and a new record.
+    s.send_fault(&out("l2", &boss), limited(limit.clone()))
+        .unwrap();
+    assert_eq!(limit_records(&s).len(), 2);
+    // No limit in the body, or another code: no record.
+    s.send_fault(&out("l3", &boss), limited(Value::Null))
+        .unwrap();
+    send(&mut s, "f1", "lane", "run.agent_failed", TURN, &["boss"], 2);
+    assert_eq!(limit_records(&s).len(), 2);
+    assert!(s.verify_log().is_ok());
 }

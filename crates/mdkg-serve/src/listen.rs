@@ -3,11 +3,9 @@
 //!
 //! Every request on either listener goes through one path, in S5's
 //! order: the size limits (with the route's own body cap), then the
-//! route's authentication, then the router's admission, then the body,
-//! its digest, and the handler. No listener produces `Origin::Local`
-//! (#8984): host-class operations are refused by the router whoever
-//! signed, and `person approve` is served only as the remote `Present`
-//! path (#8901, Terra 3 #9112).
+//! route's authentication, then the body, its digest, and the handler.
+//! No listener produces `Origin::Local` (#8984): host-class operations
+//! are refused by the router whoever signed.
 //!
 //! On a signed request, a route or path-parameter refusal is reported
 //! only once the signature verified, so a tampered path gets the
@@ -28,8 +26,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
+use mdkg_api::ErrorKind;
 use mdkg_format::Code;
-use mdkg_graph::ErrorKind;
+use mdkg_format::event_type::{STREAM_ERROR, STREAM_HEARTBEAT};
 use mdkg_ops::registry::{Kind, OpSpec};
 use mdkg_wire::codec::{Closer, Codec, HttpConnection, Io, ReadError};
 use mdkg_wire::tls::TlsAcceptor;
@@ -41,7 +40,7 @@ use crate::http::{HeadExt, RequestHead, Response};
 use crate::limits::{Caps, Conn, Limits, Listener, Peer};
 use crate::person_proof::PersonProofs;
 use crate::refusal::Refusal;
-use crate::router::{PERSON_APPROVE, Routed, Router};
+use crate::router::{Routed, Router};
 use crate::tail::{Closed, Frames, Next};
 
 /// A stream a handler opened: its frames, and the cursor it starts from
@@ -75,10 +74,8 @@ pub trait Handlers: Send + Sync {
         head: &RequestHead,
         body: &[u8],
     ) -> Result<Response, Refusal>;
-    /// A registry operation the router admitted, its `{name}` values
-    /// decoded once (S4). A remote `person approve` carries its signed
-    /// root bytes in `body`, which the approval adapter verifies against
-    /// unchanged (orchestrator #9464 on #9112 item 2).
+    /// A registry operation the router routed to, its `{name}` values
+    /// decoded once (S4).
     fn op(
         &self,
         auth: &Authenticated,
@@ -649,9 +646,6 @@ impl Service {
             Ok(Routed::PersonEnroll | Routed::PersonProve(_)) => {
                 Some(self.limits.person_body_bytes)
             }
-            Ok(Routed::Op { op, .. }) if op.name == PERSON_APPROVE => {
-                Some(self.limits.approve_body_bytes)
-            }
             _ => None,
         }
     }
@@ -664,7 +658,7 @@ impl Service {
         head: &RequestHead,
     ) -> Step {
         // Each request reads the repository fresh (#13066 D2).
-        mdkg_git::fresh_reads();
+        mdkg_api::git_env::fresh_reads();
         // Whether a body is declared: a refusal before it is read closes
         // the connection.
         let declared =
@@ -708,9 +702,6 @@ impl Service {
         // After the origin, which authentication checked first (Terra 2
         // #9922).
         if let Err(e) = media(head, declared) {
-            return refused(&e, declared);
-        }
-        if let Err(e) = self.router.admit(&routed, &auth) {
             return refused(&e, declared);
         }
         // A later request is charged on its head; the first only once its
@@ -834,18 +825,18 @@ impl Service {
                         Some(seq),
                         cursor.as_deref(),
                     );
-                    (Some(id), "mdkg.stream.error".to_owned(), data, false)
+                    (Some(id), STREAM_ERROR.to_owned(), data, false)
                 }
                 Next::Heartbeat => {
                     let data = self.heartbeat(cursor.as_deref());
-                    (None, "mdkg.stream.heartbeat".to_owned(), data, false)
+                    (None, STREAM_HEARTBEAT.to_owned(), data, false)
                 }
                 // A drain is a normal close: the client resumes (A15).
                 Next::Closed(Closed::Draining) => break,
                 Next::Closed(why) => {
                     let (code, reason) = closed_code(why);
                     let data = self.stream_error(code, reason, None, cursor.as_deref());
-                    (None, "mdkg.stream.error".to_owned(), data, true)
+                    (None, STREAM_ERROR.to_owned(), data, true)
                 }
             };
             ok = self
@@ -896,7 +887,7 @@ impl Service {
             "id": id,
             "cursor": cursor.unwrap_or_default(),
             "type": kind,
-            "time": rfc3339_ms(self.gate.now_ms()),
+            "time": mdkg_format::time::rfc3339_ms(self.gate.now_ms()),
             "actor": "mdkg:serve",
             "subjects": [],
             "durable": false,
@@ -907,7 +898,7 @@ impl Service {
 
     /// `mdkg.stream.heartbeat`, with the stream's head cursor (A9).
     fn heartbeat(&self, cursor: Option<&str>) -> String {
-        self.ephemeral_frame("mdkg.stream.heartbeat", cursor, json!({"head": cursor}))
+        self.ephemeral_frame(STREAM_HEARTBEAT, cursor, json!({"head": cursor}))
     }
 
     /// `mdkg.stream.error`: `{diagnostics, head}` (A15), and the `seq` of
@@ -931,7 +922,7 @@ impl Service {
         if let Some(seq) = seq {
             data["seq"] = Value::from(seq);
         }
-        self.ephemeral_frame("mdkg.stream.error", cursor, data)
+        self.ephemeral_frame(STREAM_ERROR, cursor, data)
     }
 
     fn enroll(
@@ -1229,35 +1220,6 @@ fn closed_code(why: Closed) -> (&'static str, &'static str) {
     }
 }
 
-/// Year, month and day of `days` since 1970-01-01 (Howard Hinnant's
-/// civil-from-days).
-fn civil(days: u64) -> (i64, u64, u64) {
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m as u64, d as u64)
-}
-
-/// RFC 3339 UTC to the millisecond: `2026-10-30T03:08:38.123Z`.
-fn rfc3339_ms(ms: u64) -> String {
-    let secs = ms / 1000;
-    let (y, m, d) = civil(secs / 86_400);
-    let rem = secs % 86_400;
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60,
-        ms % 1000
-    )
-}
-
 /// An IMF-fixdate (RFC 9110): `Thu, 29 Oct 2026 03:30:00 GMT`.
 fn http_date(secs: u64) -> String {
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
@@ -1266,7 +1228,7 @@ fn http_date(secs: u64) -> String {
     ];
     let days = secs / 86_400;
     let rem = secs % 86_400;
-    let (y, m, d) = civil(days);
+    let (y, m, d) = mdkg_format::time::civil_from_days(days as i64);
     format!(
         "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
         DAYS[(days % 7) as usize],

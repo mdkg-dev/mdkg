@@ -5,11 +5,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mdkg_run::error::{CODE_AGENT_FAILED, CODE_SANDBOX_MISMATCH};
-use mdkg_run::mail::Import;
+use mdkg_run::Outcome;
+use mdkg_run::mail::LauncherMail;
 use mdkg_run::state::{self, SpecFlags};
 use mdkg_run::turn::{self, TurnOptions};
-use mdkg_run::{ErrorKind, Harness, Inbox, Mail, Message, Outcome, Role, RunError};
+use mdkg_session::error::{CODE_AGENT_FAILED, CODE_SANDBOX_MISMATCH};
+use mdkg_session::install::worktree;
+use mdkg_session::mail::{HeldNode, Import, Inbox, Mail, Message, TaskTags};
+use mdkg_session::{ErrorKind, RunError};
+use mdkg_session::{Harness, Role};
 
 /// Records every call; serves a fixed inbox until it is acked.
 #[derive(Debug, Default)]
@@ -39,6 +43,8 @@ struct FakeMail {
     leases: Vec<String>,
     /// Every `holds` question, as `actor scope`.
     asked: Vec<String>,
+    /// How many times a turn said its harness had exited.
+    turns_ended: usize,
     /// The launcher's own notes: (to, reply_to, text).
     notes: Vec<(String, Option<String>, String)>,
     /// Every note fails, as when the mail CLI is missing.
@@ -86,12 +92,35 @@ struct FakeMail {
     crash_after_fault_send: Option<PathBuf>,
     /// The answer-send watermark before and after a fake turn.
     sent_history: std::collections::VecDeque<u64>,
+    /// Lease requests waiting on the agent, as `lease_requests` returns.
+    lease_requests: Vec<mdkg_session::mail::LeaseRequest>,
+    /// The graph nodes the agent holds leases on, as `held_nodes` returns.
+    nodes_held: Vec<String>,
+    /// Reads of `held_nodes` answered before `nodes_held`, in order:
+    /// `None` fails the read.
+    held_reads: std::collections::VecDeque<Option<Vec<String>>>,
+    computer_use_tasks: Vec<String>,
 }
 
 impl Mail for FakeMail {
+    fn turn_ended(&mut self) {
+        self.turns_ended += 1;
+    }
+    fn tasks_have_tag(&mut self, tasks: &[String], held: &[HeldNode], tag: &str) -> TaskTags {
+        let mut result = TaskTags::default();
+        for task in tasks {
+            let key = format!(".mdkg#{task}");
+            if held.iter().any(|node| node.key == key) {
+                result.matched |= tag == "computer-use" && self.computer_use_tasks.contains(task);
+            } else {
+                result.unreadable.push(task.clone());
+            }
+        }
+        result
+    }
     fn attest_review_import(
         &mut self,
-        proof: &mdkg_run::mail::ReviewImport<'_>,
+        proof: &mdkg_session::mail::ReviewImport<'_>,
     ) -> Result<(), RunError> {
         assert!(proof.file.is_file());
         self.review_imports.push((
@@ -120,7 +149,10 @@ impl Mail for FakeMail {
             .extend(messages.iter().map(|m| m.message_id.clone()));
         Ok(())
     }
-    fn import_digest(&mut self, i: &mdkg_run::mail::DigestImport<'_>) -> Result<String, RunError> {
+    fn import_digest(
+        &mut self,
+        i: &mdkg_session::mail::DigestImport<'_>,
+    ) -> Result<String, RunError> {
         if let Some(e) = &self.import_error {
             return Err(e.clone());
         }
@@ -133,30 +165,11 @@ impl Mail for FakeMail {
         ));
         Ok("digest-reply".into())
     }
-    fn fault_send(
-        &mut self,
-        fault: &mdkg_run::fault::Fault,
-    ) -> Result<mdkg_run::mail::FaultSent, RunError> {
-        if self.fault_fails {
-            return Err(RunError::failure("run.mail_failed", "store unavailable"));
-        }
-        let id = mdkg_run::fault::message_id(&fault.fault_id, 0);
-        if self.faults.iter().any(|f| f.fault_id == fault.fault_id) {
-            return Ok(mdkg_run::mail::FaultSent::Stood(id));
-        }
-        self.faults.push(fault.clone());
-        if let Some(stored) = &self.crash_after_fault_send {
-            fs::write(stored, serde_json::to_vec(fault).expect("fault JSON"))
-                .expect("store the fault");
-            std::process::exit(79);
-        }
-        Ok(mdkg_run::mail::FaultSent::Sent(id))
-    }
     fn fault_clear(&mut self, agent: &str, condition: &str) -> Result<Vec<String>, RunError> {
         self.cleared.push((agent.into(), condition.into()));
         Ok(Vec::new())
     }
-    fn receipt_send(&mut self, _: &mdkg_run::mail::Receipt<'_>) -> Result<String, RunError> {
+    fn receipt_send(&mut self, _: &mdkg_session::mail::Receipt<'_>) -> Result<String, RunError> {
         if self.crash_during_receipt_send {
             std::process::exit(78);
         }
@@ -178,6 +191,8 @@ impl Mail for FakeMail {
         let messages: Vec<Message> = unacked.into_iter().take(limit).cloned().collect();
         let cursor = messages.iter().map(|m| m.seq).max();
         Ok(Inbox {
+            // As `msg inbox --lease-requests` names them.
+            lease_requests: self.lease_requests.clone(),
             messages,
             cursor,
             more,
@@ -244,7 +259,11 @@ impl Mail for FakeMail {
         Ok(())
     }
 
-    fn release_clean(&mut self, agent: &str, top: &Path) -> Result<(), RunError> {
+    fn release_clean(
+        &mut self,
+        agent: &str,
+        top: &Path,
+    ) -> Result<mdkg_session::mail::CleanRelease, RunError> {
         self.cleaned.push((agent.into(), top.to_path_buf()));
         if self.clean_failures > 0 {
             self.clean_failures -= 1;
@@ -253,7 +272,7 @@ impl Mail for FakeMail {
                 "the coordinator store is busy",
             ));
         }
-        Ok(())
+        Ok(mdkg_session::mail::CleanRelease::default())
     }
 
     fn claim(&mut self, scope: &str) -> Result<(), RunError> {
@@ -327,7 +346,7 @@ impl Mail for FakeMail {
         Ok(())
     }
 
-    fn note(&mut self, n: &mdkg_run::mail::Note<'_>) -> Result<String, RunError> {
+    fn note(&mut self, n: &mdkg_session::mail::Note<'_>) -> Result<String, RunError> {
         if self.note_fails {
             return Err(RunError::failure("run.mail_failed", "no mail CLI"));
         }
@@ -344,6 +363,44 @@ impl Mail for FakeMail {
                 .leases
                 .iter()
                 .any(|l| scope == l || scope.starts_with(&format!("{l}/"))))
+    }
+}
+impl LauncherMail for FakeMail {
+    fn held_nodes(&mut self, _agent: &str) -> Result<Vec<HeldNode>, RunError> {
+        let keys = match self.held_reads.pop_front() {
+            Some(Some(nodes)) => nodes,
+            Some(None) => Err(RunError::failure(
+                mdkg_session::error::CODE_MAIL_FAILED,
+                "a transient read error",
+            ))?,
+            None => self.nodes_held.clone(),
+        };
+        Ok(keys
+            .into_iter()
+            .map(|key| HeldNode {
+                key,
+                scope: String::new(),
+            })
+            .collect())
+    }
+    fn fault_send(
+        &mut self,
+        fault: &mdkg_run::fault::Fault,
+    ) -> Result<mdkg_session::mail::FaultSent, RunError> {
+        if self.fault_fails {
+            return Err(RunError::failure("run.mail_failed", "store unavailable"));
+        }
+        let id = mdkg_run::fault::message_id(&fault.fault_id, 0);
+        if self.faults.iter().any(|f| f.fault_id == fault.fault_id) {
+            return Ok(mdkg_session::mail::FaultSent::Stood(id));
+        }
+        self.faults.push(fault.clone());
+        if let Some(stored) = &self.crash_after_fault_send {
+            fs::write(stored, serde_json::to_vec(fault).expect("fault JSON"))
+                .expect("store the fault");
+            std::process::exit(79);
+        }
+        Ok(mdkg_session::mail::FaultSent::Sent(id))
     }
 }
 
@@ -474,6 +531,79 @@ fn opts(fake: &str) -> TurnOptions {
 }
 
 #[test]
+fn supervised_codex_turns_keep_helpers_for_held_computer_use_tasks() {
+    const GUI: &str = "task-01a10000-0000-7000-8000-00000000000a";
+    const OTHER: &str = "task-01a10000-0000-7000-8000-00000000000b";
+    let setup = Setup::new("supervised-codex-helpers");
+    let mut agent = setup.agent("lane", Harness::Codex, Role::Worker);
+    let preview = TurnOptions {
+        dry_run: true,
+        mail_triggered: true,
+        ..opts("fake-codex.sh")
+    };
+    for (assigned, held, reports_to, keep) in [
+        (OTHER, None, true, false),
+        (GUI, None, false, false),
+        (GUI, None, true, false),
+        (GUI, Some(GUI), true, true),
+        (OTHER, Some(GUI), true, true),
+    ] {
+        let mut wake = message("m1", 1, "handoff", "work on the named task");
+        if !reports_to {
+            wake.sender = "other-lane".into();
+        }
+        wake.nodes.push(assigned.into());
+        let mut mail = FakeMail {
+            inbox: vec![wake],
+            nodes_held: held.into_iter().map(|id| format!(".mdkg#{id}")).collect(),
+            computer_use_tasks: vec![GUI.into()],
+            ..FakeMail::default()
+        };
+        let report = turn::turn(&mut mail, &setup.dir, &mut agent, &preview).expect("turn preview");
+        let argv = report.command.expect("Codex command").args;
+        assert_eq!(
+            argv.iter()
+                .filter(|arg| arg.starts_with("plugins."))
+                .count(),
+            if keep { 0 } else { 5 },
+            "assigned={assigned}, held={held:?}, reports_to={reports_to}"
+        );
+    }
+}
+
+#[test]
+fn supervised_codex_turn_logs_an_unreadable_task_and_disables_helpers() {
+    const TASK: &str = "task-01a10000-0000-7000-8000-00000000000a";
+    let s = Setup::new("supervised-codex-unreadable-task");
+    let mut agent = s.agent("lane", Harness::Codex, Role::Worker);
+    let mut wake = message("m1", 1, "handoff", "work on the named task");
+    wake.nodes.push(TASK.into());
+    let mut mail = FakeMail {
+        inbox: vec![wake],
+        computer_use_tasks: vec![TASK.into()],
+        ..FakeMail::default()
+    };
+    let options = TurnOptions {
+        mail_triggered: true,
+        ..opts("fake-codex.sh")
+    };
+    turn::turn(&mut mail, &s.dir, &mut agent, &options).expect("turn");
+    assert!(s.read("codex.args").contains("plugins."));
+
+    let index = turn::index::read(&s.dir, "lane").expect("index");
+    let entry = index.entries.last().expect("turn entry");
+    let events = mdkg_session::journal::read(&s.dir, "lane", &entry.start.turn_id)
+        .expect("journal read")
+        .expect("journal");
+    assert!(events.iter().any(|event| {
+        event.kind == "status"
+            && event.data["text"].as_str().is_some_and(|text| {
+                text.contains(TASK) && text.contains("Codex desktop helpers are disabled")
+            })
+    }));
+}
+
+#[test]
 fn no_mail_and_no_task_is_idle_and_runs_nothing() {
     let s = Setup::new("idle");
     let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
@@ -483,6 +613,28 @@ fn no_mail_and_no_task_is_idle_and_runs_nothing() {
     assert!(s.read("claude.args").is_empty());
     assert_eq!(mail.claims, ["run:lane"]);
     assert_eq!(mail.releases, ["run:lane"]);
+}
+
+/// A turn rings its store's waiters once its harness exits, whoever runs
+/// it (a supervisor, `agents up --once`, `turn`): a sandboxed agent's
+/// writes may not have rung, and no waiter takes a timed look. A dry run
+/// starts no harness and rings nothing.
+#[test]
+fn a_turn_rings_once_when_its_harness_exits() {
+    let s = Setup::new("ended");
+    let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
+    let mut mail = FakeMail {
+        inbox: vec![message("m1", 1, "note", "exercise the worker")],
+        ..FakeMail::default()
+    };
+    turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh")).expect("turn");
+    assert!(!s.read("claude.args").is_empty(), "the harness ran");
+    assert_eq!(mail.turns_ended, 1);
+    let mut dry = opts("fake-claude.sh");
+    dry.dry_run = true;
+    mail.inbox = vec![message("m2", 2, "note", "again")];
+    turn::turn(&mut mail, &s.dir, &mut agent, &dry).expect("dry run");
+    assert_eq!(mail.turns_ended, 1, "a dry run rings nothing");
 }
 
 #[test]
@@ -519,10 +671,7 @@ fn workers_use_common_ref_storage_without_show_ref_format() {
             ])
             .env(CHILD, &wrapper)
             .env(PROBES, s.dir.parent().expect("base").join("probes"))
-            .env(
-                "MDKG_TEST_REF_STORAGE_GIT",
-                &mdkg_coord_sqlite::git::git_program().0,
-            )
+            .env("MDKG_TEST_REF_STORAGE_GIT", &mdkg_git::git_program().0)
             .env("PATH", path)
             .env_remove("MDKG_RUN_TURN")
             .output()
@@ -536,7 +685,7 @@ fn workers_use_common_ref_storage_without_show_ref_format() {
     }
 
     assert_eq!(
-        mdkg_coord_sqlite::git::git_program().0,
+        mdkg_git::git_program().0,
         PathBuf::from(std::env::var_os(CHILD).expect("wrapper"))
     );
     let s = Setup::new("git-ref-storage-turn");
@@ -550,9 +699,9 @@ fn workers_use_common_ref_storage_without_show_ref_format() {
     assert_eq!(report.outcome, Outcome::Replied);
     assert!(!s.read("claude.args").is_empty());
 
-    let common = mdkg_coord_sqlite::git::common_dir(&s.work).expect("common dir");
-    let names = mdkg_run::orchestration::Names::default();
-    let planned = turn::plan_agent_worktree(&common, "planned", "base", &names, &[])
+    let common = mdkg_git::common_dir(&s.work).expect("common dir");
+    let names = mdkg_session::orchestration::Names::default();
+    let planned = worktree::plan_agent_worktree(&common, "planned", "base", &names, &[])
         .expect("planned worktree with pre-2.44 Git commands");
     let mut agent = state::resolve(
         "planned",
@@ -589,7 +738,7 @@ fn workers_use_common_ref_storage_without_show_ref_format() {
 fn worker_ref_storage_failures_preserve_safe_reasons_and_repair_hints() {
     let s = Setup::new("ref-storage-diagnostic");
     let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
-    let common = mdkg_coord_sqlite::git::common_dir(&s.work).expect("common dir");
+    let common = mdkg_git::common_dir(&s.work).expect("common dir");
     let config = common.join("config");
     let mut bytes = fs::read(&config).expect("config");
     // Git ignores this comment, but the helper rejects NUL anywhere in
@@ -603,11 +752,11 @@ fn worker_ref_storage_failures_preserve_safe_reasons_and_repair_hints() {
     };
     let active = turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh"))
         .expect_err("active worker refuses NUL config");
-    let planned = turn::plan_agent_worktree(
+    let planned = worktree::plan_agent_worktree(
         &common,
         "planned",
         "base",
-        &mdkg_run::orchestration::Names::default(),
+        &mdkg_session::orchestration::Names::default(),
         &[],
     )
     .expect_err("planned worker refuses NUL config");
@@ -628,6 +777,47 @@ fn worker_ref_storage_failures_preserve_safe_reasons_and_repair_hints() {
         assert!(hint.contains("readable, valid common Git config"), "{hint}");
     }
     assert!(s.read("claude.args").is_empty(), "no harness after refusal");
+}
+
+/// A lease request waiting on the agent heads its turn's prompt, once,
+/// above the operator's instructions and the mail.
+#[test]
+fn a_waiting_lease_request_heads_the_turn_prompt_once() {
+    let s = Setup::new("claude");
+    let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
+    let request = mdkg_session::mail::LeaseRequest {
+        message_id: "q1".into(),
+        sender: "other-lane".into(),
+        lease: "lease-7".into(),
+        path: "src/lib.rs".into(),
+    };
+    let mut mail = FakeMail {
+        inbox: vec![message("m1", 7, "handoff", "please pick up task-20")],
+        lease_requests: vec![request],
+        ..FakeMail::default()
+    };
+    let mut o = opts("fake-claude.sh");
+    o.task = Some("Operator instructions here.".into());
+    turn::turn(&mut mail, &s.dir, &mut agent, &o).expect("turn");
+    let prompt = s.read("claude.prompt");
+    let line = "- other-lane asked for src/lib.rs (your lease lease-7), message q1.";
+    assert_eq!(prompt.matches(line).count(), 1, "{prompt}");
+    let at = prompt.find(line).expect("listed");
+    assert!(
+        at < prompt.find("Operator instructions here.").expect("task"),
+        "{prompt}"
+    );
+    assert!(
+        at < prompt.find("arrived for you").expect("mail"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("`msg send --reply-to q1`"), "{prompt}");
+
+    // Answered or released, it's gone from the next turn.
+    mail.lease_requests.clear();
+    mail.inbox = vec![message("m2", 8, "handoff", "next")];
+    turn::turn(&mut mail, &s.dir, &mut agent, &o).expect("turn");
+    assert!(!s.read("claude.prompt").contains("Lease requests waiting"));
 }
 
 #[test]
@@ -664,14 +854,14 @@ fn a_claude_worker_replies_then_resumes_its_session() {
     }
     let session = agent.session.clone().expect("session recorded");
     assert_eq!(
-        state::load(&s.dir, "lane")
+        mdkg_session::state::load::<state::AgentState>(&s.dir, "lane")
             .expect("state")
             .expect("saved")
             .session,
         Some(session.clone())
     );
     // The turn's files hold message bodies, so they're gone after a reply.
-    let turns = state::turns_dir(&s.dir, "lane");
+    let turns = mdkg_session::state::turns_dir(&s.dir, "lane");
     assert_eq!(turn_files(&turns), 0);
 
     mail.inbox.push(message("m2", 8, "note", "and task-21"));
@@ -684,6 +874,151 @@ fn a_claude_worker_replies_then_resumes_its_session() {
         "acked mail isn't shown again"
     );
     assert_eq!(agent.turns, 2);
+}
+
+/// A worker's turn that begins on a task its session hasn't worked starts
+/// a fresh session, on every harness; a turn on the same task resumes, and
+/// the `resume` session policy keeps resuming (decided 2026-11-13). The
+/// turn's index start line names why.
+#[test]
+fn a_turn_on_a_new_task_starts_a_fresh_session_on_every_harness() {
+    const A: &str = "task-01a10000-0000-7000-8000-00000000000a";
+    const B: &str = "task-01a10000-0000-7000-8000-00000000000b";
+    const C: &str = "task-01a10000-0000-7000-8000-00000000000c";
+    for (harness, fake, args_file) in [
+        (Harness::Claude, "fake-claude.sh", "claude.args"),
+        (Harness::Codex, "fake-codex.sh", "codex.args"),
+        (Harness::OpenCode, "fake-opencode.sh", "opencode.args"),
+    ] {
+        let s = Setup::new(&format!("fresh-task-{harness:?}"));
+        let mut agent = s.agent("lane", harness, Role::Worker);
+        if harness == Harness::OpenCode {
+            agent.spec.model = Some("anthropic/claude-haiku".into());
+        }
+        let on = TurnOptions {
+            fresh_per_task: true,
+            user_codex_home: Some(s.work.join("fake-codex-home")),
+            ..opts(fake)
+        };
+        let mut mail = FakeMail::default();
+        let mut seq = 0;
+        let mut turn_on = |mail: &mut FakeMail,
+                           agent: &mut mdkg_run::AgentState,
+                           o: &TurnOptions,
+                           nodes: &[&str]|
+         -> (Option<String>, String) {
+            seq += 1;
+            let mut m = message(&format!("m{seq}"), seq, "note", "work");
+            m.nodes = nodes.iter().map(|n| n.to_string()).collect();
+            mail.inbox.push(m);
+            let resumed = agent.session.clone();
+            turn::turn(mail, &s.dir, agent, o).expect("turn");
+            let index = mdkg_run::turn::index::read(&s.dir, "lane").expect("index");
+            let start = &index.entries.last().expect("indexed").start;
+            let args = s.read(args_file);
+            let resumes = resumed.is_some_and(|id| {
+                args.contains(&format!("--resume\n{id}\n"))
+                    || args.contains(&format!("resume\n{id}\n"))
+                    || args.contains(&format!("--session\n{id}\n"))
+            });
+            (
+                start.session_start.clone(),
+                if resumes { "resumes" } else { "new" }.to_string(),
+            )
+        };
+        // The first turn has no session; it records the task it began on.
+        assert_eq!(
+            turn_on(&mut mail, &mut agent, &on, &[A]),
+            (Some("first_turn".into()), "new".into()),
+            "{harness:?}"
+        );
+        let first = agent.session.clone().expect("a session");
+        let worked = agent.worked.clone().expect("recorded");
+        assert_eq!(
+            (worked.session.as_str(), worked.tasks.as_slice()),
+            (first.as_str(), [A.to_string()].as_slice())
+        );
+        // The same task, named again or held, resumes.
+        mail.nodes_held = vec![format!(".mdkg#{A}")];
+        assert_eq!(
+            turn_on(&mut mail, &mut agent, &on, &[A]),
+            (Some("resumed".into()), "resumes".into()),
+            "{harness:?}"
+        );
+        // A new task, named by the supervisor's mail: a fresh session.
+        mail.nodes_held.clear();
+        assert_eq!(
+            turn_on(&mut mail, &mut agent, &on, &[B]),
+            (Some("new_task".into()), "new".into()),
+            "{harness:?}"
+        );
+        assert_eq!(
+            agent.worked.as_ref().map(|w| w.tasks.clone()),
+            Some(vec![B.to_string()])
+        );
+        // `agents status` names it on the agent's last turn.
+        let view = mdkg_run::turn::observe::agent(&s.dir, "lane", &[], false);
+        assert_eq!(
+            view.last_turn.and_then(|t| t.session_start).as_deref(),
+            Some("new_task")
+        );
+        // A new task the agent holds a lease on, with mail naming nothing.
+        mail.nodes_held = vec![format!(".mdkg#{C}")];
+        assert_eq!(
+            turn_on(&mut mail, &mut agent, &on, &[]),
+            (Some("new_task".into()), "new".into()),
+            "{harness:?}"
+        );
+        // A task claimed during a turn on another one isn't the session's:
+        // the turn on C resumes, and the next turn, holding both, starts
+        // fresh.
+        let (c, a) = (format!(".mdkg#{C}"), format!(".mdkg#{A}"));
+        mail.held_reads = [Some(vec![c.clone()]), Some(vec![c.clone(), a.clone()])].into();
+        assert_eq!(
+            turn_on(&mut mail, &mut agent, &on, &[]),
+            (Some("resumed".into()), "resumes".into()),
+            "{harness:?}"
+        );
+        mail.nodes_held = vec![c, a];
+        assert_eq!(
+            turn_on(&mut mail, &mut agent, &on, &[]),
+            (Some("new_task".into()), "new".into()),
+            "{harness:?}"
+        );
+        // A failed lease read still starts the task the mail names fresh.
+        mail.held_reads = [None].into();
+        assert_eq!(
+            turn_on(&mut mail, &mut agent, &on, &[B]),
+            (Some("new_task".into()), "new".into()),
+            "{harness:?}"
+        );
+        // Switched off, a new task resumes the session.
+        let off = TurnOptions {
+            fresh_per_task: false,
+            ..on.clone()
+        };
+        mail.nodes_held.clear();
+        assert_eq!(
+            turn_on(&mut mail, &mut agent, &off, &[A]),
+            (Some("resumed".into()), "resumes".into()),
+            "{harness:?}"
+        );
+        // An operator's --fresh is a rotation, and capacity recovery names
+        // itself; both start a fresh session.
+        let mut rotate = on.clone();
+        rotate.flags.fresh = true;
+        assert_eq!(
+            turn_on(&mut mail, &mut agent, &rotate, &[A]),
+            (Some("rotation".into()), "new".into()),
+            "{harness:?}"
+        );
+        rotate.fresh_reason = Some(turn::session::CAPACITY);
+        assert_eq!(
+            turn_on(&mut mail, &mut agent, &rotate, &[A]),
+            (Some("capacity".into()), "new".into()),
+            "{harness:?}"
+        );
+    }
 }
 
 #[test]
@@ -703,7 +1038,7 @@ fn a_failed_turn_imports_and_acks_nothing_and_keeps_its_files() {
     assert_eq!(agent.session, None, "no session to resume");
     assert_eq!(agent.cursor, Some(3), "the next wake waits for newer mail");
     assert!(
-        state::turns_dir(&s.dir, "lane")
+        mdkg_session::state::turns_dir(&s.dir, "lane")
             .join("turn-1.stderr")
             .is_file()
     );
@@ -713,6 +1048,54 @@ fn a_failed_turn_imports_and_acks_nothing_and_keeps_its_files() {
         .expect_err("error result");
     assert_eq!(e.code, CODE_AGENT_FAILED);
     assert!(mail.acked.is_empty());
+}
+
+/// R9's runner half: a gate that refuses (exit 125) without naming the
+/// harness in the live-turn record ends the turn not_started in its index
+/// and journal; the harness never ran, nothing is acked and no session is
+/// kept.
+#[test]
+fn a_gate_that_refuses_ends_the_turn_not_started() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new("gate-refused");
+    let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
+    let mut mail = FakeMail {
+        inbox: vec![message("m1", 3, "note", "hello")],
+        ..FakeMail::default()
+    };
+    let gate = s.work.join("refusing-gate.sh");
+    fs::write(&gate, "#!/bin/sh\nexit 125\n").expect("gate");
+    fs::set_permissions(&gate, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let gated = TurnOptions {
+        gate: Some(gate),
+        ..opts("fake-claude.sh")
+    };
+    let e = turn::turn(&mut mail, &s.dir, &mut agent, &gated).expect_err("refused");
+    assert_eq!(e.code, CODE_AGENT_FAILED);
+    assert!(
+        e.message
+            .contains("the turn gate didn't start the harness (exit 125)"),
+        "{}",
+        e.message
+    );
+    assert!(!s.work.join("claude.args").exists(), "never launched");
+    assert!(mail.imports.is_empty() && mail.acked.is_empty());
+    assert_eq!(mail.releases, ["run:lane"], "the lease is released anyway");
+    assert_eq!(agent.session, None, "no session to resume");
+    // The turn's index end line and its journal say it never started
+    // (`agents status` reads any receipt that isn't ok as failed).
+    let index = mdkg_run::turn::index::read(&s.dir, "lane").expect("index");
+    let entry = index.entries.last().expect("the refused turn is indexed");
+    let end = entry.end.as_ref().expect("its end line");
+    assert_eq!(end.outcome, "not_started");
+    let events = mdkg_session::journal::read(&s.dir, "lane", &entry.start.turn_id)
+        .expect("journal")
+        .expect("kept");
+    let ended = events
+        .iter()
+        .rfind(|e| e.kind == "turn.ended")
+        .expect("ended");
+    assert_eq!(ended.data["outcome"], "not_started");
 }
 
 #[test]
@@ -741,7 +1124,7 @@ fn a_refused_reply_acks_its_request_as_refused_without_echoing_it() {
     for shown in [outcome.as_str(), e.message.as_str(), hint.as_str()] {
         assert!(!shown.contains("claude reply"), "{shown}");
     }
-    let kept = state::turns_dir(&s.dir, "lane").join("turn-1.reply");
+    let kept = mdkg_session::state::turns_dir(&s.dir, "lane").join("turn-1.reply");
     assert_eq!(fs::read_to_string(kept).expect("kept"), "claude reply");
 
     // A later request is the one the next turn answers.
@@ -835,6 +1218,36 @@ fn a_failed_import_that_isnt_a_refusal_acks_nothing() {
         .expect_err("the import fails");
     assert_eq!(e.code, "coord.store_failed");
     assert!(mail.acked.is_empty(), "a later turn answers it");
+}
+
+/// Any refusal of the reply, not only the two filters', acks the shown
+/// mail as refused and keeps the reply, so no refusal shows the same mail
+/// to the next turn again (a re-wake loop): an address the import can't
+/// take, a kind it refuses.
+#[test]
+fn any_refused_import_acks_its_mail_and_keeps_the_reply() {
+    for code in ["msg.bad_id", "msg.bad_kind", "usage.invalid_arguments"] {
+        let s = Setup::new("import-refused");
+        let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
+        let mut mail = FakeMail {
+            inbox: vec![message("m1", 3, "question", "hello")],
+            import_error: Some(RunError::usage(code, "refused; nothing was stored")),
+            ..FakeMail::default()
+        };
+        let e = turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh"))
+            .expect_err("the import is refused");
+        assert_eq!(e.code, code);
+        assert_eq!(
+            mail.acked,
+            ["m1"],
+            "{code}: the next turn doesn't see it again"
+        );
+        let outcome = &mail.outcomes[0];
+        assert!(outcome.starts_with("refused: "), "{code}: {outcome}");
+        assert!(outcome.contains("mdkg's mail checks"), "{code}: {outcome}");
+        let kept = mdkg_session::state::turns_dir(&s.dir, "lane").join("turn-1.reply");
+        assert_eq!(fs::read_to_string(kept).expect("kept"), "claude reply");
+    }
 }
 
 #[test]
@@ -1246,7 +1659,10 @@ fn a_dry_run_changes_nothing() {
     assert!(r.command.is_some());
     assert!(mail.claims.is_empty() && mail.acked.is_empty());
     assert!(s.read("codex.args").is_empty());
-    assert_eq!(state::load(&s.dir, "lane").expect("state"), None);
+    assert_eq!(
+        mdkg_session::state::load::<state::AgentState>(&s.dir, "lane").expect("state"),
+        None
+    );
 }
 
 #[test]
@@ -1362,7 +1778,7 @@ fn a_wrong_codex_sandbox_is_stopped_early_and_drops_the_session() {
     );
     assert_eq!(agent.session, None);
     assert_eq!(
-        state::load(&s.dir, "codex:pr2")
+        mdkg_session::state::load::<state::AgentState>(&s.dir, "codex:pr2")
             .expect("state")
             .expect("saved")
             .session,
@@ -1394,7 +1810,7 @@ fn a_reply_clears_files_left_by_earlier_failed_turns() {
     };
     fs::write(s.work.join("fake-mode"), "crash").expect("w");
     turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh")).expect_err("fails");
-    let turns = state::turns_dir(&s.dir, "lane");
+    let turns = mdkg_session::state::turns_dir(&s.dir, "lane");
     assert!(turns.join("turn-1.stdout").is_file());
     fs::remove_file(s.work.join("fake-mode")).expect("rm");
     mail.inbox.push(message("m2", 2, "note", "more"));
@@ -1922,6 +2338,24 @@ fn a_nested_repository_is_refused_for_every_harness() {
         let e = turn::turn(&mut mail, &s.dir, &mut agent, &opts(fake)).expect_err("nested");
         assert!(e.message.contains("vendor/lib/.git in"), "{}", e.message);
         assert!(e.message.contains("nested repository"), "{}", e.message);
+        // The hint names the nested repository and where it can go: the
+        // agent's scratch folder, outside every worktree.
+        let hint = e.hint.as_deref().expect("a hint");
+        assert!(
+            hint.contains("move the nested repository vendor/lib out of"),
+            "{hint}"
+        );
+        let common =
+            fs::canonicalize(s.dir.parent().expect("base").join("repo/.git")).expect("common");
+        let scratch = common.join("mdkg/scratch").join(name);
+        assert!(
+            hint.contains(&format!("scratch folder {}", scratch.display())),
+            "{hint}"
+        );
+        assert!(
+            hint.contains(&format!("scratch path --as {name}`")),
+            "{hint}"
+        );
     }
 }
 
@@ -2020,7 +2454,9 @@ fn a_spec_changed_while_a_turn_waited_wins_over_the_callers_copy() {
         s.read("claude.args")
             .contains("--permission-mode\nmanual\n")
     );
-    let saved = state::load(&s.dir, "lane").expect("state").expect("saved");
+    let saved = mdkg_session::state::load::<state::AgentState>(&s.dir, "lane")
+        .expect("state")
+        .expect("saved");
     assert_eq!(saved.spec.role, Role::Reviewer);
 }
 
@@ -2039,7 +2475,7 @@ fn files_kept_with_keep_logs_survive_later_turns() {
     turn::turn(&mut mail, &s.dir, &mut agent, &keep).expect("kept turn");
     mail.inbox.push(message("m2", 2, "note", "y"));
     turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh")).expect("turn");
-    let turns = state::turns_dir(&s.dir, "lane");
+    let turns = mdkg_session::state::turns_dir(&s.dir, "lane");
     assert!(turns.join("turn-1.stdout").is_file());
     assert!(!turns.join("turn-2.stdout").exists());
 }
@@ -2403,6 +2839,50 @@ fn a_failed_renewal_is_retried() {
     assert!(mail.claims.len() >= 2, "{:?}", mail.claims);
 }
 
+/// P3LEASE review 1 F4: a running turn renews the room's lease on the
+/// same event as its own turn lease, so a turn longer than the lease's TTL
+/// keeps the room; one another runtime took ends the turn.
+#[test]
+fn a_running_turn_renews_the_room_lease_with_its_own() {
+    use std::sync::{Arc, Mutex, atomic::AtomicUsize, atomic::Ordering};
+    let s = Setup::new("room-renew");
+    fs::write(s.work.join("fake-mode"), "slow").expect("w");
+    let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
+    let renewals = Arc::new(AtomicUsize::new(0));
+    let answer = Arc::new(Mutex::new(Ok::<(), RunError>(())));
+    let (counted, answered) = (renewals.clone(), answer.clone());
+    mdkg_run::supervise::room::hold(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        answered.lock().unwrap().clone()
+    }));
+    let o = TurnOptions {
+        renew_every: std::time::Duration::ZERO,
+        ..opts("fake-claude.sh")
+    };
+    let mut mail = FakeMail {
+        inbox: vec![message("m1", 1, "note", "x")],
+        ..FakeMail::default()
+    };
+    let r = turn::turn(&mut mail, &s.dir, &mut agent, &o);
+    assert!(r.is_ok(), "{r:?}");
+    assert!(
+        renewals.load(Ordering::SeqCst) >= 1,
+        "renewed with the turn"
+    );
+    *answer.lock().unwrap() = Err(RunError::new(
+        mdkg_session::error::ErrorKind::Conflict,
+        "coord.lease_held",
+        "another runtime took the room",
+    ));
+    let mut mail = FakeMail {
+        inbox: vec![message("m2", 2, "note", "y")],
+        ..FakeMail::default()
+    };
+    let e = turn::turn(&mut mail, &s.dir, &mut agent, &o).expect_err("the room was lost");
+    assert_eq!(e.code, "coord.lease_held", "{e:?}");
+    mdkg_run::supervise::room::let_go();
+}
+
 #[test]
 fn watch_stops_when_the_turn_lease_is_held_elsewhere() {
     let s = Setup::new("watch-held");
@@ -2494,6 +2974,9 @@ fn a_reviewers_rules_come_from_the_base_not_a_pr_heads_agents_md() {
     let prompt = s.read("claude.prompt");
     assert!(prompt.contains("Base rules: reviewers only read."));
     assert!(prompt.contains("differs from the copy at"));
+    // What its shell admits comes before a refusal has to teach it.
+    let shell = mdkg_run::profile::reviewer_shell_note(Harness::Claude).expect("note");
+    assert!(prompt.contains(&shell), "{prompt}");
     assert!(!prompt.contains("you may merge"));
     assert!(prompt.contains("files in this checkout") || prompt.contains("Files in this checkout"));
 }
@@ -2511,6 +2994,122 @@ fn a_worker_on_a_branch_not_its_own_never_starts() {
         .expect_err("not its own");
     assert_eq!(e.code, "run.branch_refused");
     assert!(e.message.contains("agent/lane"), "{}", e.message);
+    assert!(s.read("claude.args").is_empty());
+}
+
+/// A worker's turn may end on one of its own side branches,
+/// `agent/<agent>-<word>`: the next turn starts there as usual. Another
+/// lane's branch stays refused, even one whose name extends this lane's.
+#[test]
+fn a_worker_on_its_side_branch_runs_the_next_turn_there() {
+    let s = Setup::new("sidebranch");
+    let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
+    // The committed graph defines this lane and one whose name extends it.
+    let agents = s.work.join(".mdkg/agents");
+    fs::create_dir_all(&agents).expect("mkdir");
+    fs::write(
+        s.work.join(".mdkg/config.json"),
+        serde_json::json!({
+            "schema_version": 3,
+            "format_version": "0.7",
+            "graph_id": "0192f3a0-0000-7000-8000-000000000000",
+        })
+        .to_string(),
+    )
+    .expect("config");
+    for name in ["lane", "lane-km1"] {
+        fs::write(
+            agents.join(format!("{name}.json")),
+            serde_json::json!({"schema": "mdkg.agent.v1", "harness": "claude", "role": "worker"})
+                .to_string(),
+        )
+        .expect("definition");
+    }
+    git(&s.work, &["add", ".mdkg"]);
+    git(
+        &s.work,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "--quiet",
+            "-m",
+            "graph",
+        ],
+    );
+    let note = |id: &str, seq: u64| FakeMail {
+        inbox: vec![message(id, seq, "note", "x")],
+        ..FakeMail::default()
+    };
+    // During its turn the harness cuts a side branch for its next task,
+    // so the turn ends there.
+    fs::write(
+        s.work.join("fake-send"),
+        "git switch --quiet -c agent/lane-next\n",
+    )
+    .expect("fake-send");
+    turn::turn(
+        &mut note("m1", 1),
+        &s.dir,
+        &mut agent,
+        &opts("fake-claude.sh"),
+    )
+    .expect("own branch");
+    fs::remove_file(s.work.join("fake-send")).expect("rm");
+    assert_eq!(
+        git(&s.work, &["symbolic-ref", "--short", "HEAD"]),
+        "agent/lane-next",
+        "the turn ended on its side branch"
+    );
+    fs::remove_file(s.work.join("claude.args")).expect("rm");
+    turn::turn(
+        &mut note("m2", 2),
+        &s.dir,
+        &mut agent,
+        &opts("fake-claude.sh"),
+    )
+    .expect("side branch");
+    assert!(!s.read("claude.args").is_empty(), "the turn ran");
+    assert_eq!(
+        git(&s.work, &["symbolic-ref", "--short", "HEAD"]),
+        "agent/lane-next",
+        "nothing switched it back"
+    );
+    // Lane lane-km1's branch and its side branches stay its own.
+    for (seq, branch) in [(3, "agent/lane-km1"), (4, "agent/lane-km1-x")] {
+        git(&s.work, &["switch", "--quiet", "-c", branch]);
+        fs::remove_file(s.work.join("claude.args")).ok();
+        let e = turn::turn(
+            &mut note(&format!("m{seq}"), seq),
+            &s.dir,
+            &mut agent,
+            &opts("fake-claude.sh"),
+        )
+        .expect_err(branch);
+        assert_eq!(e.code, "run.branch_refused", "{branch}");
+        assert!(
+            e.message.contains("side branch agent/lane-<word>"),
+            "{}",
+            e.message
+        );
+        assert!(s.read("claude.args").is_empty(), "{branch}");
+    }
+    // A detached HEAD, even at the side branch's commit, stays refused.
+    git(
+        &s.work,
+        &["switch", "--quiet", "--detach", "agent/lane-next"],
+    );
+    let e = turn::turn(
+        &mut note("m5", 5),
+        &s.dir,
+        &mut agent,
+        &opts("fake-claude.sh"),
+    )
+    .expect_err("detached");
+    assert_eq!(e.code, "run.branch_refused");
+    assert!(e.message.contains("detached HEAD"), "{}", e.message);
     assert!(s.read("claude.args").is_empty());
 }
 
@@ -3215,7 +3814,7 @@ fn a_live_thread_behind_pages_of_paused_mail_is_found() {
         .collect();
     let key = turn::thread_key(&paused_mail[0]);
     mdkg_run::supervise::Guard::update(&s.dir, "lane", false, |guard| {
-        guard.record(&g, &key, mdkg_run::state::now_ms());
+        guard.record(&g, &key, mdkg_format::time::now_ms());
         Ok(())
     })
     .expect("charge");
@@ -3248,7 +3847,7 @@ fn mail_no_reply_can_reach_behind_paused_mail_is_set_aside_and_never_wakes() {
         .collect();
     let key = turn::thread_key(&inbox[0]);
     mdkg_run::supervise::Guard::update(&s.dir, "lane", false, |guard| {
-        guard.record(&g, &key, mdkg_run::state::now_ms());
+        guard.record(&g, &key, mdkg_format::time::now_ms());
         Ok(())
     })
     .expect("charge");
@@ -3475,7 +4074,10 @@ fn a_usage_limit_offers_the_key_and_only_use_key_bills_it() {
     }
     // A limit isn't the mail's doing: its shows don't count toward setting
     // it aside (friction 62), so the turn below answers it.
-    assert_eq!(mdkg_run::state::Shows::load(&s.dir, "lane").count("m1"), 0);
+    assert_eq!(
+        mdkg_session::state::Shows::load(&s.dir, "lane").count("m1"),
+        0
+    );
     assert!(
         mdkg_run::auth::billing_note(&s.dir, "lane", Harness::Claude, &on.auth)
             .is_some_and(|n| n.contains("agents use-key lane")),
@@ -3554,7 +4156,10 @@ fn a_zero_exit_limit_named_only_by_its_event_never_sets_mail_aside() {
             "{hint}"
         );
         assert!(mail.acked.is_empty(), "{:?}", mail.acked);
-        assert_eq!(mdkg_run::state::Shows::load(&s.dir, "lane").count("m1"), 0);
+        assert_eq!(
+            mdkg_session::state::Shows::load(&s.dir, "lane").count("m1"),
+            0
+        );
     }
 }
 
@@ -3580,7 +4185,10 @@ fn a_throttled_turn_never_sets_mail_aside_or_offers_the_key() {
         assert!(!hint.contains("use-key"), "{hint}");
         assert!(!hint.contains("subscription limit"), "{hint}");
         assert!(mail.acked.is_empty(), "{:?}", mail.acked);
-        assert_eq!(mdkg_run::state::Shows::load(&s.dir, "lane").count("m1"), 0);
+        assert_eq!(
+            mdkg_session::state::Shows::load(&s.dir, "lane").count("m1"),
+            0
+        );
     }
 }
 
@@ -3907,7 +4515,7 @@ fn a_failure_before_the_harness_starts_keeps_the_mark() {
     let s = Setup::new("mark-prespawn");
     let (_key, keys, helper) = fake_keys(&s);
     let mark = arm(&s.dir, "lane", Harness::Claude);
-    let turns = mdkg_run::state::turns_dir(&s.dir, "lane");
+    let turns = mdkg_session::state::turns_dir(&s.dir, "lane");
     fs::create_dir_all(turns.parent().unwrap()).unwrap();
     fs::write(&turns, "not a folder").unwrap();
     let mut agent = s.agent("lane", Harness::Claude, Role::Reviewer);
@@ -4146,7 +4754,8 @@ fn opencode_has_no_key_fallback_even_when_the_policy_turns_it_on() {
     };
     let o = with_fallback(opts("fake-opencode.sh"), true, keys, &helper);
     let e = turn::turn(&mut mail, &s.dir, &mut agent, &o).expect_err("limited");
-    assert_eq!(e.code, mdkg_run::error::CODE_AGENT_FAILED);
+    // The quota error names the limit: limit_reached, not agent_failed.
+    assert_eq!(e.code, mdkg_session::error::CODE_LIMIT_REACHED);
     assert!(mail.acked.is_empty());
 }
 
@@ -4509,7 +5118,10 @@ fn every_launched_harness_records_its_start_context_before_running() {
                 &["rev-parse", "--path-format=absolute", "--git-common-dir"],
             ));
             let mark = fs::read_to_string(nested.join("fake-mark.environ")).expect("mark");
-            assert!(!mdkg_run::hooks::live_turn(&common, &mark), "turn ended");
+            assert!(
+                !mdkg_session::hooks::live_turn(&common, &mark),
+                "turn ended"
+            );
             fs::remove_file(file).expect("remove snapshot before next turn");
         }
     }
@@ -4523,9 +5135,12 @@ fn a_failed_start_context_refuses_the_harness_and_keeps_mail_unacked() {
         &s.work,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     ));
+    // A turns folder that can be listed (the admission's sweep of earlier
+    // turns reads it) but takes no new file, so the marker can't be made.
+    use std::os::unix::fs::PermissionsExt as _;
     let turns = common.join("mdkg/hooks/turns");
-    fs::create_dir_all(turns.parent().expect("parent")).expect("folder");
-    fs::write(&turns, "not a folder").expect("block marker creation");
+    fs::create_dir_all(&turns).expect("folder");
+    fs::set_permissions(&turns, fs::Permissions::from_mode(0o555)).expect("block marker creation");
     let mut mail = FakeMail {
         inbox: vec![message("m1", 1, "handoff", "offline task")],
         ..FakeMail::default()
@@ -4541,7 +5156,7 @@ fn a_failed_start_context_refuses_the_harness_and_keeps_mail_unacked() {
     assert!(!s.work.join("codex.args").exists(), "no exec turn started");
     assert!(mail.acked.is_empty() && mail.imports.is_empty());
     assert_eq!(mail.releases, ["run:worker"]);
-    fs::remove_file(turns).expect("repair fixture");
+    fs::set_permissions(&turns, fs::Permissions::from_mode(0o755)).expect("repair fixture");
     turn::turn(&mut mail, &s.dir, &mut agent, &o).expect("later attempt succeeds");
     assert_eq!(mail.acked, ["m1"]);
 }
@@ -4872,6 +5487,70 @@ fn a_failure_that_only_quotes_capacity_isnt_counted() {
     }
 }
 
+/// A turn stopped at its --timeout is `timeout`, even when Claude's last
+/// event was a rejected rate limit: what the launcher saw is read before
+/// the limit's own message replaces the error's.
+#[test]
+fn a_turn_stopped_at_its_timeout_after_a_rate_limit_event_is_a_timeout() {
+    let old = "0199a000-0000-7000-8000-0000000000aa";
+    let s = Setup::new("cause-timeout-after-limit");
+    let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
+    agent.session = Some(old.into());
+    fs::create_dir_all(&s.work).expect("work");
+    let mut mail = FakeMail {
+        inbox: vec![message("m1", 1, "handoff", "x")],
+        ..FakeMail::default()
+    };
+    let o = TurnOptions {
+        program: Some(capacity_wrapper(
+            &s,
+            "fake-claude.sh",
+            old,
+            "unused",
+            r#"echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1794510000,"rateLimitType":"five_hour"}}'; sleep 5"#,
+            "true",
+        )),
+        timeout: Some(std::time::Duration::from_secs(1)),
+        ..TurnOptions::default()
+    };
+    let e = turn::turn(&mut mail, &s.dir, &mut agent, &o).expect_err("timed out");
+    assert_eq!(e.cause, Some(mdkg_session::cause::Cause::Timeout), "{e:?}");
+}
+
+/// A Codex killed mid-turn: its stderr is its transcript, so the last
+/// line it printed (here a 401 in a command's output) isn't its error, and
+/// the unexplained SIGKILL reads `oom`, not `auth`.
+#[test]
+fn a_killed_codex_turn_is_oom_whatever_its_transcript_last_said() {
+    let old = "0199c000-0000-7000-8000-0000000000ca";
+    let s = Setup::new("cause-killed-codex");
+    let mut agent = s.agent("lane", Harness::Codex, Role::Worker);
+    agent.session = Some(old.into());
+    fs::create_dir_all(&s.work).expect("work");
+    // Codex's own record of the session, so it's resumed.
+    let home = s.work.join("fake-codex-home/sessions/2026/10/21");
+    fs::create_dir_all(&home).expect("codex home");
+    fs::write(home.join(format!("rollout-x-{old}.jsonl")), "").expect("codex");
+    let mut mail = FakeMail {
+        inbox: vec![message("m1", 1, "handoff", "x")],
+        ..FakeMail::default()
+    };
+    let o = TurnOptions {
+        program: Some(capacity_wrapper(
+            &s,
+            "fake-codex.sh",
+            old,
+            "unused",
+            "echo 'curl: (22) The requested URL returned error: 401 Unauthorized' >&2",
+            "kill -9 $$",
+        )),
+        user_codex_home: Some(s.work.join("fake-codex-home")),
+        ..TurnOptions::default()
+    };
+    let e = turn::turn(&mut mail, &s.dir, &mut agent, &o).expect_err("killed");
+    assert_eq!(e.cause, Some(mdkg_session::cause::Cause::Oom), "{e:?}");
+}
+
 #[test]
 fn worker_owned_commits_run_in_a_linked_worktree_without_a_launcher_commit() {
     let s = Setup::new("native-commit");
@@ -5024,7 +5703,8 @@ fn an_unresolved_binary_does_not_reuse_an_inherited_mdkg_bin() {
 
 mod watched {
     use super::*;
-    use mdkg_run::supervise::{Progress, TurnWatch, WatchedOutcome, progress};
+    use mdkg_run::supervise::{TurnWatch, WatchedOutcome, progress};
+    use mdkg_session::progress::Progress;
     use std::os::unix::fs::PermissionsExt;
 
     const INVOCATION: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -5092,7 +5772,7 @@ mod watched {
             }
         }
 
-        fn admissions(&self) -> Vec<progress::Record> {
+        fn admissions(&self) -> Vec<mdkg_session::progress::Record> {
             // Progress is pretty JSON, so parse successive objects as a stream.
             serde_json::Deserializer::from_str(&self.setup.read("fake-admissions.environ"))
                 .into_iter()
@@ -5100,8 +5780,8 @@ mod watched {
                 .collect()
         }
 
-        fn interrupt(&mut self, archive: bool) -> progress::Turn {
-            let old = progress::Turn {
+        fn interrupt(&mut self, archive: bool) -> mdkg_session::progress::Turn {
+            let old = mdkg_session::progress::Turn {
                 id: uuid::Uuid::now_v7().to_string(),
                 number: 9,
                 start_head: Some(git(&self.setup.work, &["rev-parse", "HEAD"])),
@@ -5221,6 +5901,341 @@ mod watched {
         }
     }
 
+    /// The receipt's usage block under every harness, golden but for the
+    /// times and Claude's fresh session id: this turn's tokens and cost,
+    /// the session's running totals and id, the model and effort, and
+    /// `breakdown` naming why a part is null. Its session's totals are
+    /// kept for the agent's next turn.
+    #[test]
+    fn each_harnesss_receipt_carries_the_turns_usage() {
+        let breakdown = |parts: [&str; 9]| -> serde_json::Value {
+            mdkg_run::turn::usage::PARTS
+                .iter()
+                .zip(parts)
+                .map(|(k, v)| (k.to_string(), serde_json::json!(v)))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
+        for (harness, fake, usage, want) in [
+            (
+                Harness::Claude,
+                "fake-claude.sh",
+                r#""total_cost_usd":1.25,"usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":30,"cache_creation_input_tokens":40}"#,
+                serde_json::json!({"input_tokens": 10, "output_tokens": 20,
+                    "cache_read_tokens": 30, "cache_creation_tokens": 40,
+                    "total_tokens": null, "cost_usd": 1.25, "session_cost_usd": 1.25,
+                    "session_total_tokens": null, "session_id": "SESSION",
+                    "model": "fake-claude-model", "effort": null,
+                    "breakdown": breakdown(["reported", "reported", "reported", "reported",
+                        "unreported", "reported", "reported", "unreported", "reported"])}),
+            ),
+            (
+                Harness::Codex,
+                "fake-codex.sh",
+                "1,500",
+                serde_json::json!({"input_tokens": null, "output_tokens": null,
+                    "cache_read_tokens": null, "cache_creation_tokens": null,
+                    "total_tokens": 1500, "cost_usd": null, "session_cost_usd": null,
+                    "session_total_tokens": 1500,
+                    "session_id": "0199b000-0000-7000-8000-00000000c0de",
+                    "model": "fake-codex-model", "effort": "high",
+                    "breakdown": breakdown(["unreported", "unreported", "unreported",
+                        "unreported", "reported", "unreported", "unreported", "reported",
+                        "reported"])}),
+            ),
+            (
+                Harness::OpenCode,
+                "fake-opencode.sh",
+                r#"{"tokens":{"input":5,"output":6,"cache":{"read":7,"write":8}},"cost":0.125}"#,
+                serde_json::json!({"input_tokens": 5, "output_tokens": 6,
+                    "cache_read_tokens": 7, "cache_creation_tokens": 8,
+                    "total_tokens": null, "cost_usd": 0.125, "session_cost_usd": null,
+                    "session_total_tokens": null, "session_id": "ses_fake",
+                    "model": null, "effort": null,
+                    "breakdown": breakdown(["reported", "reported", "reported", "reported",
+                        "unreported", "reported", "unreported", "unreported", "reported"])}),
+            ),
+        ] {
+            let mut f = WatchFixture::new();
+            let mut agent = f.setup.agent("lane", harness, Role::Worker);
+            let options = failing(&f, fake);
+            fs::write(f.setup.work.join("fake-usage"), usage).unwrap();
+            let mut mail = f.mail();
+            watched_turn(&mut f, &mut mail, &mut agent, &options)
+                .unwrap_or_else(|e| panic!("{harness:?}: {e:?}"));
+            let receipts: Vec<_> = fs::read_dir(f.dir.join("receipts").join("lane"))
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
+                .collect();
+            assert_eq!(receipts.len(), 1, "{harness:?}");
+            let body = fs::read_to_string(receipts[0].path()).unwrap();
+            let line = body.lines().find(|l| l.starts_with('{')).unwrap();
+            let data: serde_json::Value = serde_json::from_str(line).unwrap();
+            let mut got = data["usage"].clone();
+            // The times are the turn's own; their shape is checked here.
+            let started = got["started_at"].as_str().expect("started_at").to_string();
+            let ended = got["ended_at"].as_str().expect("ended_at").to_string();
+            assert!(started <= ended, "{harness:?} {got}");
+            assert!(got["duration_ms"].is_u64(), "{harness:?} {got}");
+            for k in ["started_at", "ended_at", "duration_ms"] {
+                got.as_object_mut().unwrap().remove(k);
+            }
+            // The model and effort's breakdown: from the harness's output,
+            // else unknown (nothing configured here).
+            for k in ["model", "effort"] {
+                let why = got["breakdown"].as_object_mut().unwrap().remove(k).unwrap();
+                let expect = if want[k].is_null() {
+                    "unknown"
+                } else {
+                    "reported"
+                };
+                assert_eq!(why, expect, "{harness:?} {k}");
+            }
+            let session = got["session_id"].as_str().map(String::from);
+            if harness == Harness::Claude {
+                assert!(session.as_deref().is_some_and(|s| !s.is_empty()));
+                got["session_id"] = "SESSION".into();
+            }
+            assert_eq!(got, want, "{harness:?}");
+            // The next turn starts from this session's totals.
+            let kept = mdkg_run::turn::usage::prior(&f.dir, "lane").expect("kept totals");
+            assert_eq!(Some(kept.session_id.clone()), session, "{harness:?}");
+            assert_eq!(kept.session_cost_usd, want["session_cost_usd"].as_f64());
+            assert_eq!(
+                kept.session_total_tokens,
+                want["session_total_tokens"].as_u64()
+            );
+            // The next turn takes them: one with no usage reading of its
+            // own keeps none, so the turn after it can't subtract them.
+            // (The fake Claude prints a result on every turn.)
+            if harness != Harness::Claude {
+                let receipts = |f: &WatchFixture| {
+                    fs::read_dir(f.dir.join("receipts").join("lane"))
+                        .unwrap()
+                        .flatten()
+                        .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
+                        .count()
+                };
+                mdkg_run::turn::usage::keep(&f.dir, "lane", &kept).unwrap();
+                fs::remove_file(f.setup.work.join("fake-usage")).unwrap();
+                mail.inbox.push(message("m-next", 8, "note", "go on"));
+                watched_turn(&mut f, &mut mail, &mut agent, &options)
+                    .unwrap_or_else(|e| panic!("{harness:?}: {e:?}"));
+                assert_eq!(receipts(&f), 2, "{harness:?}: the next turn ran");
+                assert_eq!(
+                    mdkg_run::turn::usage::prior(&f.dir, "lane"),
+                    None,
+                    "{harness:?}"
+                );
+            }
+        }
+    }
+
+    /// With `telemetry` set, each turn appends its OTLP spans: a fake
+    /// Claude turn with three tool calls is four spans, the tools' under
+    /// the turn's, with none of their arguments or output; and the file
+    /// keeps the first turn's spans after five more turns, when its
+    /// journal is long gone.
+    #[test]
+    fn each_turn_is_otlp_spans_kept_past_the_journals_last_three_turns() {
+        let mut f = WatchFixture::new();
+        let mut agent = f.setup.agent("lane", Harness::Claude, Role::Worker);
+        let options = TurnOptions {
+            telemetry: Some(mdkg_session::otlp::Export {
+                path: "telemetry/turns.jsonl".into(),
+                rotate_bytes: 64 << 20,
+                rotate_age: std::time::Duration::from_secs(86_400),
+            }),
+            ..failing(&f, "fake-claude.sh")
+        };
+        let file = f.dir.join("telemetry/turns.jsonl");
+        fs::write(f.setup.work.join("fake-mode"), "tools").unwrap();
+        let mut mail = f.mail();
+        watched_turn(&mut f, &mut mail, &mut agent, &options).unwrap();
+        let first = fs::read_to_string(&file).expect("spans file");
+        assert_eq!(first.lines().count(), 1, "{first}");
+        let request: serde_json::Value = serde_json::from_str(first.trim()).unwrap();
+        let spans = request["resourceSpans"][0]["scopeSpans"][0]["spans"]
+            .as_array()
+            .unwrap();
+        assert_eq!(spans.len(), 4, "{first}");
+        let turn = &spans[0];
+        assert_eq!(turn["name"], "mdkg.turn");
+        assert!(turn.get("parentSpanId").is_none());
+        let names: Vec<_> = spans[1..]
+            .iter()
+            .map(|s| {
+                assert_eq!(s["parentSpanId"], turn["spanId"], "{s}");
+                assert_eq!(s["traceId"], turn["traceId"], "{s}");
+                s["attributes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["key"] == "mdkg.tool.name")
+                    .unwrap()["value"]["stringValue"]
+                    .clone()
+            })
+            .collect();
+        assert_eq!(names, ["Bash", "Read", "Edit"]);
+        for private in ["fake-private", "no such file", "claude reply"] {
+            assert!(!first.contains(private), "{private} in {first}");
+        }
+        let turn_id = turn["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["key"] == "mdkg.turn.id")
+            .unwrap()["value"]["stringValue"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        fs::remove_file(f.setup.work.join("fake-mode")).unwrap();
+        for n in 0..5 {
+            mail.inbox
+                .push(message(&format!("m-{n}"), 8 + n, "note", "go on"));
+            watched_turn(&mut f, &mut mail, &mut agent, &options).unwrap();
+        }
+        let all = fs::read_to_string(&file).unwrap();
+        assert_eq!(all.lines().count(), 6);
+        assert_eq!(all.lines().next(), first.lines().next());
+        assert!(
+            !mdkg_session::journal::path(&f.dir, "lane", &turn_id).exists(),
+            "the first turn's journal is past the last 3 turns"
+        );
+    }
+
+    /// A wrapper that prints `fake-replay` (a turn's recorded stdout) as
+    /// the harness's own and exits 1; logins and checks go to `fake`.
+    fn replaying(f: &WatchFixture, fake: &str) -> TurnOptions {
+        let wrapper = f.setup.work.join("fake-replay-wrapper");
+        let fixture = fixture(fake).display().to_string().replace('\'', "'\\''");
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nset -eu\ncase \"${{1-}}\" in -p) cat > /dev/null; cat fake-replay; exit 1;; esac\n\
+                 exec '{fixture}' \"$@\"\n"
+            ),
+        )
+        .expect("write replaying wrapper");
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).expect("wrapper mode");
+        TurnOptions {
+            program: Some(wrapper),
+            keep_logs: true,
+            ..failing(f, fake)
+        }
+    }
+
+    /// A provider's overload, as Claude prints it: the turn fails with its
+    /// own code, and its receipt and error carry the class retry reads.
+    #[test]
+    fn a_turn_the_provider_overloaded_carries_its_cause_in_the_receipt() {
+        let mut f = WatchFixture::new();
+        let mut agent = f.setup.agent("lane", Harness::Claude, Role::Worker);
+        let options = replaying(&f, "fake-claude.sh");
+        fs::write(
+            f.setup.work.join("fake-replay"),
+            concat!(
+                r#"{"type":"result","subtype":"success","is_error":true,"duration_ms":329,"num_turns":1,"result":"API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}","session_id":"00000000-0000-4000-8000-000000000002","total_cost_usd":0,"uuid":"00000000-0000-4000-8000-000000000003"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let mut mail = f.mail();
+        let error = watched_turn(&mut f, &mut mail, &mut agent, &options).unwrap_err();
+        assert_eq!(
+            error.cause,
+            Some(mdkg_session::cause::Cause::Provider5xx),
+            "{error:?}"
+        );
+        let receipts: Vec<_> = fs::read_dir(f.dir.join("receipts").join("lane"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
+            .collect();
+        assert_eq!(receipts.len(), 1);
+        let body = fs::read_to_string(receipts[0].path()).unwrap();
+        let line = body.lines().find(|l| l.starts_with('{')).unwrap();
+        let data: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(data["result"]["status"], "error");
+        assert_eq!(data["result"]["code"], error.code.as_str());
+        assert_eq!(data["result"]["cause"], "provider_5xx");
+    }
+
+    /// The 2026-11-09 weekly refusal, as Claude printed it (ids replaced):
+    /// the turn ends as `run.limit_reached`, not `run.agent_failed`; its
+    /// receipt and fault name the weekly window resetting at 23:00 MST;
+    /// and the login's last reading is kept for `agents status`.
+    #[test]
+    fn a_turn_the_weekly_limit_refused_is_limit_reached_with_its_window_and_reset() {
+        let mut f = WatchFixture::new();
+        let mut agent = f.setup.agent("lane", Harness::Claude, Role::Worker);
+        let options = replaying(&f, "fake-claude.sh");
+        fs::write(
+            f.setup.work.join("fake-replay"),
+            concat!(
+                r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1794290400,"rateLimitType":"seven_day","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.13,"resetsAt":1794291600,"status":"allowed"},"seven_day":{"utilization":1,"resetsAt":1794290400,"status":"rejected","surpassedThreshold":1}}},"uuid":"00000000-0000-4000-8000-000000000001","session_id":"00000000-0000-4000-8000-000000000002"}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"api_error_origin":"first_party","api_error":"usage_limit_reached","duration_ms":329,"duration_api_ms":0,"num_turns":1,"result":"You've hit your weekly limit · resets 11pm (America/Denver)","stop_reason":"stop_sequence","session_id":"00000000-0000-4000-8000-000000000002","total_cost_usd":0,"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0},"terminal_reason":"api_error","uuid":"00000000-0000-4000-8000-000000000003"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let mut mail = f.mail();
+        let error = watched_turn(&mut f, &mut mail, &mut agent, &options).unwrap_err();
+        assert_eq!(error.code, "run.limit_reached", "{error:?}");
+        assert!(
+            error
+                .message
+                .contains("weekly usage limit was reached, resets 2026-11-10T06:00:00.000Z"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error
+                .hint
+                .as_deref()
+                .is_some_and(|h| h.contains("subscription limit reached")),
+            "{error:?}"
+        );
+        // The fault carries the limit; the store records it.
+        assert_eq!(mail.faults.len(), 1);
+        let fault = &mail.faults[0];
+        assert_eq!(fault.code, "run.limit_reached");
+        let limit = fault.limit.as_ref().expect("the fault's limit");
+        assert_eq!(limit["login"], "claude");
+        assert_eq!(limit["window"], "weekly");
+        assert_eq!(limit["reset_at"], "2026-11-10T06:00:00.000Z");
+        assert_eq!(limit["used_pct"], 100.0);
+        let parts = fault.parts(1, "t");
+        assert_eq!(parts[1]["data"]["limit"], *limit);
+        // The receipt's result names it too.
+        let receipts: Vec<_> = fs::read_dir(f.dir.join("receipts").join("lane"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
+            .collect();
+        assert_eq!(receipts.len(), 1);
+        let body = fs::read_to_string(receipts[0].path()).unwrap();
+        let line = body.lines().find(|l| l.starts_with('{')).unwrap();
+        let data: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(data["result"]["code"], "run.limit_reached");
+        assert_eq!(data["result"]["cause"], "cap");
+        assert_eq!(error.cause, Some(mdkg_session::cause::Cause::Cap));
+        assert_eq!(data["result"]["limit"], *limit);
+        assert_eq!(mdkg_run::fault::receipt_limit(&data).as_ref(), Some(limit));
+        // The login's last reading, for agents status.
+        let (status, problems) = mdkg_run::turn::limit::status(&f.dir, &[Harness::Claude]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let kept = status[0].last.as_ref().expect("kept");
+        assert_eq!(
+            (kept.login.as_str(), kept.agent.as_str()),
+            ("claude", "lane")
+        );
+        assert!(kept.reached);
+        assert_eq!(kept.reading.window.as_deref(), Some("weekly"));
+    }
+
     /// A reply the secret filter refused is a fault to reports_to and to
     /// the agent itself, naming the filter by its code, never the text; the
     /// next reply that imports clears it (A26's table, F1).
@@ -5287,7 +6302,7 @@ mod watched {
         let sent = mdkg_run::fault::resend(&mut mail, &f.dir, "lane").unwrap();
         assert_eq!(
             sent[0].sent,
-            Some(mdkg_run::mail::FaultSent::Sent(
+            Some(mdkg_session::mail::FaultSent::Sent(
                 mdkg_run::fault::message_id(&pending[0].fault_id, 0)
             ))
         );
@@ -5333,7 +6348,7 @@ mod watched {
         let again = mdkg_run::fault::rederive(&mut mail, &f.dir, &agent).unwrap();
         assert!(matches!(
             again[0].sent,
-            Some(mdkg_run::mail::FaultSent::Stood(_))
+            Some(mdkg_session::mail::FaultSent::Stood(_))
         ));
         assert_eq!(mail.faults.len(), 1, "sent once");
         assert!(mdkg_run::fault::pending(&f.dir, "lane").unwrap().is_empty());
@@ -5639,7 +6654,7 @@ mod watched {
     fn watched_oversized_recovery_refuses_before_admission_until_archived() {
         let mut f = WatchFixture::new();
         let mut agent = f.setup.agent("lane", Harness::OpenCode, Role::Worker);
-        let old = progress::Turn {
+        let old = mdkg_session::progress::Turn {
             id: uuid::Uuid::now_v7().to_string(),
             number: 1,
             start_head: Some(git(&f.setup.work, &["rev-parse", "HEAD"])),
@@ -5692,7 +6707,7 @@ mod watched {
         for archived in [false, true] {
             let mut f = WatchFixture::new();
             let mut agent = f.setup.agent("lane", Harness::OpenCode, Role::Worker);
-            let old = progress::Turn {
+            let old = mdkg_session::progress::Turn {
                 id: uuid::Uuid::now_v7().to_string(),
                 number: 1,
                 start_head: Some(git(&f.setup.work, &["rev-parse", "HEAD"])),
@@ -5808,7 +6823,7 @@ mod watched {
     fn watched_success_without_reading_stdin_keeps_recovery_context() {
         let mut f = WatchFixture::new();
         let mut agent = f.setup.agent("lane", Harness::Claude, Role::Worker);
-        let old = progress::Turn {
+        let old = mdkg_session::progress::Turn {
             id: uuid::Uuid::now_v7().to_string(),
             number: 1,
             start_head: Some(git(&f.setup.work, &["rev-parse", "HEAD"])),
@@ -5854,7 +6869,9 @@ mod watched {
             .unwrap();
         let mut saved = progress::Locked::open(&dir, graph, "lane").unwrap();
         saved.start(INVOCATION, None).unwrap();
-        let mut agent = state::load(&dir, "lane").unwrap().unwrap();
+        let mut agent = mdkg_session::state::load::<state::AgentState>(&dir, "lane")
+            .unwrap()
+            .unwrap();
         let options = TurnOptions {
             program: Some(agent.spec.cwd.join("fake-crash-harness")),
             keep_logs: true,
@@ -5882,7 +6899,9 @@ mod watched {
         let phase = std::env::var("MDKG_TEST_RECEIPT_CRASH_PHASE").unwrap();
         let mut saved = progress::Locked::open(&dir, graph, "lane").unwrap();
         saved.start(INVOCATION, None).unwrap();
-        let mut agent = state::load(&dir, "lane").unwrap().unwrap();
+        let mut agent = mdkg_session::state::load::<state::AgentState>(&dir, "lane")
+            .unwrap()
+            .unwrap();
         let mut options = TurnOptions {
             program: Some(agent.spec.cwd.join("fake-watch-wrapper")),
             task: Some("task-only receipt".into()),
@@ -5972,7 +6991,7 @@ mod watched {
             "{}",
             fs::read_to_string(log).expect("child log")
         );
-        let record = progress::inspect(&dir, graph, "lane")
+        let record = mdkg_session::progress::inspect(&dir, graph, "lane")
             .expect("read progress")
             .expect("saved progress");
         assert!(record.current.is_none());
@@ -5988,7 +7007,7 @@ mod watched {
             status.turn_id, prior_id,
             "never present the previous turn as latest"
         );
-        let turns = state::turns_dir(&dir, "lane");
+        let turns = mdkg_session::state::turns_dir(&dir, "lane");
         if phase == "retention" {
             assert!(status.path.is_none());
             assert!(
@@ -6002,7 +7021,9 @@ mod watched {
             assert!(output.contains("claude reply"));
             assert!(turns.join("turn-1.keep").is_file());
             fs::remove_file(dir.join("receipts/lane")).expect("clear fixture obstruction");
-            let mut agent = state::load(&dir, "lane").expect("state").expect("agent");
+            let mut agent = mdkg_session::state::load(&dir, "lane")
+                .expect("state")
+                .expect("agent");
             let report = turn::turn(&mut FakeMail::default(), &dir, &mut agent, &options)
                 .expect("later success");
             assert!(report.receipt.expect("receipt").path.is_some());
@@ -6097,7 +7118,7 @@ mod watched {
         let sent = mdkg_run::fault::resend(&mut mail, &dir, "lane").unwrap();
         assert_eq!(
             sent[0].sent,
-            Some(mdkg_run::mail::FaultSent::Stood(
+            Some(mdkg_session::mail::FaultSent::Stood(
                 mdkg_run::fault::message_id(&stored.fault_id, 0)
             ))
         );
@@ -6179,7 +7200,9 @@ mod watched {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        let record = progress::inspect(&dir, graph, "lane").unwrap().unwrap();
+        let record = mdkg_session::progress::inspect(&dir, graph, "lane")
+            .unwrap()
+            .unwrap();
         let admitted = record.current.unwrap();
         assert_eq!(record.progress, before, "not completed yet");
         assert_eq!(admitted.start_head.as_deref(), Some(head.as_str()));
@@ -6325,7 +7348,7 @@ fn wake_kinds_automatic_turns_skip_deferred_conversations_for_every_harness() {
 
 #[test]
 fn a_channel_post_wakes_a_headless_agent_only_in_a_waking_kind() {
-    // The rule interactive sessions follow (`hooks::wakes`), friction 83.
+    // The rule interactive sessions follow (`mdkg_api::hook::mail::wakes`), friction 83.
     let wakes = |m: Message| {
         let mut mail = FakeMail {
             inbox: vec![m],
@@ -6334,7 +7357,7 @@ fn a_channel_post_wakes_a_headless_agent_only_in_a_waking_kind() {
         turn::peek(&mut mail, "lane", &[]).expect("peek").live
     };
     assert!(!wakes(message("n", 1, "note", "fyi")), "a channel note");
-    for kind in mdkg_run::hooks::ROOM_WAKE_KINDS {
+    for kind in mdkg_api::hook::mail::ROOM_WAKE_KINDS {
         assert!(wakes(message("k", 1, kind, "x")), "a channel {kind}");
     }
     // Direct mail wakes whatever its kind, a note replying to the agent's
@@ -6737,7 +7760,7 @@ fn mail_shown_in_three_failed_turns_is_marked_then_set_aside_and_reported() {
     );
     assert!(fault.message.contains("set aside"), "{fault:?}");
     // Nothing is left counted.
-    let shows = state::Shows::load(&s.dir, "lane");
+    let shows = mdkg_session::state::Shows::load(&s.dir, "lane");
     assert!(shows.messages.is_empty(), "{shows:?}");
 }
 
@@ -6780,7 +7803,7 @@ fn a_harness_failure_counts_a_show_and_a_launcher_failure_gives_it_back() {
         inbox: vec![message("m1", 1, "handoff", "x")],
         ..FakeMail::default()
     };
-    let count = || state::Shows::load(&s.dir, "lane").count("m1");
+    let count = || mdkg_session::state::Shows::load(&s.dir, "lane").count("m1");
     fs::write(s.work.join("fake-mode"), "crash").expect("mode");
     turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh")).expect_err("crash");
     assert_eq!(count(), 1, "the harness's own failure counts");
@@ -6815,13 +7838,16 @@ fn a_turn_that_fails_before_its_harness_counts_no_show() {
     };
     // A folder where the turn's `.keep` file goes: creating it fails, and
     // the turn number doesn't move on, so every try meets it.
-    let keep = state::turns_dir(&s.dir, "lane").join("turn-1.keep");
+    let keep = mdkg_session::state::turns_dir(&s.dir, "lane").join("turn-1.keep");
     fs::create_dir_all(&keep).expect("blocker");
     for _ in 0..3 {
         let e = turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh"))
             .expect_err("no keep file");
         assert!(e.message.contains("protect turn output"), "{e:?}");
-        assert_eq!(state::Shows::load(&s.dir, "lane").count("m1"), 0);
+        assert_eq!(
+            mdkg_session::state::Shows::load(&s.dir, "lane").count("m1"),
+            0
+        );
     }
     assert!(!s.work.join("claude.args").exists(), "the agent never ran");
     // The fourth turn answers it, unmarked.
@@ -6834,7 +7860,7 @@ fn a_turn_that_fails_before_its_harness_counts_no_show() {
 
 /// Records `ids` as shown in three failed turns already.
 fn poisoned(s: &Setup, ids: &[&str]) {
-    let mut shows = state::Shows::load(&s.dir, "lane");
+    let mut shows = mdkg_session::state::Shows::load(&s.dir, "lane");
     for _ in 0..state::SHOWS_MAX {
         shows.shown(ids.iter().map(|id| (*id, 1)));
     }
@@ -6924,7 +7950,7 @@ fn every_set_aside_fault_names_all_the_mail_set_aside_that_day() {
     fs::remove_dir(&tmp).expect("rm");
     turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh")).expect("idle");
     assert_eq!(mail.acked.last().map(String::as_str), Some("m6"));
-    let kept = state::SetAside::load(&s.dir, "lane", state::now_ms());
+    let kept = state::SetAside::load(&s.dir, "lane", mdkg_format::time::now_ms());
     assert!(kept.messages.iter().any(|m| m.id == "m6"), "{kept:?}");
 }
 
@@ -6938,18 +7964,24 @@ fn a_turn_that_acks_after_a_failure_clears_the_count_and_a_lone_poison_is_idle()
     };
     fs::write(s.work.join("fake-mode"), "crash").expect("mode");
     turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh")).expect_err("crash");
-    assert_eq!(state::Shows::load(&s.dir, "lane").count("m1"), 1);
+    assert_eq!(
+        mdkg_session::state::Shows::load(&s.dir, "lane").count("m1"),
+        1
+    );
     fs::remove_file(s.work.join("fake-mode")).expect("rm");
     let r = turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh")).expect("turn");
     assert_eq!(r.outcome, Outcome::Replied);
     assert!(s.read("claude.prompt").contains("shown: 1 time before"));
-    assert_eq!(state::Shows::load(&s.dir, "lane").count("m1"), 0);
+    assert_eq!(
+        mdkg_session::state::Shows::load(&s.dir, "lane").count("m1"),
+        0
+    );
 
     // Three failed shows recorded, and nothing else waiting: the turn sets
     // it aside and is idle, without starting the agent, and a dry run
     // only says so.
     mail.inbox.push(message("m3", 3, "handoff", "y"));
-    let mut shows = state::Shows::default();
+    let mut shows = mdkg_session::state::Shows::default();
     for _ in 0..3 {
         shows.shown([("m3", 3)]);
     }
@@ -7083,7 +8115,7 @@ fn the_holder_is_recorded_before_the_claim_and_a_live_pending_holder_still_block
     };
     let e = turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh")).expect_err("probe");
     assert_eq!(e.code, "run.mail_failed");
-    let during: state::LeaseRecord =
+    let during: mdkg_session::state::LeaseRecord =
         serde_json::from_str(&mail.pending_seen[0]).expect("recorded before the claim");
     assert_eq!(during.holder, "launcher@run-test");
     assert_eq!(during.pid, std::process::id());
@@ -7291,7 +8323,7 @@ fn digest_skips_a_paused_node_and_runs_another() {
         window: std::time::Duration::from_secs(3600),
     };
     mdkg_run::supervise::Guard::update(&s.dir, "lane", false, |guard| {
-        guard.record(&g, "node:paused", state::now_ms());
+        guard.record(&g, "node:paused", mdkg_format::time::now_ms());
         Ok(())
     })
     .unwrap();
@@ -7495,7 +8527,7 @@ fn up_runs_the_next_turn_after_a_failed_lease_release() {
 /// called something else then, so its pid decides.
 #[test]
 fn a_holder_from_another_boot_is_gone_and_this_boot_survives_a_rename() {
-    let Some(boot) = turn::this_boot() else {
+    let Some(boot) = mdkg_session::host::this_boot() else {
         eprintln!("skipped: no boot id here");
         return;
     };

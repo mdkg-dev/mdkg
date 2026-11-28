@@ -88,7 +88,11 @@ fn copy_tree(src: &Path, dest: &Path) {
 /// `agent/lane-agent`, the worker `lane-agent`'s own.
 fn repo() -> (Scratch, PathBuf, PathBuf) {
     let dir = common::temp::dir("mdkg-cli-run");
-    let dir = fs::canonicalize(dir).expect("canonical");
+    repo_in(fs::canonicalize(dir).expect("canonical"))
+}
+
+/// [`repo`] in the folder `dir`, which the returned scratch removes.
+fn repo_in(dir: PathBuf) -> (Scratch, PathBuf, PathBuf) {
     let repo = dir.join("repo");
     let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
     let (base, case) = (
@@ -1399,12 +1403,12 @@ fn install_writes_every_agents_config_and_is_idempotent() {
     let projections = "agents-md,mcp:claude,mcp:codex,mcp:opencode";
     let dry = ok(
         &repo,
-        "nick",
+        "peer",
         &["install", "--enable", projections, "--dry-run"],
     );
     common::conforms("install", &dry);
     assert!(!repo.join(".mcp.json").exists());
-    ok(&repo, "nick", &["install", "--enable", projections]);
+    ok(&repo, "peer", &["install", "--enable", projections]);
     for f in [
         ".mcp.json",
         ".codex/config.toml",
@@ -1414,7 +1418,7 @@ fn install_writes_every_agents_config_and_is_idempotent() {
         assert!(repo.join(f).is_file(), "{f}");
     }
     assert!(!repo.join("CLAUDE.md").exists());
-    let again = ok(&repo, "nick", &["install"]);
+    let again = ok(&repo, "peer", &["install"]);
     assert!(
         again["data"]["changes"]
             .as_array()
@@ -1459,6 +1463,20 @@ fn a_binary_that_isnt_utf8_is_refused_before_anything_runs() {
         assert!(v.to_string().contains("isn't UTF-8"), "{v}");
     }
     assert!(!lane.join("claude.args").exists(), "no agent started");
+    // `--undo` and `--checkout-mode` ignore `--binary`, as they always
+    // have: no MCP config is written (TYPEDDISPATCH V1 F2).
+    for mode in ["--undo", "--checkout-mode"] {
+        let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+            .current_dir(graph(&repo))
+            .args(["--as", "launcher", "install", mode, "--binary"])
+            .arg(bad)
+            .arg("--json")
+            .output()
+            .expect("install");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("json");
+        assert!(!v.to_string().contains("UTF-8"), "{mode}: {v}");
+        assert!(!v.to_string().contains("no JSON form"), "{mode}: {v}");
+    }
 }
 
 #[test]
@@ -1752,7 +1770,7 @@ fn install_and_run_name_the_binary_by_its_bare_name_on_path_else_as_invoked() {
             .env("PATH", narrow_path(&git_bin, &[path]))
             .args([
                 "--as",
-                "nick",
+                "peer",
                 "install",
                 "--enable",
                 "mcp:claude,mcp:codex,mcp:opencode",
@@ -1790,7 +1808,7 @@ fn install_and_run_name_the_binary_by_its_bare_name_on_path_else_as_invoked() {
         let out = isolated(&mut Command::new(&link))
             .current_dir(&repo)
             .env("PATH", path)
-            .args(["--as", "nick", "install", "--json"])
+            .args(["--as", "peer", "install", "--json"])
             .output()
             .expect("turn");
         assert!(
@@ -1878,12 +1896,12 @@ fn a_turn_refused_before_installs_record_is_written_still_says_why() {
         "hello",
     ];
     ok(&graph(&repo), "launcher", &first);
-    let holder = format!("nick@install-{}", std::process::id());
+    let holder = format!("peer@install-{}", std::process::id());
     ok(&lane, &holder, &["claim", "run:lane-agent"]);
     let marker = mdkg_run::state::InstallMarker {
         record: mdkg_run::turn::lease_record(holder.clone()),
         top: fs::canonicalize(&lane).expect("lane"),
-        until_ms: mdkg_run::state::now_ms() + mdkg_run::state::MARKER_TTL_MS,
+        until_ms: mdkg_format::time::now_ms() + mdkg_run::state::MARKER_TTL_MS,
     };
     let held =
         mdkg_run::state::mark_installing(&repo.join(".git/mdkg/run"), &marker).expect("mark");
@@ -1911,7 +1929,8 @@ fn holds_with_a_node_sees_it_held_under_another_path() {
     if common::rerun_without_launcher_env("holds_with_a_node_sees_it_held_under_another_path") {
         return;
     }
-    use mdkg_run::mail::{CliMail, Mail};
+    use mdkg_run::mail::CliMail;
+    use mdkg_session::mail::Mail;
     let (_dir, repo, _lane) = repo();
     ok(&repo, "w1", &["claim", "task-1"]);
     let shown = ok(&repo, "w1", &["show", "task-1"]);
@@ -1924,7 +1943,7 @@ fn holds_with_a_node_sees_it_held_under_another_path() {
     let as_node = mail
         .holds("w2", copy, Some(id))
         .expect_err("the node's real path differs from the copy's lease");
-    assert_eq!(as_node.kind, mdkg_run::error::ErrorKind::Conflict);
+    assert_eq!(as_node.kind, mdkg_session::error::ErrorKind::Conflict);
     assert_eq!(as_node.code, "coord.lease_held");
     assert_eq!(
         as_node.message,
@@ -1939,7 +1958,8 @@ fn a_turn_lease_renews_mid_turn() {
     if common::rerun_without_launcher_env("a_turn_lease_renews_mid_turn") {
         return;
     }
-    use mdkg_run::mail::{CliMail, Mail};
+    use mdkg_run::mail::CliMail;
+    use mdkg_session::mail::Mail;
     let (_dir, repo, _lane) = repo();
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_mdkg"));
     let mut mine = CliMail::new(exe.clone(), graph(&repo), "launcher".into());
@@ -1973,7 +1993,7 @@ fn install_prints_no_escape_sequences_from_a_file_name() {
         .current_dir(&repo)
         .arg("--root")
         .arg(&repo)
-        .args(["--as", "nick", "install", "--dry-run"])
+        .args(["--as", "peer", "install", "--dry-run"])
         .output()
         .expect("install");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2085,7 +2105,7 @@ fn install_refuses_a_graph_below_the_top_and_run_refuses_a_folder_outside() {
     sh(&nested, &["add", "."]);
     sh(&nested, &["commit", "-q", "-m", "init"]);
     assert!(!nested.join(".mdkg").exists());
-    let (code, out) = mdkg(&nested.join("sub"), "nick", &["install"]);
+    let (code, out) = mdkg(&nested.join("sub"), "peer", &["install"]);
     assert_eq!(code, 1, "{out}");
     assert_eq!(out["diagnostics"][0]["code"], "install.unsupported_layout");
     assert_eq!(
@@ -2834,20 +2854,20 @@ fn install_undo_puts_the_project_back_and_refuses_after_an_edit() {
     )
     .expect("w");
     let before = fs::read(repo.join(".mcp.json")).expect("r");
-    ok(&repo, "nick", &install);
+    ok(&repo, "peer", &install);
     // A dry run changes nothing.
-    let dry = ok(&repo, "nick", &["install", "--undo", "--dry-run"]);
+    let dry = ok(&repo, "peer", &["install", "--undo", "--dry-run"]);
     common::conforms("install", &dry);
     assert!(repo.join("AGENTS.md").exists());
-    ok(&repo, "nick", &["install", "--undo"]);
+    ok(&repo, "peer", &["install", "--undo"]);
     assert_eq!(fs::read(repo.join(".mcp.json")).expect("r"), before);
     for f in [".codex/config.toml", "opencode.json", "AGENTS.md"] {
         assert!(!repo.join(f).exists(), "{f}");
     }
     // Install again, then edit one of its files: undo refuses.
-    ok(&repo, "nick", &install);
+    ok(&repo, "peer", &install);
     fs::write(repo.join("AGENTS.md"), "# mine now\n").expect("w");
-    let (code, out) = mdkg(&repo, "nick", &["install", "--undo"]);
+    let (code, out) = mdkg(&repo, "peer", &["install", "--undo"]);
     assert_eq!(code, 1, "{out}");
     assert_eq!(out["diagnostics"][0]["code"], "install.unmergeable");
     assert!(out.to_string().contains("AGENTS.md"), "{out}");
@@ -2964,7 +2984,7 @@ fn install_and_undo_wait_for_an_agents_turn_in_the_worktree() {
     fs::write(run.join("lane-agent.json"), spec.to_string()).expect("w");
     ok(&lane, "launcher", &["claim", "run:lane-agent"]);
     for args in [&["install"][..], &["install", "--undo"][..]] {
-        let (code, out) = mdkg(&lane, "nick", args);
+        let (code, out) = mdkg(&lane, "peer", args);
         assert_eq!(code, 5, "{args:?}: {out}");
         assert_eq!(out["diagnostics"][0]["code"], "coord.lease_held");
         assert!(out.to_string().contains("lane-agent"), "{out}");
@@ -2977,16 +2997,16 @@ fn install_and_undo_wait_for_an_agents_turn_in_the_worktree() {
     }
     assert!(!lane.join(".mcp.json").exists());
     // A dry run writes nothing, and another worktree isn't the agent's.
-    ok(&lane, "nick", &["install", "--dry-run"]);
-    ok(&repo, "nick", &["install"]);
+    ok(&lane, "peer", &["install", "--dry-run"]);
+    ok(&repo, "peer", &["install"]);
     ok(&lane, "launcher", &["release", "run:lane-agent"]);
     // Give undo a real projection change to restore after the turn finishes.
-    ok(&lane, "nick", &["install", "--enable", "mcp:claude"]);
+    ok(&lane, "peer", &["install", "--enable", "mcp:claude"]);
     // Install held the turn while it ran, and let it go.
     assert!(!run.join("lane-agent.lease").exists());
     ok(&lane, "launcher", &["claim", "run:lane-agent"]);
     ok(&lane, "launcher", &["release", "run:lane-agent"]);
-    ok(&lane, "nick", &["install", "--undo"]);
+    ok(&lane, "peer", &["install", "--undo"]);
     ok(&lane, "launcher", &["claim", "run:lane-agent"]);
 }
 
@@ -3010,7 +3030,7 @@ fn a_turn_that_starts_while_install_holds_it_is_refused_and_says_why() {
     ];
     ok(&graph(&repo), "launcher", &first);
     // As an install in this (live) process holds it.
-    let holder = format!("nick@install-{}", std::process::id());
+    let holder = format!("peer@install-{}", std::process::id());
     ok(&lane, &holder, &["claim", "run:lane-agent"]);
     let record = mdkg_run::turn::lease_record(holder.clone());
     fs::write(
@@ -3080,7 +3100,7 @@ fn new_inline_agents_refuse_self_and_reserved_receipt_targets() {
     // This fixture owns the common directory; avoid outer-launcher trust
     // pins when inspecting its saved-state path in the test process.
     let state_dir = repo.join(".git/mdkg/run");
-    let saved = mdkg_run::state::state_path(&state_dir, "lane-agent");
+    let saved = mdkg_session::state::state_path(&state_dir, "lane-agent");
     let definition = root.join(".mdkg/agents/lane-agent.json");
     for (target, code) in [
         ("lane-agent", "usage.invalid_arguments"),
@@ -3258,10 +3278,10 @@ fn install_takes_back_a_turn_lease_whose_holder_is_gone_and_names_a_live_one() {
         "spec": { "name": "lane-agent", "harness": "claude", "role": "worker", "cwd": lane }
     });
     fs::write(run.join("lane-agent.json"), spec.to_string()).expect("w");
-    for holder in ["nick@install-999999", "launcher@run-gone"] {
+    for holder in ["peer@install-999999", "launcher@run-gone"] {
         ok(&lane, holder, &["claim", "run:lane-agent"]);
         fs::write(run.join("lane-agent.lease"), dead_record(holder)).expect("w");
-        ok(&lane, "nick", &["install"]);
+        ok(&lane, "peer", &["install"]);
         assert!(!run.join("lane-agent.lease").exists(), "{holder}");
     }
     // One killed between its claim and its record left only the record
@@ -3272,7 +3292,7 @@ fn install_takes_back_a_turn_lease_whose_holder_is_gone_and_names_a_live_one() {
         dead_record("launcher@run-orphan"),
     )
     .expect("w");
-    ok(&lane, "nick", &["install"]);
+    ok(&lane, "peer", &["install"]);
     assert!(!run.join("lane-agent.lease.pending").exists());
     assert!(!run.join("lane-agent.lease").exists());
     // A live launcher's turn: refused, and said so.
@@ -3284,7 +3304,7 @@ fn install_takes_back_a_turn_lease_whose_holder_is_gone_and_names_a_live_one() {
         serde_json::to_vec(&record).expect("json"),
     )
     .expect("w");
-    let (code, out) = mdkg(&lane, "nick", &["install", "--undo"]);
+    let (code, out) = mdkg(&lane, "peer", &["install", "--undo"]);
     assert_eq!(code, 5, "{out}");
     let d = &out["diagnostics"][0];
     assert!(
@@ -3346,7 +3366,7 @@ fn a_watcher_waits_for_install_instead_of_stopping() {
             "go",
         ],
     );
-    let holder = format!("nick@install-{}", std::process::id());
+    let holder = format!("peer@install-{}", std::process::id());
     ok(&lane, &holder, &["claim", "run:lane-agent"]);
     let run = repo.join(".git/mdkg/run");
     let record = mdkg_run::turn::lease_record(holder.clone());
@@ -3389,6 +3409,245 @@ fn a_watcher_waits_for_install_instead_of_stopping() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 turn(s)"));
 }
 
+/// An idle supervisor wakes for mail sent while it waits, looking at the
+/// store in its own process (no `MDKG_RUN_MDKG`): within seconds, though
+/// its wait is 600 s and the safety poll 60 s.
+#[test]
+fn an_idle_supervisor_wakes_for_mail_sent_while_it_waits() {
+    let (_dir, repo, lane) = repo();
+    let cwd = lane.to_str().expect("utf-8");
+    ok(
+        &graph(&repo),
+        "launcher",
+        &[
+            "turn",
+            "lane-agent",
+            "--harness",
+            "claude",
+            "--role",
+            "worker",
+            "--cwd",
+            cwd,
+            "--prompt",
+            "hello",
+        ],
+    );
+    let root = graph(&repo);
+    let mut watcher = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(&root)
+        .env("MDKG_WAKE_SAFETY_MS", "60000")
+        .arg("--root")
+        .arg(&root)
+        .args(["--as", "launcher", "agents", "up", "lane-agent"])
+        .args(["--max-turns", "1", "--wait", "600"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("watch");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(
+        watcher.try_wait().expect("wait").is_none(),
+        "the supervisor waits while there's no mail"
+    );
+    let sent = std::time::Instant::now();
+    ok(
+        &repo,
+        "orchestrator",
+        &[
+            "msg",
+            "send",
+            "--to",
+            "lane-agent",
+            "--kind",
+            "handoff",
+            "--text",
+            "go",
+        ],
+    );
+    let status = loop {
+        if let Some(s) = watcher.try_wait().expect("wait") {
+            break s;
+        }
+        if sent.elapsed() > std::time::Duration::from_secs(30) {
+            let _ = watcher.kill();
+            panic!("the supervisor never woke for the mail");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let out = watcher.wait_with_output().expect("output");
+    assert!(status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 turn(s)"));
+}
+
+/// An idle supervisor in a repository too deep for sockets beside its
+/// store (a path of more than 120 bytes) starts no process while it
+/// waits: its doorbell binds in a short folder, and its looks are in
+/// process. With the doorbell turned off (`MDKG_WAKE=poll`) its backed-off
+/// looks start none either. Children are counted by the spawn tally
+/// (`MDKG_SPAWN_TALLY`), which every child mdkg starts adds to.
+///
+/// For a before-and-after measurement, `MDKG_MEASURE_BIN` runs another
+/// build's supervisor on the same fixture for `MDKG_MEASURE_SECS` (8 by
+/// default) after its warm-up: the test then prints the counts and
+/// asserts nothing.
+#[test]
+fn an_idle_supervisor_in_a_deep_repository_starts_no_process() {
+    use std::os::unix::fs::PermissionsExt;
+    let outer = common::temp::short("mdkg-cli-deep");
+    let outer = Scratch(fs::canonicalize(outer).expect("canonical"));
+    let deep = outer.0.join("d".repeat(120));
+    fs::create_dir_all(&deep).expect("deep");
+    let runtime = outer.0.join("rt");
+    fs::create_dir(&runtime).expect("runtime");
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).expect("0700");
+    let (_dir, repo, lane) = repo_in(deep);
+    let cwd = lane.to_str().expect("utf-8");
+    ok(
+        &graph(&repo),
+        "launcher",
+        &[
+            "turn",
+            "lane-agent",
+            "--harness",
+            "claude",
+            "--role",
+            "worker",
+            "--cwd",
+            cwd,
+            "--prompt",
+            "hello",
+        ],
+    );
+    let root = graph(&repo);
+    // The setup's one-shot turn armed its counts writer's doorbell from
+    // this test's own environment (no XDG_RUNTIME_DIR), and the record
+    // beside the store names that folder for every later waiter: start the
+    // supervisor on a store with no doorbell yet.
+    let record = repo.join(".git/mdkg/wake.folder");
+    if let Ok(folder) = fs::read_to_string(&record) {
+        let _ = fs::remove_dir_all(folder.trim());
+        fs::remove_file(&record).expect("the doorbell's record");
+    }
+    let other = std::env::var_os("MDKG_MEASURE_BIN").map(PathBuf::from);
+    let program = other
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_mdkg")));
+    let secs: u64 = std::env::var("MDKG_MEASURE_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8);
+    let mut counts = Vec::new();
+    for mode in ["doorbell", "poll"] {
+        let tally = outer.0.join(format!("{mode}.tally"));
+        fs::write(&tally, b"").expect("tally");
+        let mut cmd = Command::new(&program);
+        isolated(&mut cmd)
+            .current_dir(&root)
+            // The product's defaults, not the suite's fast poll.
+            .env_remove("MDKG_WAIT_POLL_MS")
+            .env("MDKG_SPAWN_TALLY", &tally)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .arg("--root")
+            .arg(&root)
+            .args(["--as", "launcher", "agents", "up", "lane-agent"])
+            .args(["--max-turns", "1", "--wait", "600"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        if mode == "poll" {
+            cmd.env("MDKG_WAKE", "poll");
+        }
+        let mut supervisor = cmd.spawn().expect("supervisor");
+        // Warm-up: its start (a debug build's takes seconds) and its first
+        // look, until the tally has been still for 3 s.
+        let size = || fs::metadata(&tally).expect("tally").len();
+        let started = std::time::Instant::now();
+        let (mut last, mut still) = (size(), 0);
+        while still < 3 && started.elapsed() < std::time::Duration::from_secs(90) {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let now = size();
+            still = if now == last { still + 1 } else { 0 };
+            last = now;
+        }
+        // Its CPU time, as `ps` shows it, for the measurement.
+        let pid = supervisor.id().to_string();
+        let cpu = || {
+            let out = Command::new("ps")
+                .args(["-o", "time=", "-p", &pid])
+                .output();
+            out.map_or_else(
+                |_| "?".into(),
+                |o| String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            )
+        };
+        if mode == "doorbell" && other.is_none() {
+            // R3: status says where the doorbell is, and why there.
+            let status = ok(&root, "launcher", &["agents", "status"]);
+            let wake = &status["data"]["wake"];
+            assert_eq!(wake["short"], true, "{status}");
+            assert!(
+                wake["folder"]
+                    .as_str()
+                    .is_some_and(|f| Path::new(f).starts_with(&runtime)),
+                "{wake}"
+            );
+            assert!(
+                wake["summary"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("more than the OS allows")),
+                "{wake}"
+            );
+            assert!(wake.get("polling").is_none(), "{wake}");
+            assert!(wake["bound"].as_u64().is_some_and(|n| n >= 1), "{wake}");
+        }
+        if mode == "poll" && other.is_none() {
+            // Review 1, F3: a supervisor that polls holds no socket, and
+            // status says none waits on the folder rather than that the
+            // doorbell works.
+            let status = ok(&root, "launcher", &["agents", "status"]);
+            let wake = &status["data"]["wake"];
+            assert_eq!(wake["bound"], 0, "{wake}");
+            assert!(
+                wake["summary"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("none waiting on it now")),
+                "{wake}"
+            );
+        }
+        let (before, cpu_before) = (size(), cpu());
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        let (after, cpu_after) = (size(), cpu());
+        let running = supervisor.try_wait().expect("wait").is_none();
+        let _ = supervisor.kill();
+        let out = supervisor.wait_with_output().expect("output");
+        assert!(
+            running,
+            "the supervisor waits: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        counts.push((mode, after - before, cpu_before, cpu_after));
+        if other.is_none() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                stderr.contains("polling the store"),
+                mode == "poll",
+                "{mode}: {stderr}"
+            );
+        }
+    }
+    if other.is_some() {
+        for (mode, spawned, cpu_before, cpu_after) in &counts {
+            println!(
+                "measure {mode}: {spawned} children in {secs} s ({:.1}/min); CPU time {cpu_before} -> {cpu_after}",
+                *spawned as f64 * 60.0 / secs as f64
+            );
+        }
+        return;
+    }
+    for (mode, spawned, ..) in &counts {
+        assert_eq!(*spawned, 0, "{mode}: {counts:?}");
+    }
+}
+
 #[test]
 fn a_marker_left_by_a_gone_install_never_blocks_a_turn() {
     // Review of 08ff0f9: a marker from a host name that changed since (or
@@ -3409,12 +3668,12 @@ fn a_marker_left_by_a_gone_install_never_blocks_a_turn() {
     ];
     ok(&graph(&repo), "launcher", &first);
     let run = repo.join(".git/mdkg/run");
-    let mut record = mdkg_run::turn::lease_record("nick@install-1".into());
+    let mut record = mdkg_run::turn::lease_record("peer@install-1".into());
     record.host = "old-name.local".into();
     let marker = mdkg_run::state::InstallMarker {
         record,
         top: lane.clone(),
-        until_ms: mdkg_run::state::now_ms() + mdkg_run::state::MARKER_TTL_MS,
+        until_ms: mdkg_format::time::now_ms() + mdkg_run::state::MARKER_TTL_MS,
     };
     let left = run.join("install-left.installing");
     fs::write(&left, serde_json::to_vec(&marker).expect("json")).expect("w");
@@ -3424,7 +3683,7 @@ fn a_marker_left_by_a_gone_install_never_blocks_a_turn() {
         &["turn", "lane-agent", "--prompt", "again"],
     );
     // A new install sweeps it.
-    ok(&lane, "nick", &["install"]);
+    ok(&lane, "peer", &["install"]);
     assert!(!left.exists());
 }
 
@@ -3444,7 +3703,7 @@ fn install_mirrors_many_skills_with_few_file_descriptors() {
         .arg(env!("CARGO_BIN_EXE_mdkg"))
         .arg("--root")
         .arg(&lane)
-        .args(["--as", "nick", "install", "--json"])
+        .args(["--as", "peer", "install", "--json"])
         .output()
         .expect("install");
     let envelope: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
@@ -3663,6 +3922,82 @@ fn a_template_key_changes_with_either_binary_and_each_input() {
     assert_ne!(rebuilt, first);
     fs::write(input.join("a"), "b").unwrap();
     assert_ne!(key(), rebuilt);
+}
+
+#[test]
+fn a_versioned_template_survives_binary_rebuilds_and_changes_with_its_version() {
+    const NAME: &str = "template-versioned-rebuild-test";
+    const CHILD: &str = "MDKG_TEST_VERSIONED_TEMPLATE_CASE";
+    const TEST: &str = "a_versioned_template_survives_binary_rebuilds_and_changes_with_its_version";
+    if let Some(case) = std::env::var_os(CHILD) {
+        let case = PathBuf::from(case);
+        let version = fs::read_to_string(case.join("version"))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let dest = case.join("rebuilt-copy");
+        fs::create_dir(&dest).unwrap();
+        common::template::copy_versioned(
+            NAME,
+            version,
+            |_| panic!("rebuilding a test binary invalidated the generator's fixture"),
+            &dest,
+        );
+        assert_eq!(fs::read_to_string(dest.join("payload")).unwrap(), "first");
+        return;
+    }
+
+    let case = Scratch(common::temp::dir("mdkg-versioned-template"));
+    // A distinct version per test invocation avoids sharing its tiny test
+    // fixture with concurrent runs; old versions use normal cache pruning.
+    let version = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64;
+    fs::write(case.0.join("version"), version.to_string()).unwrap();
+    let dest = case.0.join("first-copy");
+    fs::create_dir(&dest).unwrap();
+    common::template::copy_versioned(
+        NAME,
+        version,
+        |at| fs::write(at.join("payload"), "first").unwrap(),
+        &dest,
+    );
+    // An independent executable with a changed path and mtime simulates
+    // an unrelated rebuild without touching either actual build binary.
+    let rebuilt = case.0.join("rebuilt-test");
+    fs::copy(std::env::current_exe().unwrap(), &rebuilt).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&rebuilt)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2))
+        .unwrap();
+    let output = common::without_launcher_env(&mut Command::new(&rebuilt))
+        .args(["--exact", TEST, "--test-threads=1"])
+        .env(CHILD, &case.0)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "the rebuilt binary ran: {stdout}"
+    );
+
+    let dest = case.0.join("changed-generator");
+    fs::create_dir(&dest).unwrap();
+    common::template::copy_versioned(
+        NAME,
+        version + 1,
+        |at| fs::write(at.join("payload"), "changed").unwrap(),
+        &dest,
+    );
+    assert_eq!(fs::read_to_string(dest.join("payload")).unwrap(), "changed");
 }
 
 #[test]
@@ -3936,7 +4271,7 @@ fn a_template_copy_names_its_own_folder_and_refuses_a_database_that_names_the_bu
 }
 
 /// H-M6 (0.7.2): a config with no `projections` key gets the legacy
-/// default from install, which 0.7.5 drops. install and doctor warn and
+/// default from install, which 0.7.6 drops. install and doctor warn and
 /// name the key; once the key is listed, neither does. Nothing else
 /// changes: install still writes the AGENTS.md block.
 #[test]
@@ -3955,13 +4290,13 @@ fn install_and_doctor_warn_about_the_legacy_projections_default() {
             .cloned()
             .collect::<Vec<_>>()
     };
-    let install = ok(&lane, "nick", &["install"]);
+    let install = ok(&lane, "peer", &["install"]);
     let warned = legacy(&install);
     assert_eq!(warned.len(), 1, "{install}");
     assert_eq!(warned[0]["severity"], "warning", "{install}");
     let message = warned[0]["message"].as_str().expect("message");
     assert!(message.contains("`projections`"), "{message}");
-    assert!(message.contains("0.7.5"), "{message}");
+    assert!(message.contains("0.7.6"), "{message}");
     assert!(message.contains("agents-md"), "{message}");
     let hint = warned[0]["hint"].as_str().expect("hint");
     assert!(hint.contains("config set projections '["), "{hint}");
@@ -3969,16 +4304,16 @@ fn install_and_doctor_warn_about_the_legacy_projections_default() {
     assert!(
         fs::read_to_string(lane.join("AGENTS.md"))
             .expect("AGENTS.md")
-            .contains(mdkg_run::install::BLOCK_START)
+            .contains(mdkg_session::projection::BLOCK_START)
     );
-    let (_, doctor) = mdkg(&lane, "nick", &["doctor"]);
+    let (_, doctor) = mdkg(&lane, "peer", &["doctor"]);
     assert_eq!(legacy(&doctor).len(), 1, "{doctor}");
     // Listing the key ends the warning.
-    let listed = ok(&lane, "nick", &["install", "--enable", "mcp:claude"]);
+    let listed = ok(&lane, "peer", &["install", "--enable", "mcp:claude"]);
     assert!(legacy(&listed).is_empty(), "{listed}");
     let cfg: Value = serde_json::from_slice(&fs::read(&path).expect("config")).expect("json");
     assert!(cfg["projections"].is_array(), "{cfg}");
-    assert!(legacy(&ok(&lane, "nick", &["install"])).is_empty());
-    let (_, doctor) = mdkg(&lane, "nick", &["doctor"]);
+    assert!(legacy(&ok(&lane, "peer", &["install"])).is_empty());
+    let (_, doctor) = mdkg(&lane, "peer", &["doctor"]);
     assert!(legacy(&doctor).is_empty(), "{doctor}");
 }

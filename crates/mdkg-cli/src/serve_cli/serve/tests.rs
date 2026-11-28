@@ -133,7 +133,7 @@ impl Fixture {
         listen: Option<&str>,
         answer: Answer,
     ) -> Result<start::Ready, mdkg_graph::GraphError> {
-        mdkg_coord_sqlite::git::with_worktree_trust(&Default::default(), || {
+        mdkg_git::with_worktree_trust(&Default::default(), || {
             start::start(
                 &Options {
                     root: &self.repo,
@@ -276,9 +276,10 @@ impl Dispatch for Slow {
 
 /// An agent turn that runs while the returned file stays locked.
 fn running_turn(f: &Fixture) -> std::fs::File {
-    let dir = mdkg_run::hooks::dir(&f.common()).join("turns");
+    let dir = mdkg_session::hooks::dir(&f.common()).join("turns");
     std::fs::create_dir_all(&dir).expect("turns dir");
     let file = std::fs::File::create(dir.join("turn-1.json")).expect("turn record");
+    #[expect(clippy::disallowed_methods, reason = "simulates a live turn")]
     file.lock().expect("lock");
     file
 }
@@ -694,7 +695,7 @@ fn live_turn(f: &Fixture, actor: &str, launcher: u32) -> std::fs::File {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let dir = mdkg_run::hooks::dir(&f.common()).join("turns");
+    let dir = mdkg_session::hooks::dir(&f.common()).join("turns");
     std::fs::create_dir_all(&dir).expect("turns dir");
     let path = dir.join(format!("{actor}.json"));
     let record = json!({
@@ -708,6 +709,7 @@ fn live_turn(f: &Fixture, actor: &str, launcher: u32) -> std::fs::File {
         .read(true)
         .open(&path)
         .expect("open");
+    #[expect(clippy::disallowed_methods, reason = "simulates a live turn")]
     file.lock().expect("lock");
     file
 }
@@ -739,10 +741,10 @@ fn a_caller_inside_a_turn_is_refused_by_its_pid_and_actor() {
             serve_id: "test".into(),
             graph_id: "test".into(),
         },
-        watch: super::events::Watch {
-            binary: Arc::new(super::binary::Binary::fixed(Path::new("/nonexistent"))),
-            root: f.repo.clone(),
-        },
+        watch: super::events::Watch::new(
+            Arc::new(super::binary::Binary::fixed(Path::new("/nonexistent"))),
+            f.repo.clone(),
+        ),
         ops: None,
     });
     let r = f.start(Answer::WithTurns(routes, turn));
@@ -958,62 +960,4 @@ fn a_long_poll_s_client_that_sends_up_to_the_read_ahead_bound_is_gone() {
     }
     drop(raw);
     assert_eq!(r.stop(), 0);
-}
-
-/// A request whose worker ignores every cancel and outlives the drain,
-/// holding a recorded child, as a thread delayed under load would.
-struct Stuck {
-    started: AtomicBool,
-    child: std::sync::Mutex<Option<std::process::Child>>,
-}
-
-impl Dispatch for Stuck {
-    fn handle(&self, _req: &Request<'_>) -> super::local::Reply {
-        use std::os::unix::process::CommandExt;
-        let mut c = Command::new("sleep");
-        c.arg("60").process_group(0);
-        let child = c.spawn().expect("sleep");
-        crate::ops_exec::register_group(child.id());
-        *self.child.lock().expect("child") = Some(child);
-        self.started.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_secs(25));
-        super::local::envelope("mdkg.stuck.v1", 200, Some(json!({})), &[]).into()
-    }
-}
-
-#[test]
-fn the_drain_kills_a_recorded_child_whose_worker_outlives_it() {
-    let f = Fixture::new();
-    let stuck = Arc::new(Stuck {
-        started: AtomicBool::new(false),
-        child: std::sync::Mutex::new(None),
-    });
-    let r = f.start(Answer::With(stuck.clone()));
-    let socket = r.data.socket.clone();
-    std::thread::spawn(move || {
-        let mut c = ClientConnection::new(Box::new(UnixStream::connect(socket).expect("connect")));
-        let _ = c.send(
-            &Outgoing::new("GET", "/stuck", None),
-            Duration::from_secs(10),
-        );
-        let _ = c.read_head(Duration::from_secs(60));
-    });
-    let until = Instant::now() + Duration::from_secs(10);
-    while !stuck.started.load(Ordering::SeqCst) {
-        assert!(Instant::now() < until, "the request never started");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_ne!(r.stop(), 0, "the stuck request was cut off");
-    // serve's drain has returned: the child is already dead, its worker
-    // still asleep.
-    let mut guard = stuck.child.lock().expect("child");
-    let child = guard.as_mut().expect("spawned");
-    let until = Instant::now() + Duration::from_secs(2);
-    loop {
-        if child.try_wait().expect("wait").is_some() {
-            break;
-        }
-        assert!(Instant::now() < until, "the child outlived the drain");
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }

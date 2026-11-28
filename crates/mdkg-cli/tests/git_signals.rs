@@ -141,6 +141,14 @@ fn ends_with_git(ignore_term: bool, sig: &str, number: i32, bound: Duration) {
     ends_with_git_in(ignore_term, "", &["status", "--json"], sig, number, bound);
 }
 
+/// mdkg finds and reads a plain repository in-process, so `status` and
+/// `agents up` start no git of their own. A ceiling-directory setting (one
+/// that isn't an ancestor, so nothing changes for git) leaves discovery to
+/// git, which then is the first git these commands run.
+fn discovery_by_git(cmd: &mut Command) -> &mut Command {
+    cmd.env("GIT_CEILING_DIRECTORIES", "/nonexistent-ceiling")
+}
+
 /// [`ends_with_git`] for the command `args`, whose git is slow only when
 /// its arguments contain `slow_on`.
 fn ends_with_git_in(
@@ -159,7 +167,7 @@ fn ends_with_git_in(
         std::env::var("PATH").unwrap_or_default()
     );
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
-    isolated(&mut cmd)
+    isolated(discovery_by_git(&mut cmd))
         .arg("--root")
         .arg(dir.join("repo"))
         .args(args)
@@ -266,7 +274,7 @@ fn sigterm_during_a_continuous_agents_ups_startup_git_waits_for_it() {
         std::env::var("PATH").unwrap_or_default()
     );
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
-    isolated(&mut cmd)
+    isolated(discovery_by_git(&mut cmd))
         .arg("--root")
         .arg(dir.join("repo"))
         .args(["--as", "launcher", "agents", "up", "--json"])

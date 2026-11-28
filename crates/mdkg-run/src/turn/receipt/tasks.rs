@@ -1,5 +1,6 @@
-//! Task evidence from immutable trees in an observed turn span. The CLI
-//! supplies graph identity and parsing rules; this module never infers a node
+//! Task evidence from immutable trees in an observed turn span. The kernel's
+//! receipt graph interpretation ([`graph`]) supplies graph identity and
+//! parsing rules; this module never infers a node
 //! from its filename. Full before/after identity maps distinguish a transition
 //! to done from renaming an already-done node or adding a duplicate of it.
 //!
@@ -21,13 +22,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use mdkg_coord_sqlite::Completion;
+use mdkg_api::store::Completion;
 use mdkg_format::Digest;
 
 use super::{GitSpan, Limits, Reader, Version, object_id};
-use crate::RunError;
-use crate::state::Pinned;
+use mdkg_session::RunError;
+use mdkg_session::state::Pinned;
 
+pub mod graph;
 pub mod snapshot;
 
 /// Only receipt-relevant state. The key must use the coordinator's canonical
@@ -47,7 +49,7 @@ pub struct Metadata {
     pub title: String,
 }
 
-/// Graph-aware adapter supplied by the CLI. It must validate one stable layout
+/// Graph-aware adapter ([`graph`]'s, over the kernel's interpretation). It must validate one stable layout
 /// and parsing policy for the whole span, refusing changed, ambiguous or
 /// unavailable configuration. This lets non-node commits skip tree reads.
 /// Methods run in-process; they must use bounded captured inputs rather than
@@ -206,7 +208,7 @@ struct Seen {
 
 fn unavailable(reason: &str) -> RunError {
     RunError::failure(
-        crate::error::CODE_AGENT_FAILED,
+        mdkg_session::error::CODE_AGENT_FAILED,
         format!("receipt task evidence unavailable: {reason}"),
     )
 }

@@ -9,12 +9,15 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{Mode, invalid, reserve_payload_for, route, with_mode_on_renewal_failure};
+use crate::harness::Adapted as _;
 use crate::{
-    Mail, RunError, hooks, identity,
+    identity,
     policy::Policy,
     state,
-    supervise::{self, Event, Guard, Progress, Supervised, Up, progress},
+    supervise::{self, Event, Guard, Supervised, Up, progress},
 };
+use mdkg_api::hook::mail as hook_mail;
+use mdkg_session::{RunError, mail::Mail, progress::Progress, progress::Receiver};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -65,7 +68,7 @@ pub struct WatchedDispatch {
 struct DispatchWatch<'a> {
     saved: &'a mut progress::Locked,
     before: Progress,
-    admitted: Option<progress::Receiver>,
+    admitted: Option<Receiver>,
     completed: Option<Progress>,
     failure: Option<RunError>,
 }
@@ -96,7 +99,7 @@ impl<'a> DispatchWatch<'a> {
         Err(self.failure.get_or_insert(error).clone())
     }
 
-    fn check_admission(&mut self, admission: &progress::Receiver) -> Result<(), RunError> {
+    fn check_admission(&mut self, admission: &Receiver) -> Result<(), RunError> {
         if let Some(error) = &self.failure {
             return Err(error.clone());
         }
@@ -106,7 +109,7 @@ impl<'a> DispatchWatch<'a> {
         Ok(())
     }
 
-    fn admit(&mut self, admission: progress::Receiver) -> Result<(), RunError> {
+    fn admit(&mut self, admission: Receiver) -> Result<(), RunError> {
         if let Some(error) = &self.failure {
             return Err(error.clone());
         }
@@ -236,11 +239,12 @@ impl QueueCommand {
         line: &str,
         timeout: Duration,
     ) -> Result<Self, route::Delivery> {
-        let deadline =
-            state::now_ms().saturating_add(timeout.min(Duration::from_secs(30)).as_millis() as u64);
+        let deadline = mdkg_format::time::now_ms()
+            .saturating_add(timeout.min(Duration::from_secs(30)).as_millis() as u64);
         let program = executable(program, cwd).ok_or(route::Delivery::NotSent)?;
         let guard = std::env::current_exe().map_err(|_| route::Delivery::NotSent)?;
-        let sleep = crate::turn::find_system_tool("sleep").ok_or(route::Delivery::NotSent)?;
+        let sleep =
+            mdkg_session::bounded::find_system_tool("sleep").ok_or(route::Delivery::NotSent)?;
         let mut command = Command::new("/bin/sh");
         command
             .args(["-p", "-c", &shell_guard(), "mdkg-queue-guard"])
@@ -260,7 +264,7 @@ impl QueueCommand {
         for name in crate::profile::NOT_INHERITED
             .iter()
             .copied()
-            .chain([crate::profile::TURN_MARK, "MDKG_ACTOR"])
+            .chain([mdkg_ops::caller::TURN_MARK, mdkg_ops::caller::ACTOR_ENV])
         {
             command.env_remove(name);
         }
@@ -285,7 +289,7 @@ impl QueueCommand {
         self.command.arg(spec);
         #[cfg(test)]
         self.command.env(super::guard::TEST_SPEC, spec);
-        if state::now_ms() >= self.spec.deadline {
+        if mdkg_format::time::now_ms() >= self.spec.deadline {
             return Err(route::Delivery::NotSent);
         }
         let process = self.command.spawn().map_err(|_| route::Delivery::NotSent)?;
@@ -303,7 +307,7 @@ fn spawn_watched(
     command: Result<QueueCommand, route::Delivery>,
     deadline: u64,
     watch: Option<&mut DispatchWatch<'_>>,
-    admission: progress::Receiver,
+    admission: Receiver,
 ) -> Result<Result<QueueChild, route::Delivery>, RunError> {
     let command = match command {
         Ok(command) => command,
@@ -331,7 +335,7 @@ fn wait_queue_held(
     child: QueueChild,
     renew: impl FnMut() -> Result<(), RunError>,
 ) -> route::Delivery {
-    wait_queue_held_at(child, renew, state::now_ms)
+    wait_queue_held_at(child, renew, mdkg_format::time::now_ms)
 }
 
 fn wait_queue_held_at(
@@ -415,7 +419,7 @@ fn spawn_current_held<T>(
             .cwd
             .as_deref()
             .ok_or_else(|| invalid("receiver folder is missing"))?;
-        if !crate::projection::Projections::read(cwd)?.hooks(crate::projection::Harness::Codex) {
+        if !mdkg_session::projection::Projections::read(cwd)?.hooks(mdkg_session::Harness::Codex) {
             return Ok(Err(WakeStatus::Waiting));
         }
         // Locks may have waited past expiry or a takeover. Renew without
@@ -468,7 +472,7 @@ pub fn dispatch_watched(
         .opts
         .program
         .clone()
-        .unwrap_or_else(|| crate::Harness::Codex.program());
+        .unwrap_or_else(|| mdkg_session::Harness::Codex.program());
     let mut watch = DispatchWatch::new(saved, &agent.name)?;
     let result = step_inner(
         mail,
@@ -503,19 +507,18 @@ fn step_inner(
         let (Some(session), Some(cwd)) = (&snapshot.session, &snapshot.cwd) else {
             return Ok(Report::new(WakeStatus::Waiting));
         };
-        if !crate::projection::Projections::read(cwd)?.hooks(crate::projection::Harness::Codex) {
+        if !mdkg_session::projection::Projections::read(cwd)?.hooks(mdkg_session::Harness::Codex) {
             return Ok(Report::new(WakeStatus::Waiting));
         }
         if snapshot.working {
             return Ok(Report::new(WakeStatus::Busy));
         }
-        let trust = mdkg_coord_sqlite::git::WorktreeTrust {
+        let trust = mdkg_git::WorktreeTrust {
             common: Some(common.to_path_buf()),
             worktree: None,
         };
-        let actor_here = mdkg_coord_sqlite::git::with_worktree_trust(&trust, || {
-            identity::actor_for_cwd(root, cwd)
-        })?;
+        let actor_here =
+            mdkg_git::with_worktree_trust(&trust, || identity::actor_for_cwd(root, cwd))?;
         if actor_here.as_deref() != Some(actor) {
             return Err(invalid("receiver worktree no longer identifies this actor"));
         }
@@ -524,7 +527,7 @@ fn step_inner(
         if mail.renew_held(&scope).is_err() {
             return Ok(Report::new(WakeStatus::NotSent));
         }
-        let floor = hooks::try_reminded_through(common, actor, session)
+        let floor = hook_mail::try_reminded_through(common, actor, session)
             .map_err(|_| invalid("receiver reminder record is unreadable"))?;
         let kinds = crate::orchestration::agent::committed_wake_kinds(root, actor)?;
         let headers = super::wake_page_for(
@@ -558,7 +561,12 @@ fn step_inner(
                 mail.renew_held(&scope).inspect_err(|_| {
                     renewal_failed = true;
                 })?;
-                let now = state::now_ms();
+                // The room's lease on the same event (P3LEASE): a receiver
+                // never wakes its session in a room another runtime took.
+                crate::supervise::room::renew().inspect_err(|_| {
+                    renewal_failed = true;
+                })?;
+                let now = mdkg_format::time::now_ms();
                 if policy
                     .loop_guard
                     .is_some_and(|g| guard.paused(&g, now).contains(&key))
@@ -572,11 +580,11 @@ fn step_inner(
                 if let Some(watch) = watch.as_deref_mut()
                     && let Some(through) = headers
                         .iter()
-                        .filter(|h| hooks::wakes_for(h, kinds.as_deref()))
+                        .filter(|h| hook_mail::wakes_for(h, kinds.as_deref()))
                         .map(|h| h.seq)
                         .max()
                 {
-                    watch.check_admission(&progress::Receiver {
+                    watch.check_admission(&Receiver {
                         attempt_id: attempt_id.clone(),
                         session: session.clone(),
                         through,
@@ -609,7 +617,13 @@ fn step_inner(
             Ok(report) => report,
             Err(e) => {
                 if let Some(batch) = reserved {
-                    hooks::unclaim_reminder(common, actor, session, batch.through, batch.previous);
+                    hook_mail::unclaim_reminder(
+                        common,
+                        actor,
+                        session,
+                        batch.through,
+                        batch.previous,
+                    );
                 }
                 if renewal_failed {
                     return Ok(Report::new(WakeStatus::NotSent));
@@ -640,16 +654,18 @@ fn step_inner(
                 // marker before enumerating registrations and live run leases,
                 // then holds this same lease through its writes and undo.
                 state::not_installing(dir, cwd)?;
-                mail.renew_held(&scope).inspect_err(|_| {
-                    renewal_failed = true;
-                })
+                mail.renew_held(&scope)
+                    .and_then(|held| crate::supervise::room::renew().map(|()| held))
+                    .inspect_err(|_| {
+                        renewal_failed = true;
+                    })
             },
             |deadline| {
                 spawn_watched(
                     command,
                     deadline,
                     watch.as_deref_mut(),
-                    progress::Receiver {
+                    Receiver {
                         attempt_id: attempt_id.clone(),
                         session: session.clone(),
                         through: batch.through,
@@ -659,7 +675,10 @@ fn step_inner(
         );
         let (delivery, refused) = match started {
             Ok(Ok(Ok(Ok(child)))) => (
-                wait_queue_held(child, || mail.renew_held(&scope).map(|_| ())),
+                wait_queue_held(child, || {
+                    mail.renew_held(&scope)?;
+                    crate::supervise::room::renew_running()
+                }),
                 None,
             ),
             Ok(Ok(Ok(Err(delivery)))) => (delivery, None),
@@ -673,7 +692,7 @@ fn step_inner(
             Err(e) => {
                 // No process was created; a corrupt/interrupted observation
                 // must not consume the stop hook's reminder reservation.
-                hooks::unclaim_reminder(common, actor, session, batch.through, batch.previous);
+                hook_mail::unclaim_reminder(common, actor, session, batch.through, batch.previous);
                 return Err(e);
             }
         };
@@ -683,7 +702,7 @@ fn step_inner(
             watch.complete(delivery)?;
         }
         if delivery == route::Delivery::NotSent {
-            hooks::unclaim_reminder(common, actor, session, batch.through, batch.previous);
+            hook_mail::unclaim_reminder(common, actor, session, batch.through, batch.previous);
         }
         route::update(common, actor, |r| {
             if let Some(attempt) = &mut r.last_attempt
@@ -733,10 +752,16 @@ pub fn supervise(
         .opts
         .program
         .clone()
-        .unwrap_or_else(|| crate::Harness::Codex.program());
-    supervise_steps(mail, &a.name, how, Some((common, dir)), on, |mail| {
-        step(mail, root, common, dir, &a.name, &a.policy, &program)
-    })
+        .unwrap_or_else(|| mdkg_session::Harness::Codex.program());
+    supervise_steps(
+        mail,
+        &a.name,
+        how,
+        Some((common, dir)),
+        a.policy.loop_guard,
+        on,
+        |mail| step(mail, root, common, dir, &a.name, &a.policy, &program),
+    )
 }
 
 /// The receiver watch uses saved dispatch accounting, never recounting a public
@@ -755,6 +780,9 @@ pub fn supervise_durable(
         .progress;
     let mut last = None;
     let mut failures = supervise::FailureBackoff::default();
+    // A header wait that fails (a busy store) backs off on its own,
+    // shorter scale, reset by the next wait that answers.
+    let mut mail_failures = supervise::MailBackoff::default();
     loop {
         // Each step reads the repository fresh (#13066 D2).
         mdkg_git::fresh_reads();
@@ -819,27 +847,61 @@ pub fn supervise_durable(
         if how.max_turns.is_some_and(|n| current.ran >= n) {
             continue;
         }
+        // The floor, unless the loop guard that paused the last step cools
+        // down sooner: dispatch resumes within a second of its deadline.
+        let cooldown = paused_cooldown(last.as_ref(), a.policy.loop_guard, Some(dir), &a.name).map(
+            |(threads, left)| {
+                on(&a.name, Event::Paused(&threads, Some(left)));
+                left
+            },
+        );
         match mail.wait_headers_waking(
             &a.name,
             current.seen,
-            supervise::wait_secs(how.wait_secs.max(30)),
+            supervise::idle_wait_secs(how.wait_secs.max(30), cooldown),
             &|| wake.as_ref().is_some_and(super::wake::Wake::changed),
         ) {
-            Ok(Some(page)) => current.seen = current.seen.max(page.cursor),
-            Ok(None) => (),
+            Ok(page) => {
+                mail_failures.succeeded();
+                if let Some(page) = page {
+                    current.seen = current.seen.max(page.cursor);
+                }
+            }
             Err(error) => {
                 on(&a.name, Event::Trouble(&error));
-                supervise::pause(failures.failed().max(how.pause));
+                supervise::pause(mail_failures.failed().max(how.pause));
             }
         }
     }
 }
 
+/// The loop guard that paused a receiver's last step: the threads it
+/// pauses, and how long until it lets the receiver dispatch again, as the
+/// worker's paused report gives them. A cooldown that ended since the step
+/// is zero, so dispatch resumes at once. `None` when the last step wasn't
+/// paused.
+fn paused_cooldown(
+    last: Option<&Report>,
+    guard: Option<crate::policy::LoopGuard>,
+    dir: Option<&Path>,
+    name: &str,
+) -> Option<(Vec<String>, Duration)> {
+    if last?.status != WakeStatus::Paused {
+        return None;
+    }
+    let (guard, state) = (guard?, Guard::load(dir?, name));
+    let now = mdkg_format::time::now_ms();
+    let left = state.next_cooldown(&guard, now).unwrap_or(Duration::ZERO);
+    Some((state.paused(&guard, now), left))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn supervise_steps(
     mail: &mut dyn Mail,
     name: &str,
     how: &Up,
     inputs: Option<(&Path, &Path)>,
+    loop_guard: Option<crate::policy::LoopGuard>,
     on: &(dyn Fn(&str, Event<'_>) + Sync),
     mut step: impl FnMut(&mut dyn Mail) -> Result<Report, RunError>,
 ) -> u64 {
@@ -848,6 +910,9 @@ fn supervise_steps(
     let mut seen = previous.seen;
     let mut last = None;
     let mut failures = supervise::FailureBackoff::default();
+    // A header wait that fails (a busy store) backs off on its own,
+    // shorter scale, reset by the next wait that answers.
+    let mut mail_failures = supervise::MailBackoff::default();
     loop {
         // Each step reads the repository fresh (#13066 D2).
         mdkg_git::fresh_reads();
@@ -928,17 +993,26 @@ fn supervise_steps(
         if how.max_turns.is_some_and(|n| ran >= n) {
             continue;
         }
+        let cooldown = paused_cooldown(last.as_ref(), loop_guard, inputs.map(|(_, dir)| dir), name)
+            .map(|(threads, left)| {
+                on(name, Event::Paused(&threads, Some(left)));
+                left
+            });
         match mail.wait_headers_waking(
             name,
             seen,
-            supervise::wait_secs(how.wait_secs.max(30)),
+            supervise::idle_wait_secs(how.wait_secs.max(30), cooldown),
             &|| wake.as_ref().is_some_and(super::wake::Wake::changed),
         ) {
-            Ok(Some(page)) => seen = seen.max(page.cursor),
-            Ok(None) => (),
+            Ok(page) => {
+                mail_failures.succeeded();
+                if let Some(page) = page {
+                    seen = seen.max(page.cursor);
+                }
+            }
             Err(e) => {
                 on(name, Event::Trouble(&e));
-                supervise::pause(failures.failed().max(how.pause));
+                supervise::pause(mail_failures.failed().max(how.pause));
             }
         }
     }
@@ -947,11 +1021,62 @@ fn supervise_steps(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hooks;
+    use mdkg_api::hook::native;
     use std::{fs, os::unix::fs::PermissionsExt};
     // Only fixture readiness/handoff waits use this; expiry assertions below
     // retain their own short deadlines.
     const STARTUP_ALLOWANCE: Duration = Duration::from_secs(30);
     const QUEUE_WATCHDOG: Duration = Duration::from_secs(60);
+
+    /// A receiver whose last step was paused by its loop guard waits only
+    /// until the guard cools down; any other step keeps the floor.
+    #[test]
+    fn a_paused_receiver_waits_until_its_cooldown() {
+        let dir = std::env::temp_dir().join(format!("mdkg-cooldown-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&dir).unwrap();
+        let guard = crate::policy::LoopGuard {
+            turns: 1,
+            window: Duration::from_secs(60),
+        };
+        Guard::update(&dir, "receiver", false, |g| {
+            g.record(&guard, "codex:s", mdkg_format::time::now_ms() - 55_000);
+            Ok(())
+        })
+        .unwrap();
+        let paused = Report::new(WakeStatus::Paused);
+        let (threads, left) = paused_cooldown(Some(&paused), Some(guard), Some(&dir), "receiver")
+            .expect("a cooldown");
+        assert_eq!(threads, vec!["codex:s".to_string()], "the report names it");
+        assert!(left <= Duration::from_secs(5) && left > Duration::from_secs(3));
+        assert_eq!(supervise::idle_wait_secs(600, Some(left)), 5);
+        let queued = Report::new(WakeStatus::Queued);
+        assert_eq!(
+            paused_cooldown(Some(&queued), Some(guard), Some(&dir), "receiver"),
+            None
+        );
+        assert_eq!(
+            paused_cooldown(None, Some(guard), Some(&dir), "receiver"),
+            None
+        );
+        assert_eq!(
+            paused_cooldown(Some(&paused), None, Some(&dir), "receiver"),
+            None
+        );
+        // The cooldown ended between the step and this read: dispatch
+        // resumes at once, not after the 30 s floor.
+        Guard::update(&dir, "cooled", false, |g| {
+            g.record(&guard, "codex:s", mdkg_format::time::now_ms() - 61_000);
+            Ok(())
+        })
+        .unwrap();
+        let (threads, left) = paused_cooldown(Some(&paused), Some(guard), Some(&dir), "cooled")
+            .expect("still the paused step's wait");
+        assert!(threads.is_empty());
+        assert_eq!(left, Duration::ZERO);
+        assert_eq!(supervise::idle_wait_secs(600, Some(left)), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     struct LoopMail {
         ready: std::sync::mpsc::Sender<()>,
@@ -964,7 +1089,7 @@ mod tests {
             _: &str,
             after: Option<u64>,
             seconds: u64,
-        ) -> Result<Option<crate::mail::Headers>, RunError> {
+        ) -> Result<Option<mdkg_session::mail::Headers>, RunError> {
             assert_eq!(after, Some(17));
             assert_eq!(seconds, 600);
             self.waits += 1;
@@ -973,12 +1098,12 @@ mod tests {
             if self.fail_wait {
                 return Err(invalid("fixture header wait failure"));
             }
-            Ok(Some(crate::mail::Headers {
+            Ok(Some(mdkg_session::mail::Headers {
                 cursor: Some(23),
                 ..Default::default()
             }))
         }
-        fn inbox(&mut self, _: &str, _: usize) -> Result<crate::Inbox, RunError> {
+        fn inbox(&mut self, _: &str, _: usize) -> Result<mdkg_session::mail::Inbox, RunError> {
             panic!("body read")
         }
         fn wait(
@@ -986,10 +1111,10 @@ mod tests {
             _: &str,
             _: Option<u64>,
             _: u64,
-        ) -> Result<Option<crate::Inbox>, RunError> {
+        ) -> Result<Option<mdkg_session::mail::Inbox>, RunError> {
             panic!("body wait")
         }
-        fn import(&mut self, _: &crate::mail::Import<'_>) -> Result<String, RunError> {
+        fn import(&mut self, _: &mdkg_session::mail::Import<'_>) -> Result<String, RunError> {
             panic!("import")
         }
         fn ack(&mut self, _: &str, _: &[String], _: &str) -> Result<(), RunError> {
@@ -1010,7 +1135,7 @@ mod tests {
         fn holds(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<bool, RunError> {
             panic!("holds")
         }
-        fn note(&mut self, _: &crate::mail::Note<'_>) -> Result<String, RunError> {
+        fn note(&mut self, _: &mdkg_session::mail::Note<'_>) -> Result<String, RunError> {
             panic!("note")
         }
     }
@@ -1046,7 +1171,7 @@ mod tests {
             _: &str,
             _: Option<u64>,
             _: u64,
-        ) -> Result<Option<crate::mail::Headers>, RunError> {
+        ) -> Result<Option<mdkg_session::mail::Headers>, RunError> {
             Ok(None)
         }
         fn claim(&mut self, _: &str) -> Result<(), RunError> {
@@ -1074,13 +1199,13 @@ mod tests {
                 self.releases += 1;
                 return Ok(());
             }
-            let record: progress::Record = if self.pending_on_release {
+            let record: mdkg_session::progress::Record = if self.pending_on_release {
                 serde_json::from_slice(
                     &fs::read(self.run.join("progress/alice.json.admitted")).unwrap(),
                 )
                 .unwrap()
             } else {
-                progress::inspect(&self.run, PROGRESS_GRAPH.parse().unwrap(), "alice")
+                mdkg_session::progress::inspect(&self.run, PROGRESS_GRAPH.parse().unwrap(), "alice")
                     .unwrap()
                     .unwrap()
             };
@@ -1100,19 +1225,19 @@ mod tests {
             _: &str,
             after: Option<u64>,
             _: usize,
-        ) -> Result<crate::mail::Headers, RunError> {
+        ) -> Result<mdkg_session::mail::Headers, RunError> {
             assert!(self.held);
             if self.break_route {
                 // This is consumed by the fake executable, after admission.
                 fs::write(self.run.join("break-route"), "").unwrap();
             }
-            Ok(crate::mail::Headers {
+            Ok(mdkg_session::mail::Headers {
                 cursor: Some(29),
                 more: false,
                 messages: if after.is_some_and(|seq| seq >= 23) {
                     vec![]
                 } else {
-                    vec![crate::mail::Header {
+                    vec![mdkg_session::mail::Header {
                         seq: 23,
                         kind: "note".into(),
                         sender: "peer".into(),
@@ -1125,7 +1250,7 @@ mod tests {
         fn holder(&self) -> String {
             "dispatch-fixture".into()
         }
-        fn inbox(&mut self, _: &str, _: usize) -> Result<crate::Inbox, RunError> {
+        fn inbox(&mut self, _: &str, _: usize) -> Result<mdkg_session::mail::Inbox, RunError> {
             panic!("body read")
         }
         fn wait(
@@ -1133,10 +1258,10 @@ mod tests {
             _: &str,
             _: Option<u64>,
             _: u64,
-        ) -> Result<Option<crate::Inbox>, RunError> {
+        ) -> Result<Option<mdkg_session::mail::Inbox>, RunError> {
             panic!("body wait")
         }
-        fn import(&mut self, _: &crate::mail::Import<'_>) -> Result<String, RunError> {
+        fn import(&mut self, _: &mdkg_session::mail::Import<'_>) -> Result<String, RunError> {
             panic!("import")
         }
         fn ack(&mut self, _: &str, _: &[String], _: &str) -> Result<(), RunError> {
@@ -1148,7 +1273,7 @@ mod tests {
         fn holds(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<bool, RunError> {
             panic!("holds")
         }
-        fn note(&mut self, _: &crate::mail::Note<'_>) -> Result<String, RunError> {
+        fn note(&mut self, _: &mdkg_session::mail::Note<'_>) -> Result<String, RunError> {
             panic!("note")
         }
     }
@@ -1219,7 +1344,7 @@ mod tests {
             SESSION_A,
             &cwd,
             hooks::ThreadState::Idle,
-            &observation(hooks::HarnessEvent::SessionStart),
+            &observation(native::HarnessEvent::SessionStart),
         )
         .unwrap();
         let dir = common.join("mdkg/run");
@@ -1359,7 +1484,7 @@ exit {exit}
             assert_eq!(out.progress.seen, Some(17));
             assert_eq!(mail.releases, 1);
             assert!(!mail.held);
-            let admitted: progress::Record =
+            let admitted: mdkg_session::progress::Record =
                 serde_json::from_slice(&fs::read(f.0.join("fake.admission")).unwrap()).unwrap();
             let receiver = admitted.current_receiver.unwrap();
             assert_eq!(receiver.session, SESSION_A);
@@ -1404,7 +1529,7 @@ exit 0
         assert!(!mail.held);
         let common = agent.opts.common_dir.as_ref().unwrap();
         assert_eq!(
-            hooks::try_reminded_through(common, "alice", SESSION_A).unwrap(),
+            hook_mail::try_reminded_through(common, "alice", SESSION_A).unwrap(),
             23
         );
         let path = dir.join("progress/alice.json");
@@ -1438,7 +1563,7 @@ exit 0
         let (f, agent, dir, saved, mut mail) = dispatch_fixture("exit 0");
         let mut record = saved.record().unwrap().clone();
         drop(saved);
-        let old_attempt = progress::Receiver {
+        let old_attempt = Receiver {
             attempt_id: Uuid::now_v7().to_string(),
             session: SESSION_A.into(),
             through: 11,
@@ -1469,7 +1594,7 @@ exit 0
         assert_eq!(mail.releases, 1);
         let common = agent.opts.common_dir.as_ref().unwrap();
         assert_eq!(
-            hooks::try_reminded_through(common, "alice", SESSION_A).unwrap(),
+            hook_mail::try_reminded_through(common, "alice", SESSION_A).unwrap(),
             0,
             "capacity refusal must not consume the wake reservation"
         );
@@ -1483,12 +1608,43 @@ exit 0
         assert_eq!(out.progress.ran, 5);
         assert!(f.0.join("fake.started").exists());
         assert_eq!(
-            hooks::try_reminded_through(common, "alice", SESSION_A).unwrap(),
+            hook_mail::try_reminded_through(common, "alice", SESSION_A).unwrap(),
             23
         );
         let again = dispatch_watched(&mut mail, &dir, &agent, &mut saved).unwrap();
         assert_eq!(again.result.unwrap().status, WakeStatus::NoMail);
         assert_eq!(again.progress.ran, 5);
+    }
+
+    /// P3LEASE review 1 F3: an interactive wake renews the room's lease
+    /// with its turn lease before it queues anything. One another runtime
+    /// took sends nothing, starts no process and keeps the reminder.
+    #[test]
+    fn a_wake_in_a_room_another_runtime_took_is_not_sent() {
+        let (f, agent, dir, mut saved, mut mail) = dispatch_fixture("exit 0");
+        crate::supervise::room::hold(std::sync::Arc::new(|| {
+            Err(RunError::new(
+                mdkg_session::error::ErrorKind::Conflict,
+                "coord.lease_held",
+                "another runtime took the room",
+            ))
+        }));
+        mail.expected_charge = 0;
+        let out = dispatch_watched(&mut mail, &dir, &agent, &mut saved);
+        crate::supervise::room::let_go();
+        let out = out.unwrap();
+        assert_eq!(out.result.unwrap().status, WakeStatus::NotSent);
+        assert!(!f.0.join("fake.started").exists());
+        assert_eq!(
+            hook_mail::try_reminded_through(
+                agent.opts.common_dir.as_ref().unwrap(),
+                "alice",
+                SESSION_A
+            )
+            .unwrap(),
+            0,
+            "the wake's reminder isn't consumed"
+        );
     }
 
     #[test]
@@ -1502,7 +1658,7 @@ exit 0
         assert_eq!(out.progress.ran, 4);
         assert_eq!(fs::read(dir.join("progress/alice.json")).unwrap(), before);
         assert_eq!(
-            hooks::try_reminded_through(
+            hook_mail::try_reminded_through(
                 agent.opts.common_dir.as_ref().unwrap(),
                 "alice",
                 SESSION_A
@@ -1515,7 +1671,7 @@ exit 0
     #[test]
     fn watched_spawn_failure_completes_zero_charge_and_pending_admission_refuses_restart() {
         let (f, _agent, dir, mut saved, _) = dispatch_fixture("exit 0");
-        let admission = progress::Receiver {
+        let admission = Receiver {
             attempt_id: Uuid::now_v7().to_string(),
             session: SESSION_A.into(),
             through: 23,
@@ -1555,10 +1711,10 @@ exit 0
         for completion in [false, true] {
             let (f, _agent, dir, mut saved, _) = dispatch_fixture("exit 0");
             let common = f.0.join(".git");
-            let previous = hooks::reserve_reminder(&common, "alice", SESSION_A, 23).unwrap();
+            let previous = hook_mail::reserve_reminder(&common, "alice", SESSION_A, 23).unwrap();
             assert_eq!(previous, 0);
             let mut watch = DispatchWatch::new(&mut saved, "alice").unwrap();
-            let admission = progress::Receiver {
+            let admission = Receiver {
                 attempt_id: Uuid::now_v7().to_string(),
                 session: SESSION_A.into(),
                 through: 23,
@@ -1587,7 +1743,7 @@ exit 0
             );
             assert_eq!(fs::read(&progress_path).unwrap(), old);
             assert_eq!(
-                hooks::try_reminded_through(&common, "alice", SESSION_A).unwrap(),
+                hook_mail::try_reminded_through(&common, "alice", SESSION_A).unwrap(),
                 23
             );
             assert!(!f.0.join("fake.started").exists());
@@ -1619,14 +1775,14 @@ exit 0
         );
         let common = scratch.0.join(".git");
         let run = common.join("mdkg/run");
-        let receiver = hooks::dir(&common).join("receiver");
+        let receiver = mdkg_session::hooks::dir(&common).join("receiver");
         fs::create_dir_all(&run).unwrap();
         fs::create_dir_all(&receiver).unwrap();
         let route = receiver.join("idle.json");
         fs::write(&route, "{}").unwrap();
         let program = scratch.0.join("wait");
         let calls = scratch.0.join("calls");
-        fs::write(&program, format!("#!/bin/sh\nprintf 'wait\\n' >> '{}'\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = --timeout ]; then shift; timeout=$1; break; fi; shift; done\nexec /bin/sleep \"$timeout\"\n", calls.display())).unwrap();
+        fs::write(&program, format!("#!/bin/sh\nprintf 'wait\\n' >> '{}'\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = --timeout ]; then shift; timeout=$1; break; fi; shift; done\nif [ \"$timeout\" = 0 ]; then echo '{{\"schema\":\"mdkg.msg.wait.v1\",\"ok\":false,\"diagnostics\":[{{\"code\":\"msg.wait_timeout\",\"severity\":\"error\",\"message\":\"no mail\"}}]}}'; exit 6; fi\nexec /bin/sleep \"$timeout\"\n", calls.display())).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let mut mail = crate::CliMail::new(program, scratch.0.clone(), "launcher".into());
         let control = supervise::Control::default();
@@ -1652,6 +1808,7 @@ exit 0
                             "idle",
                             &how,
                             Some((&common, &run)),
+                            None,
                             &|_, event| {
                                 if let Event::Trouble(error) = event {
                                     panic!("unexpected wait error: {error:?}");
@@ -1669,21 +1826,24 @@ exit 0
                 })
             });
             steps.recv_timeout(STARTUP_ALLOWANCE).unwrap();
-            let ready = Instant::now();
-            while !calls.exists() {
-                assert!(ready.elapsed() < STARTUP_ALLOWANCE);
-                std::thread::sleep(Duration::from_millis(10));
-            }
             std::thread::sleep(idle);
-            assert_eq!(fs::read_to_string(&calls).unwrap(), "wait\n");
+            // The wait looks at the store in this process: no CLI look.
+            assert!(!calls.exists(), "an idle receiver starts no mail command");
+            let children = std::process::Command::new("pgrep")
+                .args(["-P", &std::process::id().to_string()])
+                .output()
+                .unwrap();
+            assert!(children.stdout.is_empty(), "no child while idle");
             assert!(steps.try_recv().is_err(), "idle receiver dispatched again");
             if let Some(change) = change {
                 let changed = Instant::now();
                 match change {
                     "route" => fs::write(&route, "{\"changed\":true}").unwrap(),
-                    "state" => fs::write(state::state_path(&run, "idle"), "{}").unwrap(),
+                    "state" => {
+                        fs::write(mdkg_session::state::state_path(&run, "idle"), "{}").unwrap()
+                    }
                     "thread" => {
-                        let threads = hooks::dir(&common).join("threads");
+                        let threads = mdkg_session::hooks::dir(&common).join("threads");
                         fs::create_dir_all(&threads).unwrap();
                         fs::write(
                             threads.join("codex-fixture.json"),
@@ -1719,9 +1879,11 @@ exit 0
         drop(registered);
     }
 
+    /// An idle receiver looks at its mail in process and starts no child,
+    /// through the first 25 s of its wait.
     #[test]
-    fn idle_receiver_starts_only_one_child_in_thirty_seconds() {
-        receiver_wait_case(None, false, Duration::from_secs(30));
+    fn idle_receiver_reads_once_and_holds_no_child_until_its_safety_read() {
+        receiver_wait_case(None, false, Duration::from_secs(25));
     }
 
     #[test]
@@ -1744,6 +1906,100 @@ exit 0
             self.0.request_stop();
         }
     }
+    /// Header waits that fail and succeed in turn; the sixth asks the
+    /// supervisor to stop.
+    struct FlakyHeaders {
+        control: supervise::Control,
+        waits: usize,
+    }
+    impl Mail for FlakyHeaders {
+        fn wait_headers(
+            &mut self,
+            _: &str,
+            _: Option<u64>,
+            _: u64,
+        ) -> Result<Option<mdkg_session::mail::Headers>, RunError> {
+            self.waits += 1;
+            if self.waits >= 6 {
+                self.control.request_stop();
+                return Ok(None);
+            }
+            if self.waits % 2 == 1 {
+                return Err(invalid("a transient header read error"));
+            }
+            Ok(None)
+        }
+        fn inbox(&mut self, _: &str, _: usize) -> Result<mdkg_session::mail::Inbox, RunError> {
+            panic!("body read")
+        }
+        fn wait(
+            &mut self,
+            _: &str,
+            _: Option<u64>,
+            _: u64,
+        ) -> Result<Option<mdkg_session::mail::Inbox>, RunError> {
+            panic!("body wait")
+        }
+        fn import(&mut self, _: &mdkg_session::mail::Import<'_>) -> Result<String, RunError> {
+            panic!("import")
+        }
+        fn ack(&mut self, _: &str, _: &[String], _: &str) -> Result<(), RunError> {
+            panic!("ack")
+        }
+        fn claim(&mut self, _: &str) -> Result<(), RunError> {
+            panic!("claim")
+        }
+        fn release(&mut self, _: &str) -> Result<(), RunError> {
+            panic!("release")
+        }
+        fn holder(&self) -> String {
+            "fixture".into()
+        }
+        fn release_as(&mut self, _: &str, _: &str) -> Result<(), RunError> {
+            panic!("reclaim")
+        }
+        fn holds(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<bool, RunError> {
+            panic!("holds")
+        }
+        fn note(&mut self, _: &mdkg_session::mail::Note<'_>) -> Result<String, RunError> {
+            panic!("note")
+        }
+    }
+
+    #[test]
+    fn a_receivers_mail_errors_and_failed_steps_back_off_on_streaks_of_their_own() {
+        let control = supervise::Control::default();
+        let mut mail = FlakyHeaders {
+            control: control.clone(),
+            waits: 0,
+        };
+        let how = Up {
+            pause: Duration::ZERO,
+            max_turns: None,
+            ..loop_options()
+        };
+        // Steps fail and come back with nothing to send in turn; after each
+        // one that comes back, the header wait fails or succeeds in turn.
+        let mut steps = 0;
+        let (_, pauses) = supervise::recording_pauses(|| {
+            supervise::with_control(Some(&control), || {
+                supervise_steps(&mut mail, "worker", &how, None, None, &|_, _| (), |_| {
+                    steps += 1;
+                    if steps % 2 == 1 {
+                        Err(invalid("a failed step"))
+                    } else {
+                        Ok(Report::new(WakeStatus::NoMail))
+                    }
+                })
+            })
+        });
+        let secs: Vec<u64> = pauses.iter().map(Duration::as_secs).collect();
+        // Failed steps' delays grow to 300 s though good waits come between;
+        // each wait error after a good wait stays at the mail backoff's
+        // first delay (5 s).
+        assert_eq!(secs, [30, 5, 60, 120, 5, 240, 300, 5, 300], "{secs:?}");
+    }
+
     fn loop_options() -> Up {
         Up {
             wait_secs: 600,
@@ -1790,7 +2046,7 @@ exit 0
         let control = supervise::Control::default();
         supervise::with_control(Some(&control), || {
             supervise::with_agent("worker", || {
-                supervise_steps(&mut mail, "worker", &how, None, &|_, _| (), |_| {
+                supervise_steps(&mut mail, "worker", &how, None, None, &|_, _| (), |_| {
                     Ok(Report::new(WakeStatus::ModeChanged))
                 })
             })
@@ -1803,13 +2059,127 @@ exit 0
         let control = supervise::Control::default();
         supervise::with_control(Some(&control), || {
             supervise::with_agent("worker", || {
-                supervise_steps(&mut mail, "worker", &capped, None, &|_, _| (), |_| {
+                supervise_steps(&mut mail, "worker", &capped, None, None, &|_, _| (), |_| {
                     Ok(Report::new(WakeStatus::Queued))
                 })
             })
         });
         assert_eq!(control.ended("worker"), Some(supervise::End::Cap));
         assert_eq!(control.ended("other"), None);
+    }
+
+    /// A receiver's header waits that fail while the store is busy (`true`
+    /// in `fails`, one per wait) and answer once it's free. It requests a
+    /// stop at the end of the script and records when each wait started.
+    struct BusyHeaders {
+        control: supervise::Control,
+        fails: Vec<bool>,
+        at: Vec<std::time::Instant>,
+    }
+    impl Mail for BusyHeaders {
+        fn wait_headers(
+            &mut self,
+            _: &str,
+            _: Option<u64>,
+            _: u64,
+        ) -> Result<Option<mdkg_session::mail::Headers>, RunError> {
+            self.at.push(std::time::Instant::now());
+            let n = self.at.len();
+            if n >= self.fails.len() {
+                self.control.request_stop();
+            }
+            if self.fails.get(n - 1).copied().unwrap_or(false) {
+                Err(RunError::failure(
+                    mdkg_session::error::CODE_MAIL_FAILED,
+                    "store busy (stand-in)",
+                ))
+            } else {
+                Ok(None)
+            }
+        }
+        fn inbox(&mut self, _: &str, _: usize) -> Result<mdkg_session::mail::Inbox, RunError> {
+            panic!("unexpected inbox")
+        }
+        fn wait(
+            &mut self,
+            _: &str,
+            _: Option<u64>,
+            _: u64,
+        ) -> Result<Option<mdkg_session::mail::Inbox>, RunError> {
+            panic!("unexpected wait")
+        }
+        fn import(&mut self, _: &mdkg_session::mail::Import<'_>) -> Result<String, RunError> {
+            panic!("unexpected import")
+        }
+        fn ack(&mut self, _: &str, _: &[String], _: &str) -> Result<(), RunError> {
+            panic!("unexpected ack")
+        }
+        fn claim(&mut self, _: &str) -> Result<(), RunError> {
+            panic!("unexpected claim")
+        }
+        fn release(&mut self, _: &str) -> Result<(), RunError> {
+            panic!("unexpected release")
+        }
+        fn holder(&self) -> String {
+            "test".into()
+        }
+        fn release_as(&mut self, _: &str, _: &str) -> Result<(), RunError> {
+            panic!("unexpected reclaim")
+        }
+        fn holds(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<bool, RunError> {
+            panic!("unexpected holds")
+        }
+        fn note(&mut self, _: &mdkg_session::mail::Note<'_>) -> Result<String, RunError> {
+            panic!("unexpected note")
+        }
+    }
+
+    /// The receiver's recovery from a busy store, through its own loop: two
+    /// failed header waits pause 5 s then 10 s (never the turn backoff's
+    /// 30 s), the next wait answers, and a later failure starts over at 5 s.
+    #[test]
+    fn a_receiver_whose_header_waits_fail_while_the_store_is_busy_recovers_when_it_is_free() {
+        let control = supervise::Control::default();
+        let mut mail = BusyHeaders {
+            control: control.clone(),
+            fails: vec![true, true, false, true, false],
+            at: Vec::new(),
+        };
+        let how = Up {
+            pause: Duration::from_secs(5),
+            max_turns: None,
+            ..loop_options()
+        };
+        let troubles = std::sync::atomic::AtomicUsize::new(0);
+        supervise::with_control(Some(&control), || {
+            supervise::with_agent("worker", || {
+                supervise_steps(
+                    &mut mail,
+                    "worker",
+                    &how,
+                    None,
+                    None,
+                    &|_, e| {
+                        if matches!(e, Event::Trouble(_)) {
+                            troubles.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    },
+                    |_| Ok(Report::new(WakeStatus::NoMail)),
+                )
+            })
+        });
+        assert_eq!(mail.at.len(), 5, "every wait ran");
+        let gaps: Vec<f64> = mail
+            .at
+            .windows(2)
+            .map(|w| (w[1] - w[0]).as_secs_f64())
+            .collect();
+        let near = |gap: f64, want: f64| gap >= want - 0.5 && gap < want + 4.0;
+        assert!(near(gaps[0], 5.0), "first failure pauses 5 s: {gaps:?}");
+        assert!(near(gaps[1], 10.0), "second pauses 10 s: {gaps:?}");
+        assert!(gaps[2] < 4.0, "an answered wait doesn't pause: {gaps:?}");
+        assert!(near(gaps[3], 5.0), "the backoff started over: {gaps:?}");
+        assert_eq!(troubles.load(std::sync::atomic::Ordering::Relaxed), 3);
     }
 
     #[test]
@@ -1835,7 +2205,7 @@ exit 0
         };
         let before = mdkg_git::fresh_reads_count();
         let mut seen = Vec::new();
-        let ran = supervise_steps(&mut mail, "worker", &how, None, &|_, _| (), |_| {
+        let ran = supervise_steps(&mut mail, "worker", &how, None, None, &|_, _| (), |_| {
             seen.push(mdkg_git::fresh_reads_count());
             Ok(Report::new(WakeStatus::Queued))
         });
@@ -1871,6 +2241,7 @@ exit 0
                                 &mut mail,
                                 "worker",
                                 &loop_options(),
+                                None,
                                 None,
                                 &|_, _| (),
                                 |_| {
@@ -1925,6 +2296,7 @@ exit 0
                                     &mut mail,
                                     "worker",
                                     &loop_options(),
+                                    None,
                                     None,
                                     &|_, _| {
                                         if !mode.starts_with("headers") {
@@ -2033,7 +2405,12 @@ exit 0
     fn wait_for_lock<T>(probe: &fs::File, worker: &std::thread::JoinHandle<T>) {
         let started = Instant::now();
         loop {
-            match probe.try_lock() {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "probes the receiver observation lock"
+            )]
+            let acquired = probe.try_lock();
+            match acquired {
                 Ok(()) => probe.unlock().unwrap(),
                 Err(fs::TryLockError::WouldBlock) => return,
                 Err(e) => panic!("{e}"),
@@ -2266,7 +2643,7 @@ exit 0
             SESSION_A,
             &f.0,
             hooks::ThreadState::Idle,
-            &observation(hooks::HarnessEvent::SessionStart),
+            &observation(native::HarnessEvent::SessionStart),
         )
         .unwrap();
         route::read(&f.0, "alice").unwrap().unwrap()
@@ -2275,13 +2652,13 @@ exit 0
     const SESSION_A: &str = "019a1111-1111-7111-8111-111111111111";
     const SESSION_B: &str = "019a2222-2222-7222-8222-222222222222";
 
-    fn observation(event: hooks::HarnessEvent) -> hooks::HookObservation {
+    fn observation(event: native::HarnessEvent) -> hooks::HookObservation {
         hooks::HookObservation {
-            event: hooks::HookEvent::Start,
+            event: native::HookEvent::Start,
             harness_event: Some(event),
-            at_ms: state::now_ms(),
-            start_provenance: (event == hooks::HarnessEvent::SessionStart)
-                .then(|| hooks::StartProvenance::parse(Some("startup"), None)),
+            at_ms: mdkg_format::time::now_ms(),
+            start_provenance: (event == native::HarnessEvent::SessionStart)
+                .then(|| native::StartProvenance::parse(Some("startup"), None)),
         }
     }
 
@@ -2294,7 +2671,7 @@ exit 0
             "alice",
             SESSION_B,
             &f.0,
-            &observation(hooks::HarnessEvent::SessionStart),
+            &observation(native::HarnessEvent::SessionStart),
             || Err(invalid("injected open failure before truncation")),
         )
         .unwrap_err();
@@ -2323,7 +2700,7 @@ exit 0
                 "alice",
                 SESSION_B,
                 &common,
-                &observation(hooks::HarnessEvent::SessionStart),
+                &observation(native::HarnessEvent::SessionStart),
                 || std::process::exit(73),
             );
             panic!("crash seam was not reached");
@@ -2342,7 +2719,7 @@ exit 0
             }
             let status = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "receiver::dispatch::tests::crash_before_truncation_restart_never_queues_old_thread", "--nocapture"])
-            .env(CHILD, &f.0).env_remove("MDKG_TRUSTED_COMMON_DIR").env_remove("MDKG_TRUSTED_WORKTREE")
+            .env(CHILD, &f.0).env_remove(mdkg_git::TRUSTED_COMMON_DIR_ENV).env_remove(mdkg_git::TRUSTED_WORKTREE_ENV)
             .stdout(Stdio::null()).status().unwrap();
             assert_eq!(status.code(), Some(73), "{failed_write}");
             assert_eq!(
@@ -2369,9 +2746,9 @@ exit 0
             // witness or registry write plus crash. Advance the fixture timestamp eight
             // days, then issue a late A Stop through the real observation API.
             let later = hooks::HookObservation {
-                event: hooks::HookEvent::Stop,
-                harness_event: Some(hooks::HarnessEvent::Stop),
-                at_ms: state::now_ms() + 8 * 24 * 60 * 60 * 1000,
+                event: native::HookEvent::Stop,
+                harness_event: Some(native::HarnessEvent::Stop),
+                at_ms: mdkg_format::time::now_ms() + 8 * 24 * 60 * 60 * 1000,
                 start_provenance: None,
             };
             route::observe(
@@ -2446,7 +2823,7 @@ exit 0
                 "alice",
                 SESSION_B,
                 &common,
-                &observation(hooks::HarnessEvent::SessionStart),
+                &observation(native::HarnessEvent::SessionStart),
                 || {
                     if crash && !lock_failure {
                         std::process::exit(74);
@@ -2475,8 +2852,8 @@ exit 0
                 "--nocapture",
             ])
             .env(CHILD, &f.0)
-            .env_remove("MDKG_TRUSTED_COMMON_DIR")
-            .env_remove("MDKG_TRUSTED_WORKTREE")
+            .env_remove(mdkg_git::TRUSTED_COMMON_DIR_ENV)
+            .env_remove(mdkg_git::TRUSTED_WORKTREE_ENV)
             .stdout(Stdio::null())
             .status()
             .unwrap();
@@ -2536,7 +2913,7 @@ exit 0
                     "alice",
                     SESSION_B,
                     &f.0,
-                    &observation(hooks::HarnessEvent::SessionStart)
+                    &observation(native::HarnessEvent::SessionStart)
                 )
                 .is_err()
             );
@@ -2566,7 +2943,7 @@ exit 0
     fn overflow_survives_completion_and_stale_ticket_cannot_clear_reused_slot() {
         let f = Fake::new("exit 0");
         idle_route(&f);
-        let obs = observation(hooks::HarnessEvent::UserPromptSubmit);
+        let obs = observation(native::HarnessEvent::UserPromptSubmit);
         let tickets: Vec<_> = (0..64)
             .map(|_| route::begin_observation(&f.0, "alice", SESSION_A, &f.0, &obs).unwrap())
             .collect();
@@ -2622,7 +2999,7 @@ exit 0
                 SESSION_A.into(),
                 f.0.clone(),
                 hooks::ThreadState::Working,
-                observation(hooks::HarnessEvent::UserPromptSubmit),
+                observation(native::HarnessEvent::UserPromptSubmit),
             ),
         )
         .unwrap();
@@ -2643,7 +3020,7 @@ exit 0
                 SESSION_B.into(),
                 f.0.clone(),
                 hooks::ThreadState::Working,
-                observation(hooks::HarnessEvent::SessionStart),
+                observation(native::HarnessEvent::SessionStart),
             ),
         )
         .unwrap();
@@ -2706,8 +3083,13 @@ exit 0
                 .write(true)
                 .open(f.0.join("mdkg/hooks/receiver/alice.lock"))
                 .unwrap();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "checks the receiver observation lock covers spawn"
+            )]
+            let acquired = lock.try_lock();
             assert!(
-                matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)),
+                matches!(acquired, Err(fs::TryLockError::WouldBlock)),
                 "observation lock must cover spawn regardless of writer scheduling"
             );
             f.prepare().and_then(|c| c.spawn_before(u64::MAX))
@@ -2734,6 +3116,10 @@ exit 0
             .write(true)
             .open(f.0.join("mdkg/hooks/threads.lock"))
             .unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "holds the receiver thread-evidence lock"
+        )]
         registry.lock().unwrap();
         let probe = fs::OpenOptions::new()
             .read(true)
@@ -2940,7 +3326,7 @@ exit 0
                 "thread",
                 "header",
                 timeout,
-                state::now_ms()
+                mdkg_format::time::now_ms()
             ),
             Err(route::Delivery::NotSent)
         ));
@@ -2966,7 +3352,7 @@ exit 0
             &snapshot,
             || {
                 checked = true;
-                Ok(state::now_ms() + 100)
+                Ok(mdkg_format::time::now_ms() + 100)
             },
             |deadline| {
                 // Models descheduling after ownership verification, before
@@ -3017,7 +3403,7 @@ exit 0
                     "alice",
                     SESSION_B,
                     &f.0,
-                    &observation(hooks::HarnessEvent::SessionStart),
+                    &observation(native::HarnessEvent::SessionStart),
                     || Err(invalid("injected death after durable marker")),
                     || panic!("route work must not happen"),
                 )

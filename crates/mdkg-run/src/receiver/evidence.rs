@@ -8,7 +8,8 @@ use std::{
 
 use uuid::Uuid;
 
-use super::{RunError, hooks, invalid, read_json};
+use super::{RunError, invalid, read_json};
+use crate::hooks;
 
 // Bounded overlapping observations. Exhaustion creates a permanent overflow
 // latch, so later completion of all active slots cannot hide a dropped hook.
@@ -38,9 +39,9 @@ impl Marker {
 }
 
 fn folder(common: &Path, actor: &str) -> PathBuf {
-    hooks::dir(common)
+    mdkg_session::hooks::dir(common)
         .join("receiver")
-        .join(format!("{}.pending", crate::state::file_name(actor)))
+        .join(format!("{}.pending", mdkg_session::state::file_name(actor)))
 }
 
 fn observed_folder(pending: &Path) -> PathBuf {
@@ -99,9 +100,7 @@ fn directory(path: &Path) -> Result<(), RunError> {
 }
 
 fn sync_dir(path: &Path) -> Result<(), RunError> {
-    fs::File::open(path)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| RunError::io("can't sync receiver evidence", e))
+    mdkg_format::fs::sync_dir(path).map_err(|e| RunError::io("can't sync receiver evidence", e))
 }
 
 fn create_marker(path: &Path) -> std::io::Result<fs::File> {
@@ -234,11 +233,15 @@ pub(super) fn with_threads<T>(
         .create(true)
         .truncate(false)
         .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(hooks::dir(common).join("threads.lock"))
+        .open(mdkg_session::hooks::dir(common).join("threads.lock"))
         .map_err(|e| RunError::io("can't lock receiver thread evidence", e))?;
     if !lock.metadata().is_ok_and(|m| m.is_file()) {
         return Err(invalid("thread evidence lock isn't a regular file"));
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "serializes updates to receiver thread evidence"
+    )]
     lock.lock()
         .map_err(|e| RunError::io("can't lock receiver thread evidence", e))?;
     let all = read_threads(common)?;
@@ -255,7 +258,8 @@ pub(super) fn snapshot_lock(path: &Path) -> Result<fs::File, RunError> {
     if !lock.metadata().is_ok_and(|m| m.is_file()) {
         return Err(invalid("receiver busy: snapshot lock isn't a regular file"));
     }
-    match lock.try_lock_shared() {
+    let acquired = lock.try_lock_shared();
+    match acquired {
         Ok(()) => Ok(lock),
         Err(fs::TryLockError::WouldBlock) => Err(invalid("receiver busy")),
         Err(fs::TryLockError::Error(e)) => {
@@ -265,12 +269,12 @@ pub(super) fn snapshot_lock(path: &Path) -> Result<fs::File, RunError> {
 }
 
 pub(super) fn snapshot_threads(common: &Path) -> Result<Vec<hooks::Thread>, RunError> {
-    let _lock = snapshot_lock(&hooks::dir(common).join("threads.lock"))?;
+    let _lock = snapshot_lock(&mdkg_session::hooks::dir(common).join("threads.lock"))?;
     read_threads(common)
 }
 
 fn read_threads(common: &Path) -> Result<Vec<hooks::Thread>, RunError> {
-    let dir = hooks::dir(common).join("threads");
+    let dir = mdkg_session::hooks::dir(common).join("threads");
     if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
         return Err(invalid("receiver thread registry is missing or unreadable"));
     }
@@ -280,7 +284,8 @@ fn read_threads(common: &Path) -> Result<Vec<hooks::Thread>, RunError> {
     {
         let entry = entry.map_err(|e| RunError::io("can't read receiver thread evidence", e))?;
         let name = entry.file_name();
-        if !name.to_string_lossy().starts_with("codex-")
+        let codex = mdkg_session::Harness::Codex.as_str();
+        if !name.to_string_lossy().starts_with(&format!("{codex}-"))
             || !name.to_string_lossy().ends_with(".json")
         {
             continue;
@@ -289,9 +294,9 @@ fn read_threads(common: &Path) -> Result<Vec<hooks::Thread>, RunError> {
             .ok_or_else(|| invalid("receiver thread evidence disappeared"))?;
         let t: hooks::Thread = serde_json::from_value(value)
             .map_err(|_| invalid("receiver thread evidence is malformed"))?;
-        if t.harness != "codex"
+        if t.harness != codex
             || Uuid::parse_str(&t.session).is_err()
-            || name != format!("codex-{}.json", t.session).as_str()
+            || name != format!("{codex}-{}.json", t.session).as_str()
             || !t.cwd.is_absolute()
         {
             return Err(invalid(

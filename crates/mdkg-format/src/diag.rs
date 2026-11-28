@@ -64,6 +64,17 @@ codes! {
     ConfigUnknownWorkspace => "config.unknown_workspace", "A workspace alias isn't configured.";
     ConfigGraphV2Unsupported => "config.graph_v2_unsupported", "Graph format v2 (.mdkg/graph.json) isn't supported yet.";
 
+    ContextNoLifetime => "context.no_lifetime", "A session-context pin needs exactly one lifetime, --until <date> or --permanent; nothing was written.";
+    ContextPastUntil => "context.past_until", "A session-context pin's --until date has already passed; nothing was written.";
+    ContextOverLimit => "context.over_limit", "The pin would take the session context over its size limit; nothing was written.";
+    ContextForeignPin => "context.foreign_pin", "A pin names a node of this graph only, by its id; nothing was written.";
+    ContextStalePin => "context.stale_pin", "A pinned node is missing, not accepted, or superseded.";
+    ContextNotPinned => "context.not_pinned", "No pin names that node, so an unpin changes nothing.";
+    ContextPinsByCommand => "context.pins_by_command", "The session context's pins change only through `context pin` and `context unpin`, which check each one: config set and unset refuse them, and nothing was written.";
+    ContextNotRuled => "context.not_ruled", "A pin by a person stands as their ruling: only a coordinator outside every agent's turn records it, with their words (--ruling); nothing was written.";
+    ContextLeftOut => "context.left_out", "Whole pins were left out of the session context to keep it within its size limit.";
+    ContextBadBlock => "context.bad_block", "AGENTS.md's session-context block is broken or doubled, so it can't be rewritten.";
+
     FrontmatterMissingOpen => "frontmatter.missing_open", "The file doesn't start with a --- line.";
     FrontmatterUnclosed => "frontmatter.unclosed", "The closing --- line is missing.";
     FrontmatterBlankLine => "frontmatter.blank_line", "Frontmatter contains a blank line.";
@@ -109,6 +120,8 @@ codes! {
     NodeAmbiguous => "node.ambiguous", "A handle (an id, a unique id prefix, a legacy id or a title fragment) names several nodes.";
     NodeResolved => "node.resolved", "A handle that isn't a full id named this node; the message gives its id and title.";
     NodeExists => "node.exists", "A file for the new node already exists.";
+    NodeBodyEmpty => "node.body_empty", "The body given for a new node (`new --body-file`, MCP's `body`) is empty or only whitespace.";
+    NodeBodyInvalid => "node.body_invalid", "The body given for a new node opens with a block the front matter parser reads as front matter: a whole node file, not a body.";
     NodeNoneReady => "node.none_ready", "No work item is ready to pick up.";
     NodeNotWork => "node.not_work", "The command needs a work item.";
     NodeHeadingMissing => "node.heading_missing", "The body lacks a heading the type recommends.";
@@ -130,6 +143,7 @@ codes! {
     GoalMultipleActive => "goal.multiple_active", "More than one root goal is active in a workspace.";
     GoalNoneActive => "goal.none_active", "No goal is active.";
     GoalNotGoal => "goal.not_goal", "The node given where a goal is needed (goal next, activate, pause, done; graph critical-path) isn't a goal.";
+    GoalLedgerUnreadable => "goal.ledger_unreadable", "The coordinator store exists but its review rounds can't be read: `next` and `goal next` offer nothing (each item is passed over, `review history unreadable`), and the ready set, the critical path and `goal current` show their items unverified.";
 
     EdgeMissingTarget => "edge.missing_target", "An edge points at a node that doesn't exist.";
     EdgePrevNextAsymmetric => "edge.prev_next_asymmetric", "A prev or next edge has no matching edge back.";
@@ -165,18 +179,23 @@ codes! {
     CoordObservationRaced => "coord.observation_raced", "Main was read before a later change; read it again.";
     CoordKeyReused => "coord.key_reused", "An idempotency key was reused for a different claim.";
     CoordDuplicateLease => "coord.duplicate_lease", "A provisional lease was already reconciled differently.";
+    CoordHeldBySession => "coord.held_by_session", "The lease is held by another session: only that session renews, releases or claims it again.";
     CoordSyncNeeded => "coord.sync_needed", "The worktree lacks unmerged versions in the scope; run sync.";
     CoordSyncFailed => "coord.sync_failed", "Stacking on another branch's version failed.";
     CoordPathMissing => "coord.path_missing", "A claimed path doesn't exist in any worktree yet.";
+    ClaimTemplateBody => "claim.template_body", "The node still contains placeholders from the bundled task template.";
     CoordLeaseLimit => "coord.lease_limit", "The actor already holds the most leases one actor may; it releases some first.";
     CoordMergeConflict => "coord.merge_conflict", "A co-holder's branch conflicts with yours (by git merge-tree, committed work only) in files under your shared lease; advisory, nothing is refused.";
     CoordLeaseShared => "coord.lease_shared", "Other actors hold shared leases overlapping yours.";
     CoordLeaseOtherBranch => "coord.lease_other_branch", "Other actors hold leases overlapping yours on other branches; the merge settles it.";
     CoordNodeDone => "coord.node_done", "The claimed node is already done.";
+    CoordClaimedInTurn => "coord.claimed_in_turn", "The actor claimed this node during its running turn: its next turn starts fresh on it, and this one can't write it.";
     CoordContainsAbandoned => "coord.contains_abandoned", "A changeset's commit contains abandoned work, which would reach main with it.";
     CoordStoreFailed => "coord.store_failed", "The coordinator store can't be opened or read.";
     CoordStoreRestored => "coord.store_restored", "The restored store is older than this build: the next command this build runs upgrades it again, copying it first.";
     CoordStoreUpgraded => "coord.store_upgraded", "This command upgraded the coordinator store, after copying it as it was beside it; `store restore` brings the copy back.";
+    CoordStoreTooNew => "coord.store_too_new", "The coordinator store was written by a newer build than this one, so it is refused untouched.";
+    CoordStoreUpgradeNeeded => "coord.store_upgrade_needed", "The coordinator store is older than this build, and opening it would upgrade it, which this caller didn't allow; nothing changed.";
     CoordStoreWeakSync => "coord.store_weak_sync", "This command created the coordinator store with a plain fsync only (MDKG_STORE_PLAIN_FSYNC=1), where the file system refused the full barrier: a weaker guarantee.";
     CoordAuthorityFailed => "coord.authority_failed", "The configured lease authority can't be trusted, run or understood; nothing was granted locally, though the authority may have acted.";
     CoordAuthorityRemote => "coord.authority_remote", "Leases are held by a lease authority; status shows only the local store.";
@@ -201,12 +220,17 @@ codes! {
     MsgSecretRefused => "msg.secret_refused", "The body or an ack's outcome looks like it holds a credential; nothing was stored.";
     MsgIdReused => "msg.id_reused", "The message id is taken by a different message.";
     MsgNoRecipients => "msg.no_recipients", "The message has no recipients besides its sender, its writer and the roles they hold.";
+    MsgRecipientUnknown => "msg.recipient_unknown", "A recipient is no agent defined in the committed graph, no role held now, no actor holding a lease or a turn now, and no sender this store has seen: likely a typo or another graph's name. A warning by default; with `coordination.messages.unknown_recipient` set to `refuse`, nothing was stored.";
     MsgUnknownMessage => "msg.unknown_message", "No message has this id.";
     MsgUnknownContext => "msg.unknown_context", "No message or context has this id, or a send names a conversation, or replies to a message, the sender isn't part of.";
     MsgNotHolder => "msg.not_holder", "None of your mailboxes received the message.";
     MsgNotShown => "msg.not_shown", "The message hasn't been listed to you yet, so it can't be acked.";
     MsgNotSender => "msg.not_sender", "A send supersedes a message another sender sent: only its sender replaces a message; nothing was sent.";
     MsgWaitTimeout => "msg.wait_timeout", "No matching mail arrived before the timeout.";
+    MsgWakePolling => "msg.wake_polling", "The wait couldn't arm its doorbell, so it polls the store as before; the message says why.";
+    MsgWakeMissed => "msg.wake_missed", "A look after the doorbell's safety poll found what no ring announced (a writer that doesn't ring), so the wait polls the store for the rest of it.";
+    MsgHeadWatchOff => "msg.head_watch_off", "msg watch can't watch the graph head's ref folders, so it reads the head only when the doorbell rings; the message says why.";
+    MsgReplayPassedOver => "msg.replay_passed_over", "msg watch passed over a saved replay state (another replay format, unreadable, or one that didn't replay) and replayed from further back; the events are the same. The message says why.";
     ChannelUnknown => "channel.unknown", "No channel has this name.";
     ChannelExists => "channel.exists", "A channel with this name already exists.";
     ChannelNotMember => "channel.not_member", "The mailbox isn't a member of the channel.";
@@ -226,9 +250,15 @@ codes! {
     EntryFixAfterRange => "entry.fix_after_range", "A reopen's reviewed SHA doesn't hold the finding's fix: the fix landed after the range.";
     EntryNotCovered => "entry.not_covered", "A SHA doesn't hold a finding's fix, or the gated head doesn't hold a verified fix or its reviewed chain.";
     EntryRangeMismatch => "entry.range_mismatch", "A review.complete names a range other than its round's.";
+    EntryHeadMismatch => "entry.head_mismatch", "A reviewer's verdict, round completion or verify came from a checkout whose HEAD isn't the head it names.";
     EntryUnknownCommit => "entry.unknown_commit", "A SHA isn't in the repository, or an abbreviation isn't unique.";
     EntryGit => "entry.git", "Git couldn't answer an ancestry or content check.";
+    EntryRoundCap => "entry.round_cap", "A review round past the node's cap: `coordination.reviews.round_cap` code rounds (default two; abandoned, withdrawn and verify rounds not counted), plus one per person's override, a decision with `override: round_cap` (or, for one release, a decision or issue whose title names the round cap), their own or their ruling a coordinator recorded for them (`--for`). Graph (design) rounds aren't capped; a refused review_request sends nothing.";
+    EntryVerifyRefused => "entry.verify_refused", "A review request marked `--verify` isn't a verify round: the node has no closed code round, its latest round isn't closed, the range doesn't start at a closed round's base, the head doesn't descend past the newest closed round's head, or the range is a graph range. A refused review_request sends nothing.";
+    EntryNotWithdrawable => "entry.not_withdrawable", "A review round can't be withdrawn: it isn't a routing request's untaken round (its request went to a designated routing mailbox alone, and no review is attributable to it), or the successor doesn't review its range for a named reviewer under a fresh request. A refused review_request sends nothing.";
+    EntryRoundWithdrawn => "entry.round_withdrawn", "The review round was withdrawn for another: it takes no reply import, completion, relay or other withdrawal.";
     EntryGateFailed => "entry.gate_failed", "done refused: the node's gate fails, and no residual may settle what fails.";
+    EntryHeadUnmerged => "entry.head_unmerged", "done --at names a commit this checkout's HEAD doesn't hold: the task's head must be merged before the gate is judged there.";
     LedgerOutOfScope => "ledger.out_of_scope", "A ledger block's op names a node without a card in the turn, or an entry the turn wasn't shown.";
 
     McpCallTimeout => "mcp.call_timeout", "The tool's CLI call outlasted its timeout and was stopped.";
@@ -237,7 +267,9 @@ codes! {
     // mdkg run and install (harness v0.1, M3 and M5)
     RunUnknownAgent => "run.unknown_agent", "No agent has this name yet; start it with --harness and --role.";
     RunAgentFailed => "run.agent_failed", "The agent process failed, timed out, or reported an error.";
+    RunLimitReached => "run.limit_reached", "The harness's login hit its usage limit; the turn's receipt names the window and when it resets.";
     RunSandboxMismatch => "run.sandbox_mismatch", "The agent ran without the sandbox or approval policy its role needs.";
+    RunStopped => "run.stopped", "agents stop --now interrupted the turn: recorded as stopped, not failed, and never retried.";
     RunNoReply => "run.no_reply", "The agent finished without a final message to import.";
     RunMailFailed => "run.mail_failed", "A mail command couldn't run, or didn't print the JSON contract.";
     RunProgressInvalid => "run.progress_invalid", "Supervisor progress is corrupt, foreign, unsafe or cannot advance.";
@@ -247,9 +279,10 @@ codes! {
     RunBranchRefused => "run.branch_refused", "A worker's branch is detached or protected, or its turn moved it; or the launcher runs from a checkout of main.";
     RunTooManyFailures => "run.too_many_failures", "--watch stopped after failed turns in a row; the mail waits for a human.";
     RunCwdOutside => "run.cwd_outside", "An agent's folder must be one of the repository's worktrees.";
+    RunHarnessOrphaned => "run.harness_orphaned", "An agent's earlier harness still runs with no launcher, or can't be shown gone; no new turn of the agent starts until it ends.";
     InstallUnmergeable => "install.unmergeable", "A config file can't be merged safely, so install left it alone.";
     InstallUnsupportedLayout => "install.unsupported_layout", "install needs the graph at the top of its worktree.";
-    InstallLegacyProjections => "install.legacy_projections", "The config has no projections key, so install uses the legacy default list; in 0.7.5 a config without the key lists none.";
+    InstallLegacyProjections => "install.legacy_projections", "The config has no projections key, so install uses the legacy default list; in 0.7.6 a config without the key lists none.";
     InitExists => "init.exists", "The folder already has an mdkg graph (.mdkg/config.json).";
     DoctorCheckFailed => "doctor.check_failed", "A doctor check failed; its record in the output says which and why.";
     DoctorCheckWarned => "doctor.check_warned", "A doctor check found something to look at; its record says what.";
@@ -260,13 +293,20 @@ codes! {
     SkillMirrorTargetsUnsupported => "skill.mirror_targets_unsupported", "skills sync writes only .agents/skills and .claude/skills, and the config names other mirror folders.";
     SkillRefMode => "skill.ref_mode", "skills sync writes a checkout's .mdkg/skills, which a ref-mode checkout lacks; install refreshes the skill mirrors there, and skills add publishes to the graph ref.";
     SkillExists => "skill.exists", "The skill is already in .mdkg/skills, changed from what the binary ships; it's kept.";
+    SkillLinkBroken => "skill.link_broken", "A skill body links to a file, or names a skill's SKILL.md, that doesn't resolve from the skill's folder.";
+    SkillUnknownCommand => "skill.unknown_command", "A skill body's code names an mdkg command that doesn't exist.";
+    SkillKeyTranslated => "skill.key_translated", "A SKILL.md uses a hyphenated Agent Skills key, read as its mdkg form (invocation, or an x-claude key).";
+    SkillKeyIgnored => "skill.key_ignored", "A SKILL.md key that mdkg doesn't keep: mirrors carry it as written, or not at all for a harness key with more than one field.";
+    SkillIncludeUnresolved => "skill.include_unresolved", "A SKILL.md include marker names a node that's missing, ambiguous or not accepted, or a section the node doesn't have, so the mirrors keep the marker unfilled.";
+    SkillRuleUncited => "skill.rule_uncited", "A boundary rule isn't linked or included by any skill tagged stage:review, so review doesn't apply it.";
     InitNeedsMigrate => "init.needs_migrate", "The folder has an mdkg 0.6 graph; migrate moves it to 0.7, and init changes nothing.";
     InitConflict => "init.conflict", "init was given a profile or orchestration name that differs from the graph's own; it changes nothing.";
     InitUnexplained => "init.unexplained", "The folder's .mdkg holds files init didn't write and no config; init leaves it alone.";
     InitGraphFetched => "init.graph_fetched", "A fetched ref (any refs/remotes/* with a committed config) holds a graph of this repository, or git couldn't list them; init starts no second one: a branch that predates a graph the team merges (checkout mode) switches to or merges the default branch, and install adopts a graph kept on its own ref (ref mode).";
+    InitWorkNeeded => "init.work_needed", "init needs to know where work lives, and its caller asked to be told instead of taking local: it asks, then calls again with work local or shared. Nothing was written.";
 
-    // Migration and compatibility with the 0.6.0 command spellings.
-    UsageDeprecated => "usage.deprecated", "A 0.6.0 command spelling ran its 0.7.0 equivalent; the spelling goes away in 0.8.0.";
+    // Deprecated spellings and migration.
+    UsageDeprecated => "usage.deprecated", "A deprecated spelling ran its replacement; the notice names the replacement and the release that removes it.";
     MigratePlanMismatch => "migrate.plan_mismatch", "The graph's migration plan isn't the one whose hash was given.";
     MigrateDirty => "migrate.dirty", "The worktree has changes, or the graph changed while the migration ran.";
     MigrateInProgress => "migrate.in_progress", "A migration stopped part way, or another migrate is running; finish it or roll it back.";
@@ -334,6 +374,13 @@ codes! {
     GraphConfigInvalid => "graph.config_invalid", "A clone-local graph setting in the common git config is malformed.";
     GraphIdentityMismatch => "graph.identity_mismatch", "The graph ref holds another graph than the clone's identity record names.";
     GraphCheckoutMissing => "graph.checkout_missing", "Checkout mode, and this clone used a graph ref but registers no graph checkout; run install.";
+    GraphCheckoutDirty => "graph.checkout_dirty", "The graph checkout has tracked changes to paths a graph commit doesn't name.";
+    GraphCheckoutDiverged => "graph.checkout_diverged", "Main and the graph checkout's branch have diverged, and a file changed on both sides; nothing was changed.";
+    GraphRefMode => "graph.ref_mode", "The op works on a graph checkout, and this clone keeps its graph on a graph ref.";
+    GraphCheckoutOutsideMdkg => "graph.checkout_outside_mdkg", "A checkout sync limited to .mdkg/ would move main by files outside .mdkg/; nothing was changed.";
+    GraphCheckoutBlocked => "graph.checkout_blocked", "The checkout a sync would update holds changes or untracked files where the sync writes; nothing was changed.";
+    GraphCommitSecret => "graph.commit_secret", "A file or the message of a graph commit looks like it holds a credential; nothing was committed.";
+    GraphCommitUnsupported => "graph.commit_unsupported", "The graph checkout has a layout the in-process commit doesn't write (a carriage return, converting attributes, a split or version-4 index, an unborn branch and the like); nothing was committed.";
     GraphIdentityUnrecorded => "graph.identity_unrecorded", "The clone has no identity record for the graph ref; run install.";
     GraphIdentityUnset => "graph.identity_unset", "No git user identity is configured for graph commits.";
     GraphAuthorityInvalid => "graph.authority_invalid", "The committed config or an agent definition at the graph tip is a link, oversized, or not valid JSON.";
@@ -388,20 +435,35 @@ codes! {
     GraphNoCodeBase => "graph.no_code_base", "Neither the main ref nor a work base resolves, so a changed-only check counts nothing as changed.";
     GraphUnsupported => "graph.unsupported", "The command isn't supported in ref mode.";
     GraphWriteNoop => "graph.write_noop", "A graph write's content is what the graph already holds; nothing was written.";
+    GraphUnmerged => "graph.unmerged", "Checkout mode: the graph checkout's branch has commits the main ref lacks, so a node commit on the main ref would diverge them.";
+    GraphNeedsRepair => "graph.needs_repair", "Checkout mode: the graph checkout needs repair, so graph writes are refused; a status read says what it could not trust (a warning).";
+    // Foreign graph refs checked against a caller's map (0.7.5).
+    RefsForeignMissing => "refs.foreign_missing", "A graph ref into another graph names a node that graph doesn't have.";
+    RefsForeignStaleType => "refs.foreign_stale_type", "A graph ref into another graph names a node by a type it no longer has.";
+    RefsMapMismatch => "refs.map_mismatch", "A repository the map names holds another graph, or one this build can't read; nothing was checked in it.";
+    UsageBadMap => "usage.bad_map", "A map file isn't a JSON object of graph ids to absolute repository paths.";
     MsgReservedId => "msg.reserved_id", "Message ids and new conversations beginning `fault.` are reserved to mdkg's own senders.";
     StoreReadOnly => "store.read_only", "The command would write the coordinator store, and `--read-only` forbids that; nothing was written.";
+    StoreReadWouldCreate => "store.read_would_create", "The coordinator store is in WAL mode with no `-wal` or `-shm` beside it (no mdkg process holds it open), and SQLite can't read it without creating them, which `--read-only` forbids; nothing was read or created.";
+    StoreSideFileCreated => "store.side_file_created", "A `--read-only` read found the store's side files in place, but the last process holding the store closed it, deleting them, before the read opened it, and the read made new ones; they are left, and the store's contents are unchanged.";
+    StoreUpgradeRefused => "store.upgrade_refused", "The coordinator store is older than this build, and its host owns its upgrades. Restart the service that manages the store to upgrade it. You can also pass `--allow-store-upgrade` for a store marked `coordination.store.managed` if the host has not set `MDKG_REFUSE_STORE_UPGRADE`. Nothing changed.";
     StoreIntegrity => "store.integrity", "The store holds a row its own rules forbid, such as a message under a fault's id that isn't that fault; nothing was taken from it.";
     RunNotLoggedIn => "run.not_logged_in", "The agent's harness reports it isn't logged in, so none of its turns run until it is.";
     RunSupervisorExited => "run.supervisor_exited", "An agent's supervisor exited with an error, or gave up on its startup sync or lease check.";
     RunMailSetAside => "run.mail_set_aside", "Mail shown in three turns that failed before acking it was set aside, acked unanswered; the fault's suggested command shows it, to send again once the agent's turns succeed.";
     RunLoopPaused => "run.loop_paused", "The loop guard paused a thread that used its automatic turns for the hour; it runs again when a person runs the agent or the hour cools down.";
     // The launch wrapper (API v1 A19).
+    RunSpawnGuard => "run.spawn_guard", "A supervisor stopped itself: an agent's loop started child processes faster than its spawn-rate guard allows (MDKG_SPAWN_LIMIT, per second and per minute), or MDKG_SPAWN_LIMIT is set wrong.";
     RunWrapperRefused => "run.wrapper_refused", "The launch wrapper refused the turn (exit 125) before starting the harness; the agent isn't run again.";
     // The base resolver (edd graph-ref-authority, L5b).
     // A turn refused before it ran for want of a sign-in (0.7.3).
     RunLoginRequired => "run.login_required", "The agent's harness has no usable sign-in, so its turn was refused before the harness ran.";
     // A person's msg list or msg send refused by the live-turn guard (0.7.3).
     RunTurnActive => "run.turn_active", "A person's mail command was refused because it runs inside an agent's turn, or the live-turn records couldn't be checked; run it from your own shell, or retry once the turn ends.";
+    // `--as-caller-pid` refused: the caller isn't trusted, or the process
+    // it names can't be read (0.7.5).
+    RunCallerUntrusted => "run.caller_untrusted", "--as-caller-pid was refused: the process that ran this command isn't one coordination.trusted_callers in the user config names.";
+    RunCallerUnreadable => "run.caller_unreadable", "--as-caller-pid was refused: the process it names has exited or isn't this user's, so it can't be judged.";
     RunNoBase => "run.no_base", "No commit to start a worker's worktree from: the code base is unborn, or no base, mainRef or checkout branch names one.";
     FlowDigestTooLarge => "flow.digest_too_large", "The digest exceeds the harness prompt cap, so no turn was admitted.";
     // mdkg flow (edd-01a1878e), a-flow's codes.
@@ -420,6 +482,51 @@ codes! {
     ReqNotQuestion => "req.not_question", "A spike's requirement doesn't end with a question mark (a warning).";
     ReqBadRelation => "req.bad_relation", "A requirement's relation names no edd or prd, or a changed requirement the target lacks (a warning).";
     ReqRelationOnDesign => "req.relation_on_design", "A design node's own requirement carries a relation (a warning).";
+    // Source keys, trialled as `x-mdkg.source.*` extension keys.
+    SourceAuthorityNode => "source.authority_node", "A rule or an accepted dec carries x-mdkg.source.* keys; wrapped text never takes a node's authority.";
+    SourceWrongType => "source.wrong_type", "A node that isn't a knowledge type (prd, edd, dec, prop or rule) carries x-mdkg.source.* keys.";
+    // Code main's projection (0.7.6).
+    MainNoRef => "main.no_ref", "The code base ref (mdkg.mainRef, else main) names no commit.";
+    MainUnobserved => "main.unobserved", "Code main has no observation to answer from, was rewritten since the last one, or its projection needs a rebuild (an older version built it); `main observe` records or rebuilds it.";
+    MainStale => "main.stale", "The answer comes from an older observation of code main: this read couldn't record the ref's advance, or apply the records it's behind (a warning).";
+    ProjectionNewer => "projection.newer", "A newer build maintains this projection (a higher version): this build neither reads nor writes it.";
+    ProjectionOverBudget => "projection.over_budget", "A projection's rebuild took longer than MDKG_PROJECTION_REBUILD_MS; it was kept (a warning).";
+    // Session and turn records (0.7.6).
+    SessionNoIncarnation => "session.no_incarnation", "No agent-service incarnation was booted in this store: `session boot` comes before any session write.";
+    SessionStaleIncarnation => "session.stale_incarnation", "A session write named an incarnation that isn't the store's newest: its writer was replaced, and nothing changed.";
+    SessionNotFound => "session.not_found", "No session has this id.";
+    SessionBadTransition => "session.bad_transition", "The session transition table refuses this move from the session's state.";
+    SessionBadReason => "session.bad_reason", "The reason doesn't fit the state moved to.";
+    SessionKeyReused => "session.key_reused", "An open key was used before, for a session with other fields.";
+    SessionTaskBusy => "session.task_busy", "A live session already has this task and type.";
+    SessionTurnMismatch => "session.turn_mismatch", "The turn named isn't the session's open turn.";
+    SessionEnded => "session.ended", "The session is done or closed: it can hold no new lease. An external session that is done, closed or interrupted can hold no queue claim.";
+    SessionLeaseWait => "session.lease_wait", "A resume found a lease the session gave up while waiting held by someone else: a lease request went to each holder.";
+    // The graph's work queue (0.7.6). Its writes are fenced by the session incarnation (`session.no_incarnation`, `session.stale_incarnation`).
+    QueueNotFound => "queue.not_found", "No queue item has this id.";
+    QueueBadTransition => "queue.bad_transition", "The queue item's state doesn't allow this move: only a claimed item completes, only an open or claimed one cancels, only an open one is claimed.";
+    QueueKeyReused => "queue.key_reused", "An enqueue key was used before, for an item with other fields.";
+    QueueNotHolder => "queue.not_holder", "Only a claim's holder (its session, or the `by` of a claim made for no session) completes it; a person or the service that booted the newest incarnation may cancel it.";
+    SourceUnknown => "source.unknown", "A node's x-mdkg.source.name is missing, or names no row of .mdkg/sources.json and isn't `.`.";
+    SourceBadDigest => "source.bad_digest", "A node's x-mdkg.source.digest is missing or isn't sha256: and 64 lowercase hex digits.";
+    SourceMissingPath => "source.missing_path", "A node's x-mdkg.source.path is missing, or names nothing in its source.";
+    SourceMissingAnchor => "source.missing_anchor", "A node's x-mdkg.source.anchor names no heading or line range in its target, or the target is a folder.";
+    SourceDrift => "source.drift", "A node's source target no longer has the bytes its x-mdkg.source.digest records.";
+    SourceNotCached => "source.not_cached", "A node's source target can't be read here: its repository or commit isn't on this machine and the source cache doesn't hold it.";
+    SourceMachineLocal => "source.machine_local", "A node's source is a local repository outside this one, so its path holds only on this machine.";
+    SourceExists => "source.exists", "`source add` names a source the lock already pins to another URL or commit; two revisions of one repository are two names.";
+    SourceTooLarge => "source.too_large", "A source target is over sources.limits (a file over max_file_bytes, a target over max_target_bytes or max_files): it's refused whole, never truncated.";
+    SourceCacheFull => "source.cache_full", "A source fetch would leave the source cache over sources.limits.max_cache_bytes; nothing it fetched was kept.";
+    SourceProtocolRefused => "source.protocol_refused", "A source's URL uses a transport sources.protocols doesn't allow; nothing was fetched.";
+    // `guard`: the architecture checks against the repository's baselines.
+    GuardConfigMissing => "guard.config_missing", "There is no guard.toml at the repository root, so `guard` has nothing to check.";
+    GuardConfigInvalid => "guard.config_invalid", "guard.toml can't be read: it isn't TOML, names an unknown check, or lacks its baseline folder.";
+    GuardViolation => "guard.violation", "A guard check found code its baseline doesn't allow, or a baseline entry the code no longer needs.";
+    GuardNotMeasured => "guard.not_measured", "A guard check that needs measurements was given none, so only its baseline was checked.";
+    // `graph changed-paths`: a commit range's changed paths, read in-process.
+    HistoryUnknownCommit => "history.unknown_commit", "A full id or full ref names no commit in this repository.";
+    HistoryNoMergeBase => "history.no_merge_base", "A three-dot range's two commits have no merge base, or more than one.";
+    HistoryUnreadable => "history.unreadable", "The repository's history can't be read in-process as git reads it (grafts, a shallow clone, replace refs, a reftable, a ref kept in a special file, or a changed path that isn't UTF-8): nothing is answered, and no git is started.";
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -447,6 +554,40 @@ pub struct Location {
     pub line: Option<usize>,
 }
 
+/// What a diagnostic is about, as data, so a caller acts on it without
+/// parsing the message: one field per fact kind. The kinds are closed and
+/// each has one fixed shape; a kind is added in a minor release and never
+/// reused or reshaped. An empty kind is omitted from the output.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// Turns that may still run (`run.harness_orphaned`), each as
+    /// `agents status --json` lists it in `harness_turns`.
+    pub turns: Vec<TurnFact>,
+}
+
+impl Facts {
+    /// Whether it holds no fact of any kind.
+    pub fn is_empty(&self) -> bool {
+        self.turns.is_empty()
+    }
+}
+
+/// A turn that may still run: `agents status --json`'s `harness_turns`
+/// item, field for field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnFact {
+    pub turn_id: String,
+    /// `live`, `orphaned` or `uncertain`.
+    pub state: String,
+    /// The harness's pid and the group it leads, once spawned.
+    pub pid: Option<u32>,
+    pub group: Option<u32>,
+    /// The turn's term, when it has one.
+    pub deadline: Option<String>,
+    /// The code the turn is held under, when no launcher runs it.
+    pub code: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: Code,
@@ -464,6 +605,8 @@ pub struct Diagnostic {
     /// in the message, where another actor's chosen name would read as the
     /// tool's own words.
     pub holders: Vec<String>,
+    /// What it's about, as data ([`Facts`]); never in the text output.
+    pub facts: Facts,
 }
 
 impl Diagnostic {
@@ -478,6 +621,7 @@ impl Diagnostic {
             hint: None,
             related: Vec::new(),
             holders: Vec::new(),
+            facts: Facts::default(),
         }
     }
 

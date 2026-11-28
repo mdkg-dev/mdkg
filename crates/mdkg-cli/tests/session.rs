@@ -1,0 +1,858 @@
+//! `mdkg session`: the session and turn records through the CLI, in a
+//! throwaway repository: the boot fence, the kill, boot and gap cases,
+//! `session list`, and the leases a session holds.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde_json::Value;
+
+mod common;
+
+const TASK: &str = "task-01920000-0000-7000-8000-0000000000aa";
+
+struct Fixture(PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn isolated(c: &mut Command) -> &mut Command {
+    common::without_launcher_env(c)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = common::temp::dir("mdkg-session");
+        let f = Self(fs::canonicalize(&dir).expect("fixture path"));
+        let git = isolated(
+            Command::new("git")
+                .arg("-C")
+                .arg(&f.0)
+                .args(["init", "-q", "-b", "main"]),
+        )
+        .output()
+        .expect("git runs");
+        assert!(git.status.success());
+        let (init, _) = f.run(&["init", "--graph-only", "--work", "local", "--no-gitignore"]);
+        assert_eq!(init["ok"], true, "{init}");
+        f
+    }
+
+    /// Runs `mdkg <args> --json`: its envelope and exit code.
+    fn run(&self, args: &[&str]) -> (Value, i32) {
+        self.run_as("svc", None, args)
+    }
+
+    /// Runs `mdkg --as <actor> <args> --json`, with `MDKG_SESSION` set to
+    /// `session` when given, as a launcher sets it for a session's process.
+    fn run_as(&self, actor: &str, session: Option<&str>, args: &[&str]) -> (Value, i32) {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        isolated(&mut cmd);
+        if let Some(s) = session {
+            cmd.env("MDKG_SESSION", s);
+        }
+        let out = cmd
+            .current_dir(&self.0)
+            .args(["--as", actor])
+            .args(args)
+            .arg("--json")
+            .output()
+            .expect("mdkg runs");
+        let v = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+        (v, out.status.code().unwrap_or(-1))
+    }
+
+    /// Runs `mdkg <args>` without `--json`: its stdout and exit code.
+    fn text(&self, args: &[&str]) -> (String, i32) {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        isolated(&mut cmd);
+        let out = cmd
+            .current_dir(&self.0)
+            .args(["--as", "svc"])
+            .args(args)
+            .output()
+            .expect("mdkg runs");
+        (
+            String::from_utf8(out.stdout).expect("utf-8"),
+            out.status.code().unwrap_or(-1),
+        )
+    }
+
+    fn git(&self, args: &[&str]) {
+        let mut cmd = Command::new("git");
+        isolated(&mut cmd);
+        let out = cmd
+            .arg("-C")
+            .arg(&self.0)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    fn ok(&self, args: &[&str]) -> Value {
+        let (v, code) = self.run(args);
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        assert_eq!(code, 0, "{v}");
+        v["data"].clone()
+    }
+
+    fn boot(&self, boot_id: &str) -> Value {
+        self.ok(&["session", "boot", "--boot-id", boot_id, "--pid", "100"])
+    }
+
+    fn open(&self, inc: u64, key: &str, task: Option<&str>) -> String {
+        let inc = inc.to_string();
+        let mut args = vec![
+            "session",
+            "open",
+            "--incarnation",
+            &inc,
+            "--key",
+            key,
+            "--type",
+            "worker",
+        ];
+        if let Some(t) = task {
+            args.extend(["--task", t]);
+        }
+        let d = self.ok(&args);
+        d["session"]["session"].as_str().expect("id").to_string()
+    }
+
+    fn start(&self, inc: u64, id: &str, key: &str) -> Value {
+        let inc = inc.to_string();
+        self.ok(&[
+            "session",
+            "transition",
+            id,
+            "--to",
+            "starting",
+            "--key",
+            key,
+            "--incarnation",
+            &inc,
+        ])
+    }
+
+    fn running(&self, inc: u64, id: &str, turn: u64) -> Value {
+        let (inc, turn) = (inc.to_string(), turn.to_string());
+        self.ok(&[
+            "session",
+            "transition",
+            id,
+            "--to",
+            "running",
+            "--turn",
+            &turn,
+            "--pid",
+            "4242",
+            "--pid-start",
+            "1794850000",
+            "--boot-id",
+            "boot-a",
+            "--incarnation",
+            &inc,
+        ])
+    }
+}
+
+fn code(v: &Value) -> &str {
+    v["diagnostics"][0]["code"].as_str().unwrap_or_default()
+}
+
+#[test]
+fn a_graph_with_no_sessions_lists_none() {
+    let f = Fixture::new();
+    let d = f.ok(&["session", "list"]);
+    assert_eq!(d["sessions"], serde_json::json!([]));
+    assert!(d.get("incarnation").is_none(), "{d}");
+    let (v, exit) = f.run(&["session", "show", "01a1e500-0000-7000-8000-000000000001"]);
+    assert_eq!(code(&v), "session.not_found", "{v}");
+    assert_eq!(exit, 3, "{v}");
+}
+
+#[test]
+fn writes_need_a_boot_and_then_the_newest_incarnation() {
+    let f = Fixture::new();
+    let (v, exit) = f.run(&[
+        "session",
+        "open",
+        "--incarnation",
+        "1",
+        "--key",
+        "k",
+        "--type",
+        "worker",
+    ]);
+    assert_eq!(code(&v), "session.no_incarnation", "{v}");
+    assert_eq!(exit, 5);
+    assert_eq!(f.boot("boot-a")["incarnation"], 1);
+    let id = f.open(1, "k", Some(TASK));
+    assert_eq!(f.boot("boot-a")["incarnation"], 2);
+    // The replaced service's write is refused, and changes nothing.
+    let (v, exit) = f.run(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "starting",
+        "--key",
+        "l1",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(code(&v), "session.stale_incarnation", "{v}");
+    assert_eq!(exit, 5);
+    let shown = f.ok(&["session", "show", &id]);
+    assert_eq!(shown["session"]["state"], "planned");
+    assert_eq!(shown["turns"], serde_json::json!([]));
+}
+
+#[test]
+fn kill_boot_and_gap_settle_at_the_next_boot() {
+    let f = Fixture::new();
+    f.boot("boot-a");
+    let killed = f.open(1, "a", Some(TASK));
+    let gap = f.open(1, "b", None);
+    let idle = f.open(1, "c", None);
+    f.start(1, &killed, "la");
+    let ran = f.running(1, &killed, 1);
+    assert_eq!(ran["turn"]["pid"], 4242);
+    f.start(1, &gap, "lb");
+    // While they run, `session list --live` shows each process.
+    let live = f.ok(&["session", "list", "--live", "--state", "running,starting"]);
+    let pids: Vec<&Value> = live["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["process"]["pid"])
+        .collect();
+    assert_eq!(pids.len(), 2, "{live}");
+    assert_eq!(live["incarnation"], 1);
+    // The service is killed and comes back on the same machine boot.
+    let booted = f.boot("boot-a");
+    assert_eq!(booted["rebooted"], false);
+    let settled: Vec<(&str, &str)> = booted["settled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["from"].as_str().unwrap(), s["reason"].as_str().unwrap()))
+        .collect();
+    assert_eq!(settled, [("running", "restart"), ("starting", "gap")]);
+    let shown = f.ok(&["session", "show", &killed]);
+    assert_eq!(shown["session"]["state"], "interrupted");
+    assert_eq!(shown["session"]["reason"], "restart");
+    assert_eq!(shown["turns"][0]["exit"], "lost");
+    assert!(shown["session"].get("process").is_none(), "{shown}");
+    assert_eq!(
+        f.ok(&["session", "show", &idle])["session"]["state"],
+        "planned"
+    );
+    // It resumes under the new incarnation; then the machine reboots.
+    f.start(2, &killed, "la2");
+    f.running(2, &killed, 2);
+    let rebooted = f.boot("boot-b");
+    assert_eq!(rebooted["rebooted"], true);
+    assert_eq!(rebooted["settled"][0]["reason"], "boot");
+    assert_eq!(rebooted["settled"][0]["turn"], 2);
+}
+
+#[test]
+fn the_transition_table_and_keys_hold_through_the_cli() {
+    let f = Fixture::new();
+    f.boot("boot-a");
+    let id = f.open(1, "a", Some(TASK));
+    // Running before starting is refused.
+    let (v, exit) = f.run(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "running",
+        "--turn",
+        "1",
+        "--pid",
+        "1",
+        "--pid-start",
+        "1",
+        "--boot-id",
+        "b",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(code(&v), "session.bad_transition", "{v}");
+    assert_eq!(exit, 5);
+    // A second live worker on the task is refused.
+    let (v, _) = f.run(&[
+        "session",
+        "open",
+        "--incarnation",
+        "1",
+        "--key",
+        "other",
+        "--type",
+        "worker",
+        "--task",
+        TASK,
+    ]);
+    assert_eq!(code(&v), "session.task_busy", "{v}");
+    // The same open key opens the same session.
+    let again = f.ok(&[
+        "session",
+        "open",
+        "--incarnation",
+        "1",
+        "--key",
+        "a",
+        "--type",
+        "worker",
+        "--task",
+        TASK,
+    ]);
+    assert_eq!(again["replayed"], true);
+    assert_eq!(again["session"]["session"], id.as_str());
+    // A replayed launch key starts nothing new.
+    let first = f.start(1, &id, "launch");
+    assert_eq!(first["replayed"], false);
+    let replay = f.start(1, &id, "launch");
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["turn"]["turn"], 1);
+    f.running(1, &id, 1);
+    let (v, _) = f.run(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "waiting",
+        "--reason",
+        "nap",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(code(&v), "session.bad_reason", "{v}");
+    let waiting = f.ok(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "waiting",
+        "--reason",
+        "review",
+        "--wait-on",
+        "head 0123abcd",
+        "--exit",
+        "handoff",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(waiting["from"], "running");
+    assert_eq!(waiting["turn"]["exit"], "handoff");
+    let touched = f.run(&["session", "touch", &id, "--turn", "1", "--incarnation", "1"]);
+    assert_eq!(code(&touched.0), "session.bad_transition", "{}", touched.0);
+    let done = f.ok(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "done",
+        "--reason",
+        "merge_ready",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(done["session"]["state"], "done");
+    let listed = f.ok(&["session", "list", "--task", TASK, "--type", "worker"]);
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        f.ok(&["session", "list", "--live"])["sessions"],
+        serde_json::json!([])
+    );
+    let (v, _) = f.run(&["session", "list", "--state", "sleeping"]);
+    assert_eq!(code(&v), "usage.invalid_arguments", "{v}");
+}
+
+/// The lease with this scope among `status`'s, if active.
+fn active_lease(f: &Fixture, scope: &str) -> Option<Value> {
+    let d = f.ok(&["status"]);
+    let mut found = None;
+    let mut walk = vec![d];
+    while let Some(v) = walk.pop() {
+        match v {
+            Value::Object(m) => {
+                if m.get("scope").and_then(Value::as_str) == Some(scope)
+                    && m.get("status").and_then(Value::as_str) == Some("active")
+                    && m.contains_key("owner")
+                {
+                    found = Some(Value::Object(m));
+                    break;
+                }
+                walk.extend(m.into_iter().map(|(_, v)| v));
+            }
+            Value::Array(a) => walk.extend(a),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// A session's leases have no TTL; a wait for review gives up the
+/// committed, clean ones (DECISION 1, 2026-11-16) and keeps a dirty one;
+/// a resume claims them back, waiting while someone else holds one; the
+/// session's end releases the rest; and an ended session holds nothing new.
+#[test]
+fn a_session_holds_leases_until_it_ends_and_gives_up_committed_ones_while_waiting() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.0.join("src")).expect("src");
+    fs::write(f.0.join("src/a.rs"), "a\n").expect("a");
+    fs::write(f.0.join("src/b.rs"), "b\n").expect("b");
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "start"]);
+    f.boot("boot-a");
+    let cwd = f.0.to_string_lossy().to_string();
+    let id = f.open(1, "w1", Some(TASK));
+    f.start(1, &id, "l1");
+    f.running(1, &id, 1);
+
+    // A process the launcher started for the session claims for it.
+    for path in ["src/a.rs", "src/b.rs"] {
+        let (v, exit) = f.run_as("w", Some(&id), &["claim", path]);
+        assert_eq!((v["ok"].as_bool(), exit), (Some(true), 0), "{v}");
+        assert_eq!(v["data"]["lease"]["session"], id.as_str(), "{v}");
+        assert_eq!(v["data"]["lease"]["deadline_ms"], 9_007_199_254_740_991_u64);
+    }
+    // Renewing changes nothing, and a claim with no session is a TTL lease.
+    let (v, _) = f.run_as("w", None, &["renew"]);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(
+        active_lease(&f, "src/a.rs").expect("a")["deadline_ms"],
+        9_007_199_254_740_991_u64
+    );
+
+    // a.rs committed straight after the claim, most often in the claim's
+    // own second, which counts too (LEASEPARKSCAN R2); b.rs left dirty.
+    fs::write(f.0.join("src/a.rs"), "a2\n").expect("a2");
+    f.git(&["add", "src/a.rs"]);
+    f.git(&["commit", "-q", "-m", "a"]);
+    fs::write(f.0.join("src/b.rs"), "b2\n").expect("b2");
+
+    let waiting = f.ok(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "waiting",
+        "--reason",
+        "review",
+        "--cwd",
+        &cwd,
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(
+        waiting["released"].as_array().map(Vec::len),
+        Some(1),
+        "{waiting}"
+    );
+    assert!(active_lease(&f, "src/a.rs").is_none(), "a.rs given up");
+    assert!(active_lease(&f, "src/b.rs").is_some(), "dirty b.rs kept");
+
+    // Someone takes a.rs meanwhile: the resume waits for it, and asks.
+    let (v, exit) = f.run_as("o", None, &["claim", "src/a.rs"]);
+    assert_eq!((v["ok"].as_bool(), exit), (Some(true), 0), "{v}");
+    let (v, exit) = f.run(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "starting",
+        "--key",
+        "l2",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(code(&v), "session.lease_wait", "{v}");
+    assert_eq!(exit, 5, "{v}");
+    let shown = f.ok(&["session", "show", &id]);
+    assert_eq!(
+        shown["session"]["state"], "waiting",
+        "nothing moved: {shown}"
+    );
+
+    // A replay of the first start moves nothing, so it claims nothing
+    // and asks no one: it answers as before even while a.rs is taken.
+    let replay = f.ok(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "starting",
+        "--key",
+        "l1",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(replay["replayed"], true, "{replay}");
+    assert_eq!(
+        active_lease(&f, "src/a.rs").expect("a")["owner"],
+        "o",
+        "{replay}"
+    );
+
+    // Once it's free, the resume claims it back for the session.
+    let (v, _) = f.run_as("o", None, &["release", "src/a.rs"]);
+    assert_eq!(v["ok"], true, "{v}");
+    let resumed = f.ok(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "starting",
+        "--key",
+        "l2",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(
+        resumed["reclaimed"],
+        serde_json::json!(["src/a.rs"]),
+        "{resumed}"
+    );
+    let a = active_lease(&f, "src/a.rs").expect("a again");
+    assert_eq!(
+        (a["owner"].as_str(), a["session"].as_str()),
+        (Some("w"), Some(id.as_str()))
+    );
+    f.running(1, &id, 2);
+
+    // The end releases everything the session holds, in one move.
+    let done = f.ok(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "done",
+        "--reason",
+        "merge_ready",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(done["released"].as_array().map(Vec::len), Some(2), "{done}");
+    assert!(active_lease(&f, "src/a.rs").is_none());
+    assert!(active_lease(&f, "src/b.rs").is_none());
+    // An ended session holds nothing new.
+    let (v, exit) = f.run_as("w", Some(&id), &["claim", "src/a.rs"]);
+    assert_eq!(code(&v), "session.ended", "{v}");
+    assert_eq!(exit, 5, "{v}");
+    let (v, _) = f.run_as(
+        "w",
+        Some("01a1e500-0000-7000-8000-000000000009"),
+        &["claim", "src/a.rs"],
+    );
+    assert_eq!(code(&v), "session.not_found", "{v}");
+}
+
+/// Each lease is judged in its own worktree (LEASEPARKSCAN review 1 F1):
+/// a session holding a path on two branches, committed in one worktree
+/// and left dirty in the other, gives up only the committed one at its
+/// wait for review, whichever worktree it waits from.
+#[test]
+fn a_branch_lease_is_parked_only_when_its_own_worktree_is_committed_and_clean() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.0.join("src")).expect("src");
+    fs::write(f.0.join("src/a.rs"), "a\n").expect("a");
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "start"]);
+    f.git(&["config", "mdkg.leaseScope", "branch"]);
+    let other = f.0.with_file_name(format!(
+        "{}-b",
+        f.0.file_name().expect("name").to_string_lossy()
+    ));
+    let other_path = other.to_string_lossy().to_string();
+    f.git(&["worktree", "add", "-q", "-b", "b", &other_path, "main"]);
+    let _cleanup = Fixture(other.clone());
+    f.boot("boot-a");
+    let id = f.open(1, "w1", Some(TASK));
+    f.start(1, &id, "l1");
+    f.running(1, &id, 1);
+
+    // The session claims src/a.rs on main here, and on b in the other
+    // worktree.
+    let (v, exit) = f.run_as("w", Some(&id), &["claim", "src/a.rs"]);
+    assert_eq!((v["ok"].as_bool(), exit), (Some(true), 0), "{v}");
+    assert_eq!(v["data"]["lease"]["branch"], "main", "{v}");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    isolated(&mut cmd);
+    let out = cmd
+        .current_dir(&other)
+        .env("MDKG_SESSION", &id)
+        .args(["--as", "w", "claim", "src/a.rs", "--json"])
+        .output()
+        .expect("mdkg runs");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["data"]["lease"]["branch"], "b", "{v}");
+
+    // Committed on main, dirty on b.
+    fs::write(f.0.join("src/a.rs"), "a2\n").expect("a2");
+    f.git(&["commit", "-q", "-am", "a on main"]);
+    fs::write(other.join("src/a.rs"), "a on b, not committed\n").expect("dirty");
+
+    let cwd = f.0.to_string_lossy().to_string();
+    let waiting = f.ok(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "waiting",
+        "--reason",
+        "review",
+        "--cwd",
+        &cwd,
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(
+        waiting["released"].as_array().map(Vec::len),
+        Some(1),
+        "only main's lease is parked: {waiting}"
+    );
+    let held = active_lease(&f, "src/a.rs").expect("b's lease is still held");
+    assert_eq!(held["branch"], "b", "{held}");
+}
+
+/// A session running in `f`'s repository that has claimed `src/a.rs`
+/// (committed, then claimed): its id.
+fn running_with_a_claim(f: &Fixture) -> String {
+    fs::create_dir_all(f.0.join("src")).expect("src");
+    fs::write(f.0.join("src/a.rs"), "a\n").expect("a");
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "start"]);
+    f.boot("boot-a");
+    let id = f.open(1, "w1", Some(TASK));
+    f.start(1, &id, "l1");
+    f.running(1, &id, 1);
+    let (v, exit) = f.run_as("w", Some(&id), &["claim", "src/a.rs"]);
+    assert_eq!((v["ok"].as_bool(), exit), (Some(true), 0), "{v}");
+    id
+}
+
+/// `session transition <id> --to waiting --reason review --cwd <cwd>`:
+/// how many leases it gave up (none listed when it gave up none).
+fn wait_for_review_from(f: &Fixture, id: &str, cwd: &std::path::Path) -> usize {
+    let cwd = cwd.to_string_lossy().to_string();
+    let waiting = f.ok(&[
+        "session",
+        "transition",
+        id,
+        "--to",
+        "waiting",
+        "--reason",
+        "review",
+        "--cwd",
+        &cwd,
+        "--incarnation",
+        "1",
+    ]);
+    waiting["released"].as_array().map_or(0, Vec::len)
+}
+
+/// A folder beside `f`'s repository, removed with it.
+fn beside(f: &Fixture, suffix: &str) -> Fixture {
+    Fixture(f.0.with_file_name(format!(
+        "{}-{suffix}",
+        f.0.file_name().expect("name").to_string_lossy()
+    )))
+}
+
+/// Review 2 F4: a `--cwd` in another repository never frees a lease,
+/// though that repository committed and left clean a path of the same
+/// name after the claim; the lease's own path is still dirty.
+#[test]
+fn a_wait_from_another_repository_parks_nothing() {
+    let f = Fixture::new();
+    let id = running_with_a_claim(&f);
+    fs::write(f.0.join("src/a.rs"), "a, not committed\n").expect("dirty");
+    let other = beside(&f, "x");
+    fs::create_dir_all(other.0.join("src")).expect("x");
+    other.git(&["init", "-q", "-b", "main"]);
+    fs::write(other.0.join("src/a.rs"), "x\n").expect("x a.rs");
+    other.git(&["add", "-A"]);
+    other.git(&["commit", "-q", "-m", "x's own a.rs"]);
+    assert_eq!(wait_for_review_from(&f, &id, &other.0), 0);
+    assert!(active_lease(&f, "src/a.rs").is_some(), "still held");
+}
+
+/// Review 2 F4: a `--cwd` in a subfolder of the worktree is judged at the
+/// worktree's top, so an edit git status can't see (a skip-worktree
+/// file's) still keeps the lease, however the index lists paths there.
+#[test]
+fn a_wait_from_a_subfolder_is_judged_at_the_worktree_top() {
+    let f = Fixture::new();
+    let id = running_with_a_claim(&f);
+    fs::write(f.0.join("src/a.rs"), "a2\n").expect("a2");
+    f.git(&["commit", "-q", "-am", "a"]);
+    f.git(&["update-index", "--skip-worktree", "src/a.rs"]);
+    fs::write(f.0.join("src/a.rs"), "a3, hidden from status\n").expect("hidden");
+    assert_eq!(wait_for_review_from(&f, &id, &f.0.join("src")), 0);
+    assert!(active_lease(&f, "src/a.rs").is_some(), "still held");
+}
+
+/// Review 2 F5: a branch checked out in two worktrees (`worktree add -f`)
+/// is judged in both: a lease held on it is given up only when it's clean
+/// in each.
+#[test]
+fn a_branch_checked_out_twice_is_judged_in_both_worktrees() {
+    let f = Fixture::new();
+    f.git(&["config", "mdkg.leaseScope", "branch"]);
+    let id = running_with_a_claim(&f);
+    let dup = beside(&f, "dup");
+    let dup_path = dup.0.to_string_lossy().to_string();
+    f.git(&["worktree", "add", "-q", "-f", &dup_path, "main"]);
+    assert_eq!(
+        active_lease(&f, "src/a.rs").expect("held")["branch"],
+        "main"
+    );
+    fs::write(f.0.join("src/a.rs"), "a2\n").expect("a2");
+    f.git(&["commit", "-q", "-am", "a"]);
+    fs::write(dup.0.join("src/a.rs"), "a in dup, not committed\n").expect("dirty");
+    assert_eq!(wait_for_review_from(&f, &id, &f.0), 0);
+    assert!(active_lease(&f, "src/a.rs").is_some(), "still held");
+}
+
+/// K1: an attached (external) session is opened with `--owner external`,
+/// shown with its owner, left alone by `session boot`, and moved after
+/// the boot with no incarnation; a managed session still needs one.
+#[test]
+fn an_external_session_survives_a_boot_and_needs_no_incarnation() {
+    let f = Fixture::new();
+    f.boot("boot-a");
+    let managed = f.open(1, "m", None);
+    let opened = f.ok(&[
+        "session",
+        "open",
+        "--owner",
+        "external",
+        "--key",
+        "e",
+        "--type",
+        "worker",
+        "--harness",
+        "claude",
+    ]);
+    assert_eq!(opened["session"]["owner"], "external", "{opened}");
+    let ext = opened["session"]["session"].as_str().unwrap().to_string();
+    let shown = f.ok(&["session", "show", &managed]);
+    assert_eq!(shown["session"]["owner"], "managed", "absent means managed");
+    f.start(1, &ext, "le");
+    f.running(1, &ext, 1);
+    f.start(1, &managed, "lm");
+
+    let booted = f.boot("boot-a");
+    let settled: Vec<&str> = booted["settled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["session"].as_str().unwrap())
+        .collect();
+    assert_eq!(settled, [managed.as_str()], "{booted}");
+    let listed = f.ok(&["session", "list", "--state", "running"]);
+    let sessions = listed["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1, "{listed}");
+    assert_eq!(sessions[0]["session"], ext.as_str());
+    assert_eq!(sessions[0]["owner"], "external");
+    assert_eq!(
+        sessions[0]["process"]["pid"], 4242,
+        "its process is still open"
+    );
+
+    // After the boot, the external writer moves its session with no
+    // incarnation; a managed writer with none is refused as before.
+    let touched = f.ok(&["session", "touch", &ext, "--turn", "1"]);
+    assert_eq!(touched["written"], true);
+    let waited = f.ok(&[
+        "session",
+        "transition",
+        &ext,
+        "--to",
+        "waiting",
+        "--reason",
+        "answer",
+    ]);
+    assert_eq!(waited["session"]["state"], "waiting");
+    let (v, _) = f.run(&[
+        "session",
+        "transition",
+        &managed,
+        "--to",
+        "held",
+        "--reason",
+        "stop",
+    ]);
+    assert_eq!(code(&v), "usage.invalid_arguments", "{v}");
+    let (v, exit) = f.run(&[
+        "session",
+        "transition",
+        &managed,
+        "--to",
+        "held",
+        "--reason",
+        "stop",
+        "--incarnation",
+        "1",
+    ]);
+    assert_eq!(code(&v), "session.stale_incarnation", "{v}");
+    assert_eq!(exit, 5);
+    let (v, _) = f.run(&[
+        "session", "open", "--owner", "nobody", "--key", "x", "--type", "worker",
+    ]);
+    assert_eq!(code(&v), "usage.invalid_arguments", "{v}");
+}
+
+/// K1 R1 (review 1 F2): the text `session show` and `session list` print
+/// name each session's owner, managed as well as external.
+#[test]
+fn text_show_and_list_name_the_owner() {
+    let f = Fixture::new();
+    f.boot("boot-a");
+    let managed = f.open(1, "m", None);
+    let opened = f.ok(&[
+        "session", "open", "--owner", "external", "--key", "e", "--type", "worker",
+    ]);
+    let ext = opened["session"]["session"].as_str().unwrap().to_string();
+    let (shown, exit) = f.text(&["session", "show", &managed]);
+    assert_eq!(exit, 0, "{shown}");
+    assert!(
+        shown.starts_with(&format!("{managed} worker planned [managed]")),
+        "{shown}"
+    );
+    let (shown, _) = f.text(&["session", "show", &ext]);
+    assert!(
+        shown.starts_with(&format!("{ext} worker planned [external]")),
+        "{shown}"
+    );
+    let (listed, exit) = f.text(&["session", "list"]);
+    assert_eq!(exit, 0, "{listed}");
+    let mut lines: Vec<&str> = listed.lines().collect();
+    lines.sort_unstable();
+    let mut want = vec![
+        format!("{managed} worker planned [managed]"),
+        format!("{ext} worker planned [external]"),
+    ];
+    want.sort_unstable();
+    assert_eq!(lines, want, "{listed}");
+}

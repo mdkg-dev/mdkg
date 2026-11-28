@@ -13,15 +13,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use mdkg_api::GraphError;
 use mdkg_format::{Code, Diagnostic};
-use mdkg_graph::GraphError;
 use mdkg_serve::boot::{BootId, Clocks, SystemClocks};
 use mdkg_serve::state::{LockError, STATE_SCHEMA, ServeLock, ServeState};
 
 use super::binary::Binary;
 use super::config::{self, Settings};
 use super::local::{Dispatch, Identity, Routes, Token, TurnCheck, turn_check};
-use super::{ServeData, rfc3339_ms, socket, token};
+use super::{ServeData, socket, token};
+use mdkg_format::time::rfc3339_ms;
 
 /// How long a start waits while a lease-mode switch holds the `serve`
 /// lock; any other holder is refused at once.
@@ -224,22 +225,10 @@ pub fn start(
     if listen.is_some() && !settings.wrapper {
         warnings.push(unsandboxed());
     }
-    let graph_id = match opts.graph_id {
-        Some(g) => Some(g.to_owned()),
-        None => mdkg_graph::config::load(opts.root)?
-            .graph_id
-            .map(|g| g.to_string()),
-    }
-    .ok_or_else(|| {
-        GraphError::usage(
-            Code::ConfigInvalid,
-            "serve needs a format 0.7 graph with a graph_id",
-        )
-        .with_hint(format!("run `{} migrate` first", mdkg_format::program::BIN))
-    })?;
+    let graph_id = mdkg_api::serve::graph_id(opts.root, opts.graph_id)?;
 
     // 2. The lock: any failure from here to the bind drops it.
-    let common = super::common_dir(opts.root)?;
+    let common = mdkg_api::serve::common_dir(opts.root)?;
     let lock = ServeLock::acquire_after_switch(&common, SWITCH_WAIT).map_err(lock_error)?;
     on_locked();
     let now = env.clocks.wall_ms();
@@ -249,12 +238,9 @@ pub fn start(
     };
     let (dispatch, turn): (Arc<dyn Dispatch>, TurnCheck) = match answer {
         Answer::Production => {
-            let watch = super::events::Watch {
-                binary: binary.clone(),
-                root: opts.root.to_path_buf(),
-            };
-            let ops = super::ops::Ops::new(opts.root, &graph_id, binary.clone())
-                .map_err(|e| io_failed("can't find serve's own program", e))?;
+            let watch = super::events::Watch::new(binary.clone(), opts.root.to_path_buf());
+            let ops =
+                super::ops::Ops::new(crate::registry::ops(), opts.root, &graph_id, binary.clone());
             (
                 Arc::new(Routes {
                     identity,

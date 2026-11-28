@@ -1,0 +1,24 @@
+# xtask uses this Clippy profile for product library and binary targets.
+# The guard checks each diagnostic against the approved per-site ledger.
+# dec-01a215d3-911a approves up to 152 library environment reads,
+# 53 product raw command constructors. dec-01a21630-6293 corrects the
+# product directory-read baseline to 122.
+too-many-lines-threshold = 150
+disallowed-methods = [
+    "std::env::var",
+    "std::env::var_os",
+    "std::env::vars",
+    "std::env::vars_os",
+    "std::fs::read_dir",
+    "std::path::Path::read_dir",
+    { path = "rustix::fs::Dir::read_from", allow-invalid = true },
+    { path = "rustix::fs::Dir::new", allow-invalid = true },
+    { path = "rustix::fs::Dir::read", allow-invalid = true },
+    "std::fs::File::lock",
+    "std::fs::File::try_lock",
+    "std::fs::File::lock_shared",
+    "std::fs::File::try_lock_shared",
+    { path = "rustix::fs::flock", allow-invalid = true },
+    "std::process::Command::new",
+    { path = "tokio::process::Command::new", allow-invalid = true },
+]

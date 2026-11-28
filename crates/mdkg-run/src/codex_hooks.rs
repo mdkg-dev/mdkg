@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::json;
 
 /// The canonical fragment for install's opt-in `hooks:codex` projection.
+/// Its `PreToolUse` hook matches `apply_patch|Bash` and calls `hook edit`.
 /// `bin` is one executable name/path, never a shell command with arguments.
 /// Its spelling stays stable across upgrades; no versioned path is resolved.
 pub fn codex_fragment(bin: &str) -> String {
@@ -23,24 +24,19 @@ pub fn codex_fragment(bin: &str) -> String {
 /// (`lease.edit`), and Bash, whose git pushes `git.protect` reads.
 pub const PRE_TOOL_MATCHER: &str = "apply_patch|Bash";
 
-/// 0.7.0's matcher, still recognised as mdkg's own.
+/// The `apply_patch`-only matcher from 0.7.0. Existing hooks using it are
+/// still recognised as mdkg's own.
 const PRE_TOOL_MATCHER_070: &str = "apply_patch";
 
-fn shell_word(bin: &str) -> String {
-    if !bin.is_empty()
-        && bin
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c))
-    {
-        bin.into()
-    } else {
-        // Adjacent quote segments avoid an unquoted backslash: the install
-        // merger can also recognize this command when the canonical is gone.
-        format!("'{}'", bin.replace('\'', "'\"'\"'"))
-    }
-}
 fn hook_command(bin: &str, event: &str) -> String {
-    format!("{} hook {event} --harness codex", shell_word(bin))
+    // Adjacent quote segments avoid an unquoted backslash: the install
+    // merger can also recognize this command when the canonical is gone.
+    let bin = mdkg_format::shell::posix_word(
+        bin,
+        Some(mdkg_format::shell::PLAIN_PUNCTUATION),
+        mdkg_format::shell::Apostrophe::DoubleQuoted,
+    );
+    format!("{bin} hook {event} --harness codex")
 }
 
 #[derive(Deserialize)]
@@ -305,8 +301,8 @@ mod tests {
             assert!(only_ours(codex_fragment(bin).as_bytes(), bin));
         }
         assert_eq!(
-            shell_word("/opt/it's tools/mdkg-next"),
-            "'/opt/it'\"'\"'s tools/mdkg-next'"
+            hook_command("/opt/it's tools/mdkg-next", "edit"),
+            "'/opt/it'\"'\"'s tools/mdkg-next' hook edit --harness codex"
         );
         assert!(!only_ours(codex_fragment("mdkg").as_bytes(), "mdkg-next"));
         assert!(!only_ours(codex_fragment("").as_bytes(), ""));

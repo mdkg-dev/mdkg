@@ -13,7 +13,7 @@
       "op": "message.send",
       "actor": "a",
       "args": {
-        "mailbox": "human:nick",
+        "mailbox": "human:peer",
         "kind": "note",
         "id": "human:message",
         "context": "human:context",
@@ -39,7 +39,7 @@
   "expect": {
     "uri": "/v1/messages/human%3Amessage",
     "subjects": [
-      "/v1/mailboxes/human%3Anick",
+      "/v1/mailboxes/human%3Apeer",
       "/v1/contexts/human%3Acontext"
     ]
   }

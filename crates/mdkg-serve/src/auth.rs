@@ -22,8 +22,8 @@
 
 use std::sync::Arc;
 
+use mdkg_api::ErrorKind;
 use mdkg_format::Code;
-use mdkg_graph::ErrorKind;
 use mdkg_ops::wire::{KeyDirectory, MachineState, profile};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -177,15 +177,6 @@ impl Authenticated {
             digest: None,
             write: false,
             body_checked: true,
-        }
-    }
-
-    /// As [`Authenticated::for_tests`], with a verified person key.
-    #[cfg(test)]
-    pub(crate) fn for_tests_with_person(machine: &str, person: PersonKey) -> Self {
-        Self {
-            person: Some(person),
-            ..Self::for_tests(machine)
         }
     }
 

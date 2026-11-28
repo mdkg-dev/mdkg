@@ -1,7 +1,7 @@
 [package]
 name = "mdkg-git"
-version = "0.7.4"
-description = "Hardened Git commands and trusted worktree primitives. Internal to mdkg, no stable API; depend on the mdkg binary"
+version = "0.7.5"
+description = "Shared memory and traffic control for coding agents. Hardened Git commands and trusted worktree primitives. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -10,8 +10,17 @@ homepage.workspace = true
 readme = "README.md"
 
 [dependencies]
+# The one shell-word quoting for the SSH and merge-driver commands it
+# writes (P2HELPERS, D3, 2026-11-21). No default features: no id
+# minting, no file reads.
+mdkg-format = { path = "../mdkg-format", version = "0.7.5", default-features = false }
 # Safe NOFOLLOW/NONBLOCK flags for bounded ref-storage config snapshots.
 rustix = { workspace = true, features = ["process"] }
+gix = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tar = { version = "0.4", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

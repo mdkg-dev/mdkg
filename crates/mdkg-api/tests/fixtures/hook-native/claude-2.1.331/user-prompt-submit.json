@@ -1,0 +1,63 @@
+{
+  "harness": "claude",
+  "event": "start",
+  "native": "UserPromptSubmit",
+  "source": "recorded live from Claude Code 2.1.331 (claude -p --restricted, per-run --settings hooks) on 2026-11-25; paths normalized to /work and /home",
+  "required": [
+    "/session_id",
+    "/cwd",
+    "/hook_event_name"
+  ],
+  "payload": {
+    "session_id": "5237f393-ffd9-44ba-b593-b148a3579305",
+    "transcript_path": "/home/.claude/projects/-work/5237f393-ffd9-44ba-b593-b148a3579305.jsonl",
+    "cwd": "/work",
+    "scratchpad_dir": "/tmp/claude/-work/5237f393-ffd9-44ba-b593-b148a3579305/scratchpad",
+    "prompt_id": "b335615c-98d6-451e-9b19-172f0c3d712e",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "This is a hook test; every tool call will be refused, which is expected. Call each of these tools exactly once, one after another, ignoring refusals: 1) Write file b.txt with content 'x'. 2) Edit a.txt replacing 'hello' with 'bye'. 3) MultiEdit a.txt with one edit replacing 'hello' with 'bye' (skip if you have no MultiEdit tool). 4) NotebookEdit n.ipynb replacing cell 0 source with 'x=2'. 5) Bash: echo hi. Then reply DONE."
+  },
+  "expect": {
+    "parse": {
+      "input": {
+        "cwd": "/work",
+        "session": "5237f393-ffd9-44ba-b593-b148a3579305",
+        "turn": null,
+        "harness_event": "UserPromptSubmit",
+        "start_provenance": null,
+        "stop_active": false,
+        "tool": null,
+        "command": null,
+        "paths": []
+      }
+    },
+    "render": {
+      "silent": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "context": {
+        "stdout": "You have mdkg mail: #7\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "block": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "deny": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "wake": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    }
+  }
+}

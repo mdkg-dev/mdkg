@@ -148,7 +148,7 @@ fn mint(path: &Path, dir: &Path) -> io::Result<Option<Token>> {
     let _ = fs::remove_file(&temp);
     match written {
         Ok(()) => {
-            fs::File::open(dir)?.sync_all()?;
+            mdkg_format::fs::sync_dir(dir)?;
             Ok(Some(Token::new(secret)))
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(None),

@@ -124,13 +124,48 @@ pub struct Lease {
     /// branch, as every lease did before this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The session holding the lease, when one does: it then has no TTL
+    /// (its deadline is [`HELD_BY_SESSION`]) and lasts until it is
+    /// released, which a session's end does for every lease it holds.
+    /// `None` is a TTL lease, as every lease was before sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// For a session's lease: when it was last granted, which a TTL lease
+    /// reads from its deadline ([`Lease::granted`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted: Option<Ms>,
 }
 
+/// The deadline of a lease a session holds: never due (about 285,000
+/// years away), so no expiry selects it and renewing it changes nothing.
+/// The largest integer every record and reader carries exactly: the
+/// log's canonical JSON, SQLite's integers and a JavaScript number.
+pub const HELD_BY_SESSION: Ms = 9_007_199_254_740_991;
+
 impl Lease {
+    /// When the lease was last claimed, claimed again or renewed: a
+    /// session's lease records it, a TTL lease's is its deadline less the
+    /// store's `ttl`.
+    pub fn granted(&self, ttl: Ms) -> Ms {
+        self.granted
+            .unwrap_or_else(|| self.deadline.saturating_sub(ttl))
+    }
+
     /// Whether this lease and one on `branch` hold their scopes on two
     /// different branches, so neither blocks the other.
     pub fn on_other_branch(&self, branch: Option<&str>) -> bool {
         on_other_branches(self.branch.as_deref(), branch)
+    }
+
+    /// Whether another session than `caller`'s holds this lease: then
+    /// only its own session renews, releases or settles it (LEASESESSION).
+    /// A caller in no session (`None`: a person or a coordinator acting as
+    /// the owner) is never refused by this rule, nor is anyone for a lease
+    /// no session holds. The coordinator's commands carry no caller
+    /// session: the kernel refuses before it journals any (so the journal
+    /// replays the same in every build).
+    pub fn held_by_other_session(&self, caller: Option<&str>) -> bool {
+        matches!((self.session.as_deref(), caller), (Some(held), Some(caller)) if held != caller)
     }
 
     /// Whether this lease holds its scope for a checkout on `branch`
@@ -175,6 +210,8 @@ pub enum Error {
     KeyReused(String),
     /// A different provisional lease with this local id was already reconciled.
     DuplicateLease(LeaseId),
+    /// The lease is held by another session.
+    HeldBySession(String),
 }
 
 impl std::fmt::Display for Error {
@@ -203,6 +240,7 @@ impl std::fmt::Display for Error {
                 f,
                 "provisional lease {id} was already reconciled differently"
             ),
+            Error::HeldBySession(session) => write!(f, "lease is held by session {session}"),
         }
     }
 }
@@ -220,6 +258,9 @@ pub enum EventKind {
     Expire,
     Commit,
     Confirm,
+    /// A claim granted after the owner's refused claims of the same scope:
+    /// it follows the `Claim` event and carries `wait_ms`.
+    Granted,
 }
 
 impl EventKind {
@@ -232,6 +273,7 @@ impl EventKind {
             EventKind::Expire => "mdkg.lease.expire",
             EventKind::Commit => "mdkg.lease.commit",
             EventKind::Confirm => "mdkg.lease.confirm",
+            EventKind::Granted => "mdkg.lease.granted",
         }
     }
 }
@@ -243,6 +285,24 @@ pub struct Event {
     pub actor: String,
     pub scope: Scope,
     pub at: Ms,
+    /// For a `Conflict`: the actor whose lease was refused or ended in
+    /// conflict (`actor` is the coordinator for a reconciled lease).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester: Option<String>,
+    /// For a `Conflict` because the scope was held: a lease in the way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<Holder>,
+    /// For `Granted`: milliseconds from the owner's first refused claim of
+    /// this scope since its last grant of it, to this grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_ms: Option<Ms>,
+}
+
+/// The lease that held a scope when a claim of it was refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    pub owner: String,
+    pub lease: LeaseId,
 }
 
 /// A claim's idempotency key and the end of its dedup window.
@@ -258,7 +318,7 @@ pub(crate) struct RecordedRequest {
     scope: Scope,
     #[serde(default)]
     mode: Mode,
-    outcome: Result<LeaseId, Error>,
+    pub(crate) outcome: Result<LeaseId, Error>,
     valid_until: Ms,
 }
 
@@ -405,20 +465,86 @@ impl Coordinator {
     }
 
     fn emit(&mut self, kind: EventKind, lease: &Lease, actor: &str, at: Ms) {
+        let requester = (kind == EventKind::Conflict).then(|| lease.owner.clone());
         self.outbox.push(Event {
             kind,
             lease: lease.id.clone(),
             actor: actor.to_string(),
             scope: lease.scope.clone(),
             at,
+            requester,
+            holder: None,
+            wait_ms: None,
         });
+    }
+
+    /// [`Self::emit`] for a claim refused because `holder` holds its scope.
+    fn emit_held(&mut self, lease: &Lease, actor: &str, at: Ms, holder: Option<Holder>) {
+        self.emit(EventKind::Conflict, lease, actor, at);
+        if let Some(event) = self.outbox.last_mut() {
+            event.holder = holder;
+        }
+    }
+
+    /// A lease that keeps a claim of `scope` (holding `node`, on `branch`)
+    /// from being granted: a blocker, else the lease holding the node
+    /// under another path.
+    fn holder_of(
+        &self,
+        scope: &Scope,
+        mode: Mode,
+        node: Option<&str>,
+        branch: Option<&str>,
+    ) -> Option<Holder> {
+        self.blockers(scope, mode, branch)
+            .next()
+            .or_else(|| node.and_then(|qid| self.node_holder(qid)))
+            .map(|l| Holder {
+                owner: l.owner.clone(),
+                lease: l.id.clone(),
+            })
+    }
+
+    /// When `owner`'s claims of exactly `scope` were refused because it was
+    /// held since its last granted lease of it: the time of the first of
+    /// those refusals still in the state. A refused claim's time is its
+    /// deadline less the term, as the claim set it. An offline lease that
+    /// reconciled unconfirmed (refused or already lapsed) neither starts
+    /// nor ends a wait: its owner worked offline rather than waiting, and
+    /// its deadline isn't the time of the refusal.
+    pub(crate) fn waiting_since(&self, owner: &str, scope: &Scope) -> Option<Ms> {
+        // Only the owner's leases of exactly this scope count, in the order
+        // recorded: found in one pass over the map, then put in order.
+        let theirs: BTreeSet<&LeaseId> = self
+            .leases
+            .values()
+            .filter(|l| l.owner == owner && l.scope == *scope)
+            .map(|l| &l.id)
+            .collect();
+        let mut since = None;
+        for l in self.in_order(&theirs) {
+            if l.local_id.is_some() && !l.confirmed {
+                continue;
+            }
+            match (l.status, l.reason) {
+                (Status::Conflict, Some(ConflictReason::Held)) => {
+                    since = since.or(Some(l.deadline.saturating_sub(self.ttl)));
+                }
+                // An offline lease refused for its stale base was never
+                // granted, and isn't a wait for a holder either.
+                (Status::Conflict, Some(ConflictReason::Stale)) => {}
+                // Granted at some point: a wait before it ended there.
+                _ => since = None,
+            }
+        }
+        since
     }
 
     /// Makes room for one more refused claim: the state keeps only the
     /// newest few per owner, and a bounded number in all, so refusals
     /// can't grow the snapshot every command rewrites without bound. The
     /// journal and events keep the full record.
-    fn prune_denied(&mut self, owner: &str) {
+    pub(crate) fn prune_denied(&mut self, owner: &str) {
         // Only plain refused claims: never a reconciled offline lease (its
         // provisional id must keep resolving), nor one an idempotent
         // request's recorded outcome names.
@@ -437,32 +563,41 @@ impl Coordinator {
                 && l.local_id.is_none()
                 && !named.contains(&l.id)
         };
-        let mine: Vec<LeaseId> = self
-            .leases()
-            .filter(|l| denied(l) && l.owner == owner)
-            .map(|l| l.id.clone())
-            .collect();
-        let all: Vec<LeaseId> = self
-            .leases()
-            .filter(|l| denied(l))
-            .map(|l| l.id.clone())
-            .collect();
-        let mut drop: BTreeSet<LeaseId> = BTreeSet::new();
-        drop.extend(
-            mine.iter()
-                .take((mine.len() + 1).saturating_sub(MAX_DENIED_PER_OWNER))
-                .cloned(),
-        );
-        drop.extend(
-            all.iter()
-                .take((all.len() + 1).saturating_sub(MAX_DENIED))
-                .cloned(),
-        );
-        if drop.is_empty() {
+        // One pass over the map finds the refusals; the order, which says
+        // which are oldest, is walked only when some must go.
+        let (mut all, mut mine) = (BTreeSet::new(), BTreeSet::new());
+        for l in self.leases.values().filter(|l| denied(l)) {
+            all.insert(&l.id);
+            if l.owner == owner {
+                mine.insert(&l.id);
+            }
+        }
+        let over_mine = (mine.len() + 1).saturating_sub(MAX_DENIED_PER_OWNER);
+        let over_all = (all.len() + 1).saturating_sub(MAX_DENIED);
+        if over_mine == 0 && over_all == 0 {
             return;
         }
+        let drop: BTreeSet<LeaseId> = self
+            .in_order(&mine)
+            .take(over_mine)
+            .chain(self.in_order(&all).take(over_all))
+            .map(|l| l.id.clone())
+            .collect();
         self.order.retain(|id| !drop.contains(id));
-        self.leases.retain(|id, _| !drop.contains(id));
+        for id in &drop {
+            self.leases.remove(id);
+        }
+    }
+
+    /// The leases named in `ids`, in the order the coordinator recorded
+    /// them. The order lists each lease once, so the walk ends at the last
+    /// of them, and looks up only those.
+    fn in_order<'a>(&'a self, ids: &'a BTreeSet<&LeaseId>) -> impl Iterator<Item = &'a Lease> + 'a {
+        self.order
+            .iter()
+            .filter(|id| ids.contains(id))
+            .take(ids.len())
+            .filter_map(|id| self.leases.get(id))
     }
 
     fn insert(&mut self, lease: Lease) {
@@ -570,6 +705,10 @@ impl Coordinator {
         let id = self.fresh_id();
         let held = self.blockers(scope, mode, branch).next().is_some()
             || node.is_some_and(|qid| self.node_holder(qid).is_some_and(|l| l.scope != *scope));
+        let holder = held
+            .then(|| self.holder_of(scope, mode, node, branch))
+            .flatten();
+        let waited = (!held).then(|| self.waiting_since(owner, scope)).flatten();
         let lease = Lease {
             id: id.clone(),
             owner: owner.to_string(),
@@ -591,15 +730,20 @@ impl Coordinator {
             changeset: None,
             node: node.map(str::to_string),
             branch: branch.map(str::to_string),
+            session: None,
+            granted: None,
         };
-        let kind = if held {
-            EventKind::Conflict
-        } else {
-            EventKind::Claim
-        };
-        self.emit(kind, &lease, owner, now);
         if held {
+            self.emit_held(&lease, owner, now, holder);
             self.prune_denied(owner);
+        } else {
+            self.emit(EventKind::Claim, &lease, owner, now);
+            if let Some(since) = waited {
+                self.emit(EventKind::Granted, &lease, owner, now);
+                if let Some(event) = self.outbox.last_mut() {
+                    event.wait_ms = Some(now.saturating_sub(since));
+                }
+            }
         }
         self.insert(lease);
         let outcome = if held { Err(Error::Held(id)) } else { Ok(id) };
@@ -625,10 +769,38 @@ impl Coordinator {
         if now >= lease.deadline {
             return Err(Error::PastDeadline);
         }
+        if lease.session.is_some() {
+            // A session's lease has no TTL to extend.
+            return Ok(lease.deadline);
+        }
         lease.deadline = now.saturating_add(ttl);
         let (deadline, snapshot) = (lease.deadline, lease.clone());
         self.emit(EventKind::Heartbeat, &snapshot, owner, now);
         Ok(deadline)
+    }
+
+    /// Puts a live lease in `session`'s hands: it has no TTL from now on,
+    /// and lasts until it is released. Holding it again for the same
+    /// session changes nothing; another session's lease is refused.
+    pub fn hold(&mut self, owner: &str, id: &LeaseId, session: &str) -> Result<(), Error> {
+        let ttl = self.ttl;
+        let lease = self.live(owner, id)?;
+        match lease.session.as_deref() {
+            Some(held) if held != session => Err(Error::HeldBySession(held.to_string())),
+            Some(_) => Ok(()),
+            None => {
+                lease.granted = Some(lease.granted(ttl));
+                lease.session = Some(session.to_string());
+                lease.deadline = HELD_BY_SESSION;
+                Ok(())
+            }
+        }
+    }
+
+    /// The active leases `session` holds, in id order.
+    pub fn session_leases<'a>(&'a self, session: &'a str) -> impl Iterator<Item = &'a Lease> + 'a {
+        self.leases()
+            .filter(move |l| l.status == Status::Active && l.session.as_deref() == Some(session))
     }
 
     /// Ends a live lease without committing.
@@ -786,7 +958,8 @@ impl Coordinator {
         {
             lease.status = Status::Conflict;
             lease.reason = Some(ConflictReason::Held);
-            self.emit(EventKind::Conflict, &lease, COORDINATOR, now);
+            let holder = self.holder_of(&lease.scope, lease.mode, None, lease.branch.as_deref());
+            self.emit_held(&lease, COORDINATOR, now, holder);
         } else if self.snapshot(&lease.scope) != lease.base {
             lease.status = Status::Conflict;
             lease.reason = Some(ConflictReason::Stale);
@@ -902,6 +1075,8 @@ impl Agent {
                 changeset: None,
                 node: None,
                 branch: None,
+                session: None,
+                granted: None,
             },
         );
         Ok(id)

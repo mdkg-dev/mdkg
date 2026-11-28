@@ -21,15 +21,18 @@
 //! Mail never touches the lease journal or state, so lease replay is
 //! unaffected; purges run inside mail operations, with no daemon.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
 
 use mdkg_format::Digest;
+use mdkg_format::actor::{is_person, is_protected_person_mailbox, protected_person_sql};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::Value;
 
 use crate::ledger::{ExpiryPolicy, LedgerError, SendEffects, SendFlow};
 use crate::store::{Store, StoreError};
 
+pub mod answered;
 mod fault;
 pub use fault::{
     CLEAR_RECORD, FAULT_SCHEMA, FAULT_SENDER, FaultCleared, FaultOut, FaultSent, FaultTally,
@@ -73,6 +76,17 @@ CREATE TABLE IF NOT EXISTS msg_messages (
 );
 CREATE INDEX IF NOT EXISTS msg_messages_context ON msg_messages (context_id, seq);
 CREATE INDEX IF NOT EXISTS msg_messages_room ON msg_messages (room, seq);
+-- `msg answered` (0.7.6): each ask is one seek, read from the index alone.
+-- Made by every writing open, with no version change.
+CREATE INDEX IF NOT EXISTS msg_messages_answered
+    ON msg_messages (context_id, sender, kind, seq);
+-- ACKEXACT: every mail write's purge (`purge_due`) seeks the bodies with
+-- a time, not a scan of every message, so an ack costs the same in a
+-- mailbox of 5k as of 5. A purged body's time is cleared (`delete_body`),
+-- so the index holds only bodies still to purge, never history. Made by
+-- every writing open, with no version change, like `msg_messages_answered`.
+CREATE INDEX IF NOT EXISTS msg_messages_purge
+    ON msg_messages (purge_after_ms) WHERE purge_after_ms IS NOT NULL;
 CREATE TABLE IF NOT EXISTS msg_bodies (
     seq INTEGER PRIMARY KEY,
     parts TEXT NOT NULL
@@ -143,25 +157,6 @@ pub(crate) fn upgrade(tx: &Transaction<'_>) -> Result<(), StoreError> {
     )?;
     Ok(())
 }
-
-/// Readable information that does not start an agent turn.
-pub const NOTICE_KIND: &str = "notice";
-
-/// The message kinds this build knows. The kernel attaches no state machine
-/// to them. `receipt` and `fault` are sent only by mdkg's own `mdkg:` actors
-/// (A26).
-pub const KINDS: &[&str] = &[
-    "review_request",
-    "findings",
-    "resolution",
-    "question",
-    "decision",
-    "handoff",
-    "note",
-    NOTICE_KIND,
-    "receipt",
-    "fault",
-];
 
 /// The kinds only an `mdkg:` sender may send (A26).
 pub const RESERVED_KINDS: &[&str] = &["receipt", "fault"];
@@ -281,10 +276,6 @@ impl DecisionGrant {
             "graphConfigPath": self.graph_config_path,
         })
     }
-}
-
-fn is_human(mailbox: &str) -> bool {
-    mailbox.starts_with("human:")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -441,6 +432,9 @@ pub enum MailError {
     /// The message hasn't been listed to the acking mailbox yet (an inbox,
     /// thread or wait listing): an ack never purges one nobody has seen.
     NotShown(String),
+    /// The call was cancelled before the write committed
+    /// ([`Store::set_cancel`]): nothing was written.
+    Cancelled,
     /// The sender names a conversation, or replies to a message, it isn't
     /// part of. Uniform, and names neither.
     NotInConversation,
@@ -474,6 +468,7 @@ impl std::fmt::Display for MailError {
             Self::MailboxNotHeld { .. } => write!(f, "you don't hold that mailbox"),
             Self::NotHolder(id) => write!(f, "none of your mailboxes received {id}"),
             Self::NotShown(id) => write!(f, "{id} hasn't been shown to you yet"),
+            Self::Cancelled => write!(f, "the call was cancelled, so nothing was written"),
             Self::NoRecipients => write!(f, "the message has no recipients"),
             Self::NotInConversation => write!(f, "that conversation isn't one you're part of"),
             Self::ReservedId => write!(f, "fault.* message ids are reserved to mdkg"),
@@ -548,16 +543,34 @@ fn flow_request(flow: &SendFlow) -> Option<Value> {
         && flow.supersedes.is_empty()
         && flow.slot.is_none()
         && flow.expires.is_none()
-        && flow.range.is_none();
+        && flow.range.is_none()
+        && !flow.verify
+        && flow.pack_budget.is_none()
+        && flow.withdraw.is_none();
     (!empty).then(|| {
-        serde_json::json!({
+        let mut request = serde_json::json!({
             "nodes": flow.nodes.iter().map(|n| &n.uuid).collect::<Vec<_>>(),
             "entries": flow.entries.iter().map(|(n, e)| format!("{}#{e}", n.uuid)).collect::<Vec<_>>(),
             "supersedes": flow.supersedes,
             "slot": flow.slot,
             "expires": flow.expires.map(|e| format!("{e:?}")),
             "range": flow.range,
-        })
+        });
+        // Only a send with a pack adds the key, so every other flow's
+        // request, and its retries, stay as before.
+        if let Some(budget) = flow.pack_budget {
+            request["pack"] = budget.into();
+        }
+        // Only a verify request adds its mark, likewise.
+        if flow.verify {
+            request["verify"] = true.into();
+        }
+        // Only a withdraw-and-replace adds its source, likewise.
+        if let Some((round, source, reason)) = &flow.withdraw {
+            request["withdraw"] =
+                serde_json::json!({"round": round, "request": source, "reason": reason});
+        }
+        request
     })
 }
 
@@ -573,6 +586,83 @@ fn ms(v: i64) -> u64 {
     u64::try_from(v).unwrap_or_default()
 }
 
+/// How long ago, at `now_ms`, the message numbered `seq` was sent: the
+/// age that `msg.shown`, `msg.ack` and `msg.answered` records carry. Zero
+/// for a clock that went back, or a message that's gone.
+pub(crate) fn age_since_send(conn: &Connection, seq: u64, now_ms: u64) -> rusqlite::Result<u64> {
+    let sent: Option<i64> = conn
+        .query_row(
+            "SELECT sent_ms FROM msg_messages WHERE seq = ?1",
+            params![sql_ms(seq)],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(sent.map_or(0, |sent| now_ms.saturating_sub(ms(sent))))
+}
+
+/// The questions and decisions that the stored message numbered `seq`
+/// first answers: each one it references whose delivery reached its
+/// sender or importing writer (the rule `msg pending` uses), and that no
+/// earlier reply answered. Each gets a `msg.answered` record naming both
+/// messages and the question's age at the answer.
+fn record_answers(tx: &Transaction<'_>, actor: &str, answer: &Message) -> Result<(), MailError> {
+    if answer.reference_ids.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = tx.prepare(
+        "SELECT original.message_id, original.kind, original.sent_ms
+         FROM msg_messages original
+         WHERE original.message_id IN (SELECT value FROM json_each(?1) WHERE type = 'text')
+           AND original.kind IN ('question', 'decision') AND original.seq < ?2
+           AND EXISTS (SELECT 1 FROM msg_deliveries r
+               WHERE r.seq = original.seq AND (r.mailbox = ?3 OR r.mailbox = ?4))
+           AND NOT EXISTS (
+               SELECT 1 FROM msg_messages prior, json_each(prior.reference_ids) ref
+               WHERE ref.type = 'text' AND ref.value = original.message_id
+                 AND prior.seq > original.seq AND prior.seq < ?2
+                 AND EXISTS (SELECT 1 FROM msg_deliveries r
+                     WHERE r.seq = original.seq
+                       AND (r.mailbox = prior.sender OR r.mailbox = prior.via)))
+         ORDER BY original.seq",
+    )?;
+    let answered = stmt
+        .query_map(
+            params![
+                serde_json::to_string(&answer.reference_ids)?,
+                sql_ms(answer.seq),
+                answer.sender,
+                answer.via
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (question, kind, sent) in answered {
+        crate::log::append_mail(
+            tx,
+            actor,
+            "msg.answered",
+            vec![
+                format!("msg:{question}"),
+                format!("msg:{}", answer.message_id),
+            ],
+            serde_json::json!({
+                "question": question,
+                "answer": answer.message_id,
+                "kind": kind,
+                "by": answer.sender,
+                "age_ms": answer.sent_ms.saturating_sub(ms(sent)),
+            }),
+        )?;
+    }
+    Ok(())
+}
+
 fn sql_ms(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
@@ -583,20 +673,66 @@ fn sql_ms(v: u64) -> i64 {
 /// acked. [`purge_due`] deletes by it, and [`mask_due`] and `msg list`
 /// (`mail_list`) hide by it, so a read that purges and one that doesn't
 /// return the same thing.
-pub(crate) const DUE: &str = "m.purge_after_ms IS NOT NULL AND m.purge_after_ms <= ?1
+pub(crate) static DUE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "m.purge_after_ms IS NOT NULL AND m.purge_after_ms <= ?1
        AND (m.retention != 'purge_on_ack' OR NOT EXISTS (
            SELECT 1 FROM msg_deliveries d
            WHERE d.seq = m.seq AND d.state != 'acked'
-             AND substr(d.mailbox, 1, 6) != 'human:'))";
+             AND NOT ({})))",
+        protected_person_sql("d.mailbox")
+    )
+});
 
 /// Deletes bodies whose time is up ([`DUE`]).
+/// Refuses a write whose call was cancelled ([`Store::set_cancel`]),
+/// checked under the write lock before the commit: its transaction then
+/// rolls back, and nothing is written.
+fn not_cancelled(cancel: Option<&std::sync::atomic::AtomicBool>) -> Result<(), MailError> {
+    match cancel {
+        Some(c) if c.load(std::sync::atomic::Ordering::SeqCst) => Err(MailError::Cancelled),
+        _ => Ok(()),
+    }
+}
+
+/// The bodies [`purge_due`] deletes now (`?1`): a seek on the
+/// `msg_messages_purge` index, which holds only messages whose body is
+/// still stored once [`purge_due`] has cleared the spent ones.
+const PURGE_DUE_SQL: &str =
+    "SELECT m.seq, m.message_id FROM msg_messages m JOIN msg_bodies b ON b.seq = m.seq
+     WHERE {DUE}
+     ORDER BY m.seq";
+
+/// Clears the purge time of a message whose time is up (`?1`) and whose
+/// body is already gone: a body an older build deleted without clearing
+/// it, or one deleted before its time came. Each such header leaves
+/// `msg_messages_purge` the first time a purge sees it, so retained
+/// history never costs a later purge anything.
+const CLEAR_SPENT_SQL: &str = "UPDATE msg_messages SET purge_after_ms = NULL
+     WHERE purge_after_ms IS NOT NULL AND purge_after_ms <= ?1
+       AND NOT EXISTS (SELECT 1 FROM msg_bodies b WHERE b.seq = msg_messages.seq)";
+
+/// Deletes message `seq`'s body, and clears its purge time with it: the
+/// time only ever says when a stored body goes, and a cleared one leaves
+/// `msg_messages_purge`. Whether a body was deleted.
+pub(crate) fn delete_body(tx: &Transaction<'_>, seq: u64) -> rusqlite::Result<bool> {
+    let deleted = tx
+        .prepare_cached("DELETE FROM msg_bodies WHERE seq = ?1")?
+        .execute(params![sql_ms(seq)])?
+        > 0;
+    tx.prepare_cached(
+        "UPDATE msg_messages SET purge_after_ms = NULL
+         WHERE seq = ?1 AND purge_after_ms IS NOT NULL",
+    )?
+    .execute(params![sql_ms(seq)])?;
+    Ok(deleted)
+}
+
 fn purge_due(tx: &Transaction<'_>, now_ms: u64) -> Result<(), MailError> {
+    tx.prepare_cached(CLEAR_SPENT_SQL)?
+        .execute(params![sql_ms(now_ms)])?;
     let due: Vec<(i64, String)> = {
-        let mut stmt = tx.prepare(&format!(
-            "SELECT m.seq, m.message_id FROM msg_messages m JOIN msg_bodies b ON b.seq = m.seq
-             WHERE {DUE}
-             ORDER BY m.seq"
-        ))?;
+        let mut stmt = tx.prepare_cached(&PURGE_DUE_SQL.replace("{DUE}", &DUE))?;
         let rows = stmt.query_map(params![sql_ms(now_ms)], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<Result<_, _>>()?
     };
@@ -604,7 +740,7 @@ fn purge_due(tx: &Transaction<'_>, now_ms: u64) -> Result<(), MailError> {
         return Ok(());
     }
     for (seq, _) in &due {
-        tx.execute("DELETE FROM msg_bodies WHERE seq = ?1", params![seq])?;
+        delete_body(tx, ms(*seq))?;
     }
     // Purged bodies are a change too: recorded in the same transaction,
     // as the actor whose command found them due.
@@ -624,8 +760,9 @@ fn purge_due(tx: &Transaction<'_>, now_ms: u64) -> Result<(), MailError> {
 /// what it would have returned had a purge run first. The body stays in
 /// the store for a writing command to purge.
 fn mask_due(conn: &Connection, messages: &mut [Message], now_ms: u64) -> Result<(), MailError> {
+    let due = DUE.as_str();
     let mut stmt = conn.prepare(&format!(
-        "SELECT 1 FROM msg_messages m WHERE m.seq = ?2 AND {DUE}"
+        "SELECT 1 FROM msg_messages m WHERE m.seq = ?2 AND {due}"
     ))?;
     for m in messages.iter_mut().filter(|m| m.parts.is_some()) {
         if stmt.exists(params![sql_ms(now_ms), sql_ms(m.seq)])? {
@@ -727,15 +864,13 @@ fn page_of(
         "SELECT {MESSAGE_COLUMNS} FROM msg_messages m LEFT JOIN msg_bodies b ON b.seq = m.seq
          WHERE m.{column} = ?1 AND m.seq > ?3 ORDER BY m.seq {order} LIMIT ?2"
     );
-    let mut messages = Vec::new();
     let mut stmt = tx.prepare(&sql)?;
     let cap = page
         .limit
         .map_or(-1, |l| i64::try_from(l).unwrap_or(i64::MAX));
-    let mut rows = stmt.query(params![value, cap, sql_ms(page.after.unwrap_or(0))])?;
-    while let Some(r) = rows.next()? {
-        messages.push(message_from_row(tx, r)?);
-    }
+    let mut messages =
+        heads(&mut stmt.query(params![value, cap, sql_ms(page.after.unwrap_or(0))])?)?;
+    hydrate(tx, &mut messages)?;
     if page.newest {
         messages.reverse();
     }
@@ -760,25 +895,8 @@ fn room_exists(conn: &Connection, room: &str) -> Result<bool, MailError> {
         .is_some())
 }
 
-fn deliveries_of(conn: &Connection, seq: u64) -> Result<Vec<Delivery>, MailError> {
-    let mut stmt = conn.prepare(
-        "SELECT mailbox, state, acked_by, acked_ms, outcome, acked_via FROM msg_deliveries
-         WHERE seq = ?1 ORDER BY mailbox",
-    )?;
-    let rows = stmt.query_map(params![sql_ms(seq)], |r| {
-        Ok(Delivery {
-            mailbox: r.get(0)?,
-            state: r.get(1)?,
-            acked_by: r.get(2)?,
-            acked_via: r.get(5)?,
-            acked_ms: r.get::<_, Option<i64>>(3)?.map(ms),
-            outcome: r.get(4)?,
-        })
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
-const MESSAGE_COLUMNS: &str = "m.seq, m.message_id, m.context_id, m.kind, m.sender, m.via, m.room,
+pub(crate) const MESSAGE_COLUMNS: &str =
+    "m.seq, m.message_id, m.context_id, m.kind, m.sender, m.via, m.room,
      m.reference_ids, m.digest, m.size, m.retention, m.sent_ms, b.parts";
 
 /// Shared by pending mail and ledger expiry: a reply is an answer only when
@@ -826,12 +944,14 @@ const REPLY_CHAIN: &str = "WITH RECURSIVE
         WHERE message_id IN (SELECT id FROM ancestors UNION SELECT id FROM descendants)
     )";
 
-fn message_from_row(conn: &Connection, r: &rusqlite::Row<'_>) -> Result<Message, MailError> {
-    let seq = ms(r.get(0)?);
+/// A message's own columns ([`MESSAGE_COLUMNS`]), with no deliveries or
+/// decision yet: [`hydrate`] reads those for a whole listing at once, so a
+/// read costs a fixed number of queries, not one more per message.
+pub(crate) fn message_head(r: &rusqlite::Row<'_>) -> Result<Message, MailError> {
     let references: String = r.get(7)?;
     let parts: Option<String> = r.get(12)?;
     Ok(Message {
-        seq,
+        seq: ms(r.get(0)?),
         message_id: r.get(1)?,
         context_id: r.get(2)?,
         kind: r.get(3)?,
@@ -844,22 +964,65 @@ fn message_from_row(conn: &Connection, r: &rusqlite::Row<'_>) -> Result<Message,
         size: ms(r.get(9)?),
         retention: r.get(10)?,
         sent_ms: ms(r.get(11)?),
-        deliveries: deliveries_of(conn, seq)?,
-        decision: decision_of(conn, seq)?,
+        deliveries: Vec::new(),
+        decision: None,
     })
 }
 
-fn decision_of(conn: &Connection, seq: u64) -> Result<Option<Value>, MailError> {
-    let value: Option<String> = conn
-        .query_row(
-            "SELECT provenance FROM msg_decisions WHERE seq = ?1",
-            params![sql_ms(seq)],
-            |r| r.get(0),
-        )
-        .optional()?;
-    value
-        .map(|v| serde_json::from_str(&v).map_err(MailError::from))
-        .transpose()
+/// Fills in `messages`' deliveries (their acked sets) and decisions: one
+/// query for each over every listed message, by the keys' indexes.
+pub(crate) fn hydrate(conn: &Connection, messages: &mut [Message]) -> Result<(), MailError> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let seqs = Value::from(messages.iter().map(|m| m.seq).collect::<Vec<_>>()).to_string();
+    let mut deliveries: HashMap<u64, Vec<Delivery>> = HashMap::new();
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, mailbox, state, acked_by, acked_ms, outcome, acked_via
+             FROM msg_deliveries WHERE seq IN (SELECT value FROM json_each(?1))
+             ORDER BY seq, mailbox",
+        )?;
+        let mut rows = stmt.query(params![seqs])?;
+        while let Some(r) = rows.next()? {
+            deliveries.entry(ms(r.get(0)?)).or_default().push(Delivery {
+                mailbox: r.get(1)?,
+                state: r.get(2)?,
+                acked_by: r.get(3)?,
+                acked_via: r.get(6)?,
+                acked_ms: r.get::<_, Option<i64>>(4)?.map(ms),
+                outcome: r.get(5)?,
+            });
+        }
+    }
+    let mut decisions: HashMap<u64, String> = HashMap::new();
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT seq, provenance FROM msg_decisions
+             WHERE seq IN (SELECT value FROM json_each(?1))",
+        )?;
+        let mut rows = stmt.query(params![seqs])?;
+        while let Some(r) = rows.next()? {
+            decisions.insert(ms(r.get(0)?), r.get(1)?);
+        }
+    }
+    for m in messages.iter_mut() {
+        m.deliveries = deliveries.remove(&m.seq).unwrap_or_default();
+        m.decision = decisions
+            .remove(&m.seq)
+            .map(|v| serde_json::from_str(&v))
+            .transpose()?;
+    }
+    Ok(())
+}
+
+/// Every row of a [`MESSAGE_COLUMNS`] query as a message head ([`message_head`]).
+fn heads(rows: &mut rusqlite::Rows<'_>) -> Result<Vec<Message>, MailError> {
+    let mut messages = Vec::new();
+    while let Some(r) = rows.next()? {
+        messages.push(message_head(r)?);
+    }
+    Ok(messages)
 }
 
 /// Audit reads never open a writer or migrate logical contents. SQLite may
@@ -930,12 +1093,9 @@ pub(crate) fn message_by_id(conn: &Connection, id: &str) -> Result<Option<Messag
         "SELECT {MESSAGE_COLUMNS} FROM msg_messages m LEFT JOIN msg_bodies b ON b.seq = m.seq
          WHERE m.message_id = ?1"
     );
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query(params![id])?;
-    match rows.next()? {
-        Some(r) => Ok(Some(message_from_row(conn, r)?)),
-        None => Ok(None),
-    }
+    let mut messages = heads(&mut conn.prepare_cached(&sql)?.query(params![id])?)?;
+    hydrate(conn, &mut messages)?;
+    Ok(messages.pop())
 }
 
 /// Records that `listed` were listed to `mailboxes`: their deliveries there
@@ -953,16 +1113,40 @@ fn mark_shown(
            AND EXISTS (SELECT 1 FROM msg_messages
                        WHERE seq = ?1 AND message_id = ?2 AND digest = ?3)",
     )?;
+    let mut newly: Vec<Value> = Vec::new();
+    let mut subject: Vec<String> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     for m in listed {
         for mailbox in mailboxes {
-            stmt.execute(params![
+            let changed = stmt.execute(params![
                 sql_ms(m.seq),
                 m.message_id,
                 m.digest,
                 mailbox,
                 sql_ms(now_ms)
             ])?;
+            if changed > 0 {
+                newly.push(serde_json::json!({
+                    "message_id": m.message_id,
+                    "mailbox": mailbox,
+                    "age_ms": age_since_send(tx, m.seq, now_ms)?,
+                }));
+                if seen.insert(m.message_id.as_str()) {
+                    subject.push(format!("msg:{}", m.message_id));
+                }
+            }
         }
+    }
+    // Only deliveries shown for the first time, each with its time since
+    // send. The listing's reader isn't known here, so the system writes it.
+    if !newly.is_empty() {
+        crate::log::append_mail(
+            tx,
+            crate::log::SYSTEM_ACTOR,
+            "msg.shown",
+            subject,
+            serde_json::json!({ "shown": newly }),
+        )?;
     }
     Ok(())
 }
@@ -977,10 +1161,12 @@ fn purge_if_done(
     now_ms: u64,
     grace_ms: u64,
 ) -> Result<bool, MailError> {
+    let person = protected_person_sql("mailbox");
     let (agents, humans): (i64, i64) = tx.query_row(
-        "SELECT COALESCE(SUM(substr(mailbox, 1, 6) != 'human:'), 0),
-                COALESCE(SUM(substr(mailbox, 1, 6) = 'human:'), 0)
-         FROM msg_deliveries WHERE seq = ?1 AND state != 'acked'",
+        &format!(
+            "SELECT COALESCE(SUM(NOT ({person})), 0), COALESCE(SUM({person}), 0)
+             FROM msg_deliveries WHERE seq = ?1 AND state != 'acked'"
+        ),
         params![sql_ms(seq)],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
@@ -1002,10 +1188,7 @@ fn purge_if_done(
     if humans > 0 && !hold_over {
         return Ok(false);
     }
-    Ok(tx.execute(
-        "DELETE FROM msg_bodies WHERE seq = ?1",
-        params![sql_ms(seq)],
-    )? > 0)
+    Ok(delete_body(tx, seq)?)
 }
 
 /// Keeps an acked `purge_on_ack` body for `grace_ms` from `now_ms`:
@@ -1205,7 +1388,7 @@ fn send_in(
     }
     let context = out.context_id.clone().unwrap_or(default_context);
     let purge_after = match out.retention {
-        Retention::PurgeOnAck if recipients.iter().any(|m| is_human(m)) => Some(
+        Retention::PurgeOnAck if recipients.iter().any(|m| is_protected_person_mailbox(m)) => Some(
             out.now_ms
                 .saturating_add(u64::from(out.human_hold_days) * DAY_MS),
         ),
@@ -1249,11 +1432,25 @@ fn send_in(
         "INSERT INTO msg_bodies (seq, parts) VALUES (?1, ?2)",
         params![sql_ms(seq), text],
     )?;
+    // A role's mail is read by the actors holding it, whose waiters arm
+    // for their own mailboxes. Leases that can't be read ring everyone.
+    let mut roles: Option<Option<mdkg_coord::Coordinator>> = None;
     for mailbox in &recipients {
         tx.execute(
             "INSERT INTO msg_deliveries (seq, mailbox, state) VALUES (?1, ?2, 'delivered')",
             params![sql_ms(seq), mailbox],
         )?;
+        // The only write that shows a waiter new mail: its commit rings
+        // this mailbox's waiters.
+        if !mailbox.starts_with("role:") {
+            crate::wake::delivered(mailbox);
+            continue;
+        }
+        let state = roles.get_or_insert_with(|| crate::store::load(tx, 0).ok().map(|(_, c)| c));
+        match state {
+            Some(state) => crate::wake::delivered_to_role(mailbox, role_holders(state, mailbox)),
+            None => crate::wake::delivered(mailbox),
+        }
     }
     let effects = crate::ledger::on_send(
         tx,
@@ -1301,16 +1498,12 @@ fn send_in(
     // A person's own send names its proof, none while sends are unsigned,
     // so an unsigned person send can be told apart later (DECISION 39,
     // 2026-11-04).
-    if out.via.is_none() && out.sender.starts_with("human:") {
+    if out.via.is_none() && is_person(&out.sender) {
         body["person_proof"] = Value::Null;
     }
-    crate::log::append_mail(
-        tx,
-        out.via.as_deref().unwrap_or(&out.sender),
-        "msg.send",
-        subject,
-        body,
-    )?;
+    let actor = out.via.as_deref().unwrap_or(&out.sender);
+    crate::log::append_mail(tx, actor, "msg.send", subject, body)?;
+    record_answers(tx, actor, &message)?;
     Ok((message, false, effects))
 }
 
@@ -1328,69 +1521,72 @@ fn ack_in(
 ) -> Result<Acked, MailError> {
     let mut result = Acked::default();
     let mut newly: Vec<Value> = Vec::new();
+    // Each id by its exact key, never a whole message: its number and send
+    // time from `message_id`'s index, then its deliveries to `mailboxes`
+    // from `(seq, mailbox)`'s. Statements are prepared once per call.
+    let mut by_id =
+        tx.prepare_cached("SELECT seq, sent_ms FROM msg_messages WHERE message_id = ?1")?;
+    let mut held = tx.prepare_cached(
+        "SELECT mailbox, state, shown_ms FROM msg_deliveries
+         WHERE seq = ?1 AND mailbox IN (SELECT value FROM json_each(?2)) ORDER BY mailbox",
+    )?;
+    let acking_mailboxes = Value::from(mailboxes.to_vec()).to_string();
+    let mut acking = tx.prepare_cached(
+        "UPDATE msg_deliveries SET state = 'acked', acked_by = ?3, acked_ms = ?4,
+             outcome = ?5, acked_via = ?6
+         WHERE seq = ?1 AND mailbox = ?2 AND state != 'acked'",
+    )?;
     for id in ids {
-        let message =
-            message_by_id(tx, id)?.ok_or_else(|| MailError::UnknownMessage(id.clone()))?;
-        let mine: Vec<&Delivery> = message
-            .deliveries
-            .iter()
-            .filter(|d| mailboxes.contains(&d.mailbox))
-            .collect();
+        let (seq, sent_ms): (i64, i64) = by_id
+            .query_row(params![id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .ok_or_else(|| MailError::UnknownMessage(id.clone()))?;
+        let mine: Vec<(String, String, Option<i64>)> = held
+            .query_map(params![seq, acking_mailboxes], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<_, _>>()?;
         if mine.is_empty() {
             return Err(MailError::NotHolder(id.clone()));
         }
         // Never acked (and so never purged) before it's been listed to
         // that mailbox: refused, with nothing acked.
-        for d in &mine {
-            let shown: Option<Option<i64>> = tx
-                .query_row(
-                    "SELECT shown_ms FROM msg_deliveries
-                     WHERE seq = ?1 AND mailbox = ?2 AND state != 'acked'",
-                    params![sql_ms(message.seq), d.mailbox],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if matches!(shown, Some(None)) {
-                return Err(MailError::NotShown(id.clone()));
-            }
+        if mine
+            .iter()
+            .any(|(_, state, shown)| state != "acked" && shown.is_none())
+        {
+            return Err(MailError::NotShown(id.clone()));
         }
         let mut changed_any = false;
-        for d in mine {
-            let changed = tx.execute(
-                "UPDATE msg_deliveries SET state = 'acked', acked_by = ?3, acked_ms = ?4,
-                     outcome = ?5, acked_via = ?6
-                 WHERE seq = ?1 AND mailbox = ?2 AND state != 'acked'",
-                params![
-                    sql_ms(message.seq),
-                    d.mailbox,
-                    actor,
-                    sql_ms(now_ms),
-                    outcome,
-                    via
-                ],
-            )?;
+        for (mailbox, _, _) in mine {
+            let changed =
+                acking.execute(params![seq, mailbox, actor, sql_ms(now_ms), outcome, via])?;
             if changed > 0 {
                 changed_any = true;
-                newly.push(serde_json::json!({"message_id": id, "mailbox": d.mailbox}));
+                newly.push(serde_json::json!({
+                    "message_id": id,
+                    "mailbox": mailbox,
+                    "age_ms": now_ms.saturating_sub(ms(sent_ms)),
+                }));
             }
-            result.acked.push((id.clone(), d.mailbox.clone()));
+            result.acked.push((id.clone(), mailbox));
         }
         // A repeat ack starts no new grace: only the ack that ends the
         // last delivery sets the body's purge time, so acking it again
         // can't keep it forever. Without a grace it purges as before.
-        if (changed_any || grace_ms == 0) && purge_if_done(tx, message.seq, now_ms, grace_ms)? {
+        if (changed_any || grace_ms == 0) && purge_if_done(tx, ms(seq), now_ms, grace_ms)? {
             result.purged.push(id.clone());
         }
     }
     // Only what changed; the outcome as a digest, like a body (W1).
     if !newly.is_empty() || !result.purged.is_empty() {
-        let mut subject: Vec<String> = Vec::new();
-        for id in ids {
-            let s = format!("msg:{id}");
-            if !subject.contains(&s) {
-                subject.push(s);
-            }
-        }
+        // In the ids' order, each once: a set, not a scan per id.
+        let mut seen: HashSet<&str> = HashSet::new();
+        let subject: Vec<String> = ids
+            .iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .map(|id| format!("msg:{id}"))
+            .collect();
         crate::log::append_mail(
             tx,
             actor,
@@ -1417,6 +1613,15 @@ impl Store {
         self.ack_grace_ms = u64::from(days) * DAY_MS;
     }
 
+    /// The interface's cancel for the call acking through this store: an
+    /// ack checks it once its transaction holds the write lock, right
+    /// before it commits, and a cancelled ack rolls back and writes
+    /// nothing ([`MailError::Cancelled`]), however long it waited for the
+    /// lock.
+    pub fn set_cancel(&mut self, cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {
+        self.cancel = cancel;
+    }
+
     /// Mail reads after this write nothing: no purge and no log record.
     /// Bodies due for purging read as purged ([`mask_due`]) and stay for a
     /// writing command to delete. Marking (`mark_shown`) and acks still
@@ -1424,6 +1629,14 @@ impl Store {
     /// read-only reads this way from the start.
     pub fn set_pure_reads(&mut self) {
         self.pure_reads = true;
+    }
+
+    /// The clock a role check of an ack or forward reads once the write
+    /// lock is held (the wall clock by default); the check uses the later
+    /// of it and the call's `now_ms`. Tests with their own clock set one
+    /// that returns 0, so `now_ms` alone decides.
+    pub fn set_role_clock(&mut self, clock: fn() -> u64) {
+        self.role_clock = clock;
     }
 
     /// A read's transaction: with pure reads a deferred one that takes no
@@ -1458,10 +1671,14 @@ impl Store {
         }
     }
 
+    /// A mail write's transaction. Its commit rings only the waiters of
+    /// the mailboxes it delivers to, plus the watchers ([`crate::wake`]):
+    /// a mail write shows a waiter new mail only by a delivery.
     fn mail_tx(&mut self) -> Result<Transaction<'_>, MailError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::wake::attribute(&tx);
         crate::store::check_mail_schema(&tx)?;
         Ok(tx)
     }
@@ -1502,7 +1719,25 @@ impl Store {
             )));
         }
         let (text, digest, size) = body_digest(&out.parts)?;
-        let mut request = request_digest(out, &digest)?;
+        let mut request = match flow.pack_budget {
+            // The pack mdkg built is the last part; the request is the
+            // sender's own parts, and the budget in the flow.
+            Some(_) => {
+                let Some((_, asked)) = out.parts.as_array().and_then(|p| p.split_last()) else {
+                    return Err(MailError::Store(StoreError::Schema(
+                        "a pack is the last part of a body with at least one other".into(),
+                    )));
+                };
+                if asked.is_empty() {
+                    return Err(MailError::Store(StoreError::Schema(
+                        "a pack is the last part of a body with at least one other".into(),
+                    )));
+                }
+                let (_, asked, _) = body_digest(&Value::Array(asked.to_vec()))?;
+                request_digest(out, &asked)?
+            }
+            None => request_digest(out, &digest)?,
+        };
         if let Some(f) = flow_request(flow) {
             // Only a send that adds a flow digests it, so a plain send's
             // request, and its retries, stay as before.
@@ -1591,27 +1826,51 @@ impl Store {
         self.inbox_from_resolved(q, senders, Some((actor, mailbox)), false, clock)
     }
 
-    /// Questions and decisions delivered to the actor or its current roles,
-    /// including acknowledged deliveries, with no stored reply reference.
-    /// Reading does not mark mail shown or acknowledge it.
-    pub fn pending_for_actor(
+    /// [`Store::inbox_from_for_actor`] as a pure read, whatever this store's
+    /// mode: no write lock, no purge and no record, with bodies due for
+    /// purging read as purged. A wait peeks first, so only a waiter with
+    /// mail to return takes the write lock.
+    pub fn peek_inbox_for_actor(
         &mut self,
+        q: &InboxQuery,
+        senders: &[String],
         actor: &str,
-        after: u64,
-        limit: usize,
+        mailbox: Option<&str>,
         clock: impl FnOnce() -> u64,
     ) -> Result<(Inbox, Vec<String>), MailError> {
-        let query = InboxQuery {
-            mailboxes: Vec::new(),
-            kinds: vec!["question".into(), "decision".into()],
-            room: None,
-            room_kinds: Vec::new(),
-            after: Some(after),
-            limit: Some(limit),
-            all: true,
-            now_ms: 0,
-        };
-        self.inbox_from_resolved(&query, &[], Some((actor, None)), true, clock)
+        let was = std::mem::replace(&mut self.pure_reads, true);
+        let peeked = self.inbox_from_resolved(q, senders, Some((actor, mailbox)), false, clock);
+        self.pure_reads = was;
+        peeked
+    }
+
+    /// Every unanswered direct question sent in a lease request's
+    /// conversation (a context starting `lease:`), oldest first, with its
+    /// deliveries. Answered is the pending rule ([`ANSWER_REFS_SQL`]):
+    /// a reply from one of its recipients. Withdrawn is a later message
+    /// from its own sender in the same conversation that names it in its
+    /// references (`msg send --reply-to <request>`), of any kind but a
+    /// notice, so the waiting notices sent in the asker's name don't count.
+    /// The caller checks each context against its sender and the lease's
+    /// holder.
+    pub fn unanswered_lease_questions(&mut self) -> Result<Vec<Message>, MailError> {
+        let tx = self.read_tx()?;
+        let sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM msg_messages m LEFT JOIN msg_bodies b ON b.seq = m.seq
+             WHERE m.kind = 'question' AND m.room IS NULL
+               AND substr(m.context_id, 1, 6) = 'lease:'
+               AND m.message_id NOT IN (SELECT message_id FROM ({ANSWER_REFS_SQL}))
+               AND NOT EXISTS (
+                   SELECT 1 FROM msg_messages w, json_each(w.reference_ids) wr
+                   WHERE wr.type = 'text' AND wr.value = m.message_id
+                     AND w.seq > m.seq AND w.sender = m.sender
+                     AND w.context_id = m.context_id AND w.kind <> 'notice')
+             ORDER BY m.seq"
+        );
+        let mut found = heads(&mut tx.prepare(&sql)?.query([])?)?;
+        hydrate(&tx, &mut found)?;
+        tx.commit()?;
+        Ok(found)
     }
 
     fn inbox_from_resolved(
@@ -1670,18 +1929,19 @@ impl Store {
         if let Some(limit) = q.limit {
             seqs.truncate(limit);
         }
-        let mut messages = Vec::new();
-        for seq in &seqs {
+        // The listed messages in one read, and their acked sets in one
+        // more ([`hydrate`]), however many there are.
+        let mut messages = if seqs.is_empty() {
+            Vec::new()
+        } else {
             let sql = format!(
                 "SELECT {MESSAGE_COLUMNS} FROM msg_messages m LEFT JOIN msg_bodies b ON b.seq = m.seq
-                 WHERE m.seq = ?1"
+                 WHERE m.seq IN (SELECT value FROM json_each(?1)) ORDER BY m.seq"
             );
-            let mut stmt = tx.prepare(&sql)?;
-            let mut rows = stmt.query(params![sql_ms(*seq)])?;
-            if let Some(r) = rows.next()? {
-                messages.push(message_from_row(&tx, r)?);
-            }
-        }
+            let listed = Value::from(seqs.clone()).to_string();
+            heads(&mut tx.prepare(&sql)?.query(params![listed])?)?
+        };
+        hydrate(&tx, &mut messages)?;
         Self::mask_after_read(&tx, pure, &mut messages, q.now_ms)?;
         let event_cursor = crate::events::head_in(&tx)?.encode();
         tx.commit()?;
@@ -1698,6 +1958,9 @@ impl Store {
     }
 
     /// Acks the deliveries of `ids` to any of `mailboxes`, as `actor`.
+    /// Mailbox [`ROLE_MAILBOX`] is acked only by its own actor or the live
+    /// holder of [`ROLE_MAILBOX_ROLE`], checked once the write lock is held,
+    /// at the later of `now_ms` and [`Store::set_role_clock`]'s clock.
     /// Acking again is a no-op. A message with no delivery to any of the
     /// mailboxes is refused, and nothing is acked.
     pub fn ack(
@@ -1710,9 +1973,13 @@ impl Store {
         now_ms: u64,
     ) -> Result<Acked, MailError> {
         let grace = self.ack_grace_ms;
+        let clock = self.role_clock;
+        let cancel = self.cancel.clone();
         let tx = self.mail_tx()?;
+        check_role_mailbox_on(&tx, actor, mailboxes, now_ms.max(clock()))?;
         purge_due(&tx, now_ms)?;
         let result = ack_in(&tx, ids, mailboxes, actor, via, outcome, now_ms, grace)?;
+        not_cancelled(cancel.as_deref())?;
         tx.commit()?;
         Ok(result)
     }
@@ -1735,7 +2002,10 @@ impl Store {
         now_ms: u64,
     ) -> Result<(Acked, Vec<Skipped>), MailError> {
         let grace = self.ack_grace_ms;
+        let clock = self.role_clock;
+        let cancel = self.cancel.clone();
         let tx = self.mail_tx()?;
+        check_role_mailbox_on(&tx, actor, mailboxes, now_ms.max(clock()))?;
         purge_due(&tx, now_ms)?;
         let mut skipped = Vec::new();
         let mut result = Acked::default();
@@ -1804,6 +2074,7 @@ impl Store {
                 }
             }
         }
+        not_cancelled(cancel.as_deref())?;
         tx.commit()?;
         Ok((result, skipped))
     }
@@ -1832,7 +2103,11 @@ impl Store {
         let (text, digest, size) = body_digest(&out.parts)?;
         let base_request = request_digest(out, &digest)?;
         let grace = self.ack_grace_ms;
+        let clock = self.role_clock;
         let tx = self.mail_tx()?;
+        // A forward reads and acks its sources: from mailbox `orchestrator`,
+        // only its own actor or the role's live holder may.
+        check_role_mailbox_on(&tx, actor, mailboxes, now_ms.max(clock()))?;
         purge_due(&tx, now_ms)?;
         for (id, read) in sources {
             let message =
@@ -1941,14 +2216,12 @@ impl Store {
             FROM msg_messages m LEFT JOIN msg_bodies b ON b.seq = m.seq
             WHERE m.seq IN (SELECT seq FROM selected) AND m.seq > ?2 ORDER BY m.seq LIMIT ?3"
         );
-        let mut messages = Vec::new();
-        {
-            let mut stmt = tx.prepare(&sql)?;
-            let mut rows = stmt.query(params![key, sql_ms(after), limit.clamp(1, 128) as u32])?;
-            while let Some(row) = rows.next()? {
-                messages.push(message_from_row(&tx, row)?);
-            }
-        }
+        let mut messages = heads(&mut tx.prepare(&sql)?.query(params![
+            key,
+            sql_ms(after),
+            limit.clamp(1, 128) as u32
+        ])?)?;
+        hydrate(&tx, &mut messages)?;
         Self::mask_after_read(&tx, pure, &mut messages, now_ms)?;
         tx.commit()?;
         Ok((target.context_id, messages, ms(total) as usize))
@@ -2265,7 +2538,7 @@ impl Store {
                 mailbox: m.clone(),
             });
         }
-        if let Some(h) = others.iter().find(|m| is_human(m)) {
+        if let Some(h) = others.iter().find(|m| is_protected_person_mailbox(m)) {
             return Err(MailError::HumanMember((*h).clone()));
         }
         let mut removed = Vec::new();
@@ -2290,6 +2563,17 @@ impl Store {
         let room = room_on(&tx, name)?;
         tx.commit()?;
         Ok((room, absent))
+    }
+
+    /// Whether any message this store holds was sent as `sender` (its
+    /// own name, not a writer it came via). Read-only; a store that holds
+    /// no mail has sent none.
+    pub fn has_sent(&self, sender: &str) -> Result<bool, MailError> {
+        crate::store::check_mail_schema(&self.conn)?;
+        Ok(self
+            .conn
+            .prepare("SELECT 1 FROM msg_messages WHERE sender = ?1 LIMIT 1")?
+            .exists(params![sender])?)
     }
 
     /// Every room, by name.
@@ -2383,6 +2667,71 @@ fn handle_ids_on(
     Ok((by_seq, is_id, is_context))
 }
 
+/// Every actor with an active lease on `role`, live or not: a reader's
+/// look later counts the live ones ([`own_mailboxes_on`]), and ringing one
+/// more costs only a look.
+fn role_holders<'a>(
+    state: &'a mdkg_coord::Coordinator,
+    role: &'a str,
+) -> impl Iterator<Item = &'a str> + 'a {
+    state
+        .leases()
+        .filter(move |lease| {
+            lease.status == mdkg_coord::Status::Active && lease.scope.as_str() == role
+        })
+        .map(|lease| lease.owner.as_str())
+}
+
+/// The mailbox the holder of [`ROLE_MAILBOX_ROLE`] reads and acks when it
+/// names it with `--mailbox`, besides the mailbox's own actor (DECISIONs 2
+/// and 8 of the role-reads design, 2026-11-12): only this one, since role
+/// names are free and any other would let a role's taker mark and ack a
+/// worker's mail. Never among a holder's own mailboxes, so its default
+/// inbox is unchanged.
+pub const ROLE_MAILBOX: &str = "orchestrator";
+/// The role whose holder reads [`ROLE_MAILBOX`], and every mailbox of the
+/// graph read-only (`msg list`'s role reader).
+pub const ROLE_MAILBOX_ROLE: &str = "role:orchestrator";
+
+/// Whether `actor` holds a live, confirmed `role` lease in `conn`'s
+/// snapshot at `now`: the holder check every role read makes, in the
+/// read's own transaction, so a read that waited on the lock past the
+/// lease's deadline is refused.
+pub(crate) fn holds_role_on(
+    conn: &Connection,
+    actor: &str,
+    role: &str,
+    now: u64,
+) -> Result<bool, MailError> {
+    let state = crate::store::coordinator_in(conn)?;
+    Ok(state.leases().any(|lease| {
+        lease.owner == actor
+            && lease.confirmed
+            && lease.status == mdkg_coord::Status::Active
+            && lease.deadline > now
+            && lease.scope.as_str() == role
+    }))
+}
+
+/// Refuses an ack or shown mark of [`ROLE_MAILBOX`] by anyone but its own
+/// actor or the live holder of [`ROLE_MAILBOX_ROLE`], in the write's own
+/// snapshot.
+fn check_role_mailbox_on(
+    conn: &Connection,
+    actor: &str,
+    mailboxes: &[String],
+    now: u64,
+) -> Result<(), MailError> {
+    if actor == ROLE_MAILBOX || !mailboxes.iter().any(|m| m == ROLE_MAILBOX) {
+        return Ok(());
+    }
+    if holds_role_on(conn, actor, ROLE_MAILBOX_ROLE, now)? {
+        Ok(())
+    } else {
+        Err(MailError::MailboxNotHeld { role: true })
+    }
+}
+
 fn own_mailboxes_on(
     conn: &Connection,
     ttl: u64,
@@ -2416,7 +2765,17 @@ fn read_mailboxes_on(
     let own = own_mailboxes_on(conn, ttl, actor, now)?;
     match selected {
         None => Ok(own),
-        Some(mailbox) if is_human(mailbox) || own.iter().any(|m| m == mailbox) => {
+        Some(mailbox) if is_person(mailbox) || own.iter().any(|m| m == mailbox) => {
+            Ok(vec![mailbox.to_string()])
+        }
+        // The role holder's mailbox, held in this same snapshot ([`ROLE_MAILBOX`]).
+        Some(mailbox) if mailbox == ROLE_MAILBOX && own.iter().any(|m| m == ROLE_MAILBOX_ROLE) => {
+            Ok(vec![mailbox.to_string()])
+        }
+        // Mail waiting for another graph's actor: no one here holds that
+        // name, and only a person reads it, to carry it out (the caller
+        // checks that the person is outside an agent's turn).
+        Some(mailbox) if is_person(actor) && mailbox.starts_with("graph:") => {
             Ok(vec![mailbox.to_string()])
         }
         Some(mailbox) => Err(MailError::MailboxNotHeld {
@@ -2716,5 +3075,89 @@ mod pending_cost_tests {
         // A generous linear-work envelope; the old correlated scan exceeds
         // this by orders of magnitude, independent of machine timing/load.
         assert!(steps < 20_000 * 200, "{steps} VM steps");
+    }
+}
+
+#[cfg(test)]
+mod purge_cost_tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    /// ACKEXACT F1: a purge's work is bounded by the bodies still to
+    /// purge, never by retained history. 5,000 expired headers whose
+    /// bodies are gone (as an older build left them) leave the purge index
+    /// at the first purge, and the next purge's statements step only over
+    /// the few live bodies with a time.
+    #[test]
+    fn a_purge_never_revisits_purged_history() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MAIL_SCHEMA).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<5010)
+            INSERT INTO msg_messages(message_id, context_id, kind, sender, reference_ids,
+                digest, request_digest, size, retention, sent_ms, purge_after_ms)
+            SELECT 'm-'||x, 'c', 'note', 's', '[]', '', '', 0, 'ttl', x,
+                CASE WHEN x <= 5000 THEN x ELSE 1000000000 END FROM n;
+            INSERT INTO msg_bodies(seq, parts) SELECT seq, '[]' FROM msg_messages WHERE seq > 5000;",
+        )
+        .unwrap();
+        let timed = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT count(*) FROM msg_messages WHERE purge_after_ms IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(timed(&conn), 5010);
+        let now = 10_000;
+        let tx = conn.transaction().unwrap();
+        purge_due(&tx, now).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            timed(&conn),
+            10,
+            "only the bodies still to purge keep a time"
+        );
+        // The next purge: both statements seek, whatever the history.
+        let mut clear = conn.prepare(CLEAR_SPENT_SQL).unwrap();
+        clear.execute(params![now as i64]).unwrap();
+        let mut due = conn.prepare(&PURGE_DUE_SQL.replace("{DUE}", &DUE)).unwrap();
+        let found = due
+            .query_map(params![now as i64], |_| Ok(()))
+            .unwrap()
+            .count();
+        assert_eq!(found, 0);
+        let steps =
+            clear.get_status(StatementStatus::VmStep) + due.get_status(StatementStatus::VmStep);
+        eprintln!("purge after 5000 spent headers: {steps} VM steps");
+        // Before the fix the same purge stepped about 35,000 times.
+        assert!(steps < 200, "{steps} VM steps");
+    }
+
+    /// Deleting a body clears its time, so it never enters the index's
+    /// history in the first place.
+    #[test]
+    fn deleting_a_body_clears_its_purge_time() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MAIL_SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO msg_messages(seq, message_id, context_id, kind, sender, reference_ids,
+                digest, request_digest, size, retention, sent_ms, purge_after_ms)
+            VALUES (1, 'm', 'c', 'note', 's', '[]', '', '', 0, 'purge_on_ack', 1, 99);
+            INSERT INTO msg_bodies(seq, parts) VALUES (1, '[]');",
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        assert!(delete_body(&tx, 1).unwrap());
+        assert!(!delete_body(&tx, 1).unwrap(), "already gone");
+        let time: Option<i64> = tx
+            .query_row(
+                "SELECT purge_after_ms FROM msg_messages WHERE seq = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(time, None);
     }
 }

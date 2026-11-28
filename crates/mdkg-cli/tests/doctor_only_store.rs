@@ -191,6 +191,25 @@ fn only_store_reads_the_store_versions_and_nothing_else() {
 
 /// `doctor --only store --json`'s one check.
 fn store_only(dir: &Path, cwd: &Path) -> (bool, Value) {
+    let (ok, envelope) = store_envelope(dir, cwd);
+    let checks = envelope["data"]["checks"].as_array().expect("checks");
+    assert_eq!(checks.len(), 1, "{envelope}");
+    (ok, checks[0].clone())
+}
+
+/// The codes of a `doctor --only store --json` envelope's diagnostics.
+fn store_codes(dir: &Path, cwd: &Path) -> Vec<String> {
+    let (_, envelope) = store_envelope(dir, cwd);
+    envelope["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .map(|d| d["code"].as_str().expect("code").to_string())
+        .collect()
+}
+
+/// `doctor --only store --json`'s envelope.
+fn store_envelope(dir: &Path, cwd: &Path) -> (bool, Value) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
     let out = isolated(&mut cmd, &dir.join("home"))
         .current_dir(cwd)
@@ -205,9 +224,7 @@ fn store_only(dir: &Path, cwd: &Path) -> (bool, Value) {
         )
     });
     common::conforms("doctor", &envelope);
-    let checks = envelope["data"]["checks"].as_array().expect("checks");
-    assert_eq!(checks.len(), 1, "{envelope}");
-    (out.status.success(), checks[0].clone())
+    (out.status.success(), envelope)
 }
 
 /// A repository with a graph and a store, at `dir/repo`.
@@ -366,6 +383,11 @@ fn only_store_reports_a_newer_stores_versions_as_a_warning() {
     assert_eq!(store["store_schema"], 99, "{store}");
     assert_eq!(store["mail_schema"], 98, "{store}");
     assert_eq!(store["upgrade_needed"], false, "{store}");
+    // The check's coded diagnostic comes with it, as doctor's other checks'.
+    assert_eq!(
+        store_codes(&dir.0, &dir.0.join("repo")),
+        ["doctor.check_warned"]
+    );
     assert_eq!(
         fs::read(&path).expect("store"),
         bytes,
@@ -387,6 +409,10 @@ fn only_store_fails_on_an_unreadable_store() {
     assert!(!ok, "{store}");
     assert_eq!(store["status"], "error", "{store}");
     assert!(store.get("store_schema").is_none(), "{store}");
+    assert_eq!(
+        store_codes(&dir.0, &dir.0.join("repo")),
+        ["doctor.check_failed"]
+    );
 }
 
 /// A repository with no store whose git config git can't read fails the
@@ -505,5 +531,115 @@ fn only_store_fails_on_a_repository_it_cant_enter() {
     for (code, store) in results {
         assert_ne!(code, 0, "{store}");
         assert_eq!(store["status"], "error", "{store}");
+    }
+}
+
+/// `doctor --only store` runs no git, so a client can check a repository
+/// before it trusts it: with a `git` on PATH that records any call and
+/// fails, it reads the store of a main checkout and of a linked worktree,
+/// and the stub is never called. The check is the same object as ever,
+/// field for field.
+#[test]
+fn only_store_runs_no_git_in_a_checkout_or_a_linked_worktree() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = with_store("mdkg-cli-doctor-nogit");
+    let repo = dir.0.join("repo");
+    let linked = dir.0.join("linked");
+    let add = Command::new("git")
+        .args(["worktree", "add", "-q", "-b", "side"])
+        .arg(&linked)
+        .current_dir(&repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git");
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let bin = dir.0.join("stub-bin");
+    fs::create_dir_all(&bin).expect("bin");
+    let calls = dir.0.join("git-calls");
+    let stub = bin.join("git");
+    fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\necho \"git $*\" >> '{}'\nexit 1\n",
+            calls.display()
+        ),
+    )
+    .expect("stub");
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let store = repo.join(".git/mdkg/coord.sqlite");
+    let conn = rusqlite::Connection::open(&store).expect("open");
+    let meta = |key: &str| -> u64 {
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| {
+            r.get::<_, String>(0)
+        })
+        .expect("meta")
+        .parse()
+        .expect("number")
+    };
+    let (schema, mail) = (meta("schema"), meta("msg_schema"));
+    drop(conn);
+    let expected = serde_json::json!({
+        "name": "store",
+        "status": "ok",
+        "summary": format!(
+            "{} (schema {schema}+msg{mail}, 0 pre-upgrade copies)",
+            store.display()
+        ),
+        "store_schema": schema,
+        "mail_schema": mail,
+        "upgrade_needed": false,
+    });
+    for cwd in [&repo, &linked] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        let out = isolated(&mut cmd, &dir.0.join("home"))
+            .env("PATH", &bin)
+            .current_dir(cwd)
+            .args(["doctor", "--only", "store", "--json"])
+            .output()
+            .expect("runs");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let envelope: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+        common::conforms("doctor", &envelope);
+        assert_eq!(
+            envelope["data"]["checks"],
+            serde_json::json!([expected]),
+            "{cwd:?}"
+        );
+        assert!(
+            !calls.exists(),
+            "git ran: {}",
+            fs::read_to_string(&calls).unwrap_or_default()
+        );
+    }
+}
+
+/// GIT_DIR or GIT_COMMON_DIR inside a repository fails the check with
+/// the variable's name: git would follow it, and this reading doesn't.
+#[test]
+fn only_store_refuses_a_git_override_inside_a_repository() {
+    let dir = with_store("mdkg-cli-doctor-override");
+    let repo = dir.0.join("repo");
+    for var in ["GIT_DIR", "GIT_COMMON_DIR"] {
+        let (code, store) = store_at(&dir.0, &repo, &[(var, "/nonexistent")]);
+        assert_ne!(code, 0, "{store}");
+        assert_eq!(store["status"], "error", "{store}");
+        assert!(
+            store["summary"]
+                .as_str()
+                .is_some_and(|s| s.contains(&format!("{var} is set"))),
+            "{store}"
+        );
+        assert!(store.get("store_schema").is_none(), "{store}");
     }
 }

@@ -66,7 +66,7 @@ pub fn build_at_dir(
 /// Like [`build_at`], also retaining the committed config for filters and
 /// workspace validation. It has no machine-local store directory or overrides.
 pub fn load_at(repo: &Path, commit: &str, graph_root: &str) -> Result<Snapshot, GraphError> {
-    load(repo, commit, graph_root, DEFAULT_DIR, None)
+    load(repo, commit, graph_root, DEFAULT_DIR, None, None)
 }
 
 /// [`load_at`] for a graph whose folder under its root is `dir`.
@@ -76,7 +76,22 @@ pub fn load_at_dir(
     graph_root: &str,
     dir: &str,
 ) -> Result<Snapshot, GraphError> {
-    load(repo, commit, graph_root, dir, None)
+    load(repo, commit, graph_root, dir, None, None)
+}
+
+/// [`load_at_dir`] with a profile C graph's machine-local work: the work
+/// nodes in `store_work` (the store's work folder, which git never sees)
+/// join the root workspace's committed nodes, as a worktree read finds
+/// them, by their absolute paths. A graph whose work is committed reads
+/// only the commit.
+pub fn load_at_dir_with_work(
+    repo: &Path,
+    commit: &str,
+    graph_root: &str,
+    dir: &str,
+    store_work: &Path,
+) -> Result<Snapshot, GraphError> {
+    load(repo, commit, graph_root, dir, None, Some(store_work))
 }
 
 /// Like [`load_at`], for a candidate that may become local authority (a
@@ -99,7 +114,7 @@ pub fn load_strict(
 }
 
 /// A parsed agent definition's check, as the consumer applies it
-/// (`Definition::parse` in mdkg-run, which this crate can't depend on).
+/// (`orchestration::agent::parse` in mdkg-run, which this crate can't depend on).
 pub type DefinitionCheck<'a> = dyn Fn(&str, &serde_json::Value) -> Result<(), String> + 'a;
 
 /// [`load_strict`] that also runs `check` on every agent definition, so a
@@ -124,7 +139,7 @@ pub fn load_strict_dir_with(
     graph_id: &str,
     check: &DefinitionCheck<'_>,
 ) -> Result<Snapshot, GraphError> {
-    let snapshot = load(repo, commit, graph_root, dir, Some(graph_id))?;
+    let snapshot = load(repo, commit, graph_root, dir, Some(graph_id), None)?;
     let authority =
         crate::graphref::authority_at_dir(repo, commit, graph_root, dir).map_err(|e| {
             GraphError::failure(Code::ConfigInvalid, format!("{}: {}", e.code, e.message))
@@ -146,6 +161,7 @@ fn load(
     graph_root: &str,
     dir: &str,
     strict: Option<&str>,
+    store_work: Option<&Path>,
 ) -> Result<Snapshot, GraphError> {
     if !valid_oid(commit) {
         return Err(invalid("expected a full lowercase immutable commit OID"));
@@ -218,7 +234,13 @@ fn load(
         )?
     }
     .schemas;
-    let (documents, files) = discover(&mut objects, &tree, &root, &config)?;
+    let (mut documents, files, committed_bytes) = discover(&mut objects, &tree, &root, &config)?;
+    if let Some(store) = store_work
+        && config.work_committed == config::WorkCommitted::None
+    {
+        local_work(&mut documents, &config, store, committed_bytes)?;
+        config.store_work_dir = Some(store.to_path_buf());
+    }
     // Keep core/core.md in discovery limits, but index::build_from skips its
     // contents. Do not request or charge those bodies during prefetch.
     let bodies = objects.file_batch(
@@ -227,9 +249,19 @@ fn load(
             .iter()
             .flat_map(|(_, paths)| paths)
             .filter(|path| !crate::discovery::is_core_page(path))
-            .map(|path| &files[path]),
+            .filter_map(|path| files.get(path)),
     )?;
     let index = index::build_from(Path::new(""), &config, &schemas, &documents, |path| {
+        // Machine-local work is read from its folder (absolute paths);
+        // everything else from the commit.
+        if path.is_absolute() {
+            return std::fs::read_to_string(path).map_err(|e| {
+                GraphError::failure(
+                    Code::IoReadFailed,
+                    format!("failed to read {}: {e}", path.display()),
+                )
+            });
+        }
         let entry = files
             .get(path)
             .ok_or_else(|| invalid("missing captured document"))?;
@@ -296,6 +328,76 @@ pub fn config_file_dir(
     let mut objects = Objects::new(repo);
     let tree = commit_tree(&mut objects, commit)?;
     config_in(&mut objects, &tree, &folder, MAX_CONFIG_BYTES)
+}
+
+/// An agent definition's name, with its bytes when they could be read.
+pub type ListedAgent = (String, Option<Vec<u8>>);
+
+/// [`config_file_dir`], plus the agent definitions committed beside it
+/// (`agents/<name>.json`), read through the same object reader, so no
+/// further git process. Each definition is listed by name with its bytes,
+/// or `None` where it can't be read whole within `max_bytes` (or the
+/// batch's limits). Nothing here checks a definition, so a broken one
+/// can't refuse the config. A missing `agents` folder, or anything but a
+/// folder there, lists none; so does an entry that isn't a regular file.
+pub fn config_file_and_agents_dir(
+    repo: &Path,
+    commit: &str,
+    graph_root: &str,
+    dir: &str,
+    max_bytes: u64,
+) -> Result<(CommittedFile, Vec<ListedAgent>), GraphError> {
+    if !valid_oid(commit) {
+        return Err(invalid("expected a full lowercase immutable commit OID"));
+    }
+    let folder = graph_folder(graph_root, dir)?;
+    let mut objects = Objects::new(repo);
+    let tree = commit_tree(&mut objects, commit)?;
+    let config = config_in(&mut objects, &tree, &folder, MAX_CONFIG_BYTES)?;
+    let mut listed = Vec::new();
+    if let Some(e) = objects.lookup(&tree, &join(&folder, "agents")?)?
+        && e.kind == Kind::Tree
+    {
+        for child in objects.tree(&e.oid)? {
+            let Some(stem) = std::str::from_utf8(&child.name)
+                .ok()
+                .and_then(|n| n.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            if child.kind == Kind::File && !stem.is_empty() && !stem.starts_with('.') {
+                listed.push((stem.to_owned(), child));
+            }
+        }
+    }
+    // Bodies only within the cap; a batch that fails leaves every body
+    // out, never the names.
+    let small: Vec<&Entry> = match objects.preload_infos(listed.iter().map(|(_, e)| e.oid.as_str()))
+    {
+        Ok(()) => listed
+            .iter()
+            .filter(|(_, e)| {
+                objects
+                    .infos
+                    .get(&e.oid)
+                    .is_some_and(|i| i.size <= max_bytes)
+            })
+            .map(|(_, e)| e)
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let bodies = objects.file_batch(small).ok();
+    let agents = listed
+        .iter()
+        .map(|(name, e)| {
+            let bytes = bodies
+                .as_ref()
+                .and_then(|b| b.get(&e.oid).ok())
+                .map(<[u8]>::to_vec);
+            (name.clone(), bytes)
+        })
+        .collect();
+    Ok((config, agents))
 }
 
 /// [`config_file`], or `None` when `<graph_root>/.mdkg/config.json` isn't
@@ -458,7 +560,7 @@ fn discover(
     tree: &str,
     root: &str,
     config: &Config,
-) -> Result<(Documents, HashMap<PathBuf, Entry>), GraphError> {
+) -> Result<(Documents, HashMap<PathBuf, Entry>, u64), GraphError> {
     let mut by_workspace = Vec::new();
     let mut files = HashMap::new();
     let (mut count, mut bytes) = (0u64, 0u64);
@@ -504,7 +606,54 @@ fn discover(
                 .cmp(b.to_string_lossy().as_bytes())
         });
     }
-    Ok((Documents { by_workspace }, files))
+    Ok((Documents { by_workspace }, files, bytes))
+}
+
+/// Adds the markdown files in `store` (profile C's work folder) to the
+/// root workspace's documents, within `index.limits` counted on top of the
+/// committed files, and keeps the workspace's one byte order.
+fn local_work(
+    documents: &mut Documents,
+    config: &Config,
+    store: &Path,
+    committed_bytes: u64,
+) -> Result<(), GraphError> {
+    if !store.is_dir() {
+        return Ok(());
+    }
+    let committed: u64 = documents
+        .by_workspace
+        .iter()
+        .map(|(_, paths)| paths.len() as u64)
+        .sum();
+    let mut bytes = committed_bytes;
+    let Some((_, paths)) = documents
+        .by_workspace
+        .iter_mut()
+        .find(|(ws, _)| config::is_root_workspace(ws))
+    else {
+        return Ok(());
+    };
+    let files = crate::fs_walk::markdown_files(store, config.limits.max_depth)?;
+    for (count, file) in (committed..).zip(files) {
+        let size = std::fs::metadata(&file)
+            .map_err(|e| {
+                GraphError::failure(
+                    Code::IoReadFailed,
+                    format!("failed to stat {}: {e}", file.display()),
+                )
+            })?
+            .len();
+        crate::discovery::check_limits(&config.limits, &file, size, count, bytes)?;
+        bytes += size;
+        paths.push(file);
+    }
+    paths.sort_by(|a, b| {
+        a.to_string_lossy()
+            .as_bytes()
+            .cmp(b.to_string_lossy().as_bytes())
+    });
+    Ok(())
 }
 
 fn invalid(message: impl Into<String>) -> GraphError {

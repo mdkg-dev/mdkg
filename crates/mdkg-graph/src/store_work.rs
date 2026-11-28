@@ -26,11 +26,55 @@ pub const STORE_WORK_TYPES: &[&str] = &["task", "bug", "spike", "test", "checkpo
 /// local work survives a move to the graph ref (edd-01a18867, Config,
 /// "Local work stays local"; R1, C25).
 pub fn work_dir(root: &Path) -> Result<Option<PathBuf>, String> {
+    if let Some(work) = materialized(root) {
+        return Ok(Some(work));
+    }
     let found = match mdkg_format::settings::git::discover(root) {
         Ok(found) => found,
         Err(e) => return in_cache(root).map(Some).ok_or(e),
     };
     Ok(found.map(|repo| under(&repo.common, &slashed(&repo.prefix))))
+}
+
+/// The graph folders [`crate::cache::Cache::materialize`] wrote outside
+/// their clones in this process, each with the clone's git common folder:
+/// a graph read there keeps its clone's local work (LINKEDTIPREAD review
+/// 1 F4). Only folders this process made are listed, so no folder's
+/// contents can name another clone's work.
+static MATERIALIZED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+
+/// Lists `folder`, a graph materialized from the clone whose git common
+/// folder is `common`.
+pub(crate) fn materialized_from(folder: &Path, common: &Path) {
+    let mut listed = MATERIALIZED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    listed.retain(|(f, _)| f != folder);
+    listed.push((folder.to_path_buf(), common.to_path_buf()));
+}
+
+/// Unlists a materialized folder, once it's removed.
+pub(crate) fn forget_materialized(folder: &Path) {
+    MATERIALIZED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(f, _)| f != folder);
+}
+
+/// The work folder for a root in a listed materialized folder: its
+/// clone's, `under(common, prefix)`, as for the clone's graph cache.
+fn materialized(root: &Path) -> Option<PathBuf> {
+    let listed = MATERIALIZED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if listed.is_empty() {
+        return None;
+    }
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    listed.iter().find_map(|(folder, common)| {
+        let prefix = root.strip_prefix(folder).ok()?;
+        Some(under(common, &slashed(prefix)))
+    })
 }
 
 fn slashed(prefix: &Path) -> String {

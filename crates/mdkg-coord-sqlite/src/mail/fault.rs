@@ -35,6 +35,12 @@ pub const CLEAR_RECORD: &str = "fault.clear";
 /// The actor of every system ack.
 const MDKG: &str = "mdkg";
 
+/// The code of a turn its login's usage limit refused.
+pub const LIMIT_CODE: &str = "run.limit_reached";
+
+/// The record a limit-refused turn's fault appends, once per occurrence.
+pub const LIMIT_RECORD: &str = "limit.reached";
+
 thread_local! {
     /// Stored faults this thread's dedupe and clear lookups read whole.
     static ROWS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -329,6 +335,7 @@ fn system_ack(
     now_ms: u64,
 ) -> Result<Vec<(String, String)>, MailError> {
     let mut newly: Vec<(String, String)> = Vec::new();
+    let mut ages: Vec<u64> = Vec::new();
     let mut purged = Vec::new();
     for m in messages {
         for d in &m.deliveries {
@@ -340,6 +347,7 @@ fn system_ack(
             )?;
             if changed > 0 {
                 newly.push((m.message_id.clone(), d.mailbox.clone()));
+                ages.push(now_ms.saturating_sub(m.sent_ms));
             }
         }
         if purge_if_done(tx, m.seq, now_ms, 0)? {
@@ -360,8 +368,8 @@ fn system_ack(
             "msg.ack",
             subject,
             serde_json::json!({
-                "acked": newly.iter().map(|(id, mailbox)| {
-                    serde_json::json!({"message_id": id, "mailbox": mailbox})
+                "acked": newly.iter().zip(&ages).map(|((id, mailbox), age)| {
+                    serde_json::json!({"message_id": id, "mailbox": mailbox, "age_ms": age})
                 }).collect::<Vec<_>>(),
                 "by": MDKG,
                 "via": via,
@@ -373,15 +381,15 @@ fn system_ack(
     Ok(newly)
 }
 
-fn send_fault_in(
+fn send_fault_in<E>(
     tx: &Transaction<'_>,
     f: &FaultOut<'_>,
-    build: impl FnOnce(&FaultTally) -> Value,
-) -> Result<FaultSent, MailError> {
+    build: impl FnOnce(&FaultTally) -> Result<Value, E>,
+) -> Result<Result<FaultSent, E>, MailError> {
     let held = copies(tx, f.fault_id)?;
     let messages: Vec<Message> = held.iter().map(|(_, m)| m.clone()).collect();
     if !held.is_empty() && cleared(tx, f.fault_id, &messages)? {
-        return Ok(FaultSent::Cleared);
+        return Ok(Ok(FaultSent::Cleared));
     }
     let open = open_faults(tx, f.agent, f.code)?;
     let tally = if let Some((_, latest)) = held.last() {
@@ -394,7 +402,7 @@ fn send_fault_in(
         // later fault of the same agent and code replaced stays where it is.
         let replaced = replaced_after(tx, f.agent, f.code, f.fault_id, latest.seq)?;
         if reached || replaced {
-            return Ok(FaultSent::Stood(latest.clone()));
+            return Ok(Ok(FaultSent::Stood(latest.clone())));
         }
         // The same occurrence, routed again: its count stays.
         let same = stored(latest.clone());
@@ -402,7 +410,7 @@ fn send_fault_in(
             count: same.as_ref().map_or(1, |s| s.count),
             first_at: same
                 .and_then(|s| s.first_at)
-                .unwrap_or_else(|| mdkg_log::record::format_ts(latest.sent_ms)),
+                .unwrap_or_else(|| mdkg_format::time::rfc3339_ms(latest.sent_ms)),
         }
     } else {
         match open.last() {
@@ -411,13 +419,18 @@ fn send_fault_in(
                 first_at: prior
                     .first_at
                     .clone()
-                    .unwrap_or_else(|| mdkg_log::record::format_ts(prior.message.sent_ms)),
+                    .unwrap_or_else(|| mdkg_format::time::rfc3339_ms(prior.message.sent_ms)),
             },
             None => FaultTally {
                 count: 1,
-                first_at: mdkg_log::record::format_ts(f.now_ms),
+                first_at: mdkg_format::time::rfc3339_ms(f.now_ms),
             },
         }
+    };
+    // The body as stored: a caller's refusal of it stores nothing.
+    let parts = match build(&tally) {
+        Ok(parts) => parts,
+        Err(e) => return Ok(Err(e)),
     };
     let out = Outgoing {
         message_id: format!("{FAULT_ID_PREFIX}{}.r{}", f.fault_id, held.len()),
@@ -428,13 +441,18 @@ fn send_fault_in(
         sender_mailboxes: Vec::new(),
         to: To::Mailboxes(f.to.to_vec()),
         reference_ids: Vec::new(),
-        parts: build(&tally),
+        parts,
         // Kept: a clear needs the agent, code and condition of a copy
         // acked by hand long ago.
         retention: Retention::Durable,
         human_hold_days: f.human_hold_days,
         now_ms: f.now_ms,
     };
+    // A limit's first copy records it (a re-route of the same occurrence
+    // doesn't): the login, window and reset its data part names.
+    let limit = (held.is_empty() && f.code == LIMIT_CODE)
+        .then(|| limit_body(f, &out.parts))
+        .flatten();
     let (text, digest, size) = body_digest(&out.parts)?;
     let request = request_digest(&out, &digest)?;
     // No flow: a fault binds no node, and its dedupe is the direct lookup
@@ -457,12 +475,48 @@ fn send_fault_in(
     let replaced: Vec<&Message> = open.iter().map(|s| &s.message).collect();
     let outcome = format!("superseded by {}", message.message_id);
     system_ack(tx, &replaced, "supersede", &outcome, f.now_ms)?;
+    if let Some(body) = limit {
+        crate::log::append_mail(
+            tx,
+            MDKG,
+            LIMIT_RECORD,
+            vec![format!("msg:{}", message.message_id)],
+            body,
+        )?;
+    }
     let message = message_by_id(tx, &message.message_id)?
         .ok_or_else(|| MailError::UnknownMessage(out.message_id.clone()))?;
-    Ok(FaultSent::Sent {
+    Ok(Ok(FaultSent::Sent {
         message,
         superseded: open.into_iter().map(|s| s.message.message_id).collect(),
-    })
+    }))
+}
+
+/// A `limit.reached` record's body, from a limit fault's data part: the
+/// agent, its turn and the limit's login, window, used_pct and reset_at.
+/// `None` when the part names no limit. The log's canonical JSON holds
+/// only integers, so `used_pct` is the whole percent, rounded.
+fn limit_body(f: &FaultOut<'_>, parts: &Value) -> Option<Value> {
+    let data = parts
+        .as_array()?
+        .iter()
+        .find(|p| p.get("kind").and_then(Value::as_str) == Some("data"))?
+        .get("data")?;
+    let limit = data.get("limit").filter(|l| l.is_object())?;
+    let field = |k: &str| limit.get(k).cloned().unwrap_or(Value::Null);
+    Some(serde_json::json!({
+        "agent": f.agent,
+        "fault_id": f.fault_id,
+        "turn_id": data.get("turn_id").cloned().unwrap_or(Value::Null),
+        "login": field("login"),
+        "window": field("window"),
+        "used_pct": limit
+            .get("used_pct")
+            .and_then(Value::as_f64)
+            .map(|p| p.round().clamp(0.0, 1e6) as i64),
+        "reset_at": field("reset_at"),
+        "reason": field("reason"),
+    }))
 }
 
 fn clear_in(
@@ -510,18 +564,19 @@ impl Store {
     /// Sends one fault occurrence in one mail transaction (A26): numbers its
     /// copy, supersedes the open faults of the same agent and code at every
     /// mailbox, and carries their count on. `build` makes the body from the
-    /// tally. A resend of an occurrence already stored to every recipient
-    /// stores nothing ([`FaultSent::Stood`]), and a cleared one is never
-    /// sent again.
-    pub fn send_fault(
+    /// tally, and may refuse it: then nothing is stored, and the refusal is
+    /// the call's error. A resend of an occurrence already stored to every
+    /// recipient stores nothing ([`FaultSent::Stood`]), and a cleared one
+    /// is never sent again.
+    pub fn send_fault<E: From<MailError>>(
         &mut self,
         f: &FaultOut<'_>,
-        build: impl FnOnce(&FaultTally) -> Value,
-    ) -> Result<FaultSent, MailError> {
+        build: impl FnOnce(&FaultTally) -> Result<Value, E>,
+    ) -> Result<FaultSent, E> {
         let tx = self.mail_tx()?;
         purge_due(&tx, f.now_ms)?;
-        let sent = send_fault_in(&tx, f, build)?;
-        tx.commit()?;
+        let sent = send_fault_in(&tx, f, build)??;
+        tx.commit().map_err(MailError::from)?;
         Ok(sent)
     }
 

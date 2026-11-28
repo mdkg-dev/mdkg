@@ -4,9 +4,10 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use mdkg_coord_sqlite::git::WorktreeTrust;
 use mdkg_format::{Code, Diagnostic};
+use mdkg_git::WorktreeTrust;
 
+use crate::caller::Caller;
 use crate::wire::{Backend, Verified};
 
 /// The interface a request came in on: for the access log only, never for
@@ -16,6 +17,8 @@ pub enum Transport {
     Cli,
     Mcp,
     Http,
+    /// A program that links the kernel's library and calls it in process.
+    Library,
 }
 
 impl Transport {
@@ -24,6 +27,7 @@ impl Transport {
             Transport::Cli => "cli",
             Transport::Mcp => "mcp",
             Transport::Http => "http",
+            Transport::Library => "library",
         }
     }
 }
@@ -127,6 +131,9 @@ pub struct Ctx {
     pub notices: Notices,
     /// Where `apply` runs: this process's store, or a coordinator.
     pub backend: Arc<dyn Backend>,
+    /// The process this request's turn checks judge, when the adapter
+    /// that received it named one ([`Ctx::with_caller`]).
+    caller: Option<Caller>,
 }
 
 impl Ctx {
@@ -189,7 +196,21 @@ impl Ctx {
             trust: p.trust,
             notices: Notices::default(),
             backend: p.backend,
+            caller: None,
         })
+    }
+
+    /// The same context, judging `caller` in its turn checks. Set by the
+    /// adapter that received the request, never from request data.
+    pub fn with_caller(mut self, caller: Caller) -> Self {
+        self.caller = Some(caller);
+        self
+    }
+
+    /// The process this request's turn checks judge: `None` when the
+    /// adapter named none.
+    pub fn caller(&self) -> Option<&Caller> {
+        self.caller.as_ref()
     }
 
     pub fn origin(&self) -> &Origin {
@@ -224,6 +245,7 @@ impl fmt::Debug for Ctx {
             .field("clock", &self.clock)
             .field("trust", &self.trust)
             .field("backend", &self.backend.kind())
+            .field("caller", &self.caller)
             .finish_non_exhaustive()
     }
 }
@@ -276,8 +298,8 @@ mod tests {
         // Whatever the request names (a person actor, the host as its
         // transport's peer), its origin is the machine that signed it.
         let verified =
-            Verified::for_tests("m-worker", "n1", Some(("pk-1".into(), "human:nick".into())));
-        let mut p = parts("human:nick");
+            Verified::for_tests("m-worker", "n1", Some(("pk-1".into(), "human:peer".into())));
+        let mut p = parts("human:peer");
         p.transport = Transport::Cli;
         let ctx = Ctx::remote(&verified, p).unwrap();
         assert_eq!(
@@ -290,22 +312,22 @@ mod tests {
         assert_eq!(ctx.person(), Some("pk-1"));
 
         let unsigned = Verified::for_tests("m-worker", "n2", None);
-        let ctx = Ctx::remote(&unsigned, parts("human:nick")).unwrap();
+        let ctx = Ctx::remote(&unsigned, parts("human:peer")).unwrap();
         assert_ne!(ctx.origin(), &Origin::Local);
         assert_eq!(ctx.person(), None);
 
-        let host = Ctx::local("m-host".into(), None, parts("human:nick")).unwrap();
+        let host = Ctx::local("m-host".into(), None, parts("human:peer")).unwrap();
         assert_eq!(host.origin(), &Origin::Local);
         assert_eq!(host.machine(), "m-host");
     }
 
     #[test]
     fn a_person_signature_acts_only_as_its_person() {
-        // Ana's key on a request naming human:nick is refused, over the network
+        // Ana's key on a request naming human:peer is refused, over the network
         // and on the host alike (SC68).
         let ana = Some(("pk-ana".to_string(), "human:ana".to_string()));
         let verified = Verified::for_tests("m-worker", "n1", ana.clone());
-        for actor in ["human:nick", "Human:ana", "serve-skeleton"] {
+        for actor in ["human:peer", "Human:ana", "serve-skeleton"] {
             let refused = Ctx::remote(&verified, parts(actor)).unwrap_err();
             assert_eq!(refused.code, Code::ApiActorNotAllowed, "{actor}");
             let refused = Ctx::local("m-host".into(), ana.clone(), parts(actor)).unwrap_err();
@@ -332,7 +354,7 @@ mod tests {
             "mdkg",
             "launcher",
             "a-launcher:x",
-            "human:nick",
+            "human:peer",
             "serve-skeleton",
             "é",
         ] {
@@ -358,11 +380,11 @@ mod tests {
     #[test]
     fn local_is_never_built_off_the_host() {
         // S4: no socket request is Local. Only the host's own adapters (the
-        // CLI and MCP server in mdkg-cli, the launcher in mdkg-run) may
-        // build one; serve's own code, in its crates or in the CLI's
+        // CLI and MCP server in mdkg-cli, the launcher in mdkg-run, and the
+        // library a host links, mdkg-api, for its own calls) may build one; serve's own code, in its crates or in the CLI's
         // serve_cli, may not. A tripwire for the plain path, not a proof:
         // a crate that needs `Ctx::local` joins this list in review.
-        const HOST_ADAPTERS: &[&str] = &["mdkg-ops", "mdkg-cli", "mdkg-run"];
+        const HOST_ADAPTERS: &[&str] = &["mdkg-ops", "mdkg-api", "mdkg-cli", "mdkg-run"];
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files = Vec::new();
         for entry in std::fs::read_dir(&crates).unwrap() {

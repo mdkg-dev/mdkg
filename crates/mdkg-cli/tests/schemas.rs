@@ -16,16 +16,41 @@ const COMMANDS: &[&str] = &[
     "graph.backrefs",
     "graph.ready",
     "graph.critical-path",
+    "graph.changed-paths",
     "graph.remote.approve",
     "graph.sync",
     "graph.conflicts",
     "graph.resolve",
+    "graph.commit",
+    "graph.sync-checkout",
     "scratch.path",
+    "main.observe",
+    "main.contains",
+    "main.wave",
+    "main.receipt",
+    "session.list",
+    "session.show",
+    "session.boot",
+    "session.open",
+    "session.transition",
+    "session.touch",
+    "queue.list",
+    "queue.show",
+    "queue.summary",
+    "queue.enqueue",
+    "queue.claim",
+    "queue.complete",
+    "queue.cancel",
     "work.localize",
     "config.show",
+    "config.metadata",
     "config.set",
     "config.unset",
+    "context.show",
+    "context.pin",
+    "context.unpin",
     "pack",
+    "refs",
     "show",
     "validate",
     "claim",
@@ -33,15 +58,18 @@ const COMMANDS: &[&str] = &[
     "renew",
     "holds",
     "lease.request",
+    "lease.stats",
     "status",
     "sync",
     "abandon",
     "new",
     "serve",
     "serve.status",
+    "machine.show",
     "node.edit",
     "node.save",
     "done",
+    "batch",
     "update",
     "next",
     "goal.current",
@@ -49,7 +77,6 @@ const COMMANDS: &[&str] = &[
     "goal.activate",
     "goal.pause",
     "goal.done",
-    "goal.claim",
     "format",
     "retype",
     "agent",
@@ -63,6 +90,7 @@ const COMMANDS: &[&str] = &[
     "agents.stop",
     "agents.logs",
     "agents.turns",
+    "agents.events",
     "agents.status",
     "agents.list",
     "agents.resume",
@@ -72,15 +100,20 @@ const COMMANDS: &[&str] = &[
     "msg.send",
     "msg.inbox",
     "msg.pending",
+    "msg.answered",
     "msg.digest",
     "msg.wait",
     "msg.watch",
+    "events.wait",
     "msg.ack",
     "msg.forward",
     "msg.thread",
     "msg.import",
+    "msg.relay-in",
     "msg.decisions",
     "msg.list",
+    "msg.health",
+    "msg.stats",
     "channel.create",
     "channel.join",
     "channel.leave",
@@ -94,6 +127,7 @@ const COMMANDS: &[&str] = &[
     "anchor",
     "export",
     "verify",
+    "guard",
     "version",
     "init",
     "doctor",
@@ -102,13 +136,22 @@ const COMMANDS: &[&str] = &[
     "skills.validate",
     "skills.sync",
     "skills.add",
+    "source.add",
+    "source.status",
+    "source.diff",
+    "source.fetch",
+    "source.outdated",
+    "source.update",
     "migrate",
-    "affected",
     "req.list",
     "run.fault",
+    "run.supervisor_counts",
     "entry.list",
     "entry.show",
     "entry.gate",
+    "entry.standing",
+    "entry.landing",
+    "review.rounds",
     "entry.update",
     "entry.add",
     "entry.ask",
@@ -116,8 +159,10 @@ const COMMANDS: &[&str] = &[
     "entry.decide",
     "entry.propose",
     "entry.complete",
+    "entry.finding",
     "entry.fix",
     "entry.verify",
+    "entry.attest",
     "entry.reopen",
     "entry.reject",
     "entry.dispute",
@@ -126,6 +171,7 @@ const COMMANDS: &[&str] = &[
     "entry.outdated",
     "entry.withdraw",
     "entry.close",
+    "entry.confirm",
     "entry.resolve",
     "entry.move",
     "entry.req",
@@ -239,7 +285,7 @@ fn agent_schema_agrees_with_required_execution_fields_and_reserved_extends() {
         common::check(&schema, &schema, &value, "$", &mut errors);
         assert_eq!(errors.is_empty(), valid, "{value}: {errors:?}");
         assert_eq!(
-            mdkg_run::orchestration::agent::Definition::parse("writer", value.clone()).is_ok(),
+            mdkg_run::orchestration::agent::parse("writer", value.clone()).is_ok(),
             valid,
             "{value}"
         );
@@ -265,6 +311,29 @@ fn authority_commands_carry_the_contract_marker() {
             assert_eq!(marker, &serde_json::json!(1), "{command}");
         }
     }
+}
+
+/// `mdkg.run.supervisor_counts.v1` is what a supervisor's record carries:
+/// this process's counts conform, and an unknown field breaks them.
+#[test]
+fn a_supervisor_records_counts_conform_to_their_schema() {
+    let schema = common::schema("run.supervisor_counts");
+    let check = |data: &serde_json::Value| {
+        let mut errors = Vec::new();
+        common::api_schema::check_emitted(&schema, &schema, data, "$", &mut errors);
+        errors
+    };
+    let mut counts = mdkg_run::supervise::registry::Counts::now(1);
+    let data = serde_json::to_value(&counts).unwrap();
+    assert_eq!(data["schema"], "mdkg.run.supervisor_counts.v1");
+    assert_eq!(check(&data), Vec::<String>::new(), "{data}");
+    counts.wakes.mode = Some(mdkg_run::supervise::registry::WakeMode::Polling);
+    counts.wakes.mode_reason = Some("the folder isn't private".into());
+    let data = serde_json::to_value(&counts).unwrap();
+    assert_eq!(check(&data), Vec::<String>::new(), "{data}");
+    let mut extra = data.clone();
+    extra["spawns"]["harness"]["nope"] = serde_json::json!(1);
+    assert!(!check(&extra).is_empty(), "{extra}");
 }
 
 /// `mdkg.run.fault.v1` is the data part a fault send emits: every field

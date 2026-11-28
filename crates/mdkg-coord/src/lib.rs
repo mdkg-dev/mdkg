@@ -16,8 +16,8 @@ pub mod work;
 
 pub use command::{Command, Outcome};
 pub use lease::{
-    Agent, ConflictReason, Coordinator, Error, Event, EventKind, Lease, LeaseId, MAX_DENIED,
-    MAX_DENIED_PER_OWNER, Mode, Ms, Request, Status,
+    Agent, ConflictReason, Coordinator, Error, Event, EventKind, HELD_BY_SESSION, Holder, Lease,
+    LeaseId, MAX_DENIED, MAX_DENIED_PER_OWNER, Mode, Ms, Request, Status,
 };
 pub use scope::Scope;
 pub use sequencer::{Finality, LocalSequencer, Ownership, Sequencer};

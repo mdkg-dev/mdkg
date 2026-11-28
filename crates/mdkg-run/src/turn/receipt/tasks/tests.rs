@@ -128,7 +128,7 @@ fn same_bytes_recompletion_is_evidence_even_when_span_end_equals_start() {
     assert_eq!(actual.completed.len(), 1);
     assert_eq!(actual.completed[0].node, key(".mdkg"));
     assert_eq!(
-        mdkg_coord_sqlite::completions_for_receipt(&actual.completed, &actual.completed),
+        mdkg_api::store::completions_for_receipt(&actual.completed, &actual.completed),
         actual.completed
     );
 }
@@ -550,7 +550,7 @@ fn completion_presentation_deduplicates_nodes_without_losing_revision_evidence()
         revision: "sha256:xyz".into(),
     }];
     assert_eq!(
-        mdkg_coord_sqlite::completions_for_receipt(&native, &committed).len(),
+        mdkg_api::store::completions_for_receipt(&native, &committed).len(),
         2
     );
     assert_eq!(
@@ -668,7 +668,7 @@ fn completion_labels_match_exact_node_and_revision_without_inference() {
     );
     assert_eq!(text.lines().count(), 6);
     assert_eq!(
-        mdkg_coord_sqlite::completions_for_receipt(&facts, &committed).len(),
+        mdkg_api::store::completions_for_receipt(&facts, &committed).len(),
         3
     );
     assert_eq!(

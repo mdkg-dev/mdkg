@@ -5,9 +5,10 @@
 //! returned progress, never recount the public result (release can fail after
 //! a successful turn). Any outer error stops the watch and forbids exec.
 
-use super::{Progress, progress};
-use crate::RunError;
+use super::progress;
 use crate::turn::{Outcome, TurnReport};
+use mdkg_session::RunError;
+use mdkg_session::progress::Progress;
 
 /// A failed claim made no turn; a completed call has already saved its budget
 /// and mail watermark, even when its final public result is a release error.
@@ -110,8 +111,8 @@ impl<'a> TurnWatch<'a> {
         }
         #[derive(serde::Serialize)]
         struct Context<'a> {
-            interrupted_turns: &'a [progress::Turn],
-            interrupted_receiver_dispatches: &'a [progress::Receiver],
+            interrupted_turns: &'a [mdkg_session::progress::Turn],
+            interrupted_receiver_dispatches: &'a [mdkg_session::progress::Receiver],
             recovery_archive: Option<std::path::PathBuf>,
         }
         let metadata = match serde_json::to_string(&Context {
@@ -135,7 +136,7 @@ impl<'a> TurnWatch<'a> {
     /// Call after capturing the start HEAD and final shown mail, before guard
     /// charges, turn-state admission, or harness execution. Failure is sticky:
     /// it cannot be downgraded to an ordinary preflight failure and retried.
-    pub fn admit(&mut self, turn: progress::Turn) -> Result<(), RunError> {
+    pub fn admit(&mut self, turn: mdkg_session::progress::Turn) -> Result<(), RunError> {
         if !matches!(self.phase, Phase::Preparing) {
             return self.fail(invalid("turn admission is out of order"));
         }
@@ -268,8 +269,8 @@ mod tests {
             saved.start(INVOCATION, None).unwrap();
             saved
         }
-        fn snapshot(&self) -> progress::Record {
-            progress::inspect(&self.dir(), GRAPH.parse().unwrap(), AGENT)
+        fn snapshot(&self) -> mdkg_session::progress::Record {
+            mdkg_session::progress::inspect(&self.dir(), GRAPH.parse().unwrap(), AGENT)
                 .unwrap()
                 .unwrap()
         }
@@ -282,8 +283,8 @@ mod tests {
             fs::remove_dir_all(&self.0).unwrap();
         }
     }
-    fn admission() -> progress::Turn {
-        progress::Turn {
+    fn admission() -> mdkg_session::progress::Turn {
+        mdkg_session::progress::Turn {
             id: Uuid::now_v7().to_string(),
             number: 42,
             start_head: Some("a".repeat(40)),
@@ -295,8 +296,8 @@ mod tests {
     fn report(outcome: Outcome) -> TurnReport {
         TurnReport {
             agent: AGENT.into(),
-            harness: crate::profile::Harness::Codex,
-            role: crate::profile::Role::Worker,
+            harness: mdkg_session::Harness::Codex,
+            role: mdkg_session::Role::Worker,
             outcome,
             turn: Some(42),
             session: None,
@@ -321,6 +322,7 @@ mod tests {
             codex_hook_trust: vec![],
             approved_decisions: vec![],
             dropped_decisions: vec![],
+            claimed: vec![],
         }
     }
     fn failed() -> RunError {
@@ -495,7 +497,7 @@ mod tests {
 
     #[test]
     fn write_failure_is_sticky_and_reopen_observes_only_durable_progress() {
-        use progress::WriteStep::*;
+        use mdkg_session::progress::WriteStep::*;
         for step in [Written, Synced, Renamed, DirectorySynced] {
             for operation in ["admit", "complete", "session"] {
                 let f = Fixture::new();
@@ -531,7 +533,7 @@ mod tests {
     fn receiver_recovery_is_distinct_context_and_only_consumed_by_a_successful_prompt() {
         let f = Fixture::new();
         let mut saved = f.ready();
-        let receiver = progress::Receiver {
+        let receiver = mdkg_session::progress::Receiver {
             attempt_id: Uuid::now_v7().to_string(),
             session: Uuid::now_v7().to_string(),
             through: 23,

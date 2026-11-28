@@ -5,7 +5,7 @@ title: Basic task
 status: todo
 priority: 3
 tags: [alpha, beta-two]
-owners: [nick]
+owners: [peer]
 links: [https://example.com/a]
 refs: [task-2]
 aliases: [basic]

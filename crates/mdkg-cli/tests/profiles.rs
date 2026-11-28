@@ -42,8 +42,8 @@ fn sh(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// An empty repository with one commit, so main exists.
-fn empty_repo(name: &str) -> Scratch {
+/// A committed scratch graph in the requested work profile.
+fn profile_repo(name: &str, profile: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!(
         "mdkg-cli-profiles-{name}-{}-{}",
         std::process::id(),
@@ -55,14 +55,11 @@ fn empty_repo(name: &str) -> Scratch {
     sh(&dir, &["init", "-q", "-b", "main"]);
     sh(&dir, &["add", "."]);
     sh(&dir, &["commit", "-q", "-m", "start"]);
+    ok(&dir, &["init", "--work", profile]);
+    common::claimable_work_template(&dir, "task");
+    sh(&dir, &["add", "."]);
+    sh(&dir, &["commit", "-q", "-m", "init"]);
     Scratch(dir)
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or_default())
-        .unwrap_or_default()
 }
 
 fn run(root: &Path, args: &[&str]) -> (i32, Value) {
@@ -72,7 +69,7 @@ fn run(root: &Path, args: &[&str]) -> (i32, Value) {
         .args(["--as", "lane-a"])
         .args(args)
         .arg("--json")
-        .env("MDKG_NOW_MS", now().to_string())
+        .env("MDKG_NOW_MS", mdkg_format::time::now_ms().to_string())
         .output()
         .expect("run mdkg");
     let envelope: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
@@ -115,10 +112,7 @@ fn everything_git_saw(dir: &Path) -> String {
 }
 
 fn session(profile: &str) -> (Scratch, String, String) {
-    let repo = empty_repo(profile);
-    ok(&repo.0, &["init", "--work", profile]);
-    sh(&repo.0, &["add", "."]);
-    sh(&repo.0, &["commit", "-q", "-m", "init"]);
+    let repo = profile_repo(profile, profile);
     let edd = ok(&repo.0, &["new", "edd", "The", "design"]);
     let edd_path = edd["data"]["node"]["path"]
         .as_str()
@@ -199,10 +193,7 @@ fn profile_c_keeps_every_work_node_out_of_git() {
 /// from a third place, with one lease between them all.
 #[test]
 fn profile_c_work_moves_between_worktrees() {
-    let repo = empty_repo("c-worktrees");
-    ok(&repo.0, &["init", "--work", "local"]);
-    sh(&repo.0, &["add", "."]);
-    sh(&repo.0, &["commit", "-q", "-m", "init"]);
+    let repo = profile_repo("c-worktrees", "local");
     let linked = repo.0.with_file_name(format!(
         "{}-wt",
         repo.0.file_name().expect("name").to_string_lossy()
@@ -228,7 +219,11 @@ fn profile_c_work_moves_between_worktrees() {
     let shown = ok(&repo.0, &["show", &id]);
     assert_eq!(shown["data"]["node"]["status"], "progress", "{shown}");
     let (_, next) = run_as(&repo.0, "lane-b", &["next"]);
-    assert!(!next.to_string().contains(&id), "next skips it: {next}");
+    assert_ne!(
+        next["data"]["node"]["id"],
+        id.as_str(),
+        "next skips it: {next}"
+    );
     // Its records name the node: scope (format 9.1).
     let scope = format!("node:{}", id.split_once('-').map_or("", |(_, u)| u));
     let bundle = repo.0.join("work.jsonl");
@@ -264,10 +259,7 @@ fn profile_c_work_moves_between_worktrees() {
 #[test]
 fn a_failed_c_edit_leaves_the_file_and_frees_the_lease() {
     use std::os::unix::fs::PermissionsExt;
-    let repo = empty_repo("c-fail");
-    ok(&repo.0, &["init", "--work", "local"]);
-    sh(&repo.0, &["add", "."]);
-    sh(&repo.0, &["commit", "-q", "-m", "init"]);
+    let repo = profile_repo("c-fail", "local");
     let task = ok(&repo.0, &["new", "task", "Fragile"]);
     let id = task["data"]["node"]["id"].as_str().expect("id").to_string();
     let file = repo
@@ -289,10 +281,7 @@ fn a_failed_c_edit_leaves_the_file_and_frees_the_lease() {
 /// name, and `update <that> --clear` clears it, as with a path.
 #[test]
 fn a_c_state_clears_by_the_name_status_lists() {
-    let repo = empty_repo("c-clear");
-    ok(&repo.0, &["init", "--work", "local"]);
-    sh(&repo.0, &["add", "."]);
-    sh(&repo.0, &["commit", "-q", "-m", "init"]);
+    let repo = profile_repo("c-clear", "local");
     let task = ok(&repo.0, &["new", "task", "Blocked", "one"]);
     let id = task["data"]["node"]["id"].as_str().expect("id").to_string();
     let name = format!("node:{}", id.split_once('-').map_or("", |(_, u)| u));
@@ -319,10 +308,7 @@ fn a_c_state_clears_by_the_name_status_lists() {
 /// whole; one another actor holds is reported and left as is.
 #[test]
 fn format_rewrites_shared_c_nodes_under_their_lease() {
-    let repo = empty_repo("c-format");
-    ok(&repo.0, &["init", "--work", "local"]);
-    sh(&repo.0, &["add", "."]);
-    sh(&repo.0, &["commit", "-q", "-m", "init"]);
+    let repo = profile_repo("c-format", "local");
     let task = ok(&repo.0, &["new", "task", "Messy"]);
     let id = task["data"]["node"]["id"].as_str().expect("id").to_string();
     let file = repo

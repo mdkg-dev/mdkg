@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
+use mdkg_api::ErrorKind;
 use mdkg_format::Code;
-use mdkg_graph::ErrorKind;
 use mdkg_ops::wire::MachineKey;
 
 use super::*;

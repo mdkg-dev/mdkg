@@ -462,7 +462,7 @@ mod tests {
         Binding {
             graph_id: "graph-1",
             machine_id: "mdkg:machine",
-            human: "human:nick",
+            human: "human:peer",
             kind,
             policy,
             commitment: &COMMITMENT,

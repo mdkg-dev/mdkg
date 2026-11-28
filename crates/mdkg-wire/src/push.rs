@@ -268,7 +268,7 @@ fn sh_quote(s: &str) -> io::Result<String> {
             "a path for ssh holds a quote or a control character",
         ));
     }
-    Ok(format!("'{s}'"))
+    Ok(mdkg_format::shell::quote_posix(s))
 }
 
 /// One entry of a private repository: what it must be, exactly.

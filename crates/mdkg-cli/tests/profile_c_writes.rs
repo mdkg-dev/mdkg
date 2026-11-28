@@ -110,6 +110,7 @@ fn repo_with_work(name: &str, work: &str) -> (Scratch, String) {
     sh(&dir, &["add", "."]);
     sh(&dir, &["commit", "-q", "-m", "start"]);
     ok(&dir, &["init", "--work", work]);
+    common::claimable_work_template(&dir, "task");
     sh(&dir, &["add", "."]);
     sh(&dir, &["commit", "-q", "-m", "init"]);
     let task = ok(&dir, &["new", "task", "Ship", "the", "thing"]);
@@ -268,15 +269,13 @@ fn goals_hand_out_and_finish_store_nodes() {
     ok(&repo.0, &["goal", "activate", &goal_id]);
     let next = ok(&repo.0, &["goal", "next", &goal_id]);
     assert_eq!(next["data"]["node"]["id"], id.as_str(), "{next}");
-    // goal claim (0.6.0's spelling) leases the store node by its id.
-    let claimed = ok(&repo.0, &["goal", "claim", &goal_id]);
-    let scopes: Vec<&str> = claimed["data"]["leases"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|l| l["scope"].as_str())
-        .collect();
-    assert_eq!(scopes, [scope_of(&id).as_str()], "{claimed}");
+    // Claiming the item `goal next` offered leases the store node by its id.
+    let claimed = ok(&repo.0, &["claim", &id]);
+    assert_eq!(
+        claimed["data"]["lease"]["scope"],
+        scope_of(&id).as_str(),
+        "{claimed}"
+    );
     ok(&repo.0, &["goal", "pause", &goal_id]);
     ok(&repo.0, &["goal", "activate", &goal_id]);
     ok(&repo.0, &["done", &id]);
@@ -940,6 +939,28 @@ fn new_survives_a_crash_or_a_failed_write_at_each_step() {
     }
 }
 
+/// Local work under `new --request-id`: a crash at either step, then
+/// the retry, then another retry, make one node under one id, and the
+/// same id for another title is refused.
+#[test]
+fn a_request_id_makes_one_local_node_through_a_crash() {
+    for step in ["staged", "linked"] {
+        let (repo, _) = c_repo(&format!("request-{step}"));
+        let args = ["new", "task", "Probe", "--request-id", "op-1"];
+        let (code, _) = run_env(&repo.0, "lane-a", &args, &[("MDKG_CRASH_AFTER", step)]);
+        assert_eq!(code, 86, "{step}");
+        let first = ok(&repo.0, &args);
+        let again = ok(&repo.0, &args);
+        assert_eq!(again["data"]["node"]["id"], first["data"]["node"]["id"]);
+        let probes = titles(&repo.0).iter().filter(|t| *t == "Probe").count();
+        assert_eq!(probes, 1, "{step}");
+        let (code, out) = run(&repo.0, &["new", "task", "Other", "--request-id", "op-1"]);
+        assert_ne!(code, 0, "{out}");
+        assert_eq!(codes(&out), ["node.exists"], "{out}");
+        ok(&repo.0, &["validate"]);
+    }
+}
+
 #[test]
 fn committed_nodes_never_name_a_private_work_node() {
     // RC1 audit E1 (decided 2026-10-25: work refers to design, never the
@@ -1204,7 +1225,7 @@ fn receipt_lists_native_done_once_when_git_normalizes_its_revision() {
         .activity_since(&before, "lane-a", 0)
         .unwrap()
         .completions;
-    let pin = mdkg_run::state::Pinned {
+    let pin = mdkg_session::state::Pinned {
         top: root.clone(),
         git_dir: root.join(".git"),
     };

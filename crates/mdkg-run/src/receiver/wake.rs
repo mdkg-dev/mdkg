@@ -8,8 +8,6 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::{hooks, state};
-
 type Stamp = Option<(u64, u64, u32, u64, i64, i64, i64, i64)>;
 
 fn stamp(path: &Path) -> io::Result<Stamp> {
@@ -42,8 +40,8 @@ type ThreadCache = BTreeMap<PathBuf, (Stamp, bool)>;
 
 impl Snapshot {
     fn read(common: &Path, run: &Path, actor: &str, cache: &mut ThreadCache) -> io::Result<Self> {
-        let receiver = hooks::dir(common).join("receiver");
-        let name = state::file_name(actor);
+        let receiver = mdkg_session::hooks::dir(common).join("receiver");
+        let name = mdkg_session::state::file_name(actor);
         let path = receiver.join(format!("{name}.json"));
         let route = match stamp(&path)? {
             None => None,
@@ -73,11 +71,11 @@ impl Snapshot {
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
             .and_then(|value| value.get("cwd").and_then(|v| v.as_str()).map(PathBuf::from));
         let mut paths = vec![
-            state::state_path(run, actor),
+            mdkg_session::state::state_path(run, actor),
             receiver.join(format!("{name}.pending")),
             receiver.join(format!("{name}.observed")),
         ];
-        let threads = hooks::dir(common).join("threads");
+        let threads = mdkg_session::hooks::dir(common).join("threads");
         // Directory churn from unrelated actors must not wake every receiver.
         // Keep its identity, and watch only records reconcile() would consume.
         let threads_dir = match fs::symlink_metadata(&threads) {
@@ -188,7 +186,8 @@ impl<'a> Wake<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CliMail, Mail};
+    use crate::CliMail;
+    use mdkg_session::mail::Mail;
 
     #[test]
     fn unrelated_thread_activity_does_not_invalidate_an_idle_receiver() {
@@ -196,8 +195,8 @@ mod tests {
             std::env::temp_dir().join(format!("mdkg-receiver-unrelated-{}", uuid::Uuid::now_v7()));
         let common = root.join(".git");
         let run = common.join("mdkg/run");
-        let threads = hooks::dir(&common).join("threads");
-        let receiver = hooks::dir(&common).join("receiver");
+        let threads = mdkg_session::hooks::dir(&common).join("threads");
+        let receiver = mdkg_session::hooks::dir(&common).join("receiver");
         fs::create_dir_all(&run).unwrap();
         fs::create_dir_all(&threads).unwrap();
         fs::create_dir_all(&receiver).unwrap();
@@ -241,7 +240,7 @@ mod tests {
         fs::create_dir_all(&run).unwrap();
         let wake = Wake::new(&common, &run, "idle").unwrap();
         // Simulate state arriving between the dispatch snapshot and wait.
-        fs::write(state::state_path(&run, "idle"), "{}").unwrap();
+        fs::write(mdkg_session::state::state_path(&run, "idle"), "{}").unwrap();
         let mut mail = CliMail::new(root.join("must-not-start"), root.clone(), "launcher".into());
         assert!(
             mail.wait_headers_waking("idle", None, 600, &|| wake.changed())

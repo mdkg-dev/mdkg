@@ -1,0 +1,9 @@
+# The CLI modules that still hold op logic: product files under
+# crates/mdkg-cli/src whose code calls into the store, graph or coordinator
+# crates (mdkg_coord, mdkg_coord_sqlite, mdkg_graph, mdkg_index, mdkg_log).
+# `mdkg guard`'s cli-op-modules check holds this list to the CLI's
+# modules; it only shrinks, to empty, as each family moves into mdkg-api.
+# Each file is followed, on its line, by the task that empties it and
+# the date it must be empty by: `{ owner = "<task id>", expires =
+# YYYY-MM-DD }`. `mdkg guard` fails an unowned or expired row. Remove an
+# emptied file's whole line, and reorder none.

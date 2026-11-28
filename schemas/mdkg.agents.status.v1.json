@@ -90,6 +90,49 @@
           "items": {
             "$ref": "#/$defs/ProgressStatus"
           }
+        },
+        "limits": {
+          "description": "Each login's last usage-limit reading, by login: one per harness\nthe agents use, null with a reason when none was kept.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LoginStatus"
+          }
+        },
+        "limit_problems": {
+          "description": "Kept limit readings that couldn't be read.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "wake": {
+          "description": "Where the store's doorbell is, or why waiters poll it. Absent\nwithout a store.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WakeStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lease_requests": {
+          "description": "Lease requests still unanswered about a lease their holder still\nholds, everyone's, oldest first, with how long each has waited and\nwhether that's past `orchestration.lease_requests.stale_after_minutes`.\nRead only: the notices are sent at turn admission.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WaitingLeaseRequest"
+          }
+        },
+        "config_unread": {
+          "description": "Present only when the graph config wasn't read: run in a graph\ncheckout that needs repair, whose config can't be trusted. Why,\nand the fields that hold defaults instead of the configuration\n([`UNREAD_FIELDS`]).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConfigUnread"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -99,7 +142,8 @@
         "receivers",
         "processes",
         "build_warnings",
-        "progress"
+        "progress",
+        "limits"
       ]
     },
     "AgentStatus": {
@@ -264,6 +308,13 @@
             }
           ]
         },
+        "harness_turns": {
+          "description": "Its turns whose harness may still run, from their live-turn\nrecords: `live`, `orphaned` (no launcher runs it) or `uncertain`,\nwith the harness's pid, and `run.harness_orphaned` for the last two,\nwhen no new turn of the agent starts until it ends. Empty when none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HarnessTurn"
+          }
+        },
         "last_exit": {
           "description": "How its last supervisor ended, while none runs it: `reason` is\n`cap` (`--max-turns` reached), `once`, `manual` (a `manual`\ntrigger: a watch runs it no turns), `mode_changed` (its receiver\nchanged mode), `drained` (`agents stop`, as of the drain), `signal`\n(SIGTERM, turns finished) or `failed` (with `code`). Only for the\nagent's latest watch, once it's finished.\nAbsent while a supervisor runs it, and when none recorded an exit\n(never run, or killed outright: SIGKILL, SIGINT, a crash), so a\nreason is never guessed.",
           "anyOf": [
@@ -280,6 +331,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/TurnLeaseUnreleased"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refused": {
+          "description": "Its supervisor's wakes refused at admission, every one with the same\ncode (a worker's worktree switched to another branch:\n`run.branch_refused`). The first sent one fault to `reports_to`.\nAbsent once a turn is admitted.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Refused"
             },
             {
               "type": "null"
@@ -592,6 +654,19 @@
     "Session": {
       "oneOf": [
         {
+          "description": "The default: a turn resumes the agent's session, unless it begins\non a task that session hasn't worked, which starts a fresh one\n([`crate::turn::session`]).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fresh-per-task"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
           "description": "Each turn resumes the agent's session.",
           "type": "object",
           "properties": {
@@ -655,6 +730,20 @@
           ]
         },
         {
+          "description": "A failed turn leaves its mail unacked, and by its cause runs again\non this schedule, waits for a usage cap's reset, or never retries\n([`crate::supervise::retry`]).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "backoff"
+            }
+          },
+          "$ref": "#/$defs/Backoff",
+          "required": [
+            "kind"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "kind": {
@@ -667,6 +756,29 @@
             "kind"
           ]
         }
+      ]
+    },
+    "Backoff": {
+      "description": "When a turn that failed for a transient cause runs again: after each\nof `delays` in turn, then every `every`.",
+      "type": "object",
+      "properties": {
+        "delays_secs": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "every_secs": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "delays_secs",
+        "every_secs"
       ]
     },
     "Auth": {
@@ -831,6 +943,7 @@
           "type": "string"
         },
         "build": {
+          "description": "The build this process recorded when it registered: the one\ncompiled into the running image, not the binary now on disk.",
           "anyOf": [
             {
               "$ref": "#/$defs/Build"
@@ -840,9 +953,49 @@
             }
           ]
         },
+        "build_since": {
+          "description": "When that build began running: the process's start, or its latest\nre-exec onto a replaced binary, which keeps `pid` and `started_at`.\nNull from an older build's record.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stale_build": {
+          "description": "Set for a running supervisor whose build differs from the build\nthat reads its status (the installed one, for the `mdkg` on PATH):\none still draining toward its re-exec, or that can't re-exec.\nAbsent when they match or either is unknown.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StaleBuild"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "state": {
           "description": "`running` or `stale` (its record is there, its process is gone).",
           "type": "string"
+        },
+        "counts": {
+          "description": "The supervisor's child starts and wakes, as its record last wrote\nthem (`mdkg.run.supervisor_counts.v1`); null from an older build.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Counts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sync_wait": {
+          "description": "How its start waited for a graph writer mid-commit (`waited`), or\nended still waiting (`failed`); absent when it didn't wait.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SyncWait"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -850,7 +1003,9 @@
         "pid",
         "started_at",
         "build",
-        "state"
+        "build_since",
+        "state",
+        "counts"
       ]
     },
     "Build": {
@@ -880,6 +1035,228 @@
         "built"
       ]
     },
+    "StaleBuild": {
+      "description": "A running supervisor's build beside the build reading its status.",
+      "type": "object",
+      "properties": {
+        "running": {
+          "description": "The supervisor's recorded build.",
+          "$ref": "#/$defs/Build"
+        },
+        "current": {
+          "description": "The build that read the status.",
+          "$ref": "#/$defs/Build"
+        }
+      },
+      "required": [
+        "running",
+        "current"
+      ]
+    },
+    "Counts": {
+      "description": "A supervisor's counters since its process began (a re-exec starts them\nagain, with a new `since_ms`). Counting reads atomics only: it starts\nnothing and polls nothing.",
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "string"
+        },
+        "since_ms": {
+          "description": "When counting began, in ms since the epoch: this process's image.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "at_ms": {
+          "description": "When these counts were taken, in ms since the epoch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "spawns": {
+          "$ref": "#/$defs/Spawns"
+        },
+        "wakes": {
+          "$ref": "#/$defs/Wakes"
+        }
+      },
+      "required": [
+        "schema",
+        "since_ms",
+        "at_ms",
+        "spawns",
+        "wakes"
+      ]
+    },
+    "Spawns": {
+      "description": "Child processes started, by kind.",
+      "type": "object",
+      "properties": {
+        "harness": {
+          "description": "Harness processes: each turn's harness (`claude`, `codex`,\n`opencode`, or a launch wrapper), each login or version check\n(`claude auth status`, `codex login status`, `--version`), and each\nOpenCode process its preflight starts (version check, private\nserver, API calls).",
+          "$ref": "#/$defs/Starts"
+        },
+        "mdkg_cli": {
+          "description": "mdkg CLI calls (a program named `mdkg` or `mdkg-*`).",
+          "$ref": "#/$defs/Starts"
+        },
+        "git": {
+          "$ref": "#/$defs/Starts"
+        }
+      },
+      "required": [
+        "harness",
+        "mdkg_cli",
+        "git"
+      ]
+    },
+    "Starts": {
+      "description": "Attempts to start a child, and how many started or failed to start.\nA child that started and then exited non-zero counts as started.",
+      "type": "object",
+      "properties": {
+        "attempts": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "started": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "attempts",
+        "started",
+        "failed"
+      ]
+    },
+    "Wakes": {
+      "description": "Mail-wait wakes, and how the latest wait was woken.",
+      "type": "object",
+      "properties": {
+        "rings": {
+          "description": "Wakes by a commit's ring.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "safety_polls": {
+          "description": "Wakes by the safety poll (only on a machine that sets\n`MDKG_WAKE_SAFETY_MS`), or by the poll interval while polling.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "mode": {
+          "description": "`socket` (the doorbell) or `polling`, as of the latest wait; null\nbefore the first.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WakeMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode_reason": {
+          "description": "Why the latest wait polls; null when it doesn't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timers": {
+          "description": "Every timer that wakes this process when nothing happens, by name:\nits interval, its wakes so far and why it exists. The mail wait's\nare `mail_safety_poll` (its wakes as `safety_polls`), its deadline\n(`mail_wait_deadline`) and, while it polls, `mail_stop_look`.\nAbsent from a record an older build wrote.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Timer"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "rings",
+        "safety_polls",
+        "mode",
+        "mode_reason",
+        "timers"
+      ]
+    },
+    "WakeMode": {
+      "type": "string",
+      "enum": [
+        "socket",
+        "polling"
+      ]
+    },
+    "Timer": {
+      "description": "One timer of a supervisor's: the only periodic wakes an idle\nsupervisor has, each named with its reason.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "every_ms": {
+          "description": "Its interval now, in ms.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "wakes": {
+          "description": "Its wakes since this process began.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "every_ms",
+        "wakes",
+        "reason"
+      ]
+    },
+    "SyncWait": {
+      "description": "A supervisor start that found the graph checkout frozen by a graph\nwriter mid-commit, and how the wait ended.",
+      "type": "object",
+      "properties": {
+        "waited_s": {
+          "description": "Whole seconds it waited.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "outcome": {
+          "description": "`waited`: the writer finished and the supervisor started.\n`failed`: the checkout was still frozen at the bound\n(`coordination.agents.sync_lock_wait_s`), and the supervisor ended.",
+          "$ref": "#/$defs/SyncOutcome"
+        },
+        "code": {
+          "description": "The freeze's diagnostic code, with `failed` only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "waited_s",
+        "outcome"
+      ]
+    },
+    "SyncOutcome": {
+      "type": "string",
+      "enum": [
+        "waited",
+        "failed"
+      ]
+    },
     "CurrentTurn": {
       "type": "object",
       "properties": {
@@ -899,13 +1276,56 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "last_output_at": {
+          "description": "When its harness last produced output: the newest event in its\njournal that isn't a lifecycle event (`turn.started`,\n`harness.starting`); null before its first output.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harness_pid": {
+          "description": "The harness's pid and the group it leads, from the turn's live\nrecord once its harness is spawned; null before, or with no record.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "harness_group": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "session_start": {
+          "description": "Which session the turn started in, and why: `resumed`, or a fresh\none for `new_task`, `rotation`, `capacity` or `first_turn`; null\nfrom an older build.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cause": {
+          "description": "What started the turn when it wasn't mail or a person:\n`resumed_after_restart` for a supervisor's resume after a reload,\n`claimed_task` for the turn that starts a task the last turn\nclaimed; null for every other turn.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "turn_id",
         "number",
         "started_at",
-        "output_after"
+        "output_after",
+        "last_output_at",
+        "harness_pid",
+        "harness_group",
+        "session_start",
+        "cause"
       ]
     },
     "LastTurn": {
@@ -931,13 +1351,81 @@
             "string",
             "null"
           ]
+        },
+        "session_start": {
+          "description": "Which session the turn started in, and why: `resumed`, or a fresh\none for `new_task`, `rotation`, `capacity` or `first_turn`; null\nfrom an older build.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cause": {
+          "description": "What started the turn when it wasn't mail or a person:\n`resumed_after_restart` for a supervisor's resume after a reload,\n`claimed_task` for the turn that starts a task the last turn\nclaimed; null for every other turn.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "turn_id",
         "number",
         "outcome",
-        "ended_at"
+        "ended_at",
+        "session_start",
+        "cause"
+      ]
+    },
+    "HarnessTurn": {
+      "description": "A turn's record that may still run, as `agents status` shows it.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string"
+        },
+        "state": {
+          "description": "`live` (its launcher runs it), `orphaned` (its harness runs with no\nlauncher) or `uncertain` (neither can be shown).",
+          "type": "string"
+        },
+        "pid": {
+          "description": "The harness's pid and the group it leads, once spawned.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "group": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "deadline": {
+          "description": "The turn's term, when it has one: an orphan's group is stopped then.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "description": "`run.harness_orphaned` when no launcher of the turn runs it (orphaned\nor uncertain): no new turn of the agent starts until it ends.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "turn_id",
+        "state",
+        "pid",
+        "group",
+        "deadline",
+        "code"
       ]
     },
     "LastExit": {
@@ -1028,6 +1516,47 @@
         "code",
         "message",
         "at"
+      ]
+    },
+    "Refused": {
+      "description": "Wakes refused at admission (`agents status`'s `refused`).",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The refusal's diagnostic code.",
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "hint": {
+          "description": "What fixes it, as the refusal says.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "description": "The first refused wake of the series (RFC 3339).",
+          "type": "string"
+        },
+        "at": {
+          "description": "The latest one (RFC 3339).",
+          "type": "string"
+        },
+        "count": {
+          "description": "How many wakes in a row were refused.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "since",
+        "at",
+        "count"
       ]
     },
     "CodeBase": {
@@ -1574,6 +2103,280 @@
         "repair"
       ]
     },
+    "LoginStatus": {
+      "description": "A login's limit as `agents status` shows it: its last reading, or why\nthere's none.",
+      "type": "object",
+      "properties": {
+        "login": {
+          "type": "string"
+        },
+        "last": {
+          "description": "The last reading this login gave; null when none was kept.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Kept"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "description": "Why `last` is null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "login",
+        "last",
+        "reason"
+      ]
+    },
+    "Kept": {
+      "description": "The last reading a login gave, as `agents status` shows it.",
+      "type": "object",
+      "properties": {
+        "login": {
+          "type": "string"
+        },
+        "harness": {
+          "$ref": "#/$defs/Harness"
+        },
+        "agent": {
+          "description": "The agent whose turn gave it.",
+          "type": "string"
+        },
+        "turn": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "at": {
+          "description": "When the launcher read it (UTC).",
+          "type": "string"
+        },
+        "reached": {
+          "description": "Whether the limit refused that turn (`run.limit_reached`).",
+          "type": "boolean"
+        },
+        "reading": {
+          "$ref": "#/$defs/Reading"
+        }
+      },
+      "required": [
+        "login",
+        "harness",
+        "agent",
+        "turn",
+        "at",
+        "reached",
+        "reading"
+      ]
+    },
+    "Reading": {
+      "description": "A normalized limit reading.",
+      "type": "object",
+      "properties": {
+        "window": {
+          "description": "The window the harness names as the one that applies: `five_hour`,\n`weekly`, or the CLI's own name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "used_pct": {
+          "description": "How much of that window is used, 0 to 100.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "reset_at": {
+          "description": "When the window resets (UTC).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "The harness's own word: Claude's `allowed`, `allowed_warning` or\n`rejected`; `rejected` for any refusal.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "windows": {
+          "description": "Every window the harness reported, the one above included.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Window"
+          }
+        },
+        "reason": {
+          "description": "Why a field above is null, when one is: the harness didn't say.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "window",
+        "used_pct",
+        "reset_at",
+        "status",
+        "windows",
+        "reason"
+      ]
+    },
+    "Window": {
+      "description": "One window a harness reported.",
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": "string"
+        },
+        "used_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "reset_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "window",
+        "used_pct",
+        "reset_at",
+        "status"
+      ]
+    },
+    "WakeStatus": {
+      "description": "The store's doorbell, as waiters find it: the folder their sockets are\nin, or why they poll the store instead.",
+      "type": "object",
+      "properties": {
+        "folder": {
+          "description": "The folder waiters' sockets are in; absent when they poll.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "short": {
+          "description": "The folder is a short one under the runtime folder, since sockets\nbeside the store would be longer than the OS allows.",
+          "type": "boolean"
+        },
+        "polling": {
+          "description": "Why waiters poll the store; absent when there is a doorbell folder.\nIt is this command's view: a waiter with `MDKG_WAKE=poll`, or one\nthat can't bind in the folder, polls even when there is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bound": {
+          "description": "How many live waiters' sockets the folder holds now: a supervisor\nwaiting on the doorbell has one; none means every waiter polls.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "summary": {
+          "description": "One line for people.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "short",
+        "bound",
+        "summary"
+      ]
+    },
+    "WaitingLeaseRequest": {
+      "description": "One lease request still waiting on its holder. Every field comes from\nthe coordinator (the question's header and the lease's own record),\nnever from the message body.",
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "description": "The request, to answer with `msg send --reply-to`.",
+          "type": "string"
+        },
+        "requester": {
+          "description": "Who asked.",
+          "type": "string"
+        },
+        "holder": {
+          "description": "Who holds the lease asked about.",
+          "type": "string"
+        },
+        "lease": {
+          "description": "The lease asked about.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The lease's path or name.",
+          "type": "string"
+        },
+        "sent_at": {
+          "description": "When it was asked (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "waiting_ms": {
+          "description": "How long it has waited, in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stale": {
+          "description": "It has waited at least the threshold.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "message_id",
+        "requester",
+        "holder",
+        "lease",
+        "path",
+        "sent_at",
+        "waiting_ms",
+        "stale"
+      ]
+    },
+    "ConfigUnread": {
+      "description": "A status read's mark that it read no graph config, since the graph\ncheckout it ran in needs repair and its config can't be trusted: the\nlisted fields of its data hold defaults, not the configuration, and\nmean nothing.",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "description": "Why the config can't be trusted.",
+          "type": "string"
+        },
+        "unavailable": {
+          "description": "The fields left at defaults, by their JSON path (`agents[].policy`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "reason",
+        "unavailable"
+      ]
+    },
     "DiagnosticOut": {
       "type": "object",
       "properties": {
@@ -1627,6 +2430,17 @@
           "items": {
             "$ref": "#/$defs/LocationOut"
           }
+        },
+        "facts": {
+          "description": "What it's about, as data, so a caller needn't parse `message`:\none field per fact kind, omitted when it holds none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FactsOut"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1660,6 +2474,16 @@
         "authority.field_in_turn",
         "config.unknown_workspace",
         "config.graph_v2_unsupported",
+        "context.no_lifetime",
+        "context.past_until",
+        "context.over_limit",
+        "context.foreign_pin",
+        "context.stale_pin",
+        "context.not_pinned",
+        "context.pins_by_command",
+        "context.not_ruled",
+        "context.left_out",
+        "context.bad_block",
         "frontmatter.missing_open",
         "frontmatter.unclosed",
         "frontmatter.blank_line",
@@ -1704,6 +2528,8 @@
         "node.ambiguous",
         "node.resolved",
         "node.exists",
+        "node.body_empty",
+        "node.body_invalid",
         "node.none_ready",
         "node.not_work",
         "node.heading_missing",
@@ -1724,6 +2550,7 @@
         "goal.multiple_active",
         "goal.none_active",
         "goal.not_goal",
+        "goal.ledger_unreadable",
         "edge.missing_target",
         "edge.prev_next_asymmetric",
         "edge.cycle",
@@ -1753,18 +2580,23 @@
         "coord.observation_raced",
         "coord.key_reused",
         "coord.duplicate_lease",
+        "coord.held_by_session",
         "coord.sync_needed",
         "coord.sync_failed",
         "coord.path_missing",
+        "claim.template_body",
         "coord.lease_limit",
         "coord.merge_conflict",
         "coord.lease_shared",
         "coord.lease_other_branch",
         "coord.node_done",
+        "coord.claimed_in_turn",
         "coord.contains_abandoned",
         "coord.store_failed",
         "coord.store_restored",
         "coord.store_upgraded",
+        "coord.store_too_new",
+        "coord.store_upgrade_needed",
         "coord.store_weak_sync",
         "coord.authority_failed",
         "coord.authority_remote",
@@ -1786,12 +2618,17 @@
         "msg.secret_refused",
         "msg.id_reused",
         "msg.no_recipients",
+        "msg.recipient_unknown",
         "msg.unknown_message",
         "msg.unknown_context",
         "msg.not_holder",
         "msg.not_shown",
         "msg.not_sender",
         "msg.wait_timeout",
+        "msg.wake_polling",
+        "msg.wake_missed",
+        "msg.head_watch_off",
+        "msg.replay_passed_over",
         "channel.unknown",
         "channel.exists",
         "channel.not_member",
@@ -1809,15 +2646,23 @@
         "entry.fix_after_range",
         "entry.not_covered",
         "entry.range_mismatch",
+        "entry.head_mismatch",
         "entry.unknown_commit",
         "entry.git",
+        "entry.round_cap",
+        "entry.verify_refused",
+        "entry.not_withdrawable",
+        "entry.round_withdrawn",
         "entry.gate_failed",
+        "entry.head_unmerged",
         "ledger.out_of_scope",
         "mcp.call_timeout",
         "mcp.cli_failed",
         "run.unknown_agent",
         "run.agent_failed",
+        "run.limit_reached",
         "run.sandbox_mismatch",
+        "run.stopped",
         "run.no_reply",
         "run.mail_failed",
         "run.progress_invalid",
@@ -1827,6 +2672,7 @@
         "run.branch_refused",
         "run.too_many_failures",
         "run.cwd_outside",
+        "run.harness_orphaned",
         "install.unmergeable",
         "install.unsupported_layout",
         "install.legacy_projections",
@@ -1840,10 +2686,17 @@
         "skill.mirror_targets_unsupported",
         "skill.ref_mode",
         "skill.exists",
+        "skill.link_broken",
+        "skill.unknown_command",
+        "skill.key_translated",
+        "skill.key_ignored",
+        "skill.include_unresolved",
+        "skill.rule_uncited",
         "init.needs_migrate",
         "init.conflict",
         "init.unexplained",
         "init.graph_fetched",
+        "init.work_needed",
         "usage.deprecated",
         "migrate.plan_mismatch",
         "migrate.dirty",
@@ -1905,6 +2758,13 @@
         "graph.config_invalid",
         "graph.identity_mismatch",
         "graph.checkout_missing",
+        "graph.checkout_dirty",
+        "graph.checkout_diverged",
+        "graph.ref_mode",
+        "graph.checkout_outside_mdkg",
+        "graph.checkout_blocked",
+        "graph.commit_secret",
+        "graph.commit_unsupported",
         "graph.identity_unrecorded",
         "graph.identity_unset",
         "graph.authority_invalid",
@@ -1959,16 +2819,28 @@
         "graph.no_code_base",
         "graph.unsupported",
         "graph.write_noop",
+        "graph.unmerged",
+        "graph.needs_repair",
+        "refs.foreign_missing",
+        "refs.foreign_stale_type",
+        "refs.map_mismatch",
+        "usage.bad_map",
         "msg.reserved_id",
         "store.read_only",
+        "store.read_would_create",
+        "store.side_file_created",
+        "store.upgrade_refused",
         "store.integrity",
         "run.not_logged_in",
         "run.supervisor_exited",
         "run.mail_set_aside",
         "run.loop_paused",
+        "run.spawn_guard",
         "run.wrapper_refused",
         "run.login_required",
         "run.turn_active",
+        "run.caller_untrusted",
+        "run.caller_unreadable",
         "run.no_base",
         "flow.digest_too_large",
         "entry.verdict_unbacked",
@@ -1984,7 +2856,46 @@
         "req.vague",
         "req.not_question",
         "req.bad_relation",
-        "req.relation_on_design"
+        "req.relation_on_design",
+        "source.authority_node",
+        "source.wrong_type",
+        "main.no_ref",
+        "main.unobserved",
+        "main.stale",
+        "projection.newer",
+        "projection.over_budget",
+        "session.no_incarnation",
+        "session.stale_incarnation",
+        "session.not_found",
+        "session.bad_transition",
+        "session.bad_reason",
+        "session.key_reused",
+        "session.task_busy",
+        "session.turn_mismatch",
+        "session.ended",
+        "session.lease_wait",
+        "queue.not_found",
+        "queue.bad_transition",
+        "queue.key_reused",
+        "queue.not_holder",
+        "source.unknown",
+        "source.bad_digest",
+        "source.missing_path",
+        "source.missing_anchor",
+        "source.drift",
+        "source.not_cached",
+        "source.machine_local",
+        "source.exists",
+        "source.too_large",
+        "source.cache_full",
+        "source.protocol_refused",
+        "guard.config_missing",
+        "guard.config_invalid",
+        "guard.violation",
+        "guard.not_measured",
+        "history.unknown_commit",
+        "history.no_merge_base",
+        "history.unreadable"
       ]
     },
     "SeverityName": {
@@ -2012,6 +2923,71 @@
       },
       "required": [
         "path"
+      ]
+    },
+    "FactsOut": {
+      "description": "A diagnostic's facts, by kind. The kinds are closed, each with one\nfixed shape; a kind is added in a minor release and never reshaped.",
+      "type": "object",
+      "properties": {
+        "turns": {
+          "description": "Turns that may still run (`run.harness_orphaned`), each as\n`agents status --json` lists it in `harness_turns`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TurnFactOut"
+          }
+        }
+      }
+    },
+    "TurnFactOut": {
+      "description": "A turn that may still run: an `agents status --json` `harness_turns`\nitem, field for field.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string"
+        },
+        "state": {
+          "description": "`live`, `orphaned` or `uncertain`.",
+          "type": "string"
+        },
+        "pid": {
+          "description": "The harness's pid and the group it leads, once spawned.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "group": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "deadline": {
+          "description": "The turn's term, when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "description": "The code the turn is held under, when no launcher runs it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "turn_id",
+        "state",
+        "pid",
+        "group",
+        "deadline",
+        "code"
       ]
     }
   }

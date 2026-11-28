@@ -11,17 +11,19 @@
     "tolerant": false,
     "limits": {"max_files": 100000, "max_file_bytes": 8388608, "max_total_bytes": 536870912, "max_depth": 64}
   },
+  "sources": {"limits": {"max_file_bytes": 8388608, "max_target_bytes": 67108864, "max_files": 10000}, "excerpt_budget": 2000},
   "customization": {"skill_mirrors": {"targets": [".agents/skills", ".claude/skills"]}},
   "coordination": {"leases": {"default": "exclusive", "paths": [], "unleased": "warn", "scope": "repository"}},
-  "orchestration": {"branch": "agent/{agent}", "worktree": ".worktrees/{agent}"},
+  "orchestration": {"branch": "agent/{agent}", "worktree": ".worktrees/{agent}",
+    "lease_requests": {"stale_after_minutes": 15}},
   "agents": {"defaults": {
     "trigger": "mail",
     "shape": {"kind": "batch", "max": 20},
-    "session": "resume",
+    "session": "fresh-per-task",
     "loop_guard": {"turns": 10, "window_secs": 3600},
     "concurrency": null,
     "timeout": null,
-    "retry": "none",
+    "retry": "backoff",
     "budget": null,
     "auth": {"prefer": "subscription", "api_key_fallback": false}
   }}

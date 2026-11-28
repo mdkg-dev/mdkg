@@ -1,7 +1,7 @@
 [package]
 name = "mdkg-format"
-version = "0.7.4"
-description = "Parse and write mdkg markdown + frontmatter nodes. Internal to mdkg, no stable API; depend on the mdkg binary"
+version = "0.7.5"
+description = "Shared memory and traffic control for coding agents. Parse and write mdkg markdown + frontmatter nodes. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -16,6 +16,8 @@ default = ["mint"]
 mint = ["dep:uuid"]
 # Native configuration file reads; pure merge/origin support needs no I/O.
 settings-fs = ["dep:rustix"]
+# Sync a pinned directory descriptor with the OS's full durability barrier.
+directory-fd = ["dep:rustix"]
 
 [dependencies]
 serde.workspace = true

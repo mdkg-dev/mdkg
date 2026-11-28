@@ -21,6 +21,8 @@ pub mod merkle;
 pub mod record;
 pub mod store;
 
-pub use envelope::{Draft, Envelope, PayloadRef, Retention, TraceContext, Visibility};
+pub use envelope::{
+    Draft, Envelope, PayloadRef, Retention, TraceContext, Visibility, valid_traceparent,
+};
 pub use hlc::{Clock, Hlc};
 pub use log::{AppendError, Appended, Log};

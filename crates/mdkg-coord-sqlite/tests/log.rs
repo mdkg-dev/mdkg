@@ -287,8 +287,10 @@ fn mail_records_carry_digests_never_bodies() {
     let (m, _) = s.send(&post("m1", "the secret plan")).unwrap();
     // A retry of the same send stores nothing new.
     assert!(s.send(&post("m1", "the secret plan")).unwrap().1);
-    // Shown to b first: an ack needs that, and it records nothing.
+    // Shown to b first: an ack needs that. Only the first showing records,
+    // with its time since send.
     s.mark_shown(&[Shown::of(&m)], &["b".into()], 1).unwrap();
+    s.mark_shown(&[Shown::of(&m)], &["b".into()], 2).unwrap();
     s.ack(&["m1".into()], &["b".into()], "b", None, Some("did it"), 2)
         .unwrap();
     s.ack(&["m1".into()], &["b".into()], "b", None, Some("did it"), 3)
@@ -304,6 +306,7 @@ fn mail_records_carry_digests_never_bodies() {
             "room.create",
             "room.join",
             "msg.send",
+            "msg.shown",
             "msg.ack",
             "room.leave"
         ]
@@ -316,11 +319,95 @@ fn mail_records_carry_digests_never_bodies() {
     assert_eq!(r[3].subject, ["msg:m1", "room:r"]);
     assert_eq!(r[3].actor, "a");
     assert_eq!(
-        r[4].body["acked"],
-        json!([{"message_id": "m1", "mailbox": "b"}])
+        r[4].body["shown"],
+        json!([{"message_id": "m1", "mailbox": "b", "age_ms": 0}])
     );
-    assert_eq!(r[4].actor, "b");
-    assert_eq!(r[5].body["removed"], json!(["c"]));
+    assert_eq!(r[4].subject, ["msg:m1"]);
+    assert_eq!(
+        r[5].body["acked"],
+        json!([{"message_id": "m1", "mailbox": "b", "age_ms": 1}])
+    );
+    assert_eq!(r[5].actor, "b");
+    assert_eq!(r[6].body["removed"], json!(["c"]));
+    s.verify_log().unwrap();
+}
+
+/// A question's answer is recorded once, by the first reply from one of
+/// its recipients, with the question's age then; shows and acks carry
+/// their time since send.
+#[test]
+fn answers_shows_and_acks_record_their_latency() {
+    let dir = Scratch::new("answered");
+    let mut s = dir.store();
+    let direct =
+        |id: &str, kind: &str, from: &str, to: &str, refs: &[&str], now_ms: u64| Outgoing {
+            message_id: id.into(),
+            context_id: None,
+            kind: kind.into(),
+            sender: from.into(),
+            via: None,
+            sender_mailboxes: vec![from.into()],
+            to: To::Mailboxes(vec![to.into()]),
+            reference_ids: refs.iter().map(|r| r.to_string()).collect(),
+            parts: json!([{"kind": "text", "text": "SYNTHETIC_BODY"}]),
+            retention: Retention::Durable,
+            human_hold_days: 7,
+            now_ms,
+        };
+    let (q, _) = s
+        .send(&direct("q1", "question", "a", "b", &[], 1_000))
+        .unwrap();
+    let (n, _) = s.send(&direct("n1", "note", "a", "b", &[], 1_000)).unwrap();
+    s.mark_shown(&[Shown::of(&q), Shown::of(&n)], &["b".into()], 1_500)
+        .unwrap();
+    s.ack(&["q1".into()], &["b".into()], "b", None, None, 4_000)
+        .unwrap();
+    // The question's own sender following it up answers nothing: the
+    // question never reached it.
+    s.send(&direct("x1", "note", "a", "b", &["q1"], 5_000))
+        .unwrap();
+    // A reply to a note answers nothing either.
+    s.send(&direct("r0", "note", "b", "a", &["n1"], 5_500))
+        .unwrap();
+    // b's reply answers it; b's second reply doesn't answer it again.
+    s.send(&direct("r1", "note", "b", "a", &["q1"], 6_000))
+        .unwrap();
+    s.send(&direct("r2", "note", "b", "a", &["q1"], 7_000))
+        .unwrap();
+    let r = records(&s);
+    let of = |kind: &str| -> Vec<&Record> { r.iter().filter(|x| x.kind == kind).collect() };
+    let shown = of("msg.shown");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(
+        shown[0].body["shown"],
+        json!([
+            {"message_id": "q1", "mailbox": "b", "age_ms": 500},
+            {"message_id": "n1", "mailbox": "b", "age_ms": 500}
+        ])
+    );
+    assert_eq!(shown[0].subject, ["msg:q1", "msg:n1"]);
+    let acks = of("msg.ack");
+    assert_eq!(
+        acks[0].body["acked"],
+        json!([{"message_id": "q1", "mailbox": "b", "age_ms": 3_000}])
+    );
+    let answered = of("msg.answered");
+    assert_eq!(answered.len(), 1, "{answered:?}");
+    assert_eq!(answered[0].actor, "b");
+    assert_eq!(answered[0].subject, ["msg:q1", "msg:r1"]);
+    assert_eq!(
+        serde_json::Value::Object(answered[0].body.clone()),
+        json!({"question": "q1", "answer": "r1", "kind": "question", "by": "b", "age_ms": 5_000})
+    );
+    // The answer record follows its reply's send record.
+    let at = |kind: &str, id: &str| {
+        r.iter()
+            .position(|x| x.kind == kind && x.subject.contains(&format!("msg:{id}")))
+            .unwrap()
+    };
+    assert_eq!(at("msg.answered", "r1"), at("msg.send", "r1") + 1);
+    let text = s.log_texts().unwrap().join("\n");
+    assert!(!text.contains("SYNTHETIC_BODY"), "no body in the log");
     s.verify_log().unwrap();
 }
 
@@ -336,7 +423,7 @@ fn an_import_lands_once_with_its_own_times() {
     let imported = vec![
         Imported {
             ts_ms: 1_000,
-            actor: "nick".into(),
+            actor: "peer".into(),
             kind: "legacy.event".into(),
             subject: vec!["legacy:task-19".into()],
             body: body.clone(),
@@ -385,7 +472,7 @@ fn a_snapshot_is_a_copy_restore_takes() {
     drop(store);
     let copy = mdkg_coord_sqlite::snapshot(&dir.db(), "migrate").unwrap();
     assert!(
-        copy.ends_with("coord.sqlite.pre-5+msg5-to-migrate.sqlite"),
+        copy.ends_with("coord.sqlite.pre-7+msg5-to-migrate.sqlite"),
         "{copy:?}"
     );
     let listed = mdkg_coord_sqlite::backups(&dir.db()).unwrap();
@@ -607,7 +694,7 @@ fn restore_if_head_refuses_once_the_head_moved() {
     let mut store = dir.store();
     let one = Imported {
         ts_ms: 1,
-        actor: "nick".into(),
+        actor: "peer".into(),
         kind: "legacy.event".into(),
         subject: vec![],
         body: serde_json::Map::new(),
@@ -665,14 +752,14 @@ fn imported_bodies_stay_opaque() {
     let records = vec![
         Imported {
             ts_ms: 1,
-            actor: "nick".into(),
+            actor: "peer".into(),
             kind: "legacy.custom".into(),
             subject: vec![],
             body: custom,
         },
         Imported {
             ts_ms: 2,
-            actor: "nick".into(),
+            actor: "peer".into(),
             kind: "lease.claim".into(),
             subject: vec![],
             body: claim_body,
@@ -724,7 +811,7 @@ fn imports_skip_what_the_chain_already_holds() {
         body.insert("migrate_digest".into(), json!(digest));
         Imported {
             ts_ms: 1_000 + n as u64,
-            actor: "nick".into(),
+            actor: "peer".into(),
             kind: "legacy.event".into(),
             subject: vec![],
             body,
@@ -788,4 +875,66 @@ fn imports_skip_what_the_chain_already_holds() {
         .import_records("plan-plain", &[plain.clone(), plain])
         .unwrap();
     assert_eq!((again.appended, again.skipped), (3, 0));
+}
+
+/// A call's records name its actor and carry its trace, on its own thread
+/// only and for its length: one process runs calls for many actors (an
+/// MCP server, `serve`), so neither is the process's alone.
+#[test]
+fn a_call_s_records_name_its_actor_and_trace_on_its_thread_only() {
+    use mdkg_coord_sqlite::log::{record_traceparent, set_record_traceparent, with_call_record};
+    const TRACE: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    const SERVER: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    let dir = Scratch::new("call-record");
+    let db = dir.db();
+    let mut store = dir.store();
+    store.execute(&register("w/before.md")).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut other = Store::open_with(&db, 1_000, Upgrade::Allow).expect("store");
+            with_call_record("lane-b", Some("not a trace"), || {
+                assert_eq!(record_traceparent(), None, "an invalid trace is left out");
+                other.execute(&register("w/b.md")).unwrap();
+            });
+        })
+        .join()
+        .unwrap();
+        with_call_record("lane-a", Some(TRACE), || {
+            assert_eq!(record_traceparent().as_deref(), Some(TRACE));
+            store.execute(&register("w/a.md")).unwrap();
+        });
+    });
+    // After the call, the thread is back to the process's own (none here).
+    assert_eq!(record_traceparent(), None);
+    store.execute(&register("w/after.md")).unwrap();
+    // A process with a trace of its own (a server's `--traceparent`): its
+    // records outside a call carry it, and a call that names no trace
+    // carries none, not the server's. This test alone in this file sets the
+    // process's trace, after its checks of a process with none.
+    assert!(set_record_traceparent(SERVER));
+    assert_eq!(record_traceparent().as_deref(), Some(SERVER));
+    with_call_record("lane-c", None, || {
+        assert_eq!(record_traceparent(), None, "no trace of the server's");
+        store.execute(&register("w/c.md")).unwrap();
+    });
+    store.execute(&register("w/server.md")).unwrap();
+    let named: Vec<(String, Option<String>)> = records(&store)
+        .into_iter()
+        .filter(|r| r.kind != GENESIS)
+        .map(|r| {
+            let trace = r.body.get("traceparent").and_then(|v| v.as_str());
+            (r.actor, trace.map(str::to_owned))
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("mdkg".into(), None),
+            ("lane-b".into(), None),
+            ("lane-a".into(), Some(TRACE.into())),
+            ("mdkg".into(), None),
+            ("lane-c".into(), None),
+            ("mdkg".into(), Some(SERVER.into())),
+        ]
+    );
 }

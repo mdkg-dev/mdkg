@@ -32,9 +32,9 @@ impl AuthCommand {
 }
 
 pub fn run(c: &AuthCommand) -> u8 {
-    if std::env::var_os(mdkg_run::profile::TURN_MARK).is_some_and(|mark| !mark.is_empty()) {
+    if std::env::var_os(mdkg_ops::caller::TURN_MARK).is_some_and(|mark| !mark.is_empty()) {
         eprintln!("error: auth is refused in an agent turn");
-        return mdkg_graph::ErrorKind::Usage.exit_code();
+        return mdkg_api::ErrorKind::Usage.exit_code();
     }
     match c {
         AuthCommand::Key { provider } => {
@@ -62,7 +62,7 @@ pub fn run(c: &AuthCommand) -> u8 {
                         .is_err()
                     {
                         // Not bad arguments: a failure (the exit-code contract).
-                        return mdkg_graph::ErrorKind::Failure.exit_code();
+                        return mdkg_api::ErrorKind::Failure.exit_code();
                     }
                     0
                 }
@@ -71,7 +71,7 @@ pub fn run(c: &AuthCommand) -> u8 {
                     if let Some(h) = e.hint {
                         eprintln!("hint: {h}");
                     }
-                    mdkg_graph::ErrorKind::Failure.exit_code()
+                    mdkg_api::ErrorKind::Failure.exit_code()
                 }
             }
         }

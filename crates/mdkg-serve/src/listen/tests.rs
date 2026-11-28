@@ -204,8 +204,9 @@ impl HttpConnection for TestConn {
 
 /// A person key verifier over fake signatures: `pk-ann` verifies Present
 /// (an attested FIDO2 key whose assertion has neither backup flag),
-/// `pk-file` machine grade. Wire's real grading, BE and BS included, is
-/// what `a_backed_up_assertion_can_t_approve_remotely` runs through.
+/// `pk-file` machine grade. Wire's real verifier, BE and BS included, is
+/// what `a_fido2_assertion_verifies_through_wire_s_person_verifier` runs
+/// through.
 struct Persons;
 
 impl PersonVerifier for Persons {
@@ -396,12 +397,22 @@ const fn op(name: &'static str, method: Method, path: &'static str, class: Class
         cli: &["x"],
         mcp: &[],
         http: Some(Route { method, path }),
+        mcp_schemas: None,
         input_schema: "s",
         output_schema: "s",
         keyed: Keyed::Accepted,
         class,
         person: Person::Signed,
         remote_plan: false,
+        authority_leg: false,
+        idempotent: true,
+        store_opening: mdkg_ops::registry::StoreOpening::Checked,
+        graph_files: false,
+        needs_actor: true,
+        handler: None,
+        stream: None,
+        when: None,
+        scope: mdkg_ops::Scope::Graph,
     }
 }
 
@@ -422,9 +433,9 @@ static OPS: &[OpSpec] = &[
         Class::Host,
     ),
     op(
-        PERSON_APPROVE,
+        "agents.retire",
         Method::Post,
-        "/v1/persons/{id}:approve",
+        "/v1/agents/{name}:retire",
         Class::Operator,
     ),
 ];
@@ -676,11 +687,11 @@ fn each_request_reads_fresh() {
         query: None,
         headers: vec![],
     };
-    let before = mdkg_git::fresh_reads_count();
+    let before = mdkg_api::git_env::fresh_reads_count();
     for _ in 0..2 {
         assert_eq!(once(&w, Listener::Unix, &head, b"").0.status, 200);
     }
-    assert!(mdkg_git::fresh_reads_count() >= before + 2);
+    assert!(mdkg_api::git_env::fresh_reads_count() >= before + 2);
 }
 
 #[test]
@@ -740,8 +751,10 @@ fn a_tampered_path_gets_the_authentication_error_not_the_route_s() {
 }
 
 #[test]
-fn host_class_and_machine_only_approval_are_refused_on_every_listener() {
-    // #8984, #8901, Terra 3 #9112: the host's own key included.
+fn host_class_is_refused_on_every_listener_and_the_kernel_judges_the_rest() {
+    // #8984: the host's own key included. The router names no other
+    // operation (P2SERVE F1): a machine-signed write reaches its handler,
+    // and the kernel decides.
     let w = world();
     for on in [Listener::Unix, Listener::Tcp] {
         let (mut c, t) = connect(&w, on);
@@ -754,36 +767,23 @@ fn host_class_and_machine_only_approval_are_refused_on_every_listener() {
         drop(r);
         t.join().expect("join");
     }
-    // Each refusal before the body closes its connection (#9464), so
-    // each request has its own.
     let body = b"{}";
-    let head = Req::post("/v1/persons/p1:approve", &w.boot, body)
-        .header("content-type", "application/json")
-        .signed();
-    let (a, _) = once(&w, Listener::Unix, &head, body);
-    assert_eq!(
-        (a.code().as_str(), a.reason().as_str()),
-        ("api.person_signature_required", "person_signature")
-    );
-    assert!(a.closes(), "refused with its body unread");
-    let head = Req::post("/v1/persons/p1:approve", &w.boot, body)
-        .header("content-type", "application/json")
-        .header("mdkg-actor", "human:ann")
-        .person_signed("pk-file", key_of("pk-file"));
-    assert_eq!(
-        once(&w, Listener::Unix, &head, body).0.reason(),
-        "present_required"
-    );
-    let head = Req::post("/v1/persons/p1:approve", &w.boot, body)
-        .header("content-type", "application/json")
-        .header("mdkg-actor", "human:ann")
-        .person_signed("pk-ann", key_of("pk-ann"));
-    let (a, _) = once(&w, Listener::Unix, &head, body);
-    assert_eq!(
-        (a.status, a.body.as_slice()),
-        (200, PERSON_APPROVE.as_bytes())
-    );
-    assert!(!a.closes());
+    for head in [
+        Req::post("/v1/agents/a1:retire", &w.boot, body)
+            .header("content-type", "application/json")
+            .signed(),
+        Req::post("/v1/agents/a1:retire", &w.boot, body)
+            .header("content-type", "application/json")
+            .header("mdkg-actor", "human:ann")
+            .person_signed("pk-file", key_of("pk-file")),
+    ] {
+        let (a, _) = once(&w, Listener::Unix, &head, body);
+        assert_eq!(
+            (a.status, a.body.as_slice()),
+            (200, b"agents.retire".as_slice())
+        );
+        assert!(!a.closes());
+    }
 }
 
 #[test]
@@ -794,7 +794,6 @@ fn each_route_s_body_cap_refuses_unread_and_closes() {
     let w = world();
     let smuggled = b"GET / HTTP/1.1\r\n\r\n";
     for (method, path, cap) in [
-        ("POST", "/v1/persons/p1:approve", 128 * 1024),
         ("POST", "/persons:enroll", 32 * 1024),
         (
             "POST",
@@ -820,11 +819,11 @@ fn each_route_s_body_cap_refuses_unread_and_closes() {
         assert!(a.closes(), "{path}");
         assert!(!more, "{path}: the body was not a request");
     }
-    // Under the cap, the approval's body is read.
+    // Under the global cap, an operation's body is read.
     let (mut c, t) = connect(&w, Listener::Unix);
     let mut r = BufReader::new(c.try_clone().expect("clone"));
     let body = vec![b'r'; 100 * 1024];
-    let head = Req::post("/v1/persons/p1:approve", &w.boot, &body)
+    let head = Req::post("/v1/agents/a1:retire", &w.boot, &body)
         .header("content-type", "application/json")
         .header("mdkg-actor", "human:ann")
         .person_signed("pk-ann", key_of("pk-ann"));
@@ -947,7 +946,7 @@ fn head_is_a_bodiless_405_and_closes() {
     let w = world();
     for (path, allow) in [
         ("/v1/nodes/n1", Some("GET")),
-        ("/v1/persons/p1:approve", Some("POST")),
+        ("/v1/agents/a1:retire", Some("POST")),
         ("/", Some("GET")),
         ("/v1/nope", None),
     ] {
@@ -1261,7 +1260,7 @@ fn a_body_that_isn_t_json_is_415_unread() {
     let body = b"{}";
     for ct in [None, Some("text/plain"), Some("application/jsonx")] {
         let mut req =
-            Req::post("/v1/persons/p1:approve", &w.boot, body).header("mdkg-actor", "human:ann");
+            Req::post("/v1/agents/a1:retire", &w.boot, body).header("mdkg-actor", "human:ann");
         if let Some(ct) = ct {
             req = req.header("content-type", ct);
         }
@@ -1274,7 +1273,7 @@ fn a_body_that_isn_t_json_is_415_unread() {
         );
         assert!(a.closes() && !more, "{ct:?}");
     }
-    let head = Req::post("/v1/persons/p1:approve", &w.boot, body)
+    let head = Req::post("/v1/agents/a1:retire", &w.boot, body)
         .header("content-type", "application/json; charset=utf-8")
         .header("mdkg-actor", "human:ann")
         .person_signed("pk-ann", key_of("pk-ann"));
@@ -1349,13 +1348,13 @@ impl mdkg_ops::wire::Signer for Fido2 {
 }
 
 #[test]
-fn a_backed_up_assertion_can_t_approve_remotely() {
+fn a_fido2_assertion_verifies_through_wire_s_person_verifier() {
     // Orchestrator #9808, through wire's real PersonVerifier (#10676,
     // #10681 item 4): a FIDO2 key enrolled with a verified attestation
-    // approves remotely while its assertion sets neither backup flag. One
-    // setting BE or BS grades machine grade, whatever enrolment
-    // recorded, so the approval is refused. Wire's client signs, and the
-    // Gate checks with wire's strict Ed25519.
+    // signs for its human, with or without a backup flag. Wire's client
+    // signs, and the Gate checks with wire's strict Ed25519. What a grade
+    // allows is the kernel's to judge (P2SERVE F1); the grade itself is
+    // `verify::tests::a_person_key_s_grade_maps_to_machine_grade`.
     const UP: u8 = 0x01;
     const BE: u8 = 0x08;
     const BS: u8 = 0x10;
@@ -1381,8 +1380,8 @@ fn a_backed_up_assertion_can_t_approve_remotely() {
         machine.public_key(),
         Limits::default(),
     );
-    let approve = |flags: u8, nonce: u8| {
-        let mut req = mdkg_wire::sign::Outgoing::new("POST", "/v1/persons/p1:approve", None);
+    let write = |flags: u8, nonce: u8| {
+        let mut req = mdkg_wire::sign::Outgoing::new("POST", "/v1/agents/a1:retire", None);
         for (n, v) in [
             ("Mdkg-Graph", GRAPH),
             ("Mdkg-Boot", w.boot.as_str()),
@@ -1416,18 +1415,25 @@ fn a_backed_up_assertion_can_t_approve_remotely() {
         };
         once(&w, Listener::Unix, &head, &req.body).0
     };
-    let a = approve(UP, 1);
-    assert_eq!(a.status, 200, "neither flag: Present, so approved");
-    assert_eq!(w.calls.ops.lock().expect("lock").len(), 1);
-    for (flags, nonce) in [(UP | BE, 2), (UP | BS, 3), (UP | BE | BS, 4)] {
-        let a = approve(flags, nonce);
-        assert_eq!(
-            (a.code().as_str(), a.reason().as_str()),
-            ("api.person_signature_required", "present_required"),
-            "flags {flags:#x}"
-        );
+    for (flags, nonce) in [(UP, 1), (UP | BE, 2), (UP | BS, 3), (UP | BE | BS, 4)] {
+        assert_eq!(write(flags, nonce).status, 200, "flags {flags:#x}");
     }
-    assert_eq!(w.calls.ops.lock().expect("lock").len(), 1, "none approved");
+    let people: Vec<_> = w
+        .calls
+        .verified
+        .lock()
+        .expect("lock")
+        .iter()
+        .map(|v| {
+            v.as_ref()
+                .and_then(|v| v.person())
+                .map(|(k, h)| (k.to_owned(), h.to_owned()))
+        })
+        .collect();
+    assert_eq!(
+        people,
+        vec![Some(("pk-ann".to_owned(), "human:ann".to_owned())); 4]
+    );
 }
 
 #[test]
@@ -1693,7 +1699,7 @@ fn a_signed_request_s_body_of_another_media_type_is_415_unread() {
     // the body is read; the connection closes.
     let w = world();
     let body = b"{}";
-    let head = Req::post("/v1/persons/p1:approve", &w.boot, body)
+    let head = Req::post("/v1/agents/a1:retire", &w.boot, body)
         .header("content-type", "text/plain")
         .header("mdkg-actor", "human:ann")
         .person_signed("pk-ann", key_of("pk-ann"));
@@ -2138,12 +2144,6 @@ fn a_stream_write_stuck_past_the_stall_limit_is_cut() {
     drop(c);
     drop(r);
     assert_eq!(joined, Ok(true), "cut at the stall limit");
-}
-
-#[test]
-fn rfc3339_times_are_to_the_millisecond() {
-    assert_eq!(rfc3339_ms(0), "1970-01-01T00:00:00.000Z");
-    assert_eq!(rfc3339_ms(1_793_329_718_123), "2026-10-30T03:08:38.123Z");
 }
 
 #[test]
@@ -2668,11 +2668,11 @@ fn every_handler_gets_a_request_whose_verified_is_ready_for_the_kernel() {
     // dispatch.
     let (w, fanout) = streaming(1 << 20, Limits::default());
     let body = b"{}";
-    let approve = Req::post("/v1/persons/p1:approve", &w.boot, body)
+    let write = Req::post("/v1/agents/a1:retire", &w.boot, body)
         .header("content-type", "application/json")
         .header("mdkg-actor", "human:ann")
         .person_signed("pk-ann", key_of("pk-ann"));
-    assert_eq!(once(&w, Listener::Unix, &approve, body).0.status, 200);
+    assert_eq!(once(&w, Listener::Unix, &write, body).0.status, 200);
     let read = Req::get("/v1/nodes/n1", &w.boot).signed();
     assert_eq!(once(&w, Listener::Tcp, &read, b"").0.status, 200);
     let (mut c, t) = connect(&w, Listener::Unix);

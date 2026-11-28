@@ -1,60 +1,49 @@
-//! Executable identity shared by PATH selection and diagnostics.
+//! The program the launcher names to its agents: this binary, as their
+//! turns, allow rules, MCP configs and agent commands call it. The
+//! launcher's own knowledge: the kernel holds no launcher program
+//! (PROGRAMOPT).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// When `p` is the launcher that cargo-dist's npm package puts on PATH,
-/// the folder holding the binary it starts and that binary's name. The
-/// launcher is `run-<name>.js`, whose body is `run("<name>")` from
-/// `./binary`, and it keeps the binaries in `node_modules/.bin_real`
-/// beside it. The package's other scripts (`install.js`) don't count.
-pub fn npm_launcher(p: &Path) -> Option<(PathBuf, String)> {
-    use std::io::Read;
-    let real = std::fs::canonicalize(p).ok()?;
-    let name = real
-        .file_name()?
-        .to_str()?
-        .strip_prefix("run-")?
-        .strip_suffix(".js")?
-        .to_string();
-    let mut text = String::new();
-    std::fs::File::open(&real)
-        .ok()?
-        .take(4096)
-        .read_to_string(&mut text)
-        .ok()?;
-    let call = format!("run({});", serde_json::to_string(&name).ok()?);
-    let launches = text.lines().any(|l| l.trim() == call)
-        && text
-            .lines()
-            .any(|l| l.trim() == r#"const { run } = require("./binary");"#);
-    let dir = real.parent()?.join("node_modules").join(".bin_real");
-    (launches && dir.is_dir()).then_some((dir, name))
-}
+use mdkg_session::program::runs_program;
 
-/// Whether running `p` runs the program `exe`: it is `exe`, or the npm
-/// package's launcher for it.
-pub fn runs_program(p: &Path, exe: &Path) -> bool {
-    if same_program(p, exe) {
-        return true;
-    }
-    let (Some((dir, name)), Some(file)) = (npm_launcher(p), exe.file_name()) else {
-        return false;
+/// This binary, as the launcher names it to its agents: the `mdkg`
+/// program their turns run and their allow rules name, and the one MCP
+/// configs and agent commands start. Its bare file name when that name on
+/// `PATH` is this same file or cargo-dist's npm launcher for it, so
+/// upgrades that move the binary keep working. Otherwise its path as
+/// invoked, absolute but with links left as they are, so `mdkg` never
+/// means whatever else `PATH` finds under that name (0.6.0's CLI on many
+/// machines). The launcher's own knowledge: the kernel holds no launcher
+/// program.
+pub fn this_binary() -> PathBuf {
+    let Ok(exe) = std::env::current_exe() else {
+        return PathBuf::from("mdkg");
     };
-    let stem = file.to_string_lossy();
-    stem.strip_suffix(".exe").unwrap_or(&stem) == name && same_program(&dir.join(file), exe)
-}
-
-fn same_program(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
-        _ => false,
+    let exe = std::path::absolute(&exe).unwrap_or(exe);
+    match exe.file_name() {
+        Some(name) if on_path(name).is_some_and(|found| runs_program(&found, &exe)) => {
+            PathBuf::from(name)
+        }
+        _ => exe,
     }
 }
 
-/// Whether two PATH selections invoke the same file, directly or through
-/// cargo-dist's npm launcher. No byte/build equality or arbitrary wrappers.
-pub fn same_invocation(a: &Path, b: &Path) -> bool {
-    let target = npm_launcher(b).map(|(dir, name)| dir.join(name));
-    runs_program(a, target.as_deref().unwrap_or(b))
+/// The file a shell would run for `name`: the first `PATH` entry holding
+/// an executable file of that name. `None` when an empty or relative entry
+/// comes first, since that one depends on the folder a command runs from,
+/// which differs from agent to agent (review of 16e4ca3).
+fn on_path(name: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = std::env::var_os("PATH")?;
+    for d in std::env::split_paths(&path) {
+        if d.as_os_str().is_empty() || !d.is_absolute() {
+            return None;
+        }
+        let p = d.join(name);
+        if std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+            return Some(p);
+        }
+    }
+    None
 }

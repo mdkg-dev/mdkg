@@ -9,8 +9,8 @@
 
 use serde_json::Value;
 
-use crate::error::RunError;
-use crate::turn::journal;
+use mdkg_session::error::RunError;
+use mdkg_session::journal;
 
 /// Appends `events`, each a type and its data, to the turn's journal.
 pub(crate) fn output(

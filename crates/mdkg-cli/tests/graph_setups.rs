@@ -90,24 +90,50 @@ impl Scratch {
         self.mdkg_in(&self.repo(), args)
     }
 
+    /// Copies the template `name` into the empty checkout folder, building
+    /// it once per build with `build` (given the folder to build in), so
+    /// a test that isn't about creating a repository or a graph runs no
+    /// `git init` or `mdkg init` of its own.
+    fn copy_template(&self, name: &str, build: impl FnOnce(&Path)) {
+        common::template::copy(
+            &format!("graph-setups-{name}"),
+            &[],
+            |dir| {
+                build(dir);
+                common::template::names_none(dir, &self.0);
+            },
+            &self.repo(),
+        );
+    }
+
+    /// A repository on `branch` with one code commit and its own identity
+    /// for commits, built in `dir`.
+    fn build_code(&self, dir: &Path, branch: &str) {
+        self.git_in(dir, &["init", "-q", "-b", branch]);
+        self.git_in(dir, &["config", "user.name", "Graph Test"]);
+        self.git_in(dir, &["config", "user.email", "graph@example.invalid"]);
+        fs::write(dir.join("code.rs"), "fn main() {}\n").expect("code");
+        self.git_in(dir, &["add", "code.rs"]);
+        self.git_in(dir, &["commit", "-q", "-m", "code"]);
+    }
+
     /// A repository on `branch` with one code commit and its own identity
     /// for commits.
     fn code(&self, branch: &str) {
-        self.git(&["init", "-q", "-b", branch]);
-        self.git(&["config", "user.name", "Graph Test"]);
-        self.git(&["config", "user.email", "graph@example.invalid"]);
-        fs::write(self.repo().join("code.rs"), "fn main() {}\n").expect("code");
-        self.git(&["add", "code.rs"]);
-        self.git(&["commit", "-q", "-m", "code"]);
+        self.copy_template(&format!("code-{branch}"), |dir| {
+            self.build_code(dir, branch)
+        });
     }
 
     /// [`Scratch::code`] in ref mode, with the graph created on the graph
     /// ref by `init`.
     fn ref_mode(&self, branch: &str) {
-        self.code(branch);
-        self.git(&["config", "mdkg.graph.ref", GRAPH]);
-        let (code, init) = self.mdkg(&["init", "--json"]);
-        assert_eq!(code, 0, "{init}");
+        self.copy_template(&format!("ref-mode-{branch}"), |dir| {
+            self.build_code(dir, branch);
+            self.git_in(dir, &["config", "mdkg.graph.ref", GRAPH]);
+            let (code, init) = self.mdkg_in(dir, &["init", "--json"]);
+            assert_eq!(code, 0, "{init}");
+        });
     }
 }
 
@@ -387,11 +413,13 @@ impl Scratch {
 
     /// Checkout mode as 0.7.0 has it: the graph committed on `branch`.
     fn checkout_graph(&self, branch: &str) {
-        self.code(branch);
-        let (code, init) = self.mdkg(&["init", "--json"]);
-        assert_eq!(code, 0, "{init}");
-        self.git(&["add", ".mdkg"]);
-        self.git(&["commit", "-q", "-m", "graph"]);
+        self.copy_template(&format!("checkout-graph-{branch}"), |dir| {
+            self.build_code(dir, branch);
+            let (code, init) = self.mdkg_in(dir, &["init", "--json"]);
+            assert_eq!(code, 0, "{init}");
+            self.git_in(dir, &["add", ".mdkg"]);
+            self.git_in(dir, &["commit", "-q", "-m", "graph"]);
+        });
     }
 }
 
@@ -454,6 +482,30 @@ fn local_setup_creates_a_graph_only_ref_from_the_checkout_graph() {
         assert!(notes(&again).contains("(inferred)"), "{again}");
         assert_eq!(s.git(&["rev-parse", GRAPH]), tip);
     }
+}
+
+/// Review 1 F1 (GSWRITES): in ref mode already, a stale `.worktree`
+/// record set twice (both values the same) is unset whole, as `git
+/// config --unset-all` unsets it, and the setup finishes.
+#[test]
+fn a_twice_set_worktree_record_is_unset_whole() {
+    let s = Scratch::new();
+    s.checkout_graph("main");
+    let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    let id: Value = serde_json::from_str(&s.git(&["show", &format!("{GRAPH}:.mdkg/config.json")]))
+        .expect("config");
+    let key = format!(
+        "mdkg.graph.{}.worktree",
+        id["graph_id"].as_str().expect("id")
+    );
+    for _ in 0..2 {
+        s.git(&["config", "--add", &key, "graph"]);
+    }
+    let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(s.config("mdkg.graph.ref").as_deref(), Some(GRAPH), "{v}");
+    assert_eq!(s.config(&key), None, "{v}");
 }
 
 #[test]
@@ -1378,6 +1430,8 @@ fn the_move_to_the_graph_ref_waits_for_open_changesets() {
         serde_json::from_str(&fs::read_to_string(&config).expect("config")).expect("json");
     c["work"] = serde_json::json!({"location": "git"});
     fs::write(&config, c.to_string()).expect("w");
+    let template = common::claimable_work_template(&s.repo(), "task");
+    s.git(&["add", "--", template.to_str().expect("template path")]);
     s.git(&["commit", "-q", "-am", "work in git"]);
     let (code, new) = s.mdkg(&["new", "task", "Open work", "--json"]);
     assert_eq!(code, 0, "{new}");
@@ -5280,4 +5334,65 @@ fn the_legacy_projections_hint_leaves_a_professional_agents_md_alone() {
     assert_eq!(code, 0, "{v}");
     assert_eq!(warned(&v), 0, "{v}");
     assert!(!s.repo().join("AGENTS.md").exists(), "{v}");
+}
+
+/// In ref mode `skills list` and `show` read the graph ref's skills, not
+/// the checkout's (which has no `.mdkg` of its own).
+#[test]
+fn ref_mode_skills_list_and_show_read_the_graph_ref() {
+    let s = Scratch::new();
+    s.ref_mode("main");
+    assert!(!s.repo().join(".mdkg").exists());
+    let (code, list) = s.mdkg(&["skills", "list", "--json"]);
+    assert_eq!(code, 0, "{list}");
+    let slugs: Vec<&str> = list["data"]["skills"]
+        .as_array()
+        .expect("skills")
+        .iter()
+        .filter_map(|s| s["slug"].as_str())
+        .collect();
+    assert!(slugs.contains(&"mdkg-workflow"), "{list}");
+    let (code, show) = s.mdkg(&["skills", "show", "mdkg-workflow", "--json"]);
+    assert_eq!(code, 0, "{show}");
+    assert_eq!(show["data"]["skill"]["slug"], "mdkg-workflow", "{show}");
+}
+
+/// The stats handler reads the same coordinator after the dispatcher
+/// opens a graph whose files live on the graph ref.
+#[test]
+fn ref_mode_lease_stats_reads_the_coordinator_through_the_handler() {
+    let s = Scratch::new();
+    s.ref_mode("main");
+    assert!(!s.repo().join(".mdkg").exists());
+    let (code, stats) = s.mdkg(&["--as", "lane-a", "lease", "stats", "--json"]);
+    assert_eq!(code, 0, "{stats}");
+    assert_eq!(stats["schema"], "mdkg.lease.stats.v1");
+    assert!(stats["data"]["claims"].is_u64(), "{stats}");
+    assert!(stats["data"]["scopes"].is_array(), "{stats}");
+}
+
+#[test]
+fn ref_mode_status_keeps_hand_edits_when_an_ignore_file_cant_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = Scratch::new();
+    s.ref_mode("main");
+    // Make checkout hand edits visible instead of init's edit-folder exclusion.
+    fs::write(s.repo().join(".git/info/exclude"), "").expect("excludes");
+    fs::create_dir_all(s.repo().join(".mdkg")).expect("edit folder");
+    let ignore = s.repo().join(".mdkg/.gitignore");
+    fs::write(&ignore, "ignored.md\n").expect("ignore");
+    fs::write(s.repo().join(".mdkg/visible.md"), "hand edit\n").expect("edit");
+    fs::set_permissions(&ignore, fs::Permissions::from_mode(0o000)).expect("unreadable");
+    let (code, status) = s.mdkg(&["status", "--no-observe", "--json"]);
+    fs::set_permissions(&ignore, fs::Permissions::from_mode(0o600)).expect("restore");
+    assert_eq!(code, 0, "{status}");
+    assert!(
+        status["data"]["graph"]["hand_edits"]
+            .as_array()
+            .expect("hand edits")
+            .iter()
+            .any(|edit| edit["source"] == "checkout" && edit["at"] == ".mdkg/visible.md"),
+        "{status}"
+    );
 }

@@ -163,6 +163,17 @@
           "items": {
             "$ref": "#/$defs/LocationOut"
           }
+        },
+        "facts": {
+          "description": "What it's about, as data, so a caller needn't parse `message`:\none field per fact kind, omitted when it holds none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FactsOut"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -196,6 +207,16 @@
         "authority.field_in_turn",
         "config.unknown_workspace",
         "config.graph_v2_unsupported",
+        "context.no_lifetime",
+        "context.past_until",
+        "context.over_limit",
+        "context.foreign_pin",
+        "context.stale_pin",
+        "context.not_pinned",
+        "context.pins_by_command",
+        "context.not_ruled",
+        "context.left_out",
+        "context.bad_block",
         "frontmatter.missing_open",
         "frontmatter.unclosed",
         "frontmatter.blank_line",
@@ -240,6 +261,8 @@
         "node.ambiguous",
         "node.resolved",
         "node.exists",
+        "node.body_empty",
+        "node.body_invalid",
         "node.none_ready",
         "node.not_work",
         "node.heading_missing",
@@ -260,6 +283,7 @@
         "goal.multiple_active",
         "goal.none_active",
         "goal.not_goal",
+        "goal.ledger_unreadable",
         "edge.missing_target",
         "edge.prev_next_asymmetric",
         "edge.cycle",
@@ -289,18 +313,23 @@
         "coord.observation_raced",
         "coord.key_reused",
         "coord.duplicate_lease",
+        "coord.held_by_session",
         "coord.sync_needed",
         "coord.sync_failed",
         "coord.path_missing",
+        "claim.template_body",
         "coord.lease_limit",
         "coord.merge_conflict",
         "coord.lease_shared",
         "coord.lease_other_branch",
         "coord.node_done",
+        "coord.claimed_in_turn",
         "coord.contains_abandoned",
         "coord.store_failed",
         "coord.store_restored",
         "coord.store_upgraded",
+        "coord.store_too_new",
+        "coord.store_upgrade_needed",
         "coord.store_weak_sync",
         "coord.authority_failed",
         "coord.authority_remote",
@@ -322,12 +351,17 @@
         "msg.secret_refused",
         "msg.id_reused",
         "msg.no_recipients",
+        "msg.recipient_unknown",
         "msg.unknown_message",
         "msg.unknown_context",
         "msg.not_holder",
         "msg.not_shown",
         "msg.not_sender",
         "msg.wait_timeout",
+        "msg.wake_polling",
+        "msg.wake_missed",
+        "msg.head_watch_off",
+        "msg.replay_passed_over",
         "channel.unknown",
         "channel.exists",
         "channel.not_member",
@@ -345,15 +379,23 @@
         "entry.fix_after_range",
         "entry.not_covered",
         "entry.range_mismatch",
+        "entry.head_mismatch",
         "entry.unknown_commit",
         "entry.git",
+        "entry.round_cap",
+        "entry.verify_refused",
+        "entry.not_withdrawable",
+        "entry.round_withdrawn",
         "entry.gate_failed",
+        "entry.head_unmerged",
         "ledger.out_of_scope",
         "mcp.call_timeout",
         "mcp.cli_failed",
         "run.unknown_agent",
         "run.agent_failed",
+        "run.limit_reached",
         "run.sandbox_mismatch",
+        "run.stopped",
         "run.no_reply",
         "run.mail_failed",
         "run.progress_invalid",
@@ -363,6 +405,7 @@
         "run.branch_refused",
         "run.too_many_failures",
         "run.cwd_outside",
+        "run.harness_orphaned",
         "install.unmergeable",
         "install.unsupported_layout",
         "install.legacy_projections",
@@ -376,10 +419,17 @@
         "skill.mirror_targets_unsupported",
         "skill.ref_mode",
         "skill.exists",
+        "skill.link_broken",
+        "skill.unknown_command",
+        "skill.key_translated",
+        "skill.key_ignored",
+        "skill.include_unresolved",
+        "skill.rule_uncited",
         "init.needs_migrate",
         "init.conflict",
         "init.unexplained",
         "init.graph_fetched",
+        "init.work_needed",
         "usage.deprecated",
         "migrate.plan_mismatch",
         "migrate.dirty",
@@ -441,6 +491,13 @@
         "graph.config_invalid",
         "graph.identity_mismatch",
         "graph.checkout_missing",
+        "graph.checkout_dirty",
+        "graph.checkout_diverged",
+        "graph.ref_mode",
+        "graph.checkout_outside_mdkg",
+        "graph.checkout_blocked",
+        "graph.commit_secret",
+        "graph.commit_unsupported",
         "graph.identity_unrecorded",
         "graph.identity_unset",
         "graph.authority_invalid",
@@ -495,16 +552,28 @@
         "graph.no_code_base",
         "graph.unsupported",
         "graph.write_noop",
+        "graph.unmerged",
+        "graph.needs_repair",
+        "refs.foreign_missing",
+        "refs.foreign_stale_type",
+        "refs.map_mismatch",
+        "usage.bad_map",
         "msg.reserved_id",
         "store.read_only",
+        "store.read_would_create",
+        "store.side_file_created",
+        "store.upgrade_refused",
         "store.integrity",
         "run.not_logged_in",
         "run.supervisor_exited",
         "run.mail_set_aside",
         "run.loop_paused",
+        "run.spawn_guard",
         "run.wrapper_refused",
         "run.login_required",
         "run.turn_active",
+        "run.caller_untrusted",
+        "run.caller_unreadable",
         "run.no_base",
         "flow.digest_too_large",
         "entry.verdict_unbacked",
@@ -520,7 +589,46 @@
         "req.vague",
         "req.not_question",
         "req.bad_relation",
-        "req.relation_on_design"
+        "req.relation_on_design",
+        "source.authority_node",
+        "source.wrong_type",
+        "main.no_ref",
+        "main.unobserved",
+        "main.stale",
+        "projection.newer",
+        "projection.over_budget",
+        "session.no_incarnation",
+        "session.stale_incarnation",
+        "session.not_found",
+        "session.bad_transition",
+        "session.bad_reason",
+        "session.key_reused",
+        "session.task_busy",
+        "session.turn_mismatch",
+        "session.ended",
+        "session.lease_wait",
+        "queue.not_found",
+        "queue.bad_transition",
+        "queue.key_reused",
+        "queue.not_holder",
+        "source.unknown",
+        "source.bad_digest",
+        "source.missing_path",
+        "source.missing_anchor",
+        "source.drift",
+        "source.not_cached",
+        "source.machine_local",
+        "source.exists",
+        "source.too_large",
+        "source.cache_full",
+        "source.protocol_refused",
+        "guard.config_missing",
+        "guard.config_invalid",
+        "guard.violation",
+        "guard.not_measured",
+        "history.unknown_commit",
+        "history.no_merge_base",
+        "history.unreadable"
       ]
     },
     "SeverityName": {
@@ -548,6 +656,71 @@
       },
       "required": [
         "path"
+      ]
+    },
+    "FactsOut": {
+      "description": "A diagnostic's facts, by kind. The kinds are closed, each with one\nfixed shape; a kind is added in a minor release and never reshaped.",
+      "type": "object",
+      "properties": {
+        "turns": {
+          "description": "Turns that may still run (`run.harness_orphaned`), each as\n`agents status --json` lists it in `harness_turns`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TurnFactOut"
+          }
+        }
+      }
+    },
+    "TurnFactOut": {
+      "description": "A turn that may still run: an `agents status --json` `harness_turns`\nitem, field for field.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string"
+        },
+        "state": {
+          "description": "`live`, `orphaned` or `uncertain`.",
+          "type": "string"
+        },
+        "pid": {
+          "description": "The harness's pid and the group it leads, once spawned.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "group": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "deadline": {
+          "description": "The turn's term, when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "description": "The code the turn is held under, when no launcher runs it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "turn_id",
+        "state",
+        "pid",
+        "group",
+        "deadline",
+        "code"
       ]
     }
   }

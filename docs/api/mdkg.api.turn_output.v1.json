@@ -336,7 +336,7 @@
     },
     "UsageData": {
       "type": "object",
-      "description": "The turn's usage so far. Null where the harness reports no such count.",
+      "description": "This turn's usage: tokens and `cost_usd` are this turn's alone, beside the session's running totals (`session_cost_usd`, `session_total_tokens`) and its `session_id`, so no reader has to difference running totals or guess a new session. A running total's share is its difference from the same session's total at the end of the agent's last turn, or a new session's whole total. Every part is present: null where the harness can't give it, and `breakdown` says why. `limit` is the login's last limit reading this turn, or null with `limit_reason` saying why (Codex and OpenCode report none).",
       "properties": {
         "input_tokens": {
           "type": [
@@ -359,19 +359,70 @@
           ],
           "minimum": 0
         },
+        "cache_creation_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Tokens written to the prompt cache this turn: Claude's cache_creation_input_tokens, OpenCode's cache write."
+        },
         "total_tokens": {
           "type": [
             "integer",
             "null"
           ],
-          "minimum": 0
+          "minimum": 0,
+          "description": "This turn's total tokens, where the harness gives only a total: Codex's `tokens used` is its session's running total, so this is the turn's share of it."
         },
         "cost_usd": {
           "type": [
             "number",
             "null"
           ],
-          "description": "The cost the harness reports, passed through as it is."
+          "description": "This turn's cost in dollars, to the micro-dollar. Claude's `total_cost_usd` is its session's running total, so this is the turn's share of it; OpenCode's step costs are the turn's own."
+        },
+        "session_cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "The session's running cost total as the harness reports it (Claude's `total_cost_usd`)."
+        },
+        "session_total_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "The session's running token total as the harness reports it (Codex's `tokens used`)."
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The harness's session id: Claude's result, Codex's header, OpenCode's sessionID."
+        },
+        "breakdown": {
+          "$ref": "#/$defs/UsageBreakdown"
+        },
+        "limit": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/LimitData"
+            }
+          ]
+        },
+        "limit_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why `limit` is null; null when it isn't."
         }
       },
       "required": [
@@ -379,7 +430,154 @@
         "output_tokens",
         "cache_read_tokens",
         "total_tokens",
-        "cost_usd"
+        "cost_usd",
+        "cache_creation_tokens",
+        "session_cost_usd",
+        "session_total_tokens",
+        "session_id",
+        "breakdown",
+        "limit",
+        "limit_reason"
+      ]
+    },
+    "UsagePart": {
+      "type": "string",
+      "x-mdkg-open": true,
+      "examples": [
+        "reported",
+        "derived",
+        "unreported",
+        "unknown"
+      ],
+      "description": "`reported`: as the harness gave it. `derived`: the difference of two session running totals. `unreported`: this harness never gives it (the value is null). `unknown`: the harness gives it, but not for this turn, or a resumed session's earlier total wasn't kept (null). An open set: accept values not listed."
+    },
+    "UsageBreakdown": {
+      "type": "object",
+      "description": "Why each part of the usage is what it is, by part name. The turn receipt's usage block adds `model` and `effort`, whose value may also be `configured` (from the agent's definition, not the harness's output).",
+      "properties": {
+        "input_tokens": {
+          "$ref": "#/$defs/UsagePart"
+        },
+        "output_tokens": {
+          "$ref": "#/$defs/UsagePart"
+        },
+        "cache_read_tokens": {
+          "$ref": "#/$defs/UsagePart"
+        },
+        "cache_creation_tokens": {
+          "$ref": "#/$defs/UsagePart"
+        },
+        "total_tokens": {
+          "$ref": "#/$defs/UsagePart"
+        },
+        "cost_usd": {
+          "$ref": "#/$defs/UsagePart"
+        },
+        "session_cost_usd": {
+          "$ref": "#/$defs/UsagePart"
+        },
+        "session_total_tokens": {
+          "$ref": "#/$defs/UsagePart"
+        },
+        "session_id": {
+          "$ref": "#/$defs/UsagePart"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_creation_tokens",
+        "total_tokens",
+        "cost_usd",
+        "session_cost_usd",
+        "session_total_tokens",
+        "session_id"
+      ]
+    },
+    "LimitData": {
+      "type": "object",
+      "description": "A normalized limit reading: the window that applies (five_hour, weekly, or the CLI's own name), how much of it is used (0 to 100), when it resets (UTC), the harness's status word, every window reported, and why any field is null.",
+      "properties": {
+        "window": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "used_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "reset_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LimitWindow"
+          }
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "window",
+        "used_pct",
+        "reset_at",
+        "status",
+        "windows",
+        "reason"
+      ]
+    },
+    "LimitWindow": {
+      "type": "object",
+      "description": "One window the harness reported.",
+      "properties": {
+        "window": {
+          "type": "string"
+        },
+        "used_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "reset_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "window",
+        "used_pct",
+        "reset_at",
+        "status"
       ]
     },
     "TurnStartedData": {

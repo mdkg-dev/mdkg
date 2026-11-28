@@ -11,6 +11,7 @@
 //! transactions, and bundles and anchors are text in and text out.
 
 use mdkg_format::Digest;
+use mdkg_format::time::{parse_rfc3339_ms, rfc3339_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -112,7 +113,7 @@ impl Record {
             v: RECORD_VERSION,
             seq: after.map_or(1, |(seq, _)| seq + 1),
             prev: after.map(|(_, hash)| hash.to_string()),
-            ts: format_ts(ts_ms),
+            ts: rfc3339_ms(ts_ms),
             actor: actor.to_string(),
             kind: kind.to_string(),
             subject,
@@ -172,7 +173,7 @@ impl Record {
             (Some(p), s) if s > 1 && valid_hash(p) => {}
             (p, s) => return bad(format!("seq {s} with prev {p:?}")),
         }
-        if parse_ts(&self.ts).is_none() {
+        if parse_rfc3339_ms(&self.ts).is_none() {
             return bad(format!("seq {}: timestamp {:?}", self.seq, self.ts));
         }
         if self.actor.is_empty() {
@@ -218,85 +219,6 @@ pub fn verify_links(records: &[(Record, String)]) -> Result<(), RecordError> {
     Ok(())
 }
 
-/// Milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS.sssZ`.
-pub fn format_ts(ms: u64) -> String {
-    let secs = ms / 1000;
-    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX / 2);
-    let rem = secs % 86_400;
-    let (year, month, day) = civil_from_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60,
-        ms % 1000
-    )
-}
-
-/// The milliseconds a `format_ts` string names, if it is exactly one.
-pub fn parse_ts(ts: &str) -> Option<u64> {
-    let b = ts.as_bytes();
-    if b.len() != 24
-        || b[4] != b'-'
-        || b[7] != b'-'
-        || b[10] != b'T'
-        || b[13] != b':'
-        || b[16] != b':'
-        || b[19] != b'.'
-        || b[23] != b'Z'
-    {
-        return None;
-    }
-    let num = |r: std::ops::Range<usize>| -> Option<u64> {
-        let s = ts.get(r)?;
-        s.bytes()
-            .all(|c| c.is_ascii_digit())
-            .then(|| s.parse().ok())
-            .flatten()
-    };
-    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
-    let (h, m, s, frac) = (num(11..13)?, num(14..16)?, num(17..19)?, num(20..23)?);
-    if !(1..=12).contains(&month) || day == 0 || h > 23 || m > 59 || s > 59 || year < 1970 {
-        return None;
-    }
-    let days = days_from_civil(i64::try_from(year).ok()?, month, day);
-    let ms = u64::try_from(days).ok()? * 86_400_000 + (h * 3600 + m * 60 + s) * 1000 + frac;
-    // Rejects days past the month's end (Feb 30 reads back as Mar 2).
-    (format_ts(ms) == ts).then_some(ms)
-}
-
-// Howard Hinnant's civil-date algorithms.
-fn civil_from_days(days: i64) -> (i64, u64, u64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (
-        year,
-        u64::try_from(month).unwrap_or_default(),
-        u64::try_from(day).unwrap_or_default(),
-    )
-}
-
-fn days_from_civil(year: i64, month: u64, day: u64) -> i64 {
-    let (month, day) = (
-        i64::try_from(month).unwrap_or_default(),
-        i64::try_from(day).unwrap_or_default(),
-    );
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,26 +250,6 @@ mod tests {
         assert_eq!(node_ref(id), id);
         assert_eq!(node_ref("task-39"), "legacy:task-39");
         assert_eq!(node_ref("root:task-39"), "legacy:root:task-39");
-    }
-
-    #[test]
-    fn timestamps_round_trip() {
-        assert_eq!(format_ts(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(format_ts(951_782_400_123), "2000-02-29T00:00:00.123Z");
-        assert_eq!(format_ts(1_792_303_505_007), "2026-10-18T06:05:05.007Z");
-        for ms in [0, 1, 951_782_400_123, 1_792_303_505_007, 4_102_444_799_999] {
-            assert_eq!(parse_ts(&format_ts(ms)), Some(ms));
-        }
-        for bad in [
-            "2026-02-30T00:00:00.000Z",
-            "2026-10-18T06:05:05Z",
-            "2026-10-18T06:05:05.007+00:00",
-            "2026-10-18 06:05:05.007Z",
-            "2026-13-01T00:00:00.000Z",
-            "+026-10-18T06:05:05.007Z",
-        ] {
-            assert_eq!(parse_ts(bad), None, "{bad}");
-        }
     }
 
     #[test]

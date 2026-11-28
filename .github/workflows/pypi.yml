@@ -124,7 +124,11 @@ jobs:
       # A wheel carries no shared libraries beside the binary: auditwheel
       # would copy in any the binary links outside the manylinux allow-list.
       # One that THIRD_PARTY_NOTICES.md doesn't list (none is) fails the
-      # build before anything is uploaded.
+      # build before anything is uploaded. Its reading of wheels is tested
+      # first, without cargo.
+      - name: Self-test the wheel library check
+        shell: bash
+        run: python3 -I scripts/third-party-notices.py --self-test
       - name: Check the wheel bundles no unlisted library
         shell: bash
         run: python3 -I scripts/third-party-notices.py --check-wheel dist/*.whl

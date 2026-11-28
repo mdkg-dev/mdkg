@@ -21,8 +21,12 @@ pub struct Digest {
 impl Digest {
     /// Hashes raw bytes.
     pub fn of_bytes(bytes: &[u8]) -> Self {
+        Self::of_output(&Sha256::digest(bytes))
+    }
+
+    fn of_output(output: &[u8]) -> Self {
         let mut hex = String::with_capacity(64);
-        for byte in Sha256::digest(bytes) {
+        for byte in output {
             hex.push_str(&format!("{byte:02x}"));
         }
         Self { hex }
@@ -43,6 +47,27 @@ impl Digest {
 
     pub fn hex(&self) -> &str {
         &self.hex
+    }
+}
+
+/// Raw bytes hashed as they arrive: the [`Digest::of_bytes`] of their
+/// concatenation, without holding it.
+#[derive(Debug, Clone, Default)]
+pub struct Hasher {
+    state: Sha256,
+}
+
+impl Hasher {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.state.update(bytes);
+    }
+
+    pub fn finish(self) -> Digest {
+        Digest::of_output(&self.state.finalize())
     }
 }
 
@@ -79,6 +104,16 @@ mod tests {
             Digest::of_record(&record).unwrap().to_string(),
             "sha256:eca8cfb31ab74533e1eb2f4c74d2d55dfe3c79ac704787e54be8647ea7777eb1"
         );
+    }
+
+    #[test]
+    fn a_hasher_digests_the_concatenation() {
+        let mut hasher = Hasher::new();
+        for part in [b"a".as_slice(), b"", b"bc"] {
+            hasher.update(part);
+        }
+        assert_eq!(hasher.finish(), Digest::of_bytes(b"abc"));
+        assert_eq!(Hasher::new().finish(), Digest::of_bytes(b""));
     }
 
     #[test]

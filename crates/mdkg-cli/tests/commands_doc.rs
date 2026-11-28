@@ -75,22 +75,29 @@ fn generate() -> String {
         "# Command reference\n\n\
          Every command's `--help`, generated from the CLI itself by\n\
          `scripts/commands-doc.sh`; a test fails when this file is stale.\n\
-         [Concepts](concepts.md) explains the ideas behind them. Add `--json`\n\
-         to a command for one machine-readable envelope, and see its shape\n\
-         with `mdkg schema <command>`.\n",
+         [Concepts](concepts.md) explains the ideas behind them.\n\n\
+         Commands that support `--json` usually return one JSON envelope.\n\
+         `msg watch --json` streams one bare API event per line, and\n\
+         `agents up --json` streams one envelope per event line. `mcp`, the\n\
+         `hooks` subcommands, `auth key`, `git-serve`, and `schema` have their\n\
+         own output and take no `--json` flag.\n\n\
+         Run `mdkg schema` to list the available schema names. Subcommands\n\
+         use dotted names, for example `mdkg schema msg.send`.\n",
     );
     walk(&mut Vec::new(), &mut out);
     out.push_str(
         "\n## Anchor output\n\n\
-         mdkg anchor leads with the anchor path to commit, then counts distinct\n\
-         actors by kind (launcher, named and system). For example:\n\n\
+         `mdkg anchor` prints the anchor path to commit. When there are new\n\
+         records to checkpoint, it adds a line counting distinct actors by\n\
+         kind (launcher, named and system). For example:\n\n\
          ~~~text\n\
          anchored store <store> at seq 42 (<hash>) in .mdkg/anchors/<store>.json; commit it\n\
          checkpoint 42: records 1 to 41; actors: launcher 35, named 2 (full list: --json)\n\
          ~~~\n\n\
-         mdkg anchor --json includes the complete sorted list in\n\
-         data.checkpoint.actors, including actors omitted from the bounded prose\n\
-         summary. Verified by anchor_text_counts_actors_and_json_keeps_the_complete_list\n\
+         When `mdkg anchor --json` records a checkpoint, `data.checkpoint.actors`\n\
+         includes the complete sorted actor list. A successful repeat with no new\n\
+         records prints only the path line and omits `data.checkpoint` in JSON.\n\
+         Verified by anchor_text_counts_actors_and_json_keeps_the_complete_list\n\
          in crates/mdkg-cli/tests/work.rs.\n",
     );
     out.push_str(
@@ -98,8 +105,8 @@ fn generate() -> String {
          Doctor prints one builds row with the stale process count, current and\n\
          observed builds, and PIDs grouped by build and process kind. For example:\n\n\
          ~~~text\n\
-         warn builds   mixed mdkg builds: 2 stale launcher/MCP process(es); current 0.7.1 at <new> (clean, built <date>); 0.7.0 at <old> (clean, built <date>): launcher pids [123, 456]\n\
-           hint: restart stale launcher and MCP processes after upgrading mdkg\n\
+         warn builds   mixed mdkg builds: 2 stale launcher/MCP process(es); current 0.7.5 at <new> (clean, built <date>); 0.7.5 at <old> (clean, built <date>): launcher pids [123, 456]\n\
+         \x20 hint: restart stale launcher and MCP processes after upgrading mdkg\n\
          ~~~\n\n\
          JSON retains the builds check and its coded diagnostic. The same grouped\n\
          warnings appear in agents status and frozen-checkout diagnostics, for\n\
@@ -150,8 +157,13 @@ fn generate() -> String {
 fn exit_codes() -> String {
     let mut out = String::from(
         "\n## Exit codes\n\n\
-         Every command exits with one of these. With `--json`, the envelope's\n\
-         `diagnostics` carry the stable code that says why.\n\n\
+         These are the standard CLI exit codes. In a JSON envelope,\n\
+         `diagnostics` carry the stable code for the result.\n\n\
+         `hooks run` can use exit 2 to signal a block or wake to the harness.\n\
+         `git-serve` passes through Git's exit status and uses exit 1 for its\n\
+         own refusals. Shells can report signal termination as 128 plus the\n\
+         signal number. `events wait` exits 0 on timeout and returns\n\
+         `event: null` in JSON.\n\n\
          | Exit | Means |\n|---|---|\n\
          | 0 | Success, warnings included |\n",
     );

@@ -46,6 +46,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use mdkg_format::actor::is_person;
 use mdkg_format::{Code, Digest};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
@@ -533,12 +534,6 @@ pub fn valid_name(name: &str) -> bool {
 /// string out of the log even if a caller skipped it (Claude 2 #10171).
 fn loggable_actor(actor: &str) -> bool {
     !actor.is_empty() && actor.len() <= 128 && actor.bytes().all(|b| b.is_ascii_graphic())
-}
-
-fn is_human(actor: &str) -> bool {
-    actor
-        .strip_prefix("human:")
-        .is_some_and(|name| !name.is_empty())
 }
 
 /// The launcher actor the kernel mints for a machine name (S27).
@@ -1052,7 +1047,7 @@ fn insert_machine(tx: &Transaction<'_>, m: &Machine) -> Result<()> {
 }
 
 fn check_new_machine(conn: &Connection, name: &str, groups: &[String], human: &str) -> Result<()> {
-    if !is_human(human) {
+    if !is_person(human) {
         return refuse(Refusal::ActorNotAllowed {
             reason: "approval names a human:* person",
         });
@@ -1187,7 +1182,7 @@ pub fn set_groups(
     remove: &[String],
     human: &str,
 ) -> Result<Machine> {
-    if !is_human(human) {
+    if !is_person(human) {
         return refuse(Refusal::ActorNotAllowed {
             reason: "groups are set by a human:* person",
         });
@@ -1236,7 +1231,7 @@ pub fn begin_revoke(
     human: &str,
     now: u64,
 ) -> Result<Revocation> {
-    if !is_human(human) {
+    if !is_person(human) {
         return refuse(Refusal::ActorNotAllowed {
             reason: "revocation names a human:* person",
         });
@@ -1739,7 +1734,7 @@ pub fn person_pending(conn: &Connection, now: u64) -> Result<Vec<PersonPending>>
 
 /// Records a pending person-key enrolment from an approved device.
 pub fn person_enroll(tx: &Transaction<'_>, req: &NewPersonPending<'_>, now: u64) -> Result<()> {
-    if !is_human(req.human) {
+    if !is_person(req.human) {
         return refuse(Refusal::ActorNotAllowed {
             reason: "a person key belongs to a human:* person",
         });
@@ -2107,7 +2102,7 @@ pub fn approve_person(tx: &Transaction<'_>, a: &PersonApproval<'_>, now: u64) ->
     require_approved(tx, a.approver_machine)?;
     match a.approver_person_key {
         Some(key) => {
-            if !is_human(a.approver) {
+            if !is_person(a.approver) {
                 return refuse(Refusal::ActorNotAllowed {
                     reason: "a signed approval names a human:* person",
                 });
@@ -2212,7 +2207,7 @@ pub fn approve_person(tx: &Transaction<'_>, a: &PersonApproval<'_>, now: u64) ->
         json!({
             // A keyless host approval names its human only if the host
             // command ran as one (orchestrator #10046).
-            "human": is_human(a.approver).then_some(a.approver),
+            "human": is_person(a.approver).then_some(a.approver),
             "machine": a.approver_machine,
             "person_key": a.approver_person_key,
             "approval_mode": if a.approver_person_key.is_some() {
@@ -2239,7 +2234,7 @@ pub fn approve_person(tx: &Transaction<'_>, a: &PersonApproval<'_>, now: u64) ->
 
 /// `person revoke`: ends a key. Returns whether this call revoked it.
 pub fn revoke_person(tx: &Transaction<'_>, key_id: &str, human: &str, now: u64) -> Result<bool> {
-    if !is_human(human) {
+    if !is_person(human) {
         return refuse(Refusal::ActorNotAllowed {
             reason: "revocation names a human:* person",
         });
@@ -2505,7 +2500,7 @@ pub fn require_placed_here(
 /// Returns the placement; its `machine_id`, when not empty, is the machine
 /// whose git fence the caller takes before [`finish_retire`].
 pub fn begin_retire(tx: &Transaction<'_>, agent: &str, human: &str, now: u64) -> Result<Placement> {
-    if !is_human(human) {
+    if !is_person(human) {
         return refuse(Refusal::ActorNotAllowed {
             reason: "retirement names a human:* person",
         });
@@ -3489,7 +3484,7 @@ pub fn end_turn(
             (m.launcher, (*supervisor_id).to_string())
         }
         EndBy::Operator { human } => {
-            if !is_human(human) {
+            if !is_person(human) {
                 return refuse(Refusal::ActorNotAllowed {
                     reason: "abandoning a turn names a human:* person",
                 });
@@ -3656,7 +3651,7 @@ mod tests {
                     name: "host",
                     public_key: "pk-host",
                     fingerprint: "fp-host",
-                    human: "human:nick",
+                    human: "human:peer",
                     groups: &[],
                     local: true,
                 },
@@ -3694,7 +3689,7 @@ mod tests {
                     machine_id: id,
                     pending_id: &pending_id,
                     fingerprint: &fp,
-                    human: "human:nick",
+                    human: "human:peer",
                     groups,
                 },
                 NOW,
@@ -3727,7 +3722,7 @@ mod tests {
             machine_id: "m1",
             pending_id: "p1",
             fingerprint: "fp1",
-            human: "human:nick",
+            human: "human:peer",
             groups: &[],
         };
         assert_eq!(
@@ -3764,7 +3759,7 @@ mod tests {
         );
         let records = f.records("machine.enroll");
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0]["actor"], "human:nick");
+        assert_eq!(records[0]["actor"], "human:peer");
         assert_eq!(records[0]["body"]["machine"], "m1");
     }
 
@@ -3783,7 +3778,7 @@ mod tests {
         };
         assert_eq!(refused(f.tx(|tx| enroll(tx, &bad, NOW))), Refusal::BadName);
         enrol(&mut f, "m1", "build-box", &[]);
-        f.tx(|tx| begin_revoke(tx, "m1", "human:nick", NOW))
+        f.tx(|tx| begin_revoke(tx, "m1", "human:peer", NOW))
             .unwrap();
         f.tx(|tx| finish_revoke(tx, "m1")).unwrap();
         // A revoked machine's name stays its own, so `launcher:build-box`
@@ -3810,7 +3805,7 @@ mod tests {
                     machine_id: "m2",
                     pending_id: "p2",
                     fingerprint: "fp2",
-                    human: "human:nick",
+                    human: "human:peer",
                     groups: &[],
                 },
                 NOW,
@@ -3890,7 +3885,7 @@ mod tests {
         .unwrap();
         assert!(require_approved(&f.store.conn, "m1").is_ok());
         let r = f
-            .tx(|tx| begin_revoke(tx, "m1", "human:nick", NOW))
+            .tx(|tx| begin_revoke(tx, "m1", "human:peer", NOW))
             .unwrap();
         assert!(matches!(r, Revocation::Revoking(_)));
         // From phase 1, every write from the machine is refused.
@@ -3906,7 +3901,7 @@ mod tests {
         let Revocation::Revoking(m) = again else {
             panic!("expected revoking");
         };
-        assert_eq!(m.revoke_by.as_deref(), Some("human:nick"));
+        assert_eq!(m.revoke_by.as_deref(), Some("human:peer"));
         assert_eq!(
             stalled_revocations(&f.store.conn, NOW + 120_000, 60_000)
                 .unwrap()
@@ -3918,10 +3913,10 @@ mod tests {
         assert_eq!(agents[0].agent, "lane-a");
         let (_, did) = f.tx(|tx| finish_revoke(tx, "m1")).unwrap();
         assert!(!did);
-        assert_eq!(f.records("machine.revoke")[0]["actor"], "human:nick");
+        assert_eq!(f.records("machine.revoke")[0]["actor"], "human:peer");
         assert_eq!(f.records("machine.revoking").len(), 1);
         assert!(matches!(
-            f.tx(|tx| begin_revoke(tx, "m1", "human:nick", NOW))
+            f.tx(|tx| begin_revoke(tx, "m1", "human:peer", NOW))
                 .unwrap(),
             Revocation::Revoked(_)
         ));
@@ -3930,7 +3925,7 @@ mod tests {
     fn person_req<'a>(commitment: &'a str) -> NewPersonPending<'a> {
         NewPersonPending {
             pending_id: "pp1",
-            human: "human:nick",
+            human: "human:peer",
             kind: PersonKind::Fido2,
             public_key: "ppk",
             fingerprint: "pfp",
@@ -3968,12 +3963,12 @@ mod tests {
     fn person_approval() -> PersonApproval<'static> {
         PersonApproval {
             pending_id: "pp1",
-            human: "human:nick",
+            human: "human:peer",
             kind: PersonKind::Fido2,
             fingerprint: "pfp",
             machine_id: "m1",
             policy: PersonPolicy::Up,
-            approver: "human:nick",
+            approver: "human:peer",
             approver_machine: "m-host",
             approver_person_key: None,
             direct_host: Some(DirectHost::in_process_host_command()),
@@ -4030,8 +4025,8 @@ mod tests {
             .unwrap();
         // No verified attestation: it proves the device, not the person.
         assert!(!key.presence_capable);
-        assert!(has_person_key(&f.store.conn, "human:nick").unwrap());
-        assert!(require_person(&f.store.conn, "pfp", "human:nick").is_ok());
+        assert!(has_person_key(&f.store.conn, "human:peer").unwrap());
+        assert!(require_person(&f.store.conn, "pfp", "human:peer").is_ok());
         assert!(matches!(
             refused(require_person(&f.store.conn, "pfp", "human:other")),
             Refusal::ActorNotAllowed { .. }
@@ -4039,11 +4034,11 @@ mod tests {
         // A revoke between transport and the write's transaction refuses
         // the write.
         assert!(
-            f.tx(|tx| revoke_person(tx, "pfp", "human:nick", NOW))
+            f.tx(|tx| revoke_person(tx, "pfp", "human:peer", NOW))
                 .unwrap()
         );
         assert_eq!(
-            refused(require_person(&f.store.conn, "pfp", "human:nick")),
+            refused(require_person(&f.store.conn, "pfp", "human:peer")),
             Refusal::PersonUnknown
         );
         assert_eq!(
@@ -4431,7 +4426,7 @@ mod tests {
             ..person_approval()
         };
         f.tx(|tx| approve_person(tx, &a, NOW)).unwrap();
-        // Bob's new key on m1, approved by human:nick from m2 with that person's key.
+        // Bob's new key on m1, approved by human:peer from m2 with that person's key.
         let second = NewPersonPending {
             pending_id: "pp2",
             fingerprint: "pfp2",
@@ -4472,11 +4467,11 @@ mod tests {
         let body = &f.records("person.enroll")[1]["body"];
         // The authenticated person, machine and key are the approver's; the
         // candidate's are apart (Terra 3 #9913).
-        assert_eq!(body["human"], "human:nick");
+        assert_eq!(body["human"], "human:peer");
         assert_eq!(body["candidate_human"], "human:bob");
         // The subjects name the resource that changed: Bob and his key.
         let rec = &f.records("person.enroll")[1];
-        assert_eq!(rec["actor"], "human:nick");
+        assert_eq!(rec["actor"], "human:peer");
         assert_eq!(rec["subject"], json!(["human:bob", "person_key:pfp2"]));
         assert_eq!(body["machine"], "m2");
         assert_eq!(body["person_key"], "pfp");
@@ -4486,7 +4481,7 @@ mod tests {
         assert_eq!(body["capability"], "machine-grade");
         assert_eq!(body["attestation"], "none");
         // A revoked approver key is refused in the transaction.
-        f.tx(|tx| revoke_person(tx, "pfp", "human:nick", NOW))
+        f.tx(|tx| revoke_person(tx, "pfp", "human:peer", NOW))
             .unwrap();
         let third = NewPersonPending {
             pending_id: "pp3",
@@ -4572,7 +4567,7 @@ mod tests {
         f.tx(|tx| approve_person(tx, &signed, NOW)).unwrap();
         // Every key revoked: back to bootstrap, keyless allowed again.
         for k in ["pfp", "pfp2"] {
-            f.tx(|tx| revoke_person(tx, k, "human:nick", NOW)).unwrap();
+            f.tx(|tx| revoke_person(tx, k, "human:peer", NOW)).unwrap();
         }
         assert!(!has_any_person_key(&f.store.conn).unwrap());
         let third = NewPersonPending {
@@ -4598,7 +4593,7 @@ mod tests {
             f.store.conn.execute(
                 "INSERT INTO persons (key_id, human, kind, public_key, policy, state,
                     attestation, presence_capable)
-                 VALUES (?1, 'human:nick', 'fido2', 'pk', 'up', 'approved', ?2, ?3)",
+                 VALUES (?1, 'human:peer', 'fido2', 'pk', 'up', 'approved', ?2, ?3)",
                 params![key, attestation, capable],
             )
         };
@@ -4651,7 +4646,7 @@ mod tests {
             CREATE INDEX persons_human ON persons (human, state);
             INSERT INTO persons (key_id, human, kind, public_key, policy, state,
                 enrolled_ms, attestation)
-            VALUES ('k-attested', 'human:nick', 'fido2', 'pk1', 'up', 'approved', 7, 'verified'),
+            VALUES ('k-attested', 'human:peer', 'fido2', 'pk1', 'up', 'approved', 7, 'verified'),
                    ('k-plain', 'human:ana', 'file', 'pk2', 'up', 'approved', 8, 'none');",
         )
         .unwrap();
@@ -4729,8 +4724,8 @@ mod tests {
     fn a_keyless_host_approval_records_exactly_its_fields() {
         let commitment = commitment_of(NC).unwrap();
         for (approver, human) in [
-            ("human:nick", json!("human:nick")),
-            ("nick-host", Value::Null),
+            ("human:peer", json!("human:peer")),
+            ("peer-host", Value::Null),
         ] {
             let mut f = fixture();
             host(&mut f);
@@ -4750,7 +4745,7 @@ mod tests {
             assert_eq!(body["person_key"], Value::Null);
             assert_eq!(body["human"], human, "{approver}");
             assert_eq!(body["approval_mode"], "keyless_host");
-            assert_eq!(body["candidate_human"], "human:nick");
+            assert_eq!(body["candidate_human"], "human:peer");
             assert_eq!(body["candidate_machine"], "m1");
             assert_eq!(body["candidate_person_key"], "pfp");
         }
@@ -4777,7 +4772,7 @@ mod tests {
         host(&mut f);
         enrol(&mut f, "m1", "laptop", &[]);
         let a = PersonApproval {
-            approver: "nick-host",
+            approver: "peer-host",
             approver_person_key: Some("pfp"),
             ..person_approval()
         };
@@ -4785,6 +4780,31 @@ mod tests {
             refused(f.tx(|tx| approve_person(tx, &a, NOW))),
             Refusal::ActorNotAllowed { .. }
         ));
+    }
+
+    /// An approval names a person by the ledger's grammar
+    /// (`mdkg_format::actor::is_person`, KERNELFIRST M1), not any
+    /// `human:<something>`.
+    #[test]
+    fn an_approval_names_a_person_by_the_ledger_grammar() {
+        let f = fixture();
+        assert!(check_new_machine(&f.store.conn, "m2", &[], "human:peer").is_ok());
+        let too_long = format!("human:{}", "a".repeat(121));
+        for bad in [
+            "human:Peer",
+            "human:a b",
+            "human:a@b",
+            "HUMAN:peer",
+            too_long.as_str(),
+        ] {
+            assert!(
+                matches!(
+                    refused(check_new_machine(&f.store.conn, "m2", &[], bad)),
+                    Refusal::ActorNotAllowed { .. }
+                ),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -5478,7 +5498,7 @@ mod tests {
         f.tx(|tx| claim_placement(tx, &claim("lane-a", "m1", Some(&rule)), NOW))
             .unwrap();
         let p = f
-            .tx(|tx| begin_retire(tx, "lane-a", "human:nick", NOW))
+            .tx(|tx| begin_retire(tx, "lane-a", "human:peer", NOW))
             .unwrap();
         assert_eq!(
             (p.state, p.machine_id.as_str()),
@@ -5497,7 +5517,7 @@ mod tests {
         let again = f
             .tx(|tx| begin_retire(tx, "lane-a", "human:x", NOW + 1))
             .unwrap();
-        assert_eq!(again.retire_by.as_deref(), Some("human:nick"));
+        assert_eq!(again.retire_by.as_deref(), Some("human:peer"));
         assert_eq!(
             stalled_retirements(&f.store.conn, NOW + 10, 5)
                 .unwrap()
@@ -5512,10 +5532,10 @@ mod tests {
         f.tx(|tx| mark_handoff(tx, "lane-a", "msg-1", NOW + 4))
             .unwrap();
         assert!(handoffs_due(&f.store.conn).unwrap().is_empty());
-        assert_eq!(f.records("placement.release")[0]["actor"], "human:nick");
+        assert_eq!(f.records("placement.release")[0]["actor"], "human:peer");
         // An agent never placed is retired too, with no machine to fence.
         let p = f
-            .tx(|tx| begin_retire(tx, "never", "human:nick", NOW))
+            .tx(|tx| begin_retire(tx, "never", "human:peer", NOW))
             .unwrap();
         assert_eq!(p.machine_id, "");
         assert_eq!(
@@ -5749,7 +5769,7 @@ mod tests {
         ));
         // After retirement begins, an already pushed turn's block can't
         // apply.
-        f.tx(|tx| begin_retire(tx, "lane-a", "human:nick", NOW))
+        f.tx(|tx| begin_retire(tx, "lane-a", "human:peer", NOW))
             .unwrap();
         assert_eq!(
             refused(check_import(
@@ -5769,7 +5789,7 @@ mod tests {
         let mut f = fixture();
         placed_worker(&mut f);
         admit_one(&mut f, "t1", &cands()).unwrap();
-        f.tx(|tx| begin_retire(tx, "lane-a", "human:nick", NOW))
+        f.tx(|tx| begin_retire(tx, "lane-a", "human:peer", NOW))
             .unwrap();
         f.tx(|tx| finish_retire(tx, "lane-a", NOW)).unwrap();
         assert_eq!(
@@ -5864,7 +5884,7 @@ mod tests {
                     "t1",
                     "interrupted",
                     &EndBy::Operator {
-                        human: "human:nick",
+                        human: "human:peer",
                     },
                     NOW,
                 )

@@ -1,7 +1,8 @@
 //! Print the inline config (`OPENCODE_CONFIG_CONTENT`) this build gives an
 //! OpenCode worker turn, without its MCP server, for the live permission
 //! check (scripts/check-opencode-hooks.py --live-permissions).
-use mdkg_run::profile::{Harness, Role, TurnInput, opencode_config};
+use mdkg_run::profile::{TurnInput, opencode_config};
+use mdkg_session::{Harness, Role};
 use std::path::Path;
 
 fn main() {

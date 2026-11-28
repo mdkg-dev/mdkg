@@ -12,13 +12,13 @@ pub enum ErrorKind {
     Usage,
     /// Validation failed (exit 2).
     Validation,
-    /// A node, workspace or file was not found (exit 3).
+    /// A lookup reported no match (exit 3).
     NotFound,
     /// The graph can't be read, or an internal failure (exit 4).
     Failure,
-    /// A coordination conflict: sync or pick other work, then retry (exit 5).
+    /// A conflict or refusal based on current state (exit 5).
     Conflict,
-    /// Waited and nothing happened (exit 6): `msg wait` ran out of time.
+    /// A blocking operation reached its deadline (exit 6).
     Timeout,
     /// A handle names several nodes (exit 7); the diagnostic lists them.
     Ambiguous,
@@ -47,17 +47,19 @@ impl ErrorKind {
                  doesn't validate"
             }
             ErrorKind::NotFound => {
-                "Something named doesn't exist (a node, workspace, file, lease, changeset, channel, \
-                 message or agent), or there's none to act on, such as no active goal"
+                "A lookup reported no match, such as `agents logs` for an unknown agent or \
+                 `goal next` with no active goal. The status depends on the command: `agents stop` \
+                 exits 1 for an unknown agent, and `goal current` exits 0 with no active goal."
             }
             ErrorKind::Failure => {
                 "The graph, store or Keychain can't be read or written, or another failure"
             }
             ErrorKind::Conflict => {
-                "A coordination conflict, such as a lease someone else holds: sync or pick \
-                 other work, then retry"
+                "A conflict or refusal based on current state, such as a lease someone else holds, \
+                 a claim blocked by task template placeholders, or `migrate --dry-run` on an \
+                 already migrated graph. Read the diagnostic before retrying."
             }
-            ErrorKind::Timeout => "Waited and nothing happened: `msg wait` ran out of time",
+            ErrorKind::Timeout => "`msg wait` or `agents stop --wait` ran out of time",
             ErrorKind::Ambiguous => "A handle names several nodes; the diagnostic lists them",
         }
     }
@@ -95,6 +97,16 @@ pub struct GraphError {
     pub kind: ErrorKind,
     /// Boxed: errors travel in `Result`s, and a diagnostic is large.
     pub diagnostic: Box<Diagnostic>,
+}
+
+/// A refused actor or mailbox name is a usage error.
+impl From<mdkg_format::actor::ActorError> for GraphError {
+    fn from(e: mdkg_format::actor::ActorError) -> Self {
+        Self {
+            kind: ErrorKind::Usage,
+            diagnostic: e.diagnostic,
+        }
+    }
 }
 
 impl GraphError {

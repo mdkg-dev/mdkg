@@ -1,0 +1,18 @@
+# xtask check runs cargo-deny offline. Workspace edges are checked by
+# mdkg guard against guard/layers.toml, which owns the kernel layer rules.
+# Starting zero exceptions approved by dec-01a215d3-911a.
+[graph]
+all-features = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[licenses]
+allow = ["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

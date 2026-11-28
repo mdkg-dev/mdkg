@@ -7,15 +7,18 @@ use std::ffi::OsStr;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use mdkg_coord_sqlite::ActivityCursor;
+use mdkg_api::store::ActivityCursor;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::fault;
-use crate::install::at::{self, Links, Tree};
-use crate::mail::{Mail, Receipt};
-use crate::state::{self, AgentState, Pinned};
-use crate::{RunError, TurnOptions, TurnReport};
+use crate::mail::LauncherMail;
+use crate::state::AgentState;
+use crate::{TurnOptions, TurnReport};
+use mdkg_session::RunError;
+use mdkg_session::install::at::{self, Links, Tree};
+use mdkg_session::mail::Receipt;
+use mdkg_session::state::{self, Pinned};
 
 const MAX_LOCAL_BYTES: usize = 4 << 20;
 const MAX_STATUS_BYTES: u64 = 64 << 10;
@@ -50,11 +53,16 @@ pub(crate) struct Admission {
     pub reply_status: &'static str,
     pub acknowledged: Vec<String>,
     pub not_held: Vec<String>,
+    /// The limit a `run.limit_reached` turn hit: its login and reading.
+    pub limit: Option<Value>,
+    /// The turn's own usage, once its harness started (optional in the
+    /// receipt: a reader of the older receipt ignores it).
+    pub usage: Option<Value>,
 }
 
 impl Admission {
     pub(crate) fn capture(
-        mail: &mut dyn Mail,
+        mail: &mut dyn LauncherMail,
         agent: &AgentState,
         opts: &TurnOptions,
         id: String,
@@ -88,12 +96,14 @@ impl Admission {
             reply_status: "not produced",
             acknowledged: Vec::new(),
             not_held: Vec::new(),
+            limit: None,
+            usage: None,
         }
     }
 
     fn render(
         &self,
-        mail: &mut dyn Mail,
+        mail: &mut dyn LauncherMail,
         agent: &AgentState,
         result: &Result<TurnReport, RunError>,
         exits: &[Value],
@@ -106,7 +116,7 @@ impl Admission {
         let tasks = match (&span, &self.graph_root) {
             (Ok(span), Ok(root)) => mail.receipt_tasks(&self.pin, span, root),
             (Err(e), _) => Err(e.clone()),
-            (_, Err(e)) => Err(RunError::failure(crate::error::CODE_MAIL_FAILED, e)),
+            (_, Err(e)) => Err(RunError::failure(mdkg_session::error::CODE_MAIL_FAILED, e)),
         };
         let span_data = match &span {
             Ok(span) => json!({"branch":span.branch,"head":span.head,"start":span.start,
@@ -139,9 +149,19 @@ impl Admission {
         };
         let result_data = match result {
             Ok(r) => json!({"status":"ok","outcome":r.outcome}),
-            Err(e) => json!({"status":"error","code":e.code,"message":e.message}),
+            Err(e) => {
+                let mut data = json!({"status":"error","code":e.code,"message":e.message,
+                    "cause":mdkg_session::cause::of(e)});
+                // Only on the limit's own code: what it hit.
+                if e.code == mdkg_session::error::CODE_LIMIT_REACHED
+                    && let Some(limit) = &self.limit
+                {
+                    data["limit"] = limit.clone();
+                }
+                data
+            }
         };
-        let data = json!({"schema":"mdkg.turn.receipt.v1","turn_id":self.id,
+        let mut data = json!({"schema":"mdkg.turn.receipt.v1","turn_id":self.id,
             "agent":self.agent,"launcher_actor":self.launcher,"reports_to":self.to,
             "turn":self.number,"harness":agent.spec.harness,"role":agent.spec.role,
             "session":agent.session,"shown":self.shown,"result":result_data,
@@ -151,6 +171,9 @@ impl Admission {
             "committed_done":tasks.as_ref().ok().map(|t| t.completed.iter().map(|c| json!({"node":c.node,"revision":c.revision})).collect::<Vec<_>>()),
             "reply_status":self.reply_status,"reply_id":self.reply_id,"acknowledged":self.acknowledged,
             "ack_not_held":self.not_held,"final_summary":self.summary});
+        if let Some(usage) = &self.usage {
+            data["usage"] = usage.clone();
+        }
         let mut body = String::from(
             "Advisory launcher turn receipt; fields report observations, not authorship or approval.\n",
         );
@@ -166,7 +189,7 @@ impl Admission {
         body.push_str(&completed);
         if body.len() > MAX_LOCAL_BYTES {
             return Err(RunError::failure(
-                crate::error::CODE_MAIL_FAILED,
+                mdkg_session::error::CODE_MAIL_FAILED,
                 "receipt rendering exceeded the 4 MiB local limit",
             ));
         }
@@ -175,7 +198,7 @@ impl Admission {
 
     pub(crate) fn finish(
         self,
-        mail: &mut dyn Mail,
+        mail: &mut dyn LauncherMail,
         dir: &Path,
         agent: &AgentState,
         result: &Result<TurnReport, RunError>,
@@ -235,7 +258,7 @@ impl Admission {
     /// The turn's fault, or its clear; a problem worth reporting, if any.
     fn fault(
         &self,
-        mail: &mut dyn Mail,
+        mail: &mut dyn LauncherMail,
         dir: &Path,
         agent: &AgentState,
         result: &Result<TurnReport, RunError>,
@@ -246,6 +269,7 @@ impl Admission {
             Err(e) => {
                 let mut fault = fault::Fault::turn_error(agent, &self.to, &self.id, &e.code);
                 fault.nodes = data.map(fault::receipt_nodes).unwrap_or_default();
+                fault.limit = fault_limit(&e.code, data, self.limit.as_ref());
                 let done = fault::deliver(mail, dir, &fault);
                 match (&done.send_error, &done.file_error) {
                     (None, _) => None,
@@ -279,11 +303,28 @@ impl Admission {
     }
 }
 
+/// The limit a turn's fault names: its receipt's, or, when the receipt
+/// never rendered (its first status write or the render failed), the
+/// reading the turn was admitted with, so the fault still records
+/// `limit.reached`. Only a `run.limit_reached` turn names one.
+fn fault_limit(code: &str, receipt: Option<&Value>, admitted: Option<&Value>) -> Option<Value> {
+    if code != mdkg_session::error::CODE_LIMIT_REACHED {
+        return None;
+    }
+    receipt
+        .and_then(fault::receipt_limit)
+        .or_else(|| admitted.filter(|l| l.is_object()).cloned())
+}
+
 /// Only the mailed summary is shortened. The full deterministic receipt is
 /// already durable, and all other evidence and its framing remain unchanged.
 fn mail_copy(body: &str, path: &Path) -> Result<String, RunError> {
-    let invalid =
-        || RunError::failure(crate::error::CODE_MAIL_FAILED, "invalid local receipt data");
+    let invalid = || {
+        RunError::failure(
+            mdkg_session::error::CODE_MAIL_FAILED,
+            "invalid local receipt data",
+        )
+    };
     let start = body.find("\n{").map(|i| i + 1).ok_or_else(invalid)?;
     let end = start + body[start..].find('\n').ok_or_else(invalid)?;
     let mut data: Value = serde_json::from_str(&body[start..end]).map_err(|_| invalid())?;
@@ -331,7 +372,7 @@ fn ascii_json(value: &Value) -> Result<String, RunError> {
         }
         if out.len() > MAX_LOCAL_BYTES {
             return Err(RunError::failure(
-                crate::error::CODE_MAIL_FAILED,
+                mdkg_session::error::CODE_MAIL_FAILED,
                 "receipt rendering exceeded the 4 MiB local limit",
             ));
         }
@@ -345,7 +386,7 @@ fn folders(dir: &Path, create: bool) -> std::io::Result<(at::Folder, Tree)> {
     let root = run.folder(Path::new(""), false, Links::Never)?;
     let tree = run.subtree(Path::new("receipts"), create)?;
     if create {
-        rustix::fs::fsync(&root.fd)?;
+        mdkg_format::fs::fsync_dir_fd(&root.fd)?;
     }
     Ok((tree.folder(Path::new(""), false, Links::Never)?, tree))
 }
@@ -371,7 +412,7 @@ fn publish(folder: &at::Folder, name: &str, bytes: &[u8], immutable: bool) -> st
                 OsStr::new(name),
             )?;
         }
-        rustix::fs::fsync(&folder.fd)?;
+        mdkg_format::fs::fsync_dir_fd(&folder.fd)?;
         Ok(())
     })();
     if result.is_err() {
@@ -382,13 +423,17 @@ fn publish(folder: &at::Folder, name: &str, bytes: &[u8], immutable: bool) -> st
 
 fn retain(dir: &Path, agent: &str, id: &str, bytes: &[u8]) -> Result<PathBuf, RunError> {
     state::check_name(agent)?;
-    uuid::Uuid::parse_str(id)
-        .map_err(|_| RunError::usage(crate::error::CODE_MAIL_FAILED, "invalid receipt turn id"))?;
+    uuid::Uuid::parse_str(id).map_err(|_| {
+        RunError::usage(
+            mdkg_session::error::CODE_MAIL_FAILED,
+            "invalid receipt turn id",
+        )
+    })?;
     let save = || -> std::io::Result<PathBuf> {
         let (receipts, tree) = folders(dir, true)?;
         let rel = state::file_name(agent);
         let folder = tree.folder(Path::new(&rel), true, Links::Never)?;
-        rustix::fs::fsync(&receipts.fd)?;
+        mdkg_format::fs::fsync_dir_fd(&receipts.fd)?;
         let name = format!("{id}.txt");
         publish(&folder, &name, bytes, true)?;
         Ok(dir.join("receipts").join(rel).join(name))
@@ -518,6 +563,26 @@ mod tests {
         );
         let short = "Advisory\n{\"final_summary\":\"short\"}\nframing\n";
         assert_eq!(mail_copy(short, path).unwrap(), short);
+    }
+
+    #[test]
+    fn a_limit_fault_names_the_limit_even_when_the_receipt_never_rendered() {
+        let limit = json!({"login":"claude","window":"weekly","used_pct":100.0});
+        let code = mdkg_session::error::CODE_LIMIT_REACHED;
+        let receipt =
+            json!({"result":{"code":code,"limit":{"login":"claude","window":"five_hour"}}});
+        // The receipt's own reading comes first.
+        assert_eq!(
+            fault_limit(code, Some(&receipt), Some(&limit)),
+            Some(receipt["result"]["limit"].clone())
+        );
+        // No receipt (a failed status write or render): the admitted reading.
+        assert_eq!(fault_limit(code, None, Some(&limit)), Some(limit.clone()));
+        assert_eq!(fault_limit(code, None, Some(&Value::Null)), None);
+        assert_eq!(fault_limit(code, None, None), None);
+        // Any other code names no limit.
+        let other = mdkg_session::error::CODE_AGENT_FAILED;
+        assert_eq!(fault_limit(other, None, Some(&limit)), None);
     }
 
     #[test]

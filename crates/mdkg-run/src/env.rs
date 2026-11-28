@@ -25,12 +25,15 @@
 //! Config holds names only, never values: a value comes from the
 //! launcher's environment when the turn starts.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::profile::Harness;
+use mdkg_session::env::Source;
+
+use crate::harness::Adapted as _;
+use mdkg_session::Harness;
 
 /// What every harness turn may inherit, whatever its harness. A final `*`
 /// is a prefix.
@@ -53,7 +56,7 @@ pub const BASE: &[&str] = &[
     "XDG_CACHE_HOME",
     "XDG_RUNTIME_DIR",
     // A worker's own commits: who it commits as, and which config files
-    // git reads. Never GIT_DIR and the like (crate::turn::GIT_ENV), nor
+    // git reads. Never GIT_DIR and the like (mdkg_session::launcher_git::GIT_ENV), nor
     // GIT_CONFIG_COUNT, whose values can carry an auth header.
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
@@ -137,16 +140,6 @@ fn admits(pattern: &str, name: &[u8]) -> bool {
     }
 }
 
-/// Whether a configured `env.allow` entry is well formed: a variable name
-/// (`[A-Za-z_][A-Za-z0-9_]*`), or such a name followed by one `*`. Never a
-/// `NAME=value`: config holds names only.
-pub fn valid_entry(entry: &str) -> bool {
-    let name = entry.strip_suffix('*').unwrap_or(entry);
-    let mut bytes = name.bytes();
-    matches!(bytes.next(), Some(b) if b.is_ascii_alphabetic() || b == b'_')
-        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
 /// Why an `env.allow` entry can't be admitted, if it can't: a provider key
 /// or host-session variable mdkg never passes, or a variable only the
 /// launcher sets. Checked by name, so a value is never read.
@@ -158,7 +151,8 @@ pub fn refused_entry(entry: &str) -> Option<&'static str> {
     if crate::auth::withheld(name) || crate::auth::host_session(name) {
         return Some("is a provider key or host-session variable, which no agent inherits");
     }
-    if crate::profile::NOT_INHERITED.contains(&entry) || entry == crate::supervise::reload::EXEC_ENV
+    if crate::profile::NOT_INHERITED.contains(&entry)
+        || crate::supervise::reload::LAUNCHER_ONLY.contains(&entry)
     {
         return Some("is set only by the launcher");
     }
@@ -173,6 +167,9 @@ pub struct Environment {
     pub mode: Mode,
     /// `env.allow`, validated.
     pub allow: Vec<String>,
+    /// Where the variables come from ([`Self::from_source`]): this
+    /// process's environment by default.
+    source: Source,
 }
 
 impl Environment {
@@ -181,7 +178,16 @@ impl Environment {
             harness,
             mode: policy.mode(),
             allow: policy.allow.clone(),
+            source: Source::Process,
         }
+    }
+
+    /// This environment, taking its variables from `source` instead of
+    /// this process's environment ([`Source`]).
+    #[must_use]
+    pub fn from_source(mut self, source: Source) -> Self {
+        self.source = source;
+        self
     }
 
     /// The allowlist, by default: no `env.allow`.
@@ -206,9 +212,54 @@ impl Environment {
     /// clears everything and adds back what [`Self::passes`]; either mode
     /// then takes out what no harness inherits (the launcher's pins, a
     /// supervisor's exec token, provider keys and host-session variables).
-    /// Callers add the turn's own variables afterwards.
+    /// Callers add the turn's own variables afterwards. With a
+    /// [`Source::Given`] set, `c` starts empty in either mode and takes
+    /// only from that set, so this process's environment is never read.
     pub fn apply(&self, c: &mut Command) {
-        self.apply_from(c, std::env::vars_os());
+        match &self.source {
+            Source::Process => self.apply_from(c, std::env::vars_os()),
+            Source::Given(vars) => self.apply_given(c, vars.iter().cloned()),
+        }
+    }
+
+    /// Where this environment's variables come from ([`Source`]).
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
+    /// Gives `c`, a helper that isn't a harness (the Keychain's
+    /// `security`), its variables. From this process's environment it
+    /// inherits as before, less what no harness inherits (provider keys,
+    /// host-session variables, pins and a supervisor's token); from a
+    /// host's set, it takes only the [`BASE`] names that set holds, less
+    /// the same.
+    pub fn apply_helper(&self, c: &mut Command) {
+        match &self.source {
+            Source::Process => strip(c, std::env::vars_os()),
+            Source::Given(vars) => {
+                c.env_clear();
+                for (k, v) in vars {
+                    let bytes = k.as_encoded_bytes();
+                    if !removed(k) && BASE.iter().any(|p| admits(p, bytes)) {
+                        c.env(k, v);
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`Self::apply`] from a host's set: `c` inherits nothing, and takes
+    /// what this environment passes (everything, under `env.inherit`) less
+    /// what no harness inherits.
+    fn apply_given(&self, c: &mut Command, vars: impl IntoIterator<Item = (OsString, OsString)>) {
+        // Nothing of this process's: [`removed`] covers every name the
+        // launcher's environment loses, so none of them is added here.
+        c.env_clear();
+        for (k, v) in vars {
+            if !removed(&k) && (self.mode == Mode::Inherit || self.passes(&k)) {
+                c.env(k, v);
+            }
+        }
     }
 
     /// [`Self::apply`] from a given environment (tests).
@@ -227,14 +278,32 @@ impl Environment {
                 c.env(k, v);
             }
         }
-        // Whether set or not, as before 0.7.2.
-        for k in crate::profile::NOT_INHERITED {
+        strip_fixed(c);
+    }
+}
+
+/// Takes out of `c`, which inherits `from`, every variable no harness or
+/// helper inherits ([`removed`]), and the fixed ones ([`strip_fixed`]).
+fn strip(c: &mut Command, from: impl IntoIterator<Item = (OsString, OsString)>) {
+    for (k, _) in from {
+        if removed(&k) {
             c.env_remove(k);
         }
-        c.env_remove(crate::supervise::reload::EXEC_ENV);
-        for k in crate::auth::KEY_VARS {
-            c.env_remove(k);
-        }
+    }
+    strip_fixed(c);
+}
+
+/// Takes the launcher's pins, a supervisor's token and the provider keys
+/// out of `c`, whether set or not, as before 0.7.2.
+fn strip_fixed(c: &mut Command) {
+    for k in crate::profile::NOT_INHERITED {
+        c.env_remove(k);
+    }
+    for k in crate::supervise::reload::LAUNCHER_ONLY {
+        c.env_remove(k);
+    }
+    for k in crate::auth::KEY_VARS {
+        c.env_remove(k);
     }
 }
 
@@ -245,7 +314,9 @@ fn removed(name: &OsStr) -> bool {
     crate::profile::NOT_INHERITED
         .iter()
         .any(|k| bytes == k.as_bytes())
-        || bytes == crate::supervise::reload::EXEC_ENV.as_bytes()
+        || crate::supervise::reload::LAUNCHER_ONLY
+            .iter()
+            .any(|k| bytes == k.as_bytes())
         || crate::auth::withheld(name)
         || crate::auth::host_session(name)
 }
@@ -253,7 +324,7 @@ fn removed(name: &OsStr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
+    use std::path::Path;
 
     /// A synthetic launcher environment: nothing here is real.
     fn launcher() -> Vec<(OsString, OsString)> {
@@ -263,8 +334,8 @@ mod tests {
             ("HOME", "/tmp/fake-home"),
             ("USER", "fake"),
             ("LC_CTYPE", "C"),
-            ("MDKG_ACTOR", "worker"),
-            ("MDKG_TRUSTED_WORKTREE", "/tmp/pin"),
+            (mdkg_ops::caller::ACTOR_ENV, "worker"),
+            (mdkg_git::TRUSTED_WORKTREE_ENV, "/tmp/pin"),
             ("MDKG_SUPERVISOR_EXEC", "exec-token"),
             ("CLAUDE_CONFIG_DIR", "/tmp/fake-claude"),
             ("CODEX_HOME", "/tmp/fake-codex"),
@@ -323,7 +394,7 @@ mod tests {
                 "HOME",
                 "USER",
                 "LC_CTYPE",
-                "MDKG_ACTOR",
+                mdkg_ops::caller::ACTOR_ENV,
                 "GIT_AUTHOR_NAME",
                 own,
             ] {
@@ -339,7 +410,7 @@ mod tests {
                 "MY_TOOL_HOME",
                 "MY_TOOL_SECRET",
                 "GIT_DIR",
-                "MDKG_TRUSTED_WORKTREE",
+                mdkg_git::TRUSTED_WORKTREE_ENV,
                 "MDKG_SUPERVISOR_EXEC",
             ]
             .into_iter()
@@ -382,7 +453,7 @@ mod tests {
             .collect();
         for k in [
             "ANTHROPIC_API_KEY",
-            "MDKG_TRUSTED_WORKTREE",
+            mdkg_git::TRUSTED_WORKTREE_ENV,
             "MDKG_SUPERVISOR_EXEC",
         ] {
             assert!(removed.iter().any(|n| n == k), "{k}: {removed:?}");
@@ -407,23 +478,155 @@ mod tests {
         }
         for n in [
             "PATH",
-            "MDKG_ACTOR",
+            mdkg_ops::caller::ACTOR_ENV,
             "OPENCODE_CONFIG",
             "KEYBOARD",
             "MONKEY",
         ] {
             assert!(!credential_shaped(n.as_bytes()), "{n}");
         }
-        for e in ["GITHUB_TOKEN", "_X", "MY_TOOL_*", "A1"] {
-            assert!(valid_entry(e), "{e}");
-        }
-        for e in ["", "*", "1A", "A=B", "A B", "A**", "A*B", "-X"] {
-            assert!(!valid_entry(e), "{e}");
-        }
         assert!(refused_entry("ANTHROPIC_API_KEY").is_some());
         assert!(refused_entry("CLAUDE_CODE_SESSION_ID").is_some());
-        assert!(refused_entry("MDKG_TRUSTED_WORKTREE").is_some());
+        assert!(refused_entry(mdkg_git::TRUSTED_WORKTREE_ENV).is_some());
         assert!(refused_entry("MDKG_SUPERVISOR_EXEC").is_some());
         assert!(refused_entry("GITHUB_TOKEN").is_none());
+    }
+
+    /// What a child printed with `/usr/bin/env`: its variables, by name.
+    fn child_env(out: &std::process::Output) -> std::collections::BTreeMap<String, String> {
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect()
+    }
+
+    /// A host's set is all a login check's child takes, in either mode:
+    /// nothing of this process's environment, and never a key, a pin or
+    /// a supervisor's token, even when the set holds them.
+    #[test]
+    fn a_child_built_from_a_hosts_set_takes_nothing_of_this_process() {
+        let dir = std::env::temp_dir();
+        // This process has a HOME of its own; the set's is a fake.
+        assert!(std::env::var_os("HOME").is_some_and(|h| h != "/tmp/fake-home"));
+        for inherit in [false, true] {
+            let policy = crate::policy::Env {
+                allow: vec!["MY_TOOL_*".into()],
+                inherit: Some(inherit),
+            };
+            let env =
+                Environment::new(Harness::Claude, &policy).from_source(Source::Given(launcher()));
+            let out = crate::auth::login_probe(Path::new("/usr/bin/env"), &dir, &[], &env)
+                .expect("env runs");
+            let got = child_env(&out);
+            let expected: Vec<String> = if inherit {
+                launcher()
+                    .into_iter()
+                    .filter(|(k, _)| !removed(k))
+                    .map(|(k, _)| k.to_string_lossy().into_owned())
+                    .collect()
+            } else {
+                names(&Environment::new(Harness::Claude, &policy))
+            };
+            let mut names: Vec<&String> = got.keys().collect();
+            names.sort();
+            let mut expected: Vec<&String> = expected.iter().collect();
+            expected.sort();
+            assert_eq!(names, expected, "inherit {inherit}");
+            assert_eq!(got["HOME"], "/tmp/fake-home", "inherit {inherit}");
+            for k in [
+                "ANTHROPIC_API_KEY",
+                "OPENCODE_API_KEY",
+                mdkg_git::TRUSTED_WORKTREE_ENV,
+                "MDKG_SUPERVISOR_EXEC",
+            ] {
+                assert!(!got.contains_key(k), "{k}, inherit {inherit}");
+            }
+            assert_eq!(got.contains_key("FAKE_TOKEN"), inherit);
+        }
+    }
+
+    /// A helper started from a host's set takes only its base names; from
+    /// this process's environment it's left as before, inheriting.
+    #[test]
+    fn a_helper_takes_only_the_base_names_of_a_hosts_set() {
+        let given = Environment::allowlist(Harness::Codex).from_source(Source::Given(launcher()));
+        let out = {
+            let mut c = Command::new("/usr/bin/env");
+            given.apply_helper(&mut c);
+            c.output().expect("env runs")
+        };
+        let got = child_env(&out);
+        let mut names: Vec<&str> = got.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "GIT_AUTHOR_NAME",
+                "HOME",
+                "LC_CTYPE",
+                mdkg_ops::caller::ACTOR_ENV,
+                "PATH",
+                "USER"
+            ]
+        );
+    }
+
+    /// A helper started from this process's environment inherits it, less
+    /// every key, pin and token, as a harness child loses them.
+    #[test]
+    fn a_helper_from_this_process_inherits_less_keys_and_pins() {
+        let mut c = Command::new("/usr/bin/true");
+        strip(&mut c, launcher());
+        let set: Vec<String> = c
+            .get_envs()
+            .filter(|(_, v)| v.is_some())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert!(set.is_empty(), "nothing added: {set:?}");
+        let removed: Vec<String> = c
+            .get_envs()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for k in [
+            "ANTHROPIC_API_KEY",
+            "OPENCODE_API_KEY",
+            mdkg_git::TRUSTED_WORKTREE_ENV,
+            "MDKG_SUPERVISOR_EXEC",
+        ] {
+            assert!(removed.iter().any(|n| n == k), "{k}: {removed:?}");
+        }
+        for k in ["PATH", "HOME", "FAKE_TOKEN", "MY_TOOL_SECRET"] {
+            assert!(!removed.iter().any(|n| n == k), "{k} kept");
+        }
+        // The real helper path, from this process: no key name reaches the
+        // child, whatever this process holds.
+        let mut c = Command::new("/usr/bin/env");
+        Environment::allowlist(Harness::Codex).apply_helper(&mut c);
+        let got = child_env(&c.output().expect("env runs"));
+        for k in got.keys() {
+            assert!(!removed_name(k), "{k} reached the helper");
+        }
+    }
+
+    fn removed_name(k: &str) -> bool {
+        removed(OsStr::new(k))
+            || crate::auth::KEY_VARS.contains(&k)
+            || crate::profile::NOT_INHERITED.contains(&k)
+            || crate::supervise::reload::LAUNCHER_ONLY.contains(&k)
+    }
+
+    #[test]
+    fn a_hosts_set_shows_names_only_and_answers_a_variable() {
+        let fake = concat!("not-", "a-secret");
+        let given = Source::Given(launcher());
+        let shown = format!("{given:?}");
+        assert!(shown.contains("ANTHROPIC_API_KEY"), "{shown}");
+        assert!(!shown.contains(fake) && !shown.contains("/tmp/"), "{shown}");
+        assert_eq!(given.var("HOME"), Some("/tmp/fake-home".into()));
+        assert_eq!(given.var("NOT_GIVEN"), None);
+        let env = Environment::allowlist(Harness::Claude).from_source(given.clone());
+        assert!(!format!("{env:?}").contains(fake));
+        assert_eq!(env.source(), &given);
     }
 }

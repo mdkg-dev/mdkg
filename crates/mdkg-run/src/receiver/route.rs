@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{RunError, evidence, invalid, read_json};
-use crate::{hooks, state};
+use crate::hooks;
+use mdkg_api::hook::native;
+use mdkg_session::state;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -71,7 +73,7 @@ impl Route {
 }
 
 fn folder(common: &Path) -> PathBuf {
-    hooks::dir(common).join("receiver")
+    mdkg_session::hooks::dir(common).join("receiver")
 }
 fn path(common: &Path, actor: &str) -> PathBuf {
     folder(common).join(format!("{}.json", state::file_name(actor)))
@@ -157,6 +159,10 @@ fn locked<T>(
     if !lock.metadata().is_ok_and(|m| m.is_file()) {
         return Err(invalid("receiver lock isn't a regular file"));
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "serializes updates to the actor's receiver route"
+    )]
     lock.lock()
         .map_err(|e| RunError::io("can't lock receiver route", e))?;
     f()
@@ -345,11 +351,11 @@ pub(super) fn begin_at(
     if parsed.to_string() != session {
         return Err(invalid("receiver session isn't a canonical UUID"));
     }
-    let cwd = mdkg_coord_sqlite::git::toplevel(cwd)
-        .map_err(|e| RunError::io("can't identify receiver worktree", e))?;
+    let cwd =
+        mdkg_git::toplevel(cwd).map_err(|e| RunError::io("can't identify receiver worktree", e))?;
     let thread = hooks::Thread::observed(
         actor.into(),
-        "codex".into(),
+        mdkg_session::Harness::Codex.as_str().into(),
         session.into(),
         cwd.clone(),
         hooks::ThreadState::Working,
@@ -486,7 +492,7 @@ fn apply_observation(
     if observation.at_ms < r.reset_at_ms {
         return;
     }
-    if observation.harness_event == Some(hooks::HarnessEvent::SessionStart) {
+    if observation.harness_event == Some(native::HarnessEvent::SessionStart) {
         let Some(provenance) = &observation.start_provenance else {
             r.suspended = true;
             return;
@@ -520,7 +526,7 @@ fn apply_observation(
     if r.session.is_none() {
         // After a reset, a delayed Start or Stop cannot select a route.
         if r.reset_at_ms > 0
-            && observation.harness_event != Some(hooks::HarnessEvent::UserPromptSubmit)
+            && observation.harness_event != Some(native::HarnessEvent::UserPromptSubmit)
         {
             return;
         }
@@ -566,7 +572,7 @@ pub fn reset(common: &Path, actor: &str) -> Result<(), RunError> {
             r.cwd = None;
             r.suspended = false;
             r.working = true;
-            r.reset_at_ms = state::now_ms();
+            r.reset_at_ms = mdkg_format::time::now_ms();
             Ok(())
         })?;
         evidence::reset(common, actor)
@@ -619,6 +625,10 @@ mod snapshot_tests {
         assert!(route.session.is_none());
         assert!(!path(&common.0, "observer").exists());
         assert!(!path(&common.0, "observer").with_extension("lock").exists());
-        assert!(!hooks::dir(&common.0).join("threads.lock").exists());
+        assert!(
+            !mdkg_session::hooks::dir(&common.0)
+                .join("threads.lock")
+                .exists()
+        );
     }
 }

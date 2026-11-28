@@ -400,7 +400,7 @@ mod tests {
         (
             PersonKey {
                 key_id: id.into(),
-                person: "human:nick".into(),
+                person: "human:peer".into(),
                 kind: PersonKeyKind::File,
                 public_key: signer.public_key().to_vec(),
                 user_verified: false,
@@ -430,7 +430,7 @@ mod tests {
             v.verify("pk-1", "ed25519", b"base", &sig),
             PersonCheck::Verified(VerifiedPerson {
                 key_id: "pk-1".into(),
-                human: "human:nick".into(),
+                human: "human:peer".into(),
                 grade: Grade::MachineGrade,
             })
         );
@@ -504,7 +504,7 @@ mod tests {
         let signer = MachineKey::from_parts("x", [7u8; 32]);
         let fido2 = PersonKey {
             key_id: "new-f".into(),
-            person: "human:nick".into(),
+            person: "human:peer".into(),
             kind: PersonKeyKind::Fido2,
             public_key: signer.public_key().to_vec(),
             user_verified: true,
@@ -600,7 +600,7 @@ mod tests {
         let signer = MachineKey::from_parts("x", [4u8; 32]);
         let mut key = PersonKey {
             key_id: "fk-1".into(),
-            person: "human:nick".into(),
+            person: "human:peer".into(),
             kind: PersonKeyKind::Fido2,
             public_key: signer.public_key().to_vec(),
             user_verified: false,
@@ -615,7 +615,7 @@ mod tests {
             v.verify("fk-1", ALG_FIDO2_ED25519, b"base", &ok),
             PersonCheck::Verified(VerifiedPerson {
                 key_id: "fk-1".into(),
-                human: "human:nick".into(),
+                human: "human:peer".into(),
                 grade: Grade::MachineGrade,
             })
         );
@@ -683,7 +683,7 @@ mod tests {
         let signer = MachineKey::from_parts("x", [5u8; 32]);
         let fido2 = |uv: bool| PersonKey {
             key_id: "fk".into(),
-            person: "human:nick".into(),
+            person: "human:peer".into(),
             kind: PersonKeyKind::Fido2,
             public_key: signer.public_key().to_vec(),
             user_verified: uv,
@@ -745,7 +745,7 @@ mod tests {
         let signer = MachineKey::from_parts("x", [8u8; 32]);
         let key = PersonKey {
             key_id: "fb".into(),
-            person: "human:nick".into(),
+            person: "human:peer".into(),
             kind: PersonKeyKind::Fido2,
             public_key: signer.public_key().to_vec(),
             user_verified: false,
@@ -774,7 +774,7 @@ mod tests {
         let signer = MachineKey::from_parts("x", [9u8; 32]);
         let key = PersonKey {
             key_id: "fz".into(),
-            person: "human:nick".into(),
+            person: "human:peer".into(),
             kind: PersonKeyKind::Fido2,
             public_key: signer.public_key().to_vec(),
             user_verified: false,
@@ -858,7 +858,7 @@ mod tests {
         // Terra #7775: a real ES256 assertion, DER signature and all.
         let key = PersonKey {
             key_id: "fe".into(),
-            person: "human:nick".into(),
+            person: "human:peer".into(),
             kind: PersonKeyKind::Fido2,
             public_key: p256_point(),
             user_verified: true,
@@ -874,7 +874,7 @@ mod tests {
             v.verify("fe", ALG_FIDO2_ES256, b"base", &wire),
             PersonCheck::Verified(VerifiedPerson {
                 key_id: "fe".into(),
-                human: "human:nick".into(),
+                human: "human:peer".into(),
                 grade: Grade::Present,
             })
         );
@@ -913,7 +913,7 @@ mod tests {
         sig.extend(hex(P256_S));
         let key = PersonKey {
             key_id: "se-1".into(),
-            person: "human:nick".into(),
+            person: "human:peer".into(),
             kind: PersonKeyKind::SecureEnclave,
             public_key: pk,
             user_verified: false,

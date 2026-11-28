@@ -10,7 +10,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::record::{GENESIS, Record, RecordError, parse_ts, valid_hash, verify_links};
+use crate::record::{GENESIS, Record, RecordError, valid_hash, verify_links};
+use mdkg_format::time::parse_rfc3339_ms;
 
 pub const ANCHOR_FORMAT: &str = "mdkg-anchor";
 pub const BUNDLE_FORMAT: &str = "mdkg-work-bundle";
@@ -104,7 +105,7 @@ impl Anchor {
             store: store.into(),
             seq,
             head: head.into(),
-            ts: crate::record::format_ts(ts_ms),
+            ts: mdkg_format::time::rfc3339_ms(ts_ms),
         }
     }
 
@@ -131,7 +132,7 @@ impl Anchor {
         if !valid_store_id(&self.store)
             || self.seq == 0
             || !valid_hash(&self.head)
-            || parse_ts(&self.ts).is_none()
+            || parse_rfc3339_ms(&self.ts).is_none()
         {
             return Err(BundleError::Format(
                 "the anchor's fields are malformed".into(),

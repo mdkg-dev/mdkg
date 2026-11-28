@@ -28,6 +28,8 @@ use std::net::{Shutdown, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+pub(crate) mod write;
+
 /// A request's head, as `serve` reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestHead {
@@ -341,34 +343,6 @@ fn drop_ahead(socket: impl std::os::fd::AsFd, max: usize) -> Ahead {
     ahead
 }
 
-/// A write on a socket that can't block past `deadline`: non-blocking,
-/// waiting in steps of at most 2 ms while the socket is full.
-pub(crate) fn write_nonblocking<S: Write>(
-    sock: &mut S,
-    set_nonblocking: impl Fn(&S, bool) -> io::Result<()>,
-    buf: &[u8],
-    deadline: Instant,
-) -> io::Result<usize> {
-    set_nonblocking(sock, true)?;
-    let r = loop {
-        // Checked before every attempt: a writable socket would take
-        // bytes past an expired deadline (Terra 2 #10025).
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break Err(io::Error::new(io::ErrorKind::TimedOut, "write timed out"));
-        }
-        match sock.write(buf) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(left.min(Duration::from_millis(2)));
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            r => break r,
-        }
-    };
-    set_nonblocking(sock, false)?;
-    r
-}
-
 /// A Unix socket's timeout set, except where macOS refuses it on a socket
 /// whose peer has closed: `setsockopt` then fails with EINVAL, though a
 /// read still returns what is buffered, then the end, and a write fails
@@ -399,7 +373,7 @@ impl Io for UnixStream {
         Ok(Box::new(SocketCloser(self.try_clone()?)))
     }
     fn write_by(&mut self, buf: &[u8], deadline: Instant) -> io::Result<usize> {
-        write_nonblocking(self, UnixStream::set_nonblocking, buf, deadline)
+        write::write_nonblocking(self, UnixStream::set_nonblocking, buf, deadline)
     }
     fn close_gracefully(&mut self) -> io::Result<()> {
         self.shutdown(Shutdown::Write)
@@ -417,7 +391,7 @@ impl Io for TcpStream {
         Ok(Box::new(SocketCloser(self.try_clone()?)))
     }
     fn write_by(&mut self, buf: &[u8], deadline: Instant) -> io::Result<usize> {
-        write_nonblocking(self, TcpStream::set_nonblocking, buf, deadline)
+        write::write_nonblocking(self, TcpStream::set_nonblocking, buf, deadline)
     }
     fn close_gracefully(&mut self) -> io::Result<()> {
         self.shutdown(Shutdown::Write)

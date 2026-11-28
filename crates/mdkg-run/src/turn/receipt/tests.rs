@@ -26,9 +26,9 @@ impl Repo {
 
     pub(super) fn git_input(&self, args: &[&str], input: Option<&[u8]>) -> String {
         let mut cmd = Command::new("git");
-        for var in super::super::GIT_ENV
+        for var in mdkg_session::launcher_git::GIT_ENV
             .iter()
-            .chain(super::super::GIT_ENV_CLEARED)
+            .chain(mdkg_session::launcher_git::GIT_ENV_CLEARED)
         {
             cmd.env_remove(var);
         }

@@ -1,0 +1,64 @@
+[package]
+name = "mdkg-session"
+version.workspace = true
+description = "Shared memory and traffic control for coding agents. Shared agent session records, graph authority, hooks, and install support. Internal to mdkg, no stable API; depend on the mdkg binary"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+readme = "README.md"
+publish = true
+
+[dependencies]
+mdkg-format = { path = "../mdkg-format", version = "0.7.5", features = ["settings-fs"] }
+mdkg-git = { path = "../mdkg-git", version = "0.7.5" }
+mdkg-graph = { path = "../mdkg-graph", version = "0.7.5" }
+mdkg-index = { path = "../mdkg-index", version = "0.7.5" }
+rustix = { workspace = true, features = ["param", "process", "system"] }
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+# Folding a skills tree's paths as macOS compares them, to refuse two
+# that name one file (install::source). MIT or Apache-2.0, already built
+# for gix; approved under the standing rule for small maintained crates
+# (2026-11-09); it moved here from mdkg-run with the skill mirrors.
+unicode-normalization = "0.1"
+
+[features]
+# Internal, never for a product build: the installer's test support
+# (install::test_points), which only mdkg-run's dev-dependency enables
+# for its installer tests. A release build with it (`--all-features`)
+# fails to compile (install.rs).
+__test-points = []
+
+# PROCTABLE D2 allows one Darwin FFI block in seam::procs. Match the
+# workspace lints with an overridable denial for that block alone.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+disallowed_methods = "deny"
+todo = "warn"
+unwrap_used = "warn"
+
+# A process's identity and the process table, read in place (libproc's
+# pidinfo and listpids) on macOS, with no `ps` spawn (seam::procs), and a
+# caller's working folder (seam::procs::folder). MIT. Approved
+# 2026-11-12 under the standing rule for small maintained crates
+# (2026-11-09); it moved here from mdkg-run with seam::procs and caller.
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc = "0.14"
+# PROCTABLE D2: numeric KERN_PROCARGS2 and short BSD process info.
+libc = "0.2.191"
+# This boot's id (`kern.bootsessionuuid`) read in place through
+# sysctlbyname, with no `sysctl` spawn (host::this_boot). MIT; of its
+# dependencies only enum-as-inner (MIT or Apache-2.0) is new to the
+# lockfile. Approved 2026-11-21 under the standing rule for small
+# maintained crates (2026-11-09), BOOTUUID.
+sysctl = "0.7"

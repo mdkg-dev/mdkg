@@ -230,7 +230,7 @@ fn an_acked_body_is_kept_for_the_grace_and_ttls_and_holds_keep_their_times() {
     s.send(&post(
         "h",
         "a",
-        To::Mailboxes(vec!["b".into(), "human:nick".into()]),
+        To::Mailboxes(vec!["b".into(), "human:peer".into()]),
         "z",
         0,
     ))
@@ -404,11 +404,11 @@ fn a_body_waits_for_a_human_until_the_hold_ends() {
     let dir = Scratch::new("human-hold");
     let mut s = dir.store();
     let day = 24 * 60 * 60 * 1000;
-    let to = || To::Mailboxes(vec!["b".into(), "human:nick".into()]);
+    let to = || To::Mailboxes(vec!["b".into(), "human:peer".into()]);
     s.send(&post("h1", "a", to(), "one", 0)).unwrap();
     s.send(&post("h2", "a", to(), "two", 0)).unwrap();
     show(&mut s, "b", 1);
-    show(&mut s, "human:nick", 1);
+    show(&mut s, "human:peer", 1);
     let acked = s
         .ack(
             &["h1".into(), "h2".into()],
@@ -423,8 +423,8 @@ fn a_body_waits_for_a_human_until_the_hold_ends() {
     let acked = s
         .ack(
             &["h1".into()],
-            &["human:nick".into()],
-            "human:nick",
+            &["human:peer".into()],
+            "human:peer",
             None,
             None,
             2,
@@ -480,7 +480,7 @@ fn a_reply_keeps_the_context_only_in_the_same_place() {
 fn only_members_add_or_remove_others_and_humans_leave_themselves() {
     let dir = Scratch::new("room-authority");
     let mut s = dir.store();
-    s.room_create("r", "a", &["human:nick".into()], 0).unwrap();
+    s.room_create("r", "a", &["human:peer".into()], 0).unwrap();
     s.room_join("r", &["z".into()], "z", &["z".into()], 1)
         .unwrap();
     assert!(matches!(
@@ -492,22 +492,22 @@ fn only_members_add_or_remove_others_and_humans_leave_themselves() {
         Err(MailError::NotMember { actor, .. }) if actor == "x"
     ));
     assert!(matches!(
-        s.room_leave("r", &["human:nick".into()], "a", &["a".into()], false),
-        Err(MailError::HumanMember(m)) if m == "human:nick"
+        s.room_leave("r", &["human:peer".into()], "a", &["a".into()], false),
+        Err(MailError::HumanMember(m)) if m == "human:peer"
     ));
     let (room, _) = s
         .room_leave("r", &["z".into()], "a", &["a".into()], false)
         .unwrap();
     assert_eq!(
         room.members,
-        vec!["a".to_string(), "human:nick".to_string()]
+        vec!["a".to_string(), "human:peer".to_string()]
     );
     let (room, _) = s
         .room_leave(
             "r",
-            &["human:nick".into()],
-            "human:nick",
-            &["human:nick".into()],
+            &["human:peer".into()],
+            "human:peer",
+            &["human:peer".into()],
             false,
         )
         .unwrap();
@@ -593,7 +593,7 @@ fn mail_tables_from_schema_2_gain_acked_via() {
         s.send(&post(
             "old",
             "a",
-            To::Mailboxes(vec!["human:nick".into()]),
+            To::Mailboxes(vec!["human:peer".into()]),
             "x",
             1,
         ))
@@ -609,11 +609,11 @@ fn mail_tables_from_schema_2_gain_acked_via() {
     }
     let mut s = dir.store();
     // A delivery from before mail schema 4 has no shown time: listed first.
-    show(&mut s, "human:nick", 2);
+    show(&mut s, "human:peer", 2);
     s.ack(
         &["old".into()],
-        &["human:nick".into()],
-        "human:nick",
+        &["human:peer".into()],
+        "human:peer",
         Some("wt-a"),
         None,
         2,
@@ -705,7 +705,7 @@ fn a_late_ack_reports_the_purge_and_direct_replies_leave_rooms() {
     let dir = Scratch::new("late-ack");
     let mut s = dir.store();
     let day = 24 * 60 * 60 * 1000;
-    let to = To::Mailboxes(vec!["b".into(), "human:nick".into()]);
+    let to = To::Mailboxes(vec!["b".into(), "human:peer".into()]);
     s.send(&post("h", "a", to, "x", 0)).unwrap();
     show(&mut s, "b", 1);
     let acked = s
@@ -721,8 +721,31 @@ fn a_late_ack_reports_the_purge_and_direct_replies_leave_rooms() {
     assert_eq!(s.send(&reply).unwrap().0.context_id, "r");
 }
 
+/// KERNELFIRST M1 F1: a legacy lowercase `human:` mailbox the person grammar
+/// refuses (`human:Ana`) keeps a person's protection: only it removes itself
+/// from a channel, and its hold keeps an agent-acked body, both through the
+/// ack purge and in what a read that doesn't purge shows.
+#[test]
+fn a_legacy_human_mailbox_keeps_its_protection() {
+    let dir = Scratch::new("human-legacy");
+    let mut s = dir.store();
+    s.room_create("r", "a", &["human:Ana".into()], 0).unwrap();
+    assert!(matches!(
+        s.room_leave("r", &["human:Ana".into()], "a", &["a".into()], false),
+        Err(MailError::HumanMember(m)) if m == "human:Ana"
+    ));
+    let day = 24 * 60 * 60 * 1000;
+    let to = To::Mailboxes(vec!["b".into(), "human:Ana".into()]);
+    s.send(&post("m", "a", to, "x", 0)).unwrap();
+    show(&mut s, "b", 1);
+    s.ack(&["m".into()], &["b".into()], "b", None, None, 1)
+        .unwrap();
+    assert!(s.message("m", 1).unwrap().parts.is_some(), "held");
+    assert!(s.message("m", 7 * day - 1).unwrap().parts.is_some(), "held");
+}
+
 /// Round 3 of 585b125: the purge treats only lowercase `human:` as a human,
-/// as `is_human` does, so an older build's `Human:y` delivery is an agent's
+/// as `mdkg_format::actor::is_person` does, so an older build's `Human:y` delivery is an agent's
 /// and the hold never purges past it.
 #[test]
 fn only_lowercase_human_mailboxes_are_held() {
@@ -851,7 +874,7 @@ fn only_a_conversation_youre_part_of() {
     s.send(&post(
         "q",
         "a",
-        To::Mailboxes(vec!["human:nick".into()]),
+        To::Mailboxes(vec!["human:peer".into()]),
         "merge?",
         1,
     ))
@@ -872,14 +895,14 @@ fn only_a_conversation_youre_part_of() {
     // Its sender and its recipient are part of it.
     let mut answer = post(
         "h1",
-        "human:nick",
+        "human:peer",
         To::Mailboxes(vec!["a".into()]),
         "yes",
         4,
     );
     answer.reference_ids = vec!["q".into()];
     assert_eq!(s.send(&answer).unwrap().0.context_id, "q");
-    let mut more = post("a1", "a", To::Mailboxes(vec!["human:nick".into()]), "ok", 5);
+    let mut more = post("a1", "a", To::Mailboxes(vec!["human:peer".into()]), "ok", 5);
     more.context_id = Some("q".into());
     assert_eq!(s.send(&more).unwrap().0.context_id, "q");
     // So is a role's holder, for mail to the role, and a room's member, for
@@ -919,7 +942,7 @@ fn an_id_naming_a_used_context_is_taken() {
     let mut q = post(
         "q1",
         "a",
-        To::Mailboxes(vec!["human:nick".into()]),
+        To::Mailboxes(vec!["human:peer".into()]),
         "merge?",
         1,
     );
@@ -943,7 +966,7 @@ fn an_id_naming_a_used_context_is_taken() {
 fn ids_and_contexts_are_one_namespace() {
     let dir = Scratch::new("namespace");
     let mut s = dir.store();
-    let mut q = post("q1", "a", To::Mailboxes(vec!["human:nick".into()]), "?", 1);
+    let mut q = post("q1", "a", To::Mailboxes(vec!["human:peer".into()]), "?", 1);
     q.context_id = Some("task-18".into());
     s.send(&q).unwrap();
     s.room_create("ops", "x", &["a".into()], 2).unwrap();
@@ -958,7 +981,7 @@ fn ids_and_contexts_are_one_namespace() {
     // message.
     s.send(&post("task-21", "x", To::Room("ops".into()), "yes", 6))
         .unwrap();
-    let mut later = post("q2", "a", To::Mailboxes(vec!["human:nick".into()]), "?", 7);
+    let mut later = post("q2", "a", To::Mailboxes(vec!["human:peer".into()]), "?", 7);
     later.context_id = Some("task-21".into());
     assert!(matches!(s.send(&later), Err(MailError::NotInConversation)));
     assert_eq!(s.thread("task-18", Page::default(), 8).unwrap().1.len(), 1);
@@ -1758,7 +1781,7 @@ fn pure_reads_purge_nothing_and_show_due_bodies_as_purged() {
         s.send(&post(
             "h",
             "a",
-            To::Mailboxes(vec!["b".into(), "human:nick".into()]),
+            To::Mailboxes(vec!["b".into(), "human:peer".into()]),
             "hold",
             0,
         ))
@@ -1993,4 +2016,781 @@ fn pending_answers_require_a_delivered_sender_or_importing_writer() {
             .messages
             .is_empty()
     );
+}
+
+mod look {
+    //! The pure look a waiter makes between doorbell rings
+    //! (`mdkg_coord_sqlite::look`).
+
+    use super::*;
+    use mdkg_coord_sqlite::look::{Look, LookError, LookQuery, Seen};
+
+    fn path(dir: &Scratch) -> PathBuf {
+        dir.0.join("mdkg").join("coord.sqlite")
+    }
+
+    fn query(after: Option<u64>) -> InboxQuery {
+        InboxQuery {
+            after,
+            now_ms: 10,
+            ..InboxQuery::default()
+        }
+    }
+
+    fn look_as(look: &mut Look, actor: &str, q: &InboxQuery) -> Result<Seen, LookError> {
+        look.look(
+            &LookQuery {
+                actor,
+                mailbox: None,
+                senders: &[],
+                query: q,
+            },
+            10,
+        )
+    }
+
+    fn data_version(dir: &Scratch) -> i64 {
+        rusqlite::Connection::open(path(dir))
+            .expect("open")
+            .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .expect("data version")
+    }
+
+    #[test]
+    fn a_look_finds_mail_skips_unchanged_stores_and_follows_the_cursor() {
+        let dir = Scratch::new("look-basic");
+        let mut look = Look::new(&path(&dir));
+        assert_eq!(
+            look_as(&mut look, "b", &query(None)).unwrap(),
+            Seen::Nothing
+        );
+        let mut s = dir.store();
+        assert_eq!(
+            look_as(&mut look, "b", &query(None)).unwrap(),
+            Seen::Nothing,
+            "a store with no mail"
+        );
+        s.send(&post("m1", "a", To::Mailboxes(vec!["b".into()]), "hi", 1))
+            .unwrap();
+        let Seen::Mail(inbox) = look_as(&mut look, "b", &query(None)).unwrap() else {
+            panic!("the look finds the mail");
+        };
+        assert_eq!(inbox.messages[0].message_id, "m1");
+        assert_eq!(
+            look_as(&mut look, "b", &query(None)).unwrap(),
+            Seen::Unchanged,
+            "no commit since the last look: nothing read"
+        );
+        s.send(&post("m2", "a", To::Mailboxes(vec!["c".into()]), "hi", 2))
+            .unwrap();
+        assert_eq!(
+            look_as(&mut look, "b", &query(Some(inbox.cursor))).unwrap(),
+            Seen::Nothing,
+            "another mailbox's mail, past the cursor"
+        );
+    }
+
+    /// No look holds a transaction or snapshot across a wait: with 25
+    /// waiters looking between rings, a writer's TRUNCATE checkpoint
+    /// completes and empties the log (R4).
+    #[test]
+    fn a_checkpoint_truncates_with_25_waiters() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        use std::time::{Duration, Instant};
+        let dir = Scratch::new("look-ckpt");
+        let mut s = dir.store();
+        s.send(&post("m0", "a", To::Mailboxes(vec!["c".into()]), "hi", 1))
+            .unwrap();
+        let p = path(&dir);
+        let stop = AtomicBool::new(false);
+        let looked = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..25 {
+                scope.spawn(|| {
+                    let mut look = Look::new(&p);
+                    let stopped = || stop.load(SeqCst);
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    let waited = mdkg_coord_sqlite::wake::wait_for(
+                        &p,
+                        deadline,
+                        None,
+                        Some(&stopped),
+                        &mut |_| {},
+                        || {
+                            looked.fetch_add(1, SeqCst);
+                            look_as(&mut look, "b", &query(None))
+                                .map(|seen| matches!(seen, Seen::Mail(_)).then_some(()))
+                        },
+                    );
+                    assert!(waited.is_ok());
+                });
+            }
+            let started = Instant::now();
+            while looked.load(SeqCst) < 25 {
+                assert!(started.elapsed() < Duration::from_secs(20), "waiters look");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Commits the waiters look at again, none of it theirs.
+            for n in 1..=5 {
+                s.send(&post(
+                    &format!("m{n}"),
+                    "a",
+                    To::Mailboxes(vec!["c".into()]),
+                    "hi",
+                    1 + n,
+                ))
+                .unwrap();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            // The waiters looked at them (a ring, or the poll where the
+            // doorbell can't arm), and block again.
+            while looked.load(SeqCst) < 50 {
+                assert!(
+                    started.elapsed() < Duration::from_secs(30),
+                    "waiters look again"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let writer = rusqlite::Connection::open(&p).expect("open");
+            let (busy, log, _done): (i64, i64, i64) = writer
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .expect("checkpoint");
+            stop.store(true, SeqCst);
+            assert_eq!(busy, 0, "no waiter holds a snapshot");
+            assert_eq!(log, 0, "the log is truncated");
+        });
+    }
+
+    #[test]
+    fn looks_are_pure_reads() {
+        let dir = Scratch::new("look-pure");
+        let mut s = dir.store();
+        s.send(&post("m1", "a", To::Mailboxes(vec!["b".into()]), "hi", 1))
+            .unwrap();
+        let before = data_version(&dir);
+        let mut look = Look::new(&path(&dir));
+        for _ in 0..100 {
+            assert!(matches!(
+                look_as(&mut look, "b", &query(None)).unwrap(),
+                Seen::Mail(_) | Seen::Unchanged
+            ));
+        }
+        assert_eq!(data_version(&dir), before, "a look commits nothing");
+        // Nothing was marked shown, so the mail can't be acked yet.
+        assert!(matches!(
+            s.ack(&["m1".into()], &["b".into()], "b", None, Some("done"), 20),
+            Err(MailError::NotShown(_))
+        ));
+    }
+
+    #[test]
+    fn a_look_takes_msg_waits_whole_selection() {
+        let dir = Scratch::new("look-select");
+        let mut s = dir.store();
+        s.send(&post(
+            "h1",
+            "a",
+            To::Mailboxes(vec!["human:pat".into()]),
+            "hi",
+            1,
+        ))
+        .unwrap();
+        s.send(&post("m1", "a", To::Mailboxes(vec!["b".into()]), "hi", 2))
+            .unwrap();
+        let mut look = Look::new(&path(&dir));
+        let q = query(None);
+        let mut select = |mailbox: Option<&str>, senders: &[String]| {
+            look.close();
+            look.look(
+                &LookQuery {
+                    actor: "b",
+                    mailbox,
+                    senders,
+                    query: &q,
+                },
+                10,
+            )
+        };
+        let Seen::Mail(human) = select(Some("human:pat"), &[]).unwrap() else {
+            panic!("a person's mailbox, selected");
+        };
+        assert_eq!(human.messages[0].message_id, "h1");
+        assert!(matches!(
+            select(Some("role:reviewer"), &[]),
+            Err(LookError::Mail(MailError::MailboxNotHeld { .. }))
+        ));
+        assert_eq!(select(None, &["z".into()]).unwrap(), Seen::Nothing);
+        assert!(matches!(
+            select(None, &["a".into()]).unwrap(),
+            Seen::Mail(_)
+        ));
+    }
+
+    #[test]
+    fn a_replaced_store_resets_and_a_newer_one_is_never_read() {
+        let dir = Scratch::new("look-versions");
+        let s = dir.store();
+        let mut look = Look::new(&path(&dir));
+        assert_eq!(
+            look_as(&mut look, "b", &query(None)).unwrap(),
+            Seen::Nothing
+        );
+        drop(s);
+        for suffix in ["", "-wal", "-shm"] {
+            let mut file = path(&dir).into_os_string();
+            file.push(suffix);
+            std::fs::remove_file(file).ok();
+        }
+        let mut s = dir.store();
+        assert_eq!(look_as(&mut look, "b", &query(None)).unwrap(), Seen::Reset);
+        assert_eq!(
+            look_as(&mut look, "b", &query(None)).unwrap(),
+            Seen::Nothing
+        );
+        // A newer build moves the schema during the wait: the next look's
+        // own transaction refuses it.
+        s.send(&post("m1", "a", To::Mailboxes(vec!["b".into()]), "hi", 1))
+            .unwrap();
+        rusqlite::Connection::open(path(&dir))
+            .expect("open")
+            .execute("UPDATE meta SET value = '999' WHERE key = 'schema'", [])
+            .expect("newer schema");
+        assert!(matches!(
+            look_as(&mut look, "b", &query(None)),
+            Err(LookError::Newer(_))
+        ));
+        // And at the open.
+        assert!(matches!(
+            look_as(&mut Look::new(&path(&dir)), "b", &query(None)),
+            Err(LookError::Newer(_))
+        ));
+    }
+
+    /// An ordinary writer never blocks a WAL reader: a connection holding
+    /// the store in exclusive locking mode does.
+    #[test]
+    fn a_store_held_exclusively_is_a_busy_look() {
+        let dir = Scratch::new("look-busy");
+        drop(dir.store());
+        let holder = rusqlite::Connection::open(path(&dir)).expect("open");
+        holder
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;")
+            .expect("hold");
+        let plain = rusqlite::Connection::open(path(&dir)).expect("open");
+        assert!(
+            plain
+                .query_row("SELECT count(*) FROM meta", [], |r| r.get::<_, i64>(0))
+                .is_err(),
+            "the fixture keeps other readers out"
+        );
+        let mut look = Look::new(&path(&dir));
+        assert!(matches!(
+            look_as(&mut look, "b", &query(None)),
+            Err(LookError::Store(_))
+        ));
+        drop(holder);
+    }
+}
+
+#[cfg(unix)]
+mod targeted_rings {
+    //! A commit rings only the waiters of the mailboxes it delivered to,
+    //! plus the watchers (`mdkg_coord_sqlite::wake`).
+
+    use super::*;
+    use mdkg_coord::{Command, Mode, Outcome, Scope};
+    use mdkg_coord_sqlite::wake::{Waiter, Woke, last_rung_here};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    /// Under `/tmp`, so the doorbell's socket paths fit beside the store.
+    struct Short(PathBuf);
+    impl Short {
+        fn new() -> Self {
+            let dir = temp::create_in(
+                Path::new("/tmp"),
+                "mtr",
+                &std::sync::atomic::AtomicU64::new(0),
+            )
+            .expect("dir");
+            Self(dir)
+        }
+        fn path(&self) -> PathBuf {
+            self.0.join("coord.sqlite")
+        }
+        fn store(&self) -> Store {
+            Store::open_with(&self.path(), 1_000, Upgrade::Allow).expect("store")
+        }
+    }
+    impl Drop for Short {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(5)
+    }
+
+    /// Not rung: the wait runs to its short deadline.
+    fn quiet(w: &mut Waiter) {
+        let until = Instant::now() + Duration::from_millis(300);
+        assert_eq!(w.wait(until, None), Woke::Deadline);
+    }
+
+    fn armed(path: &Path, mailbox: Option<&str>) -> Waiter {
+        let mut w = Waiter::arm_for(path, mailbox);
+        assert!(!w.polls(), "{:?}", w.take_notes());
+        w
+    }
+
+    fn claim(owner: &str, scope: &str) -> Command {
+        Command::Claim {
+            owner: owner.into(),
+            scope: Scope::new(scope),
+            mode: Mode::Exclusive,
+            now: 10,
+            request: None,
+            node: None,
+            branch: None,
+        }
+    }
+
+    #[test]
+    fn a_send_rings_only_its_recipients_waiters_and_the_watchers() {
+        let dir = Short::new();
+        let mut store = dir.store();
+        let path = dir.path();
+        let mut a = armed(&path, Some("a"));
+        let mut b = armed(&path, Some("b"));
+        let mut c = armed(&path, Some("c"));
+        let mut watcher = armed(&path, None);
+        store
+            .send(&post("m1", "x", To::Mailboxes(vec!["b".into()]), "hi", 10))
+            .expect("send");
+        assert_eq!(last_rung_here(), Some(2), "b's waiter and the watcher");
+        assert_eq!(b.wait(soon(), None), Woke::Rung);
+        assert_eq!(watcher.wait(soon(), None), Woke::Rung);
+        quiet(&mut a);
+        quiet(&mut c);
+    }
+
+    #[test]
+    fn a_lease_renewal_rings_no_mail_waiter() {
+        let dir = Short::new();
+        let mut store = dir.store();
+        let path = dir.path();
+        let lease = match store.execute(&claim("a", "w/fix-login.md")).expect("claim") {
+            Outcome::Lease { lease } => lease,
+            other => panic!("{other:?}"),
+        };
+        let mut a = armed(&path, Some("a"));
+        let mut watcher = armed(&path, None);
+        store
+            .execute(&Command::Heartbeat {
+                owner: "a".into(),
+                lease,
+                now: 20,
+            })
+            .expect("renew");
+        assert_eq!(last_rung_here(), Some(1), "the watcher only");
+        assert_eq!(watcher.wait(soon(), None), Woke::Rung);
+        quiet(&mut a);
+        store
+            .send(&post("m1", "x", To::Mailboxes(vec!["a".into()]), "hi", 30))
+            .expect("send");
+        assert_eq!(a.wait(soon(), None), Woke::Rung);
+        // Reading it (which marks it shown) and acking it show no one new
+        // mail either.
+        assert_eq!(show(&mut store, "a", 35), ["m1"]);
+        assert_eq!(last_rung_here(), Some(1), "the watcher only");
+        store
+            .ack(&["m1".into()], &["a".into()], "a", None, None, 40)
+            .expect("ack");
+        assert_eq!(last_rung_here(), Some(1), "the watcher only");
+        quiet(&mut a);
+    }
+
+    /// A role's mailbox is read by whoever holds the role: taking one rings
+    /// every waiter, renewing it rings the watchers only, and mail to it
+    /// rings the role's waiters and its holders', plus the watchers.
+    #[test]
+    fn a_role_taken_rings_everyone_and_its_mail_rings_its_holders() {
+        let dir = Short::new();
+        let mut store = dir.store();
+        let path = dir.path();
+        let mut a = armed(&path, Some("a"));
+        let mut b = armed(&path, Some("b"));
+        let mut role = armed(&path, Some("role:reviewer"));
+        let mut watcher = armed(&path, None);
+        let lease = match store.execute(&claim("a", "role:reviewer")).expect("role") {
+            Outcome::Lease { lease } => lease,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(last_rung_here(), Some(4));
+        for w in [&mut a, &mut b, &mut role, &mut watcher] {
+            assert_eq!(w.wait(soon(), None), Woke::Rung);
+        }
+        store
+            .execute(&Command::Heartbeat {
+                owner: "a".into(),
+                lease,
+                now: 20,
+            })
+            .expect("renew");
+        assert_eq!(last_rung_here(), Some(1), "the watcher only");
+        assert_eq!(watcher.wait(soon(), None), Woke::Rung);
+        store
+            .send(&post(
+                "m1",
+                "x",
+                To::Mailboxes(vec!["role:reviewer".into()]),
+                "hi",
+                30,
+            ))
+            .expect("send");
+        assert_eq!(
+            last_rung_here(),
+            Some(3),
+            "a, the role's waiter and the watcher"
+        );
+        assert_eq!(a.wait(soon(), None), Woke::Rung);
+        assert_eq!(role.wait(soon(), None), Woke::Rung);
+        assert_eq!(watcher.wait(soon(), None), Woke::Rung);
+        quiet(&mut b);
+    }
+}
+
+/// A claim of `role` by `owner` at `now`, as `mdkg claim role:<name>` makes
+/// it: the store's lease time (1 s in [`Scratch::store`]) from `now`.
+fn hold(s: &mut Store, owner: &str, role: &str, now: u64) {
+    s.execute(&mdkg_coord::Command::Claim {
+        owner: owner.into(),
+        scope: mdkg_coord::Scope::new(role),
+        mode: mdkg_coord::Mode::Exclusive,
+        now,
+        request: None,
+        node: None,
+        branch: None,
+    })
+    .expect("claim");
+}
+
+/// The role reads design (2026-11-12) R1, R2 and R10, in the store: the
+/// holder of `role:orchestrator` reads and acks mailbox `orchestrator` by
+/// naming it, checked in the read's and the ack's own snapshot, so a read
+/// or ack after the lease's deadline is refused, as is anyone without it.
+#[test]
+fn the_orchestrator_role_holder_reads_and_acks_its_mailbox_while_it_holds_the_role() {
+    let dir = Scratch::new("role-mailbox");
+    let mut s = dir.store();
+    // This test's own clock decides: the lock never waits here.
+    s.set_role_clock(|| 0);
+    let to = || To::Mailboxes(vec!["orchestrator".into()]);
+    s.send(&post("q1", "lane", to(), "q1", 1)).expect("q1");
+    s.send(&post("q2", "lane", to(), "q2", 2)).expect("q2");
+    let q = |now_ms| InboxQuery {
+        now_ms,
+        ..InboxQuery::default()
+    };
+    let read = |s: &mut Store, actor: &str, now: u64| {
+        s.inbox_from_for_actor(&q(now), &[], actor, Some("orchestrator"), || now)
+    };
+    let not_held = |r: Result<_, MailError>| matches!(r, Err(MailError::MailboxNotHeld { .. }));
+    // Without the role: no read, and no ack even with the mailbox passed.
+    assert!(not_held(read(&mut s, "omni", 10).map(|_| ())));
+    show(&mut s, "orchestrator", 10);
+    assert!(not_held(
+        s.ack(
+            &["q1".into()],
+            &["orchestrator".into()],
+            "omni",
+            None,
+            None,
+            11
+        )
+        .map(|_| ())
+    ));
+    // The holder reads it by name, and acks as itself.
+    hold(&mut s, "omni", "role:orchestrator", 100);
+    let (inbox, mailboxes) = read(&mut s, "omni", 200).expect("read");
+    assert_eq!(mailboxes, ["orchestrator"]);
+    assert_eq!(inbox.messages.len(), 2);
+    let acked = s
+        .ack(
+            &["q1".into()],
+            &["orchestrator".into()],
+            "omni",
+            None,
+            None,
+            300,
+        )
+        .expect("ack");
+    assert_eq!(
+        acked.acked,
+        [("q1".to_string(), "orchestrator".to_string())]
+    );
+    // Never among its own mailboxes: its default read is unchanged.
+    let (_, own) = s
+        .inbox_from_for_actor(&q(300), &[], "omni", None, || 300)
+        .expect("own");
+    assert_eq!(own, ["omni", "role:orchestrator"]);
+    // Past the lease's deadline (claimed at 100 for 1 s), in the same
+    // store: refused, read and ack alike, with nothing acked.
+    assert!(not_held(read(&mut s, "omni", 1_200).map(|_| ())));
+    assert!(not_held(
+        s.ack(
+            &["q2".into()],
+            &["orchestrator".into()],
+            "omni",
+            None,
+            None,
+            1_200
+        )
+        .map(|_| ())
+    ));
+    assert!(not_held(
+        s.ack_through(10, &[], &["orchestrator".into()], "omni", None, None, 1_200)
+            .map(|_| ())
+    ));
+    // The mailbox's own actor needs no role.
+    let acked = s
+        .ack(
+            &["q2".into()],
+            &["orchestrator".into()],
+            "orchestrator",
+            None,
+            None,
+            1_300,
+        )
+        .expect("own ack");
+    assert_eq!(acked.acked.len(), 1);
+    // Only mailbox `orchestrator` opens by role: a `role:lane` holder
+    // doesn't read mailbox `lane`.
+    s.send(&post(
+        "l1",
+        "omni",
+        To::Mailboxes(vec!["lane".into()]),
+        "l1",
+        1_400,
+    ))
+    .expect("l1");
+    hold(&mut s, "omni", "role:lane", 1_400);
+    assert!(not_held(
+        s.inbox_from_for_actor(&q(1_500), &[], "omni", Some("lane"), || 1_500)
+            .map(|_| ())
+    ));
+}
+
+/// The role reads design (2026-11-12), review 1: a forward from mailbox
+/// `orchestrator` reads and acks it, so it takes the live role as an ack
+/// does; and a role ack or forward is checked by the clock read once the
+/// write lock is held, so one that waited past the lease's deadline is
+/// refused even though the caller's own time was inside it.
+#[test]
+fn a_role_ack_or_forward_is_checked_once_the_write_lock_is_held() {
+    let dir = Scratch::new("role-mailbox-late");
+    let mut s = dir.store();
+    s.set_role_clock(|| 0);
+    let to = || To::Mailboxes(vec!["orchestrator".into()]);
+    let (q1, _) = s.send(&post("q1", "lane", to(), "q1", 1)).expect("q1");
+    let (q2, _) = s.send(&post("q2", "lane", to(), "q2", 2)).expect("q2");
+    show(&mut s, "orchestrator", 10);
+    let mailbox = vec!["orchestrator".to_string()];
+    let src = |m: &mdkg_coord_sqlite::mail::Message| (m.message_id.clone(), m.digest.clone());
+    let fwd = |id: &str| {
+        let mut out = post(id, "omni", To::Mailboxes(vec!["lane".into()]), "fwd", 20);
+        out.sender_mailboxes = vec!["omni".into()];
+        out
+    };
+    let not_held = |r: Result<(), MailError>| matches!(r, Err(MailError::MailboxNotHeld { .. }));
+    // Without the role: no forward, so nothing sent and nothing acked.
+    assert!(not_held(
+        s.forward(&fwd("f1"), &[src(&q1)], &mailbox, "omni", None, 20)
+            .map(|_| ())
+    ));
+    // The holder forwards, and acks the source as itself.
+    hold(&mut s, "omni", "role:orchestrator", 100);
+    let (_, acked) = s
+        .forward(&fwd("f2"), &[src(&q1)], &mailbox, "omni", None, 200)
+        .expect("forward");
+    assert_eq!(
+        acked.acked,
+        [("q1".to_string(), "orchestrator".to_string())]
+    );
+    // The caller's time (300) is inside the lease, claimed at 100 for 1 s,
+    // but the lock came at 1 200: refused, ack and forward alike.
+    s.set_role_clock(|| 1_200);
+    assert!(not_held(
+        s.ack(&["q2".into()], &mailbox, "omni", None, None, 300)
+            .map(|_| ())
+    ));
+    assert!(not_held(
+        s.ack_through(10, &[], &mailbox, "omni", None, None, 300)
+            .map(|_| ())
+    ));
+    assert!(not_held(
+        s.forward(&fwd("f3"), &[src(&q2)], &mailbox, "omni", None, 300)
+            .map(|_| ())
+    ));
+    assert_eq!(inbox(&mut s, "orchestrator", None), ["q2"], "q2 unacked");
+    assert_eq!(inbox(&mut s, "lane", None), ["f2"], "only f2 sent");
+}
+
+/// A store at `dir` with `n` messages from `a` to mailbox `b`, each listed
+/// to `b` (shown), so `b` may ack them; returns their ids, oldest first.
+fn scale_store(dir: &std::path::Path, n: usize) -> (Store, Vec<String>) {
+    let mut s = Store::open_with(&dir.join("coord.sqlite"), 1_000, Upgrade::Allow).expect("store");
+    let to = To::Mailboxes(vec!["b".into(), "c".into()]);
+    let ids: Vec<String> = (0..n).map(|i| format!("m{i}")).collect();
+    for (i, id) in ids.iter().enumerate() {
+        s.send(&post(id, "a", to.clone(), "body", i as u64 + 1))
+            .expect("send");
+    }
+    show(&mut s, "b", 10_000_000);
+    (s, ids)
+}
+
+/// R1 of ACKEXACT (task-01a1f1ad-be67): ack and read timings on a
+/// mailbox of 5k messages, the drain's store also holding 5k headers of
+/// expired history (bodies gone, purge time left). Ignored by default; run it with
+/// `cargo test --release -p mdkg-coord-sqlite --test mail -- --ignored
+/// --nocapture ack_and_read_at_5k`. `MDKG_ACK_BENCH_DIR` names the
+/// scratch folder (else the temp folder), `MDKG_ACK_BENCH_RUNS` the run
+/// count (5) and `MDKG_ACK_BENCH_N` the mailbox size (5000).
+#[test]
+#[ignore = "a timing, not a check: run by hand for ACKEXACT's measurement"]
+fn ack_and_read_at_5k() {
+    use std::time::Instant;
+    let env = |k: &str, d: usize| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let n = env("MDKG_ACK_BENCH_N", 5_000);
+    let runs = env("MDKG_ACK_BENCH_RUNS", 5);
+    let parent =
+        std::env::var_os("MDKG_ACK_BENCH_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    std::fs::create_dir_all(&parent).expect("bench dir");
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+    for run in 0..runs {
+        let dir = temp::create_in(&parent, "ackexact", &std::sync::atomic::AtomicU64::new(0))
+            .expect("scratch");
+        let b = vec!["b".to_string()];
+        let now = 20_000_000;
+        // The read path: the whole mailbox in one listing, and 100 shows.
+        let (mut s, ids) = scale_store(&dir.join("drain"), n);
+        let t = Instant::now();
+        let all = s
+            .inbox(&InboxQuery {
+                mailboxes: b.clone(),
+                all: true,
+                now_ms: now,
+                ..InboxQuery::default()
+            })
+            .expect("inbox");
+        let read = ms(t);
+        assert_eq!(all.messages.len(), n, "the listing read every message");
+        assert!(all.messages.iter().all(|m| m.deliveries.len() == 2));
+        let t = Instant::now();
+        for id in ids.iter().step_by((n / 100).max(1)) {
+            assert_eq!(&s.message(id, now).expect("show").message_id, id);
+        }
+        let show = ms(t);
+        // Expired history: as many headers again whose bodies are gone,
+        // with the purge time an older build left on them.
+        {
+            let raw = rusqlite::Connection::open(dir.join("drain").join("coord.sqlite"))
+                .expect("raw store");
+            raw.execute(
+                "WITH RECURSIVE k(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM k WHERE x < ?1)
+                 INSERT INTO msg_messages(message_id, context_id, kind, sender, reference_ids,
+                     digest, request_digest, size, retention, sent_ms, purge_after_ms)
+                 SELECT 'h'||x, 'history', 'note', 'a', '[]', '', '', 0, 'ttl', 1, 1 FROM k",
+                rusqlite::params![n as i64],
+            )
+            .expect("history");
+        }
+        // Drain: one ack call per message, as a caller acking each.
+        let t = Instant::now();
+        for id in &ids {
+            let acked = s
+                .ack(std::slice::from_ref(id), &b, "b", None, None, now)
+                .expect("ack");
+            assert_eq!(acked.acked.len(), 1);
+        }
+        let drain = ms(t);
+        assert!(inbox(&mut s, "b", None).is_empty(), "every message acked");
+        drop(s);
+        // One call acking every id, and one acking through the last.
+        let (mut s, ids) = scale_store(&dir.join("batch"), n);
+        let t = Instant::now();
+        let acked = s.ack(&ids, &b, "b", None, None, now).expect("ack all");
+        let batch = ms(t);
+        assert_eq!(acked.acked.len(), n);
+        drop(s);
+        let (mut s, _) = scale_store(&dir.join("through"), n);
+        let t = Instant::now();
+        let (acked, skipped) = s
+            .ack_through(u64::MAX >> 1, &[], &b, "b", None, None, now)
+            .expect("ack through");
+        let through = ms(t);
+        assert_eq!((acked.acked.len(), skipped.len()), (n, 0));
+        drop(s);
+        std::fs::remove_dir_all(&dir).ok();
+        println!(
+            "ackexact n={n} run={run} read_all_ms={read:.1} show100_ms={show:.1} \
+             drain_ms={drain:.1} per_ack_us={:.1} batch_ms={batch:.1} through_ms={through:.1}",
+            drain * 1e3 / n as f64
+        );
+    }
+}
+
+/// ACKEXACT F1: a purged body leaves no purge time behind, and a time an
+/// older build left on a purged body is cleared by the next mail write,
+/// so retained history never costs a later purge.
+#[test]
+fn purged_bodies_leave_no_purge_time() {
+    let dir = Scratch::new("purge-time");
+    let mut s = dir.store();
+    let day = 24 * 60 * 60 * 1000;
+    for id in ["t1", "t2"] {
+        let mut ttl = post(id, "a", To::Mailboxes(vec!["b".into()]), "x", 0);
+        ttl.retention = Retention::Ttl(1);
+        s.send(&ttl).unwrap();
+    }
+    s.send(&post("p", "a", To::Mailboxes(vec!["b".into()]), "y", 0))
+        .unwrap();
+    show(&mut s, "b", 1);
+    // A write a day later purges the TTL bodies; the ack purges `p`'s.
+    let acked = s
+        .ack(&["p".into()], &["b".into()], "b", None, None, day)
+        .unwrap();
+    assert_eq!(acked.purged, ["p"]);
+    let raw = rusqlite::Connection::open(dir.0.join("mdkg").join("coord.sqlite")).unwrap();
+    let timed = |raw: &rusqlite::Connection| -> i64 {
+        raw.query_row(
+            "SELECT count(*) FROM msg_messages WHERE purge_after_ms IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert!(s.message("t1", day).unwrap().parts.is_none(), "purged");
+    assert_eq!(timed(&raw), 0, "no purged body keeps a time");
+    // What an older build left: purged bodies with their times.
+    raw.execute("UPDATE msg_messages SET purge_after_ms = 5", [])
+        .unwrap();
+    assert_eq!(timed(&raw), 3);
+    s.send(&post("q", "a", To::Mailboxes(vec!["b".into()]), "z", day))
+        .unwrap();
+    show(&mut s, "b", day);
+    s.ack(&["q".into()], &["b".into()], "b", None, None, day)
+        .unwrap();
+    assert_eq!(timed(&raw), 0, "the next write's purge cleared them");
+    assert!(s.message("t2", day).unwrap().parts.is_none());
 }

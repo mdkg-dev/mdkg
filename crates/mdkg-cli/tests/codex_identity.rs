@@ -177,7 +177,7 @@ fn unknown_worktree_never_falls_back_to_environment_or_basename() {
 
 #[test]
 fn session_start_provenance_reaches_the_registry_and_survives_prompt_and_stop() {
-    use mdkg_run::hooks::{HarnessEvent, StartProvenance};
+    use mdkg_api::hook::native::{HarnessEvent, StartProvenance};
     let f = Fixture::new();
     for (event, name, expected) in [
         ("start", "SessionStart", HarnessEvent::SessionStart),
@@ -340,4 +340,26 @@ fn stale_pins_do_not_disable_mail_lease_checks_or_the_stop_audit() {
         reason.contains("no lease of yours") && reason.contains("changed"),
         "{reason}"
     );
+}
+
+#[test]
+fn stop_audit_reports_a_status_failure_once_even_on_an_active_stop() {
+    let f = Fixture::new();
+    fs::write(f.0.join(".git/index"), b"unreadable index").unwrap();
+    let input = json!({
+        "session_id": "019a1111-1111-7111-8111-111111111111",
+        "cwd": f.0, "hook_event_name": "Stop", "stop_hook_active": true
+    });
+    let stop = || f.call_hook("stop", Some("alice"), &input);
+    let blocked = stop();
+    let why = String::from_utf8_lossy(&blocked.stderr);
+    assert_eq!(blocked.status.code(), Some(2), "{why}");
+    assert!(
+        // The in-process read's own refusal (task 1a04): no git status runs.
+        why.contains("a file or folder in the checkout could not be read")
+            && why.contains("git status --short")
+            && why.contains("claim <path>"),
+        "{why}"
+    );
+    assert!(stop().status.success(), "this session was already told");
 }

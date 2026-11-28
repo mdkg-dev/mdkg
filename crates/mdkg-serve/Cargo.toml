@@ -1,7 +1,7 @@
 [package]
 name = "mdkg-serve"
-version = "0.7.4"
-description = "mdkg serve: the coordinator's listeners, request authentication, enrolment endpoints and event fan-out. Internal to mdkg, no stable API; depend on the mdkg binary"
+version = "0.7.5"
+description = "Shared memory and traffic control for coding agents. mdkg serve: the coordinator's listeners, request authentication, enrolment endpoints and event fan-out. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -10,17 +10,16 @@ homepage.workspace = true
 readme = "README.md"
 
 [dependencies]
-mdkg-format = { path = "../mdkg-format", version = "0.7.4" }
-mdkg-git = { path = "../mdkg-git", version = "0.7.4" }
-mdkg-graph = { path = "../mdkg-graph", version = "0.7.4" }
-mdkg-ops = { path = "../mdkg-ops", version = "0.7.4" }
+# The kernel: serve reaches the store, the graph and git only through it
+# (KERNELFIRST P2SERVE, GGUARD A2 R4): its error kinds, the per-request
+# fresh read, and the operation table the router is built over.
+mdkg-api = { path = "../mdkg-api", version = "0.7.5" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.5", features = ["directory-fd"] }
+mdkg-ops = { path = "../mdkg-ops", version = "0.7.5" }
 # The pairing code, fingerprints and the proof of possession (decided
 # 2026-10-29; orchestrator #8168).
-mdkg-wire = { path = "../mdkg-wire", version = "0.7.4" }
-# One attestation adapter, from person-keys' outcome to serve-store's
-# approval check (#10686 item 4; orchestrator, 2026-10-30).
-mdkg-coord-sqlite = { path = "../mdkg-coord-sqlite", version = "0.7.4" }
-mdkg-presence = { path = "../mdkg-presence", version = "0.7.4", default-features = false }
+mdkg-wire = { path = "../mdkg-wire", version = "0.7.5" }
+mdkg-presence = { path = "../mdkg-presence", version = "0.7.5", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

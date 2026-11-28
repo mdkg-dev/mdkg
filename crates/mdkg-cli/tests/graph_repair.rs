@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
-use mdkg_run::builds::{self, Build, Kind};
+use mdkg_run::builds::{self, Kind};
+use mdkg_session::builds::Build;
 use serde_json::Value;
 
 mod common;
@@ -118,6 +120,25 @@ fn run(root: &Path, args: &[&str]) -> (Output, Value) {
     (out, body)
 }
 
+/// `status --json` in `root` as `actor`'s turn: the caller's turn mark,
+/// and no `--as`, so `data.turn.here` says whether the turn is this
+/// repository's (R1, the caller-turn proof).
+fn status_in_turn(root: &Path, actor: &str, mark: &str) -> (Output, Value) {
+    let mut command = Command::new(BIN);
+    isolated(&mut command, root);
+    command
+        .current_dir(root)
+        .arg("--root")
+        .arg(root)
+        .env("MDKG_ACTOR", actor)
+        .env("MDKG_RUN_TURN", mark)
+        .args(["status", "--json"]);
+    let out = bounded(&mut command);
+    let body: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+    common::conforms_envelope(&body);
+    (out, body)
+}
+
 fn ok(root: &Path, args: &[&str]) -> Value {
     let (out, body) = run(root, args);
     assert!(out.status.success(), "{args:?}: {out:?}");
@@ -130,6 +151,7 @@ fn fixture() -> Fixture {
     let top = fs::canonicalize(top).expect("canonical fixture");
     git(&top, &["init", "-qb", "main"]);
     ok(&top, &["init"]);
+    common::claimable_work_template(&top, "task");
     git(&top, &["add", ".mdkg"]);
     git(&top, &["commit", "-qm", "fixture graph"]);
     ok(&top, &["install"]);
@@ -159,6 +181,10 @@ fn graph_writer_waits_before_reading_and_preserves_a_sync_edit() {
         .write(true)
         .open(f.top.join(".git/mdkg/graph-worktree.lock"))
         .expect("graph lock");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "simulates a graph worktree writer"
+    )]
     lock.lock().expect("hold sync lock");
     let mut child = Running(
         command(&f.graph, &["done", id], true)
@@ -224,6 +250,23 @@ fn repair_diagnostic(body: &Value) -> &Value {
                 .is_some_and(|m| m.contains("graph worktree needs repair"))
         })
         .unwrap_or_else(|| panic!("missing repair diagnostic: {body}"))
+}
+
+/// The warning a status command gives when it read no graph config (R2).
+fn config_unread(body: &Value) -> &Value {
+    let d = body["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .find(|d| {
+            d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("graph config was not read"))
+        })
+        .unwrap_or_else(|| panic!("missing config-unread warning: {body}"));
+    assert_eq!(d["code"], "graph.needs_repair", "{body}");
+    assert_eq!(d["severity"], "warning", "{body}");
+    d
 }
 
 fn snapshot(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -356,7 +399,9 @@ fn doctor_and_both_status_commands_show_paths_and_recovery_with_a_broken_config(
     let before = snapshot(&f.graph);
     for args in [vec!["doctor"], vec!["status"], vec!["agents", "status"]] {
         let (out, body) = run(&f.graph, &args);
-        assert!(!out.status.success(), "{args:?}: {body}");
+        if args == ["doctor"] {
+            assert!(!out.status.success(), "{args:?}: {body}");
+        }
         let repair = repair_diagnostic(&body);
         assert!(
             repair["message"]
@@ -375,16 +420,153 @@ fn doctor_and_both_status_commands_show_paths_and_recovery_with_a_broken_config(
                 && !hint.contains("clean -")
         );
         if args != ["doctor"] {
-            assert!(
-                body.get("data").is_none(),
-                "an incomplete inventory must not look empty"
-            );
+            // R1 and R2: the status commands answer, without the config.
+            assert!(out.status.success(), "{args:?}: {body}");
+            assert_eq!(repair["severity"], "warning");
+            assert!(body.get("data").is_some(), "{body}");
+            config_unread(&body);
         }
         let text = bounded(&mut command(&f.graph, &args, false));
         assert!(String::from_utf8_lossy(&text.stderr).contains("graph worktree needs repair"));
         assert!(String::from_utf8_lossy(&text.stderr).contains("git -C"));
     }
     assert_eq!(snapshot(&f.graph), before);
+}
+
+/// With the graph checkout needing repair (a modified tracked node file,
+/// Git's index lock, or a changed config), `status` and `agents status`
+/// answer with their data and a `graph.needs_repair` warning carrying the
+/// reason and the paths, and exit 0, from the primary checkout and the
+/// graph checkout alike; writes stay refused. Only in the graph checkout,
+/// and only where its config can't be trusted (the lock and the config),
+/// the config isn't read, and a second warning says what was left out: a
+/// config that isn't JSON still answers.
+#[test]
+fn status_commands_answer_with_the_repair_state_while_writes_stay_refused() {
+    for damage in ["node", "index.lock", "config"] {
+        let f = fixture();
+        let node = f.graph.join(".mdkg/work/task-held.md");
+        fs::create_dir_all(node.parent().expect("work")).expect("work folder");
+        let made = ok(&f.top, &["new", "task", "held while frozen"]);
+        let id = made["data"]["node"]["id"].as_str().expect("id").to_owned();
+        let local = f
+            .top
+            .join(made["data"]["node"]["path"].as_str().expect("path"));
+        fs::copy(&local, &node).expect("node in the graph checkout");
+        fs::remove_file(&local).expect("one copy");
+        git(&f.graph, &["add", ".mdkg/work/task-held.md"]);
+        git(&f.graph, &["commit", "-qm", "a node"]);
+        let claimed = ok(&f.graph, &["claim", &id]);
+        let scope = claimed["data"]["lease"]["scope"].clone();
+        // A live turn of `fixture-reader` here, held while the test runs.
+        let mark = uuid::Uuid::now_v7().to_string();
+        let _turn = mdkg_session::hooks::record_turn_context(
+            &f.top.join(".git"),
+            &mark,
+            &mdkg_session::hooks::TurnContext {
+                actor: "fixture-reader".into(),
+                harness: mdkg_session::Harness::Codex,
+                session: None,
+                cwd: f.graph.clone(),
+                starting_head: None,
+            },
+        )
+        .expect("record the turn");
+        match damage {
+            "node" => {
+                let text = fs::read_to_string(&node).expect("node");
+                fs::write(&node, format!("{text}\nAn edit a lane left uncommitted.\n"))
+                    .expect("edit");
+            }
+            "index.lock" => fs::write(index_lock(&f.graph), "interrupted").expect("lock"),
+            _ => freeze(&f.graph),
+        }
+        let trusted = damage == "node";
+        for caller in [&f.top, &f.graph] {
+            for args in [vec!["status"], vec!["agents", "status"]] {
+                let (out, body) = run(caller, &args);
+                assert!(
+                    out.status.success(),
+                    "{damage} {args:?} in {caller:?}: {body}"
+                );
+                assert_eq!(body["ok"], true, "{body}");
+                let repair = repair_diagnostic(&body);
+                assert_eq!(repair["code"], "graph.needs_repair", "{body}");
+                assert_eq!(repair["severity"], "warning", "{body}");
+                assert!(repair["hint"].as_str().expect("hint").starts_with("git -C"));
+                let related = repair["related"].to_string();
+                let unread = body.to_string().contains("graph config was not read");
+                let reads = trusted || caller == &f.top;
+                assert_eq!(unread, !reads, "{damage} {args:?} in {caller:?}: {body}");
+                if reads {
+                    assert!(body["data"].get("config_unread").is_none(), "{body}");
+                } else {
+                    config_unread(&body);
+                    // R2: the data marks the fields it couldn't read.
+                    let marked = &body["data"]["config_unread"];
+                    assert!(
+                        !marked["reason"].as_str().expect("reason").is_empty(),
+                        "{body}"
+                    );
+                    let fields = marked["unavailable"].to_string();
+                    let expected = if args == ["status"] {
+                        "leases[].node"
+                    } else {
+                        "agents[].policy"
+                    };
+                    assert!(fields.contains(expected), "{body}");
+                }
+                match damage {
+                    "node" => assert!(related.contains(".mdkg/work/task-held.md"), "{body}"),
+                    "config" => assert!(related.contains(".mdkg/config.json"), "{body}"),
+                    _ => assert!(
+                        repair["message"]
+                            .as_str()
+                            .expect("m")
+                            .contains("index.lock"),
+                        "{body}"
+                    ),
+                }
+                if args == ["status"] {
+                    let data = &body["data"];
+                    assert_eq!(data["actor"], "fixture-reader", "{body}");
+                    let lease = data["leases"]
+                        .as_array()
+                        .expect("leases")
+                        .iter()
+                        .find(|l| l["scope"] == scope)
+                        .unwrap_or_else(|| panic!("the held lease: {body}"));
+                    assert_eq!(lease["mine"], true, "{body}");
+                    assert_eq!(lease["status"], "active", "{body}");
+                    // The caller-turn proof Omni runs per room answers.
+                    let (out, body) = status_in_turn(caller, "fixture-reader", &mark);
+                    assert!(out.status.success(), "{damage} in {caller:?}: {body}");
+                    assert_eq!(body["data"]["turn"]["here"], true, "{body}");
+                    assert_eq!(body["data"]["actor"], "fixture-reader", "{body}");
+                    repair_diagnostic(&body);
+                } else {
+                    assert!(body["data"]["agents"].is_array(), "{body}");
+                }
+                let text = bounded(&mut command(caller, &args, false));
+                assert!(text.status.success(), "{text:?}");
+                assert!(
+                    String::from_utf8_lossy(&text.stderr).contains("graph worktree needs repair")
+                );
+            }
+        }
+        // R3: writes stay refused, in the graph checkout, until repair.
+        let before = snapshot(&f.graph);
+        let (out, body) = run(&f.graph, &["new", "task", "refused"]);
+        assert!(!out.status.success(), "{damage}: {body}");
+        assert_eq!(body["ok"], false);
+        assert_eq!(
+            repair_diagnostic(&body)["code"],
+            "io.write_failed",
+            "{body}"
+        );
+        assert_eq!(repair_diagnostic(&body)["severity"], "error", "{body}");
+        assert_eq!(snapshot(&f.graph), before);
+    }
 }
 
 #[test]
@@ -446,7 +628,11 @@ fn hidden_index_changes_freeze_writers_and_read_only_diagnostics() {
             vec!["doctor"],
         ] {
             let (out, body) = run(&f.graph, &args);
-            assert!(!out.status.success(), "{args:?}: {body}");
+            let reads = args.contains(&"status");
+            assert_eq!(out.status.success(), reads, "{args:?}: {body}");
+            if reads {
+                config_unread(&body);
+            }
             let diagnostic = repair_diagnostic(&body);
             let message = diagnostic["message"].as_str().expect("state");
             assert!(
@@ -465,8 +651,13 @@ fn hidden_index_changes_freeze_writers_and_read_only_diagnostics() {
         }
         for args in [vec!["status"], vec!["agents", "status"], vec!["doctor"]] {
             let (out, body) = run(&f.top, &args);
-            assert!(!out.status.success(), "{args:?}: {body}");
+            // The primary checkout's own config is intact: read as usual.
+            assert_eq!(out.status.success(), args != ["doctor"], "{args:?}: {body}");
             repair_diagnostic(&body);
+            assert!(
+                !body.to_string().contains("graph config was not read"),
+                "{body}"
+            );
         }
         let text = bounded(&mut command(&f.graph, &["doctor"], false));
         assert!(String::from_utf8_lossy(&text.stderr).contains("index flags"));
@@ -773,7 +964,7 @@ fn init_beneath_a_frozen_or_damaged_checkout_refuses_without_creating_the_direct
 #[test]
 fn frozen_diagnostics_return_with_build_warnings_while_receiver_and_graph_locks_are_held() {
     let f = fixture();
-    let dir = mdkg_run::state::run_dir(&f.graph).expect("run dir");
+    let dir = mdkg_session::state::run_dir(&f.graph).expect("run dir");
     let version = ok(&f.graph, &["version"]);
     let build = Build {
         version: version["data"]["version"].as_str().expect("version").into(),
@@ -784,7 +975,7 @@ fn frozen_diagnostics_return_with_build_warnings_while_receiver_and_graph_locks_
     let _build =
         builds::publish(&dir, Kind::Mcp, Path::new(BIN), build, vec![]).expect("build receipt");
     let common = f.top.join(".git");
-    let hooks = mdkg_run::hooks::dir(&common);
+    let hooks = mdkg_session::hooks::dir(&common);
     fs::create_dir_all(hooks.join("receiver")).expect("receiver folder");
     let mut locks = Vec::new();
     for path in [
@@ -799,6 +990,10 @@ fn frozen_diagnostics_return_with_build_warnings_while_receiver_and_graph_locks_
             .truncate(false)
             .open(path)
             .expect("lock file");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "holds the graph locks under repair"
+        )]
         lock.lock().expect("exclusive lock");
         locks.push(lock);
     }
@@ -806,8 +1001,22 @@ fn frozen_diagnostics_return_with_build_warnings_while_receiver_and_graph_locks_
     let before = snapshot(&f.graph);
     for args in [vec!["status"], vec!["agents", "status"], vec!["doctor"]] {
         let (out, body) = run(&f.graph, &args);
-        assert!(!out.status.success(), "{args:?}: {body}");
+        assert_eq!(out.status.success(), args != ["doctor"], "{args:?}: {body}");
         repair_diagnostic(&body);
+        // `status` shows no build warnings, frozen or not; `agents status`
+        // keeps them in its data.
+        if args == ["status"] {
+            continue;
+        }
+        if args == ["agents", "status"] {
+            assert!(
+                body["data"]["build_warnings"]
+                    .to_string()
+                    .contains("mixed mdkg builds"),
+                "{body}"
+            );
+            continue;
+        }
         assert!(
             body["diagnostics"]
                 .as_array()
@@ -895,7 +1104,12 @@ fn pinned_primary_and_sibling_diagnostics_still_show_the_shared_graph_repair() {
                 .env("MDKG_TRUSTED_WORKTREE", caller);
             let out = bounded(&mut cmd);
             let body: Value = serde_json::from_slice(&out.stdout).expect("diagnostic envelope");
-            assert!(!out.status.success(), "{args:?}: {body}");
+            // Their own configs are intact: the status commands answer.
+            assert_eq!(out.status.success(), args != ["doctor"], "{args:?}: {body}");
+            assert!(
+                !body.to_string().contains("graph config was not read"),
+                "{body}"
+            );
             let repair = repair_diagnostic(&body);
             assert!(
                 repair["message"]
@@ -1102,4 +1316,620 @@ fn a_path_s_newline_never_prints_a_guidance_line() {
             "{args:?}: {hint}"
         );
     }
+}
+
+/// `mdkg` run from `cwd` against `root`, as a lane runs a command with
+/// `--root` on the shared graph checkout, with `vars` set.
+fn run_from(cwd: &Path, root: &Path, args: &[&str], vars: &[(&str, &str)]) -> (Output, Value) {
+    let mut command = command(root, args, true);
+    command.current_dir(cwd);
+    for (k, v) in vars {
+        command.env(k, v);
+    }
+    let out = bounded(&mut command);
+    let body: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{args:?}: {out:?}"));
+    common::conforms_envelope(&body);
+    (out, body)
+}
+
+/// The fixture with work nodes in git, a lane worktree branched from main,
+/// and a task filed after that branch point, committed on the graph branch
+/// as a hand graph commit would. Returns the lane, the task id and path.
+fn lane_and_newer_task(f: &Fixture) -> (PathBuf, String, String) {
+    let config_path = f.top.join(".mdkg/config.json");
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(&config_path).expect("config")).expect("JSON");
+    config["work"]["location"] = "git".into();
+    fs::write(&config_path, serde_json::to_vec(&config).expect("JSON")).expect("shared work");
+    git(&f.top, &["add", ".mdkg/config.json"]);
+    git(&f.top, &["commit", "-qm", "shared work"]);
+    ok(&f.top, &["install"]);
+    let lane = f.top.join(".worktrees/lane");
+    git(
+        &f.top,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "lane",
+            lane.to_str().expect("UTF-8"),
+            "main",
+        ],
+    );
+    let created = ok(&f.graph, &["new", "task", "filed after the branch point"]);
+    let id = created["data"]["node"]["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let path = created["data"]["node"]["path"]
+        .as_str()
+        .expect("path")
+        .to_owned();
+    git(&f.graph, &["add", &path]);
+    git(&f.graph, &["commit", "-qm", "file the task"]);
+    (lane, id, path)
+}
+
+/// The graph checkout's tracked files and index match HEAD.
+fn tracked_clean(graph: &Path) {
+    assert_eq!(
+        git(graph, &["status", "--porcelain", "--untracked-files=no"]),
+        "",
+        "the graph checkout was left changed"
+    );
+}
+
+/// A host's lane report, replayed: a lane can't see a task filed after its
+/// branch point, so it edits and saves the task with `--root` on the
+/// shared graph checkout. The save is committed there under the graph
+/// writer's lock, so the checkout stays clean and the lane's next graph
+/// command (`update --status review`) runs instead of finding it frozen.
+#[test]
+fn a_lane_s_save_in_the_graph_checkout_is_committed_and_leaves_it_writable() {
+    let f = fixture();
+    let (lane, id, path) = lane_and_newer_task(&f);
+    let (out, _) = run(&lane, &["show", &id]);
+    assert!(
+        !out.status.success(),
+        "the lane's checkout predates the task"
+    );
+    let (out, edit) = run_from(&lane, &f.graph, &["node", "edit", &id], &[]);
+    assert!(out.status.success(), "{edit}");
+    let copy = PathBuf::from(edit["data"]["copy"].as_str().expect("copy"));
+    let body = fs::read_to_string(&copy).expect("copy");
+    fs::write(&copy, format!("{body}\nProgress from the lane.\n")).expect("edit");
+    let before = git(&f.graph, &["rev-parse", "HEAD"]);
+    let (out, saved) = run_from(&lane, &f.graph, &["node", "save", &id], &[]);
+    assert!(out.status.success(), "{saved}");
+    let head = git(&f.graph, &["rev-parse", "HEAD"]);
+    assert_ne!(head, before, "the save is committed");
+    assert_eq!(git(&f.graph, &["rev-parse", "HEAD^"]), before);
+    assert_eq!(saved["data"]["commit"], head.as_str(), "{saved}");
+    assert_eq!(saved["data"]["written"], true, "{saved}");
+    assert_eq!(
+        git(&f.graph, &["symbolic-ref", "HEAD"]),
+        "refs/heads/mdkg-graph"
+    );
+    // One commit of the node's file alone, holding the progress.
+    assert_eq!(
+        git(
+            &f.graph,
+            &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]
+        ),
+        path
+    );
+    assert!(git(&f.graph, &["show", &format!("HEAD:{path}")]).contains("Progress from the lane."));
+    assert_eq!(git(&f.graph, &["status", "--porcelain"]), "");
+    assert!(!copy.exists(), "the saved copy is removed");
+    // The lane's own checkout is untouched.
+    assert_eq!(git(&lane, &["status", "--porcelain"]), "");
+    // Every graph command still runs: F472's next steps were refused with
+    // "graph worktree needs repair".
+    let (out, review) = run_from(&lane, &f.graph, &["update", &id, "--status", "review"], &[]);
+    assert!(out.status.success(), "{review}");
+    let (out, status) = run(&f.graph, &["status"]);
+    assert!(out.status.success(), "{status}");
+    ok(&f.graph, &["new", "task", "the next graph write"]);
+    tracked_clean(&f.graph);
+}
+
+/// A save in the graph checkout that fails after its rename puts the
+/// node's file back: when the folder sync fails (`node_renamed`), and when
+/// the commit fails before it's made (`node_written`). The checkout is
+/// never left changed, the copy is kept, and the save runs again once the
+/// fault is gone.
+#[test]
+fn a_graph_checkout_save_that_fails_after_its_rename_puts_the_node_back() {
+    for step in ["node_renamed", "node_written"] {
+        let f = fixture();
+        let (lane, id, path) = lane_and_newer_task(&f);
+        let (out, edit) = run_from(&lane, &f.graph, &["node", "edit", &id], &[]);
+        assert!(out.status.success(), "{edit}");
+        let copy = PathBuf::from(edit["data"]["copy"].as_str().expect("copy"));
+        let body = fs::read_to_string(&copy).expect("copy");
+        fs::write(&copy, format!("{body}\nKept progress.\n")).expect("edit");
+        let before = git(&f.graph, &["rev-parse", "HEAD"]);
+        let node = fs::read(f.graph.join(&path)).expect("node");
+        let (out, failed) = run_from(
+            &lane,
+            &f.graph,
+            &["node", "save", &id],
+            &[("MDKG_FAIL_AFTER", step)],
+        );
+        assert!(!out.status.success(), "{step}: {failed}");
+        assert!(
+            failed.to_string().contains("(injected)"),
+            "{step}: {failed}"
+        );
+        assert_eq!(git(&f.graph, &["rev-parse", "HEAD"]), before, "{step}");
+        assert_eq!(fs::read(f.graph.join(&path)).expect("node"), node, "{step}");
+        tracked_clean(&f.graph);
+        assert!(
+            fs::read_to_string(&copy)
+                .expect("kept")
+                .contains("Kept progress.")
+        );
+        let (out, saved) = run_from(&lane, &f.graph, &["node", "save", &id], &[]);
+        assert!(out.status.success(), "{step}: {saved}");
+        assert!(
+            git(&f.graph, &["show", &format!("HEAD:{path}")]).contains("Kept progress."),
+            "{step}"
+        );
+        tracked_clean(&f.graph);
+    }
+}
+
+/// `format --write` aimed at the graph checkout commits its fix on the
+/// graph branch instead of leaving the node changed there, which would
+/// freeze every graph writer (F472's outcome by another writer).
+#[test]
+fn format_write_in_the_graph_checkout_commits_and_leaves_it_writable() {
+    let f = fixture();
+    let (lane, _id, path) = lane_and_newer_task(&f);
+    misorder(&f, &path);
+    let before = git(&f.graph, &["rev-parse", "HEAD"]);
+    let (out, formatted) = run_from(&lane, &f.graph, &["format", "--write"], &[]);
+    assert!(out.status.success(), "{formatted}");
+    assert!(
+        formatted["data"]["files"]
+            .as_array()
+            .expect("files")
+            .iter()
+            .any(|p| p == path.as_str()),
+        "{formatted}"
+    );
+    assert_ne!(git(&f.graph, &["rev-parse", "HEAD"]), before, "committed");
+    assert_eq!(
+        git(
+            &f.graph,
+            &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]
+        ),
+        path
+    );
+    assert_eq!(
+        git(&f.graph, &["show", &format!("HEAD:{path}")]),
+        git(&f.graph, &["show", &format!("{before}^:{path}")]),
+        "the committed fix is the canonical form"
+    );
+    tracked_clean(&f.graph);
+    let (out, status) = run(&f.graph, &["status"]);
+    assert!(out.status.success(), "{status}");
+    ok(&f.graph, &["new", "task", "the next graph write"]);
+}
+
+/// Puts the node at `path` in the graph checkout out of canonical form
+/// (the title line moved above the id) and commits that on the graph
+/// branch. Returns the misordered text.
+fn misorder(f: &Fixture, path: &str) -> String {
+    let node = f.graph.join(path);
+    let text = fs::read_to_string(&node).expect("node");
+    let title = text
+        .lines()
+        .find(|l| l.starts_with("title:"))
+        .expect("title")
+        .to_owned();
+    let moved = text.replacen(&format!("{title}\n"), "", 1).replacen(
+        "---\n",
+        &format!("---\n{title}\n"),
+        1,
+    );
+    assert_ne!(moved, text);
+    fs::write(&node, &moved).expect("reorder");
+    git(&f.graph, &["commit", "-qam", "out of canonical form"]);
+    moved
+}
+
+/// Review of the fix above: with a lease authority, `format --write` in the
+/// graph checkout writes only what the authority says the actor holds,
+/// as everywhere else. The checked writer takes a local lease, which an
+/// authority's holder never shows, so the authority is asked first.
+#[test]
+fn format_write_in_the_graph_checkout_asks_the_lease_authority_first() {
+    let f = fixture();
+    let (lane, _id, path) = lane_and_newer_task(&f);
+    let moved = misorder(&f, &path);
+    // A fake authority that logs what it's asked and says the actor
+    // holds nothing, outside the repository as an authority must be.
+    struct Outside(PathBuf);
+    impl Drop for Outside {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+    let outside = Outside(
+        fs::canonicalize(common::temp::dir("mdkg-graph-repair-authority")).expect("canonical"),
+    );
+    let xdg = outside.0.join("xdg");
+    let folder = xdg.join("mdkg/lease-authority");
+    fs::create_dir_all(&folder).expect("folder");
+    for d in [xdg.join("mdkg"), folder.clone()] {
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).expect("chmod");
+    }
+    let log = outside.0.join("authority.log");
+    let script = xdg.join("authority.sh");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> {}\necho '{{\"schema\":\"mdkg.holds.v1\",\"ok\":true,\"data\":{{\"holds\":false}},\"diagnostics\":[]}}'\n",
+            log.display()
+        ),
+    )
+    .expect("script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let common = fs::canonicalize(git(
+        &f.graph,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ))
+    .expect("common dir");
+    let common = common.to_str().expect("UTF-8");
+    let key = mdkg_format::Digest::of_bytes(common.as_bytes());
+    let file = folder.join(format!("{}.json", key.hex()));
+    fs::write(
+        &file,
+        serde_json::json!({"common_dir": common, "command": [script], "timeout_ms": 25_000})
+            .to_string(),
+    )
+    .expect("authority");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("chmod");
+    let before = git(&f.graph, &["rev-parse", "HEAD"]);
+    let (out, formatted) = run_from(
+        &lane,
+        &f.graph,
+        &["format", "--write"],
+        &[("XDG_CONFIG_HOME", xdg.to_str().expect("UTF-8"))],
+    );
+    assert!(out.status.success(), "{formatted}");
+    assert_eq!(
+        formatted["diagnostics"][0]["code"], "coord.authority_remote",
+        "{formatted}"
+    );
+    assert!(
+        formatted["data"]["skipped"]
+            .as_array()
+            .expect("skipped")
+            .iter()
+            .any(|p| p == path.as_str()),
+        "{formatted}"
+    );
+    assert!(
+        fs::read_to_string(&log)
+            .unwrap_or_else(|_| panic!("the authority wasn't asked: {formatted}"))
+            .contains(&format!("holds {path} --as fixture-reader")),
+        "{formatted}"
+    );
+    assert_eq!(
+        git(&f.graph, &["rev-parse", "HEAD"]),
+        before,
+        "nothing committed"
+    );
+    assert_eq!(
+        fs::read_to_string(f.graph.join(&path)).expect("node"),
+        moved
+    );
+    tracked_clean(&f.graph);
+}
+
+/// The crash journal a graph checkout write leaves when it stops between
+/// its rename and its commit.
+fn journal(f: &Fixture) -> PathBuf {
+    f.top.join(".git/mdkg/graph-write.journal")
+}
+
+/// Runs `args` from `cwd` against the graph checkout, stopping as a crash
+/// would after `step` (`MDKG_CRASH_AFTER`), and checks the stop left the
+/// checkout frozen on `path` alone, with a journal.
+fn crash(f: &Fixture, cwd: &Path, args: &[&str], step: &str, path: &str) {
+    let mut command = command(&f.graph, args, true);
+    command.current_dir(cwd).env("MDKG_CRASH_AFTER", step);
+    let out = bounded(&mut command);
+    assert_eq!(out.status.code(), Some(86), "{args:?} {step}: {out:?}");
+    assert!(journal(f).exists(), "{args:?}: no journal");
+    assert_eq!(
+        git(&f.graph, &["status", "--porcelain", "--untracked-files=no"]),
+        format!("M {path}").trim_start(),
+        "{args:?}: the crash left {path} changed"
+    );
+    // The next graph write, any writer: its freeze gate repairs.
+    let (out, next) = run(&f.graph, &["new", "task", "the next graph write"]);
+    assert!(out.status.success(), "the next write repairs: {next}");
+}
+
+/// After a repair: the checkout matches HEAD, `path` holds `bytes`, and the
+/// journal is gone.
+fn repaired(f: &Fixture, path: &str, bytes: &[u8]) {
+    tracked_clean(&f.graph);
+    assert_eq!(fs::read(f.graph.join(path)).expect("file"), bytes, "{path}");
+    assert!(!journal(f).exists(), "the journal is cleared");
+}
+
+/// R1 for `node save`: a crash between the rename and the commit leaves a
+/// journal, and the next graph write (any writer, here `new`) puts the
+/// node back under the graph writer's lock and goes on; the save then runs
+/// again.
+#[test]
+fn a_crashed_graph_checkout_save_is_put_back_by_the_next_graph_write() {
+    let f = fixture();
+    let (lane, id, path) = lane_and_newer_task(&f);
+    let (out, edit) = run_from(&lane, &f.graph, &["node", "edit", &id], &[]);
+    assert!(out.status.success(), "{edit}");
+    let copy = PathBuf::from(edit["data"]["copy"].as_str().expect("copy"));
+    let body = fs::read_to_string(&copy).expect("copy");
+    fs::write(&copy, format!("{body}\nProgress from the lane.\n")).expect("edit");
+    let node = fs::read(f.graph.join(&path)).expect("node");
+    let before = git(&f.graph, &["rev-parse", "HEAD"]);
+    crash(&f, &lane, &["node", "save", &id], "node_written", &path);
+    // Put back, not committed: the node in HEAD is still the one before.
+    assert_eq!(
+        git(&f.graph, &["show", &format!("HEAD:{path}")]).into_bytes(),
+        git(&f.graph, &["show", &format!("{before}:{path}")]).into_bytes()
+    );
+    repaired(&f, &path, &node);
+    let (out, saved) = run_from(&lane, &f.graph, &["node", "save", &id], &[]);
+    assert!(out.status.success(), "{saved}");
+    assert!(git(&f.graph, &["show", &format!("HEAD:{path}")]).contains("Progress from the lane."));
+    tracked_clean(&f.graph);
+}
+
+/// R1 for the `record_edits` writers (`done`, and `format --write`, which
+/// `update`'s and `retype`'s edits share): a crash after the files are
+/// written and before the commit is put back by the next graph write.
+#[test]
+fn crashed_record_edits_writers_are_put_back_by_the_next_graph_write() {
+    let f = fixture();
+    let (_lane, id, path) = lane_and_newer_task(&f);
+    let node = fs::read(f.graph.join(&path)).expect("node");
+    crash(&f, &f.graph, &["done", &id], "written", &path);
+    repaired(&f, &path, &node);
+    ok(&f.graph, &["done", &id]);
+    tracked_clean(&f.graph);
+
+    let moved = misorder(&f, &path);
+    crash(&f, &f.graph, &["format", "--write"], "written", &path);
+    repaired(&f, &path, moved.as_bytes());
+    let (out, formatted) = run(&f.graph, &["format", "--write"]);
+    assert!(out.status.success(), "{formatted}");
+    tracked_clean(&f.graph);
+}
+
+/// R1 for `record_checkout_file` (`skills add --replace` in the graph
+/// checkout): a crash between the write and the commit is put back.
+#[test]
+fn a_crashed_graph_checkout_file_write_is_put_back_by_the_next_graph_write() {
+    let f = fixture();
+    ok(&f.graph, &["skills", "add", "mdkg-workflow"]);
+    let skill = git(&f.graph, &["ls-files", "--", "*mdkg-workflow/SKILL.md"]);
+    assert!(!skill.is_empty(), "the skill is committed");
+    tracked_clean(&f.graph);
+    let file = f.graph.join(&skill);
+    let changed = format!(
+        "{}\nA local change.\n",
+        fs::read_to_string(&file).expect("skill")
+    );
+    fs::write(&file, &changed).expect("change");
+    git(&f.graph, &["commit", "-qam", "a local skill change"]);
+    crash(
+        &f,
+        &f.graph,
+        &["skills", "add", "mdkg-workflow", "--replace"],
+        "file_written",
+        &skill,
+    );
+    repaired(&f, &skill, changed.as_bytes());
+    ok(&f.graph, &["skills", "add", "mdkg-workflow", "--replace"]);
+    tracked_clean(&f.graph);
+}
+
+/// A crash after the commit's `git add` leaves the change staged too: the
+/// repair puts the index back as well as the file.
+#[test]
+fn a_crashed_write_whose_change_is_staged_is_put_back_in_the_index_too() {
+    let f = fixture();
+    let (_lane, id, path) = lane_and_newer_task(&f);
+    let node = fs::read(f.graph.join(&path)).expect("node");
+    let mut command = command(&f.graph, &["done", &id], true);
+    command.env("MDKG_CRASH_AFTER", "written");
+    assert_eq!(bounded(&mut command).status.code(), Some(86));
+    git(&f.graph, &["add", "--", &path]);
+    assert_eq!(
+        git(&f.graph, &["status", "--porcelain", "--untracked-files=no"]),
+        format!("M  {path}")
+    );
+    ok(&f.graph, &["new", "task", "the next graph write"]);
+    repaired(&f, &path, &node);
+}
+
+/// R2: a journal never touches a checkout with other changes. Another
+/// tracked file changed, or the journaled file holding bytes neither from
+/// before the write nor the writer's, keeps the freeze and its repair
+/// guidance, journal and all; once the other change is gone, the next
+/// write repairs.
+#[test]
+fn a_crash_journal_never_repairs_a_checkout_with_other_changes() {
+    let f = fixture();
+    let (_lane, id, path) = lane_and_newer_task(&f);
+    let node = fs::read(f.graph.join(&path)).expect("node");
+    let other = git(&f.graph, &["ls-files", "--", "*.md"])
+        .lines()
+        .find(|p| *p != path)
+        .expect("another tracked file")
+        .to_owned();
+    let other_bytes = fs::read(f.graph.join(&other)).expect("other");
+    let mut command = command(&f.graph, &["done", &id], true);
+    command.env("MDKG_CRASH_AFTER", "written");
+    assert_eq!(bounded(&mut command).status.code(), Some(86));
+    let crashed = fs::read(f.graph.join(&path)).expect("crashed");
+
+    // Another file changed too.
+    fs::write(f.graph.join(&other), b"someone else's change\n").expect("other");
+    let (out, refused) = run(&f.graph, &["new", "task", "refused"]);
+    assert!(!out.status.success(), "{refused}");
+    assert!(
+        refused.to_string().contains("graph worktree needs repair"),
+        "{refused}"
+    );
+    assert!(journal(&f).exists());
+    assert_eq!(fs::read(f.graph.join(&path)).expect("node"), crashed);
+    assert_eq!(
+        fs::read(f.graph.join(&other)).expect("other"),
+        b"someone else's change\n"
+    );
+    fs::write(f.graph.join(&other), &other_bytes).expect("undo other");
+
+    // The journaled file holds neither its old bytes nor the writer's.
+    fs::write(f.graph.join(&path), b"edited by hand\n").expect("hand edit");
+    let (out, refused) = run(&f.graph, &["new", "task", "refused"]);
+    assert!(!out.status.success(), "{refused}");
+    assert!(journal(&f).exists());
+    assert_eq!(
+        fs::read(f.graph.join(&path)).expect("node"),
+        b"edited by hand\n"
+    );
+
+    // Someone else's content staged for the journaled path, with the
+    // crashed writer's bytes back in the folder: the index has another
+    // change, so nothing is put back and the staged content stays.
+    fs::write(f.graph.join(&path), b"staged by someone else\n").expect("stage");
+    git(&f.graph, &["add", "--", &path]);
+    fs::write(f.graph.join(&path), &crashed).expect("crashed bytes");
+    let (out, refused) = run(&f.graph, &["new", "task", "refused"]);
+    assert!(!out.status.success(), "{refused}");
+    assert!(journal(&f).exists());
+    assert_eq!(
+        git(&f.graph, &["show", &format!(":{path}")]),
+        "staged by someone else"
+    );
+    git(&f.graph, &["restore", "--staged", "--", &path]);
+
+    // The crashed writer's bytes alone again: the next write repairs.
+    ok(&f.graph, &["new", "task", "the next graph write"]);
+    repaired(&f, &path, &node);
+}
+
+/// A crashed `done --checkpoint` leaves the task changed and the
+/// checkpoint it created. The repair removes the checkpoint first, as the
+/// writer's undo would; when it can't, the repair fails with the index
+/// untouched and the journal kept, and the next write after the cause is
+/// gone repairs it all.
+#[test]
+fn a_crashed_checkpoint_that_cant_be_removed_keeps_the_journal() {
+    let f = fixture();
+    let (_lane, id, path) = lane_and_newer_task(&f);
+    let node = fs::read(f.graph.join(&path)).expect("node");
+    let mut command = command(&f.graph, &["done", &id, "--checkpoint"], true);
+    command.env("MDKG_CRASH_AFTER", "written");
+    let out = bounded(&mut command);
+    assert_eq!(out.status.code(), Some(86), "{out:?}");
+    let untracked = git(&f.graph, &["ls-files", "--others", "--exclude-standard"]);
+    let checkpoint = untracked
+        .lines()
+        .find(|p| p.ends_with(".md") && *p != path)
+        .unwrap_or_else(|| panic!("the checkpoint: {untracked}"))
+        .to_owned();
+    // Staged too, as a crash after the commit's `git add` leaves it.
+    git(&f.graph, &["add", "--", &path, &checkpoint]);
+    let folder = f.graph.join(&checkpoint);
+    let folder = folder.parent().expect("folder").to_path_buf();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).expect("read-only");
+    let (out, failed) = run(&f.graph, &["new", "task", "refused"]);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("writable");
+    assert!(!out.status.success(), "{failed}");
+    assert!(
+        failed.to_string().contains("crashed graph writer created"),
+        "{failed}"
+    );
+    assert!(journal(&f).exists(), "the journal is kept");
+    assert!(f.graph.join(&checkpoint).exists());
+    let mut index: Vec<String> = git(&f.graph, &["status", "--porcelain", "--untracked-files=no"])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    index.sort();
+    let mut expected = vec![format!("A  {checkpoint}"), format!("M  {path}")];
+    expected.sort();
+    assert_eq!(index, expected, "the index is untouched");
+    ok(&f.graph, &["new", "task", "the next graph write"]);
+    repaired(&f, &path, &node);
+    assert!(
+        !f.graph.join(&checkpoint).exists(),
+        "the checkpoint is gone"
+    );
+}
+
+/// R1 for `config set` in the graph checkout: a crash between the config's
+/// write and its commit leaves the config changed, which also leaves the
+/// checkout's config untrusted. The next graph write puts it back.
+#[test]
+fn a_crashed_config_set_is_put_back_by_the_next_graph_write() {
+    let f = fixture();
+    let config = ".mdkg/config.json";
+    let before = fs::read(f.graph.join(config)).expect("config");
+    let set = ["config", "set", "coordination.messages.ack_grace_days", "5"];
+    crash(&f, &f.graph, &set, "config-written", config);
+    repaired(&f, config, &before);
+    ok(&f.graph, &set);
+    tracked_clean(&f.graph);
+    assert_ne!(fs::read(f.graph.join(config)).expect("config"), before);
+}
+
+/// A batch that crashes after writing, with its new and edited files then
+/// staged as the commit's `git add` leaves them: each new file was
+/// journaled with its bytes before it was linked, so the next graph write
+/// removes it, puts the edited node back, and goes on.
+#[test]
+fn a_crashed_batch_s_new_and_edited_files_are_put_back_even_when_staged() {
+    let f = fixture();
+    let (_lane, id, path) = lane_and_newer_task(&f);
+    let node = fs::read(f.graph.join(&path)).expect("node");
+    let request = f.top.join(".git/batch-request.json");
+    let body = serde_json::json!({
+        "nodes": [{"key": "MADE", "type": "task", "title": "Batch made"}],
+        "edits": [{"node": id, "append": "Batch edited."}]
+    });
+    fs::write(&request, body.to_string()).expect("request");
+    let request = request.to_string_lossy().into_owned();
+    let mut command = command(&f.graph, &["batch", "--data-file", &request], true);
+    command.env("MDKG_CRASH_AFTER", "written");
+    let out = bounded(&mut command);
+    assert_eq!(out.status.code(), Some(86), "{out:?}");
+    assert!(journal(&f).exists(), "no journal");
+    let made = f.graph.join(".mdkg/work/task-batch-made.md");
+    assert!(made.exists(), "the crash left the new file");
+    git(&f.graph, &["add", "-A", "--", ".mdkg"]);
+    ok(&f.graph, &["new", "task", "the next graph write"]);
+    repaired(&f, &path, &node);
+    assert!(!made.exists(), "the repair removed the batch's new file");
+    let status = git(&f.graph, &["status", "--porcelain"]);
+    assert!(!status.contains("task-batch-made"), "{status}");
+    // The same batch then runs whole.
+    let mut again = super_command(&f, &request);
+    let out = bounded(&mut again);
+    assert!(out.status.success(), "{out:?}");
+    assert!(made.exists());
+    tracked_clean(&f.graph);
+}
+
+fn super_command(f: &Fixture, request: &str) -> Command {
+    command(&f.graph, &["batch", "--data-file", request], true)
 }

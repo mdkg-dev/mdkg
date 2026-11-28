@@ -142,6 +142,16 @@ pub enum LockKind {
     Shared,
 }
 
+/// What [`GraphLock::try_shared_read_only`] found.
+#[derive(Debug)]
+pub enum SharedRead {
+    /// No lock file: no writer has run in this clone.
+    NoLockFile,
+    /// A writer holds the exclusive lock.
+    Busy,
+    Held(GraphLock),
+}
+
 /// The graph lock, `<common>/mdkg/graph/lock`: an OS lock the kernel drops
 /// when its holder dies. The exclusive lock lasts one whole write session
 /// (the op's logic, hashing, the store transaction, the publish): tens of
@@ -174,25 +184,24 @@ impl GraphLock {
 
     /// The exclusive lock if nobody holds the lock now, else `None`.
     pub fn try_exclusive(common: &Path, _mode: LockMode) -> Result<Option<Self>> {
-        let file = open_lock(common)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Self {
-                common: canonical(common)?,
-                kind: LockKind::Exclusive,
-                _file: file,
-            })),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
-        }
+        Self::try_take(common, LockKind::Exclusive, open_lock(common)?)
     }
 
     /// The shared lock if no writer holds the lock now, else `None`.
     pub fn try_shared(common: &Path, _mode: LockMode) -> Result<Option<Self>> {
-        let file = open_lock(common)?;
-        match file.try_lock_shared() {
+        Self::try_take(common, LockKind::Shared, open_lock(common)?)
+    }
+
+    fn try_take(common: &Path, kind: LockKind, file: File) -> Result<Option<Self>> {
+        #[expect(clippy::disallowed_methods, reason = "tries to lock the graph ref")]
+        let acquired = match kind {
+            LockKind::Exclusive => file.try_lock(),
+            LockKind::Shared => file.try_lock_shared(),
+        };
+        match acquired {
             Ok(()) => Ok(Some(Self {
                 common: canonical(common)?,
-                kind: LockKind::Shared,
+                kind,
                 _file: file,
             })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
@@ -200,8 +209,36 @@ impl GraphLock {
         }
     }
 
+    /// The shared lock for a reader that writes nothing in the clone
+    /// (`--read-only`): the lock file is opened read-only, never created,
+    /// so `NoLockFile` when no writer ever made one, `Busy` while a writer
+    /// holds the exclusive lock.
+    pub fn try_shared_read_only(common: &Path) -> Result<SharedRead> {
+        let path = common.join("mdkg").join("graph").join("lock");
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+            )
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(SharedRead::NoLockFile),
+            Err(e) => return Err(e.into()),
+        };
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(invalid("graph lock must be a regular file with one link"));
+        }
+        Ok(match Self::try_take(common, LockKind::Shared, file)? {
+            Some(held) => SharedRead::Held(held),
+            None => SharedRead::Busy,
+        })
+    }
+
     fn take(common: &Path, _mode: LockMode, kind: LockKind) -> Result<Self> {
         let file = open_lock(common)?;
+        #[expect(clippy::disallowed_methods, reason = "locks the graph ref")]
         match kind {
             LockKind::Exclusive => file.lock()?,
             LockKind::Shared => file.lock_shared()?,
@@ -329,7 +366,7 @@ pub(crate) fn private_dir(dir: &Path, parent: &Path) -> io::Result<()> {
             handle.set_permissions(std::fs::Permissions::from_mode(mode & 0o700))?;
         }
     }
-    File::open(parent)?.sync_all()
+    mdkg_format::fs::sync_dir(parent)
 }
 
 /// The filesystems the graph lock trusts, by name (BSD `f_fstypename`).
@@ -549,7 +586,7 @@ pub struct RefWriter {
     /// Graph-owned path prefixes, each ending in `/`.
     prefixes: Vec<String>,
     zero: String,
-    identity: OnceLock<(String, String)>,
+    identity: OnceLock<mdkg_git::plumbing::Ident>,
     /// The graph id every tip written on must hold; `None` only for a
     /// writer that creates the graph.
     graph_id: Option<String>,
@@ -570,6 +607,9 @@ pub struct RefWriter {
     /// Built by [`crate::graphref::GraphRef::writer`] or `creator`: every
     /// prepare and publish rechecks the clone's common config.
     trusted: bool,
+    /// Explicit caller config for replay. Some (even empty) also rules
+    /// out subprocess fallbacks for replay's object and ref operations.
+    replay_config: Option<Vec<PathBuf>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -617,6 +657,26 @@ impl RefWriter {
         main_ref: Option<&str>,
         lock_mode: LockMode,
     ) -> Result<Self> {
+        let writer = Self::open_unchecked(repo, graph_ref, main_ref, lock_mode)?;
+        writer.writable()?;
+        Ok(writer)
+    }
+
+    /// [`RefWriter::open`] without its up-front check that the graph ref
+    /// can be written (not symbolic, no upstream, no case-folded alias,
+    /// checked out nowhere). The upstream part reads the user's git
+    /// configuration with a git process and the environment. Every
+    /// operation that moves a ref (`advance`, `replace`, `prepare`,
+    /// `publish`) runs the whole check first, so a writer opened this way
+    /// is refused at its first write, as one from `open` is refused at
+    /// opening. For binding a command to the graph cache, whose lock,
+    /// catch-up and reads move no ref unless a replay publishes.
+    pub(crate) fn open_unchecked(
+        repo: &Path,
+        graph_ref: &str,
+        main_ref: Option<&str>,
+        lock_mode: LockMode,
+    ) -> Result<Self> {
         let short = graph_ref.strip_prefix("refs/heads/").unwrap_or_default();
         if short.is_empty()
             || ["main", "master"]
@@ -647,6 +707,7 @@ impl RefWriter {
             dirs: std::collections::BTreeMap::new(),
             creating: None,
             trusted: false,
+            replay_config: None,
         };
         for name in std::iter::once(graph_ref).chain(main_ref) {
             writer.git(&["check-ref-format", name], None)?;
@@ -656,7 +717,6 @@ impl RefWriter {
             "sha256" => "0".repeat(64),
             _ => "0".repeat(40),
         };
-        writer.writable()?;
         Ok(writer)
     }
 
@@ -842,6 +902,13 @@ impl RefWriter {
         GraphLock::take(&self.common, self.lock_mode, kind)
     }
 
+    /// Configure intent replay for a kernel call using its captured Git
+    /// config file set. The call scopes home-relative config includes.
+    pub fn for_call_replay(mut self, config_files: &[PathBuf]) -> Self {
+        self.replay_config = Some(config_files.to_vec());
+        self
+    }
+
     /// The graph tip, or `None` while the graph ref doesn't exist.
     pub fn tip(&self) -> Result<Option<String>> {
         self.resolve(&self.graph_ref)
@@ -868,8 +935,7 @@ impl RefWriter {
         if !full_oid(old) || !full_oid(new) || self.head(new)? != new {
             return Err(invalid("advance takes two full commit object IDs"));
         }
-        let ancestor = self.run(&["merge-base", "--is-ancestor", old, new], None)?;
-        if !ancestor.status.success() {
+        if !self.ancestor(old, new)? {
             return Err(invalid(format!(
                 "{new} doesn't descend from the graph tip {old}"
             )));
@@ -992,7 +1058,7 @@ impl RefWriter {
                 // A pin left by a crash after a rebuilt publish is done with.
                 let pending = format!("{PENDING}{}", request.id);
                 if let Some(pinned) = self.resolve(&pending)? {
-                    self.git(&["update-ref", "--no-deref", "-d", &pending, &pinned], None)?;
+                    self.delete_ref(&pending, &pinned)?;
                 }
                 return self.prepared_from(&commit, request, fingerprint, paths);
             }
@@ -1318,7 +1384,7 @@ impl RefWriter {
         match self.resolve(&pending)? {
             None => Ok(()),
             Some(c) if c == prepared.commit => {
-                self.git(&["update-ref", "--no-deref", "-d", &pending, &c], None)?;
+                self.delete_ref(&pending, &c)?;
                 Ok(())
             }
             Some(_) => Err(invalid("the pending ref names another commit")),
@@ -1371,7 +1437,7 @@ impl RefWriter {
             return Ok(false);
         }
         if self.resolve(&pending)?.as_deref() == Some(commit) {
-            self.git(&["update-ref", "--no-deref", "-d", &pending, commit], None)?;
+            self.delete_ref(&pending, commit)?;
         }
         Ok(true)
     }
@@ -1489,7 +1555,8 @@ impl RefWriter {
             .ok_or_else(|| invalid("prepared commit has no message"))?;
         // The prepared commit stays in history as the second parent, so
         // settlement finds the source the store recorded by ancestry.
-        let rebuilt = self.commit(&tree, &[head, &prepared.commit], text(message)?)?;
+        let rebuilt =
+            self.rebuild_commit(&tree, &[head, &prepared.commit], text(message)?, &raw)?;
         self.candidate_identity(&rebuilt)?;
         Ok(rebuilt)
     }
@@ -1850,7 +1917,7 @@ impl RefWriter {
         // folder sync failed is synced now, before any caller drops an
         // intent or a pin because of it (Terra #7480).
         File::open(&path)?.sync_all()?;
-        File::open(&dir)?.sync_all()?;
+        mdkg_format::fs::sync_dir(&dir)?;
         let v: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|e| invalid(format!("receipt {id}: {e}")))?;
         let field = |k: &str| {
@@ -1981,52 +2048,10 @@ impl RefWriter {
         Ok(text(&oid)?.trim().into())
     }
 
-    /// The user's committer identity, read once from their own git config
-    /// (global included) with hooks off. Never guessed from the host name.
-    /// Inherited identity overrides (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`,
-    /// `EMAIL`) and system-config switches are ignored. `GIT_CONFIG_GLOBAL`
-    /// is honoured when it names a file, since it is where Nix,
-    /// home-manager and CI setups keep the user's global config; a
-    /// `/dev/null` there (a hardened child's) is ignored, so the identity
-    /// comes from `$HOME`'s config as it would without it. A relative
-    /// path is read as the user's own `git` run in this process's folder
-    /// reads it: from that worktree's top, or the folder itself outside
-    /// one (reviews of 5fa1bd43 and f58c2058).
-    fn identity(&self) -> Result<&(String, String)> {
-        if let Some(found) = self.identity.get() {
-            return Ok(found);
-        }
-        let found = commit_identity(&self.repo)?;
-        Ok(self.identity.get_or_init(|| found))
-    }
-
-    fn commit(&self, tree: &str, parents: &[&str], message: &str) -> Result<String> {
-        let (name, email) = self.identity()?.clone();
-        let mut args = vec!["commit-tree", "--no-gpg-sign", tree];
-        for parent in parents {
-            args.extend(["-p", parent]);
-        }
-        let out = self
-            .command(&args)
-            .env("GIT_AUTHOR_NAME", &name)
-            .env("GIT_AUTHOR_EMAIL", &email)
-            .env("GIT_COMMITTER_NAME", &name)
-            .env("GIT_COMMITTER_EMAIL", &email)
-            .run(Some(message.as_bytes()))?;
-        if !out.status.success() {
-            return Err(git_error(&args, &out));
-        }
-        Ok(text(&out.stdout)?.trim().into())
-    }
-
     fn ancestor(&self, a: &str, b: &str) -> Result<bool> {
-        let args = ["merge-base", "--is-ancestor", a, b];
+        let args = mdkg_git::history::ancestor_args(a, b);
         let out = self.run(&args, None)?;
-        match out.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(git_error(&args, &out)),
-        }
+        mdkg_git::history::ancestor_status(out.status.code()).ok_or_else(|| git_error(&args, &out))
     }
 
     fn head(&self, name: &str) -> Result<String> {
@@ -2097,7 +2122,7 @@ impl RefWriter {
         }
     }
 
-    fn writable(&self) -> Result<()> {
+    pub(crate) fn writable(&self) -> Result<()> {
         // --no-deref in CAS is a second guard against a symbolic target;
         // symbolic refs and graph branch checkouts are refused before objects.
         if self.symbolic(&self.graph_ref)?.is_some() {
@@ -2111,41 +2136,27 @@ impl RefWriter {
             return Err(invalid("the main ref is a symbolic alias of the graph ref"));
         }
         let short = &self.graph_ref["refs/heads/".len()..];
-        for key in ["remote", "merge"] {
-            // The tracking config as ordinary git sees it for this user,
-            // inherited GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM and
-            // GIT_CONFIG_NOSYSTEM included (orchestrator #7181, reversing
-            // #6819 item 21); a read or parse failure fails closed.
-            let key = format!("branch.{short}.{key}");
-            // Inline config inherited from the environment
-            // (GIT_CONFIG_COUNT/KEY_n/VALUE_n, GIT_CONFIG_PARAMETERS) is
-            // passed through for git to apply, never scrubbed (orchestrator
-            // #8234).
-            let mut command = mdkg_git::command(&self.repo);
-            for (name, value) in std::env::vars_os() {
-                let n = name.to_string_lossy();
-                if n == "GIT_CONFIG_COUNT"
-                    || n == "GIT_CONFIG_PARAMETERS"
-                    || n.starts_with("GIT_CONFIG_KEY_")
-                    || n.starts_with("GIT_CONFIG_VALUE_")
-                {
-                    command = command.env(&name, &value);
-                }
+        // The tracking config as ordinary git sees it for this user,
+        // inherited GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM and
+        // GIT_CONFIG_NOSYSTEM included (orchestrator #7181, reversing
+        // #6819 item 21), and inline config inherited from the environment
+        // passed through, never scrubbed (orchestrator #8234); a read or
+        // parse failure fails closed. Kept while none of it changes.
+        let tracked = match &self.replay_config {
+            Some(files) => mdkg_git::branch_tracked_in_process(&self.repo, short, files),
+            None => mdkg_git::branch_tracked(&self.repo, short),
+        };
+        match tracked {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(invalid(
+                    "the graph branch has an upstream: a tracking branch can't be the graph ref",
+                ));
             }
-            let out = command.args(["config", "--get", &key]).run(None)?;
-            match out.status.code() {
-                Some(1) => {}
-                Some(0) => {
-                    return Err(invalid(
-                        "the graph branch has an upstream: a tracking branch can't be the graph ref",
-                    ));
-                }
-                _ => {
-                    return Err(invalid(format!(
-                        "git couldn't read {key} (exit {:?})",
-                        out.status.code()
-                    )));
-                }
+            Err(e) => {
+                return Err(invalid(format!(
+                    "git couldn't read branch.{short}.remote or branch.{short}.merge: {e}"
+                )));
             }
         }
         let branches = self.git(
@@ -2165,6 +2176,15 @@ impl RefWriter {
 
     /// Refuses a graph branch checked out in any worktree.
     fn not_checked_out(&self) -> Result<()> {
+        if let Some(branches) = mdkg_git::plumbing::checked_out_branches(&self.common)? {
+            if branches
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(&self.graph_ref))
+            {
+                return Err(invalid("graph ref is checked out; use a detached view"));
+            }
+            return Ok(());
+        }
         let worktrees = self.git(&["worktree", "list", "--porcelain", "-z"], None)?;
         if worktrees.split(|&b| b == 0).any(|field| {
             field
@@ -2234,8 +2254,34 @@ impl RefWriter {
     /// CAS `name` from `old` (the zero id: absent) to `new`. `false` when the
     /// ref no longer holds `old`; any other failure is an error.
     fn update_ref(&self, name: &str, new: &str, old: &str, reason: &str) -> Result<bool> {
+        // Replay uses the commit's own identity for the reflog. An
+        // ordinary writer uses the identity it committed with.
+        let replay_ident = self.replay_ident(new)?;
+        match mdkg_git::plumbing::update_ref(
+            &self.common,
+            name,
+            Some(new),
+            old,
+            Some(reason),
+            replay_ident.as_ref().or_else(|| self.identity.get()),
+        ) {
+            Ok(mdkg_git::plumbing::Updated::Done) => return Ok(true),
+            Ok(mdkg_git::plumbing::Updated::Git) => {}
+            Err(e) => {
+                let now = self.resolve(name)?;
+                if now.as_deref().unwrap_or(&self.zero) != old {
+                    return Ok(false);
+                }
+                return Err(ref_error(e));
+            }
+        }
+        if self.replay_config.is_some() {
+            return Err(invalid(
+                "the graph ref can't be updated in process during intent replay",
+            ));
+        }
         let args = ["update-ref", "--no-deref", "-m", reason, name, new, old];
-        let out = self.run(&args, None)?;
+        let out = self.command(&args).run(None)?;
         if out.status.success() {
             return Ok(true);
         }
@@ -2246,6 +2292,19 @@ impl RefWriter {
             return Ok(false);
         }
         Err(git_error(&args, &out))
+    }
+
+    /// Deletes `name` if it still names `old`, as `update-ref --no-deref -d
+    /// <name> <old>` does.
+    fn delete_ref(&self, name: &str, old: &str) -> Result<()> {
+        if mdkg_git::plumbing::update_ref(&self.common, name, None, old, None, None)
+            .map_err(ref_error)?
+            == mdkg_git::plumbing::Updated::Done
+        {
+            return Ok(());
+        }
+        self.git(&["update-ref", "--no-deref", "-d", name, old], None)?;
+        Ok(())
     }
 
     fn validate_path(&self, path: &str) -> Result<()> {
@@ -2318,7 +2377,19 @@ impl RefWriter {
             .args(args)
     }
 
+    /// `git <args>`, answered in-process where [`mdkg_git::plumbing::answer`]
+    /// answers it, so a write starts no `git` for its reads, hashing,
+    /// trees and objects; else run by git.
     fn run(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        if let Some(out) = mdkg_git::plumbing::answer(&self.common, args, input)? {
+            return Ok(answered(out));
+        }
+        if self.replay_config.is_some() {
+            return Err(invalid(format!(
+                "Git {} can't be answered in process during intent replay",
+                args[0]
+            )));
+        }
         Ok(self.command(args).run(input)?)
     }
 
@@ -2366,117 +2437,30 @@ fn full_oid(oid: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Where git reads a relative `GIT_CONFIG_GLOBAL` from when run in this
-/// process's folder: git moves to the worktree's top before it reads
-/// config, and stays put outside a worktree. The folder's own worktree,
-/// discovered with no pins: a pin (`MDKG_TRUSTED_WORKTREE`) names the
-/// worktree mdkg writes, which needn't be the one the user runs in
-/// (review of a5a90190).
-fn relative_global_base() -> PathBuf {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    mdkg_git::checked_worktree_with_trust(&cwd, &mdkg_git::WorktreeTrust::default())
-        .map_or(cwd, |checkout| checkout.top)
-}
-
-/// Whether an inherited `GIT_CONFIG_GLOBAL` names the user's global config:
-/// an absolute path other than `/dev/null`.
-fn global_config_honoured(path: &Path) -> bool {
-    path.is_absolute() && path != Path::new("/dev/null")
-}
-
-/// Checks the same configured identity graph commits use, without opening a
-/// writer, acquiring a lock or writing repository state. Setup callers can
-/// refuse a missing identity before making any local changes.
-pub fn check_commit_identity(repo: &Path) -> Result<()> {
-    commit_identity(repo).map(|_| ())
-}
-
-fn commit_identity(repo: &Path) -> Result<(String, String)> {
-    let global = std::env::var_os("GIT_CONFIG_GLOBAL")
-        .map(PathBuf::from)
-        .map(
-            |path| match path.is_relative() && !path.as_os_str().is_empty() {
-                true => relative_global_base().join(path),
-                false => path,
-            },
-        );
-    let honoured = global.clone().filter(|path| global_config_honoured(path));
-    let mut command = mdkg_git::command(repo);
-    // The user's git configuration, not inherited overrides.
-    for var in [
-        "GIT_COMMITTER_NAME",
-        "GIT_COMMITTER_EMAIL",
-        "GIT_AUTHOR_NAME",
-        "GIT_AUTHOR_EMAIL",
-        "EMAIL",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-        "GIT_CONFIG_NOSYSTEM",
-    ] {
-        command = command.env_remove(var);
-    }
-    if let Some(path) = &honoured {
-        command = command.env("GIT_CONFIG_GLOBAL", path);
-    }
-    let failed = |why: &str| identity_error(why, global.as_deref(), honoured.is_some());
-    let out = command
-        .args([
-            "-c",
-            "user.useConfigOnly=true",
-            "var",
-            "GIT_COMMITTER_IDENT",
-        ])
-        .run(None)?;
-    if !out.status.success() {
-        // git's last line says what's missing; the lines before it are
-        // its own advice, which names `--global` even where that's not
-        // the file read here.
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let why = stderr
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .unwrap_or("git found none");
-        return Err(failed(why));
-    }
-    let ident = text(&out.stdout)?.trim();
-    let (name, rest) = ident
-        .split_once(" <")
-        .ok_or_else(|| failed("unparsable identity"))?;
-    let (email, _) = rest
-        .split_once('>')
-        .ok_or_else(|| failed("unparsable identity"))?;
-    if name.trim().is_empty() || email.trim().is_empty() {
-        return Err(failed("empty name or email"));
-    }
-    Ok((name.into(), email.into()))
-}
-
-/// [`Error::Identity`] with the fix for the global file the identity read
-/// used: `--global` writes where `GIT_CONFIG_GLOBAL` points when it was
-/// honoured, and an ignored one would take the hinted write away, so the
-/// hint then names `$HOME`'s file outright.
-fn identity_error(why: &str, global: Option<&Path>, honoured: bool) -> Error {
-    let fix = match global {
-        Some(path) if !honoured => format!(
-            "set one with `git config --file ~/.gitconfig user.email <you@example.com>` and `user.name` (GIT_CONFIG_GLOBAL={} is ignored here)",
-            path.display()
-        ),
-        Some(path) => format!(
-            "set one with `git config --global user.email <you@example.com>` and `user.name` (it writes {})",
-            path.display()
-        ),
-        None => {
-            "set one with `git config --global user.email <you@example.com>` and `user.name`".into()
-        }
-    };
-    Error::Identity(format!("{why}; {fix}"))
-}
-
 fn text(bytes: &[u8]) -> Result<&str> {
     std::str::from_utf8(bytes).map_err(|_| invalid("Git returned non-UTF-8 metadata"))
 }
+/// An in-process answer as git's output: its exit code and standard
+/// output, with nothing on standard error (an answer is only ever a
+/// success or a plain no).
+pub(crate) fn answered(out: mdkg_git::history::Output) -> Output {
+    use std::os::unix::process::ExitStatusExt as _;
+    Output {
+        status: std::process::ExitStatus::from_raw((out.code & 0xff) << 8),
+        stdout: out.stdout,
+        stderr: Vec::new(),
+    }
+}
+
+/// A ref update made in-process that failed, as git's failed
+/// `update-ref` is reported.
+fn ref_error(e: io::Error) -> Error {
+    Error::Git {
+        operation: "update-ref".into(),
+        detail: e.to_string(),
+    }
+}
+
 fn git_error(args: &[&str], out: &Output) -> Error {
     Error::Git {
         operation: args[0].into(),
@@ -2497,6 +2481,8 @@ fn normalized(path: &str) -> Result<()> {
     }
     Ok(())
 }
+
+pub mod identity;
 
 #[cfg(test)]
 mod tests;

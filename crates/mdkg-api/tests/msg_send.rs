@@ -1,0 +1,1241 @@
+//! `msg.send` in process (MSGSENDINPROC): a linked host such as Omni sends
+//! through the registry's handler, the same function the CLI, MCP and
+//! serve run, with no mdkg process. A ranged review request opens its
+//! round in the send's transaction, the round cap refuses a third whole,
+//! and the refusals keep their codes.
+
+use std::path::{Path, PathBuf};
+
+use mdkg_api::mail::sending::SendRequest;
+use mdkg_api::{Caller, Kernel, OpenOptions, Options, Report, Request, Transport};
+use serde_json::{Value, json};
+
+const NODE: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
+const OTHER: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e4";
+const GRAPH: &str = "0192f3a0-0000-7000-8000-000000000000";
+
+/// A git repository holding a format 0.7 graph with one task node and a
+/// reviewer `rev`, committed on main, then one commit more: the range a
+/// review covers.
+struct Fixture {
+    root: PathBuf,
+    base: String,
+    head: String,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root =
+            std::env::temp_dir().join(format!("mdkg-api-send-{}", mdkg_format::Uuid7::now()));
+        std::fs::create_dir_all(root.join(".mdkg/work")).expect("fixture");
+        std::fs::create_dir_all(root.join(".mdkg/agents")).expect("fixture");
+        let root = std::fs::canonicalize(root).expect("fixture");
+        let write = |path: &str, text: &str| std::fs::write(root.join(path), text).expect(path);
+        write(
+            ".mdkg/config.json",
+            &json!({
+                "schema_version": 3, "format_version": "0.7", "graph_id": GRAPH,
+                "work": {"location": "git"},
+                "coordination": {"reviews": {"routing_mailboxes": ["omni"]}}
+            })
+            .to_string(),
+        );
+        // A worker reporting to the orchestrator, and a second reviewer.
+        for (name, role) in [("wkr", "worker"), ("wkr2", "worker"), ("rev2", "reviewer")] {
+            write(
+                &format!(".mdkg/agents/{name}.json"),
+                &json!({
+                    "schema": "mdkg.agent.v1", "harness": "codex", "role": role,
+                    "reports_to": "orchestrator", "mode": "auto"
+                })
+                .to_string(),
+            );
+        }
+        write(
+            ".mdkg/agents/rev.json",
+            &json!({
+                "schema": "mdkg.agent.v1", "harness": "codex", "role": "reviewer",
+                "reports_to": "orchestrator", "mode": "auto"
+            })
+            .to_string(),
+        );
+        for (id, file) in [(NODE, "task-ledger"), (OTHER, "task-other")] {
+            write(
+                &format!(".mdkg/work/{file}.md"),
+                &format!(
+                    "---\nid: {id}\ntype: task\ntitle: Fixture {file}\nstatus: todo\n\
+                     created: 2026-10-29T00:00:00.000Z\nupdated: 2026-10-29T00:00:00.000Z\n---\nBody.\n"
+                ),
+            );
+        }
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "fixture"]);
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        std::fs::create_dir_all(root.join("src")).expect("src");
+        write("src/lib.rs", "fixed\n");
+        git(&root, &["add", "src/lib.rs"]);
+        git(&root, &["commit", "-qm", "fix"]);
+        let head = git(&root, &["rev-parse", "HEAD"]);
+        Self { root, base, head }
+    }
+
+    fn range(&self) -> String {
+        format!("{}..{}", self.base, self.head)
+    }
+
+    /// A call on the graph as `actor`, from this process, as a linked
+    /// host makes one; `key` is serve's `Idempotency-Key`.
+    fn call(&self, actor: &str, key: Option<&str>) -> mdkg_api::Call {
+        self.call_via(actor, key, Transport::Library)
+    }
+
+    /// [`Fixture::call`] through `transport`, as that interface makes it.
+    fn call_via(&self, actor: &str, key: Option<&str>, transport: Transport) -> mdkg_api::Call {
+        let caller = Caller {
+            actor: None,
+            ..Caller::this_process()
+        };
+        Kernel::new(Options::default())
+            .open(&self.root, OpenOptions::default())
+            .expect("the graph")
+            .call_via(
+                caller,
+                Some(actor.to_owned()),
+                transport,
+                key.map(str::to_owned),
+            )
+            .expect("a call")
+    }
+
+    /// `msg.send` through the registry's JSON handler: what serve and
+    /// MCP run.
+    fn send_json(&self, actor: &str, body: Value) -> Report {
+        let op = mdkg_api::find("msg.send").expect("send's row");
+        self.call(actor, None)
+            .run(op.name, &Request { op: op.name, body })
+    }
+
+    /// `msg.send` through the registry's JSON handler, over `transport`.
+    fn send_over(&self, transport: Transport, body: Value) -> Report {
+        let op = mdkg_api::find("msg.send").expect("send's row");
+        self.call_via("orchestrator", None, transport)
+            .run(op.name, &Request { op: op.name, body })
+    }
+
+    /// The parts of the message `rev` got with id `id`.
+    fn parts_of(&self, id: &str) -> Value {
+        let op = mdkg_api::find("msg.inbox").expect("inbox's row");
+        let read = self.call("rev", None).run(
+            op.name,
+            &Request {
+                op: op.name,
+                body: json!({"no_mark": true}),
+            },
+        );
+        let data = read.data.expect("data");
+        data["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["messageId"] == id)
+            .map(|m| m["parts"].clone())
+            .unwrap_or_else(|| panic!("{id} not delivered: {data:#}"))
+    }
+
+    /// `msg.send` with a typed request, as a linked host runs it
+    /// (`Call::run_as`): its file paths have no JSON form.
+    fn send(
+        &self,
+        actor: &str,
+        key: Option<&str>,
+        req: &SendRequest,
+    ) -> Report<mdkg_api::mail::SendData> {
+        let op = mdkg_api::find("msg.send").expect("send's row");
+        self.call(actor, key).run_as(op.name, req.clone())
+    }
+
+    /// A review request on NODE over the fixture's range, to `rev`.
+    fn review_request(&self, id: &str) -> SendRequest {
+        SendRequest {
+            to: Some(vec!["rev".into()]),
+            kind: "review_request".into(),
+            id: Some(id.into()),
+            text: vec!["Review the fix\nwith care".into()],
+            node: vec![NODE.into()],
+            range: Some(self.range()),
+            ..SendRequest::default()
+        }
+    }
+
+    /// The review rounds on NODE, through the registry's `entry.list`.
+    fn rounds(&self) -> Vec<Value> {
+        self.entries("review")
+    }
+
+    /// NODE's entries of `kind`, as `entry.list` reads them.
+    fn entries(&self, kind: &str) -> Vec<Value> {
+        let op = mdkg_api::find("entry.list").expect("entry list's row");
+        let listed = self.call("rev", None).run(
+            op.name,
+            &Request {
+                op: op.name,
+                body: json!({"node": NODE, "kind": kind}),
+            },
+        );
+        assert_eq!(listed.failure, None, "{:?}", listed.diagnostics);
+        listed.data.expect("data")["entries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The messages delivered to `rev`.
+    fn delivered(&self) -> usize {
+        let op = mdkg_api::find("msg.inbox").expect("inbox's row");
+        let read = self.call("rev", None).run(
+            op.name,
+            &Request {
+                op: op.name,
+                body: json!({"no_mark": true}),
+            },
+        );
+        assert_eq!(read.failure, None, "{:?}", read.diagnostics);
+        read.data.expect("data")["messages"]
+            .as_array()
+            .map_or(0, Vec::len)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(args)
+        .current_dir(root)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// The error a refused report carries.
+fn refusal<T>(report: &Report<T>) -> &str {
+    assert!(
+        report.failure.is_some(),
+        "refused: {:?}",
+        report.diagnostics
+    );
+    report
+        .diagnostics
+        .iter()
+        .find(|d| d.severity == mdkg_format::Severity::Error)
+        .map(|d| d.code.as_str())
+        .expect("an error")
+}
+
+/// R1: a ranged review request sent in process, through the registry's
+/// handler with the JSON request serve and MCP give, opens its round in
+/// the send, and the round is open on the node; the same request again
+/// is a duplicate with no second round.
+#[test]
+fn a_ranged_review_request_sent_in_process_opens_its_round() {
+    let f = Fixture::new();
+    let body = json!({
+        "to": "rev", "kind": "review_request", "id": "rr-1",
+        "text": "Review the fix\nwith care", "node": NODE, "range": f.range(),
+    });
+    let sent = f.send_json("orchestrator", body.clone());
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    let data = sent.data.expect("data");
+    assert_eq!(data["message"]["messageId"], "rr-1", "{data:#}");
+    assert_eq!(data["round"]["entry"], format!("{NODE}#V1"), "{data:#}");
+    let rounds = f.rounds();
+    assert_eq!(rounds.len(), 1, "{rounds:#?}");
+    assert_eq!(rounds[0]["state"], "requested", "{rounds:#?}");
+    assert_eq!(rounds[0]["title"], "Review the fix");
+    assert_eq!(
+        rounds[0]["range"],
+        json!({"base": f.base, "sha": f.head}),
+        "{rounds:#?}"
+    );
+    assert_eq!(rounds[0]["reviewers"], json!(["rev"]));
+    assert_eq!(rounds[0]["request"], "rr-1");
+    assert_eq!(f.delivered(), 1);
+    let again = f.send_json("orchestrator", body);
+    assert_eq!(again.failure, None, "{:?}", again.diagnostics);
+    let again = again.data.expect("data");
+    assert_eq!(again["duplicate"], true, "{again:#}");
+    assert!(again["round"].is_null(), "{again:#}");
+    assert_eq!(f.rounds().len(), 1);
+}
+
+/// K5 through the in-process send: a node's third review request is
+/// refused whole with `entry.round_cap`, nothing sent and no round
+/// opened, as through the CLI.
+#[test]
+fn a_third_review_request_in_process_is_refused_by_the_round_cap() {
+    let f = Fixture::new();
+    for id in ["rr-1", "rr-2"] {
+        let sent = f.send("orchestrator", None, &f.review_request(id));
+        assert_eq!(sent.failure, None, "{id}: {:?}", sent.diagnostics);
+        assert!(sent.data.expect("data").round.is_some(), "{id}");
+    }
+    let refused = f.send("orchestrator", None, &f.review_request("rr-3"));
+    assert_eq!(refusal(&refused), "entry.round_cap");
+    assert!(refused.data.is_none());
+    assert_eq!(f.rounds().len(), 2, "no third round");
+    assert_eq!(f.delivered(), 2, "the refused request isn't sent");
+}
+
+/// The send's refusals keep their codes in process: an unknown node, a
+/// body over the cap, a review request on two nodes or with no range, a
+/// range on mail that isn't a review request, mail with nowhere to go, and
+/// an actor spelled like a human who isn't a person; none sends anything.
+#[test]
+fn an_in_process_send_s_refusals_keep_their_codes() {
+    let f = Fixture::new();
+    let note = |text: String| SendRequest {
+        to: Some(vec!["rev".into()]),
+        kind: "note".into(),
+        text: vec![text],
+        ..SendRequest::default()
+    };
+    let unknown = SendRequest {
+        node: vec!["task-01a1878e-0000-7000-8000-000000000000".into()],
+        ..note("about a node".into())
+    };
+    let too_large = note("x".repeat(70 * 1024));
+    let two_nodes = SendRequest {
+        node: vec![NODE.into(), OTHER.into()],
+        ..f.review_request("rr-9")
+    };
+    let unranged = SendRequest {
+        range: None,
+        ..f.review_request("rr-8")
+    };
+    let ranged_note = SendRequest {
+        node: vec![NODE.into()],
+        range: Some(f.range()),
+        ..note("a note".into())
+    };
+    let nowhere = SendRequest {
+        to: None,
+        ..note("nowhere".into())
+    };
+    for (req, code) in [
+        (unknown, "node.not_found"),
+        (too_large, "msg.too_large"),
+        (two_nodes, "msg.review_multi_node"),
+        (unranged, "msg.review_unranged"),
+        (ranged_note, "usage.invalid_arguments"),
+        (nowhere, "usage.invalid_arguments"),
+    ] {
+        let refused = f.send("orchestrator", None, &req);
+        assert_eq!(refusal(&refused), code, "{req:?}");
+    }
+    // A human spelling that isn't a person's acts as no one.
+    let refused = f.send("HUMAN:ana", None, &note("hi".into()));
+    assert_eq!(refusal(&refused), "msg.human_actor");
+    assert_eq!(f.delivered(), 0, "nothing was sent");
+    assert!(f.rounds().is_empty());
+}
+
+/// serve's `Idempotency-Key` is the message's id, and an `id` that
+/// differs from it is refused.
+#[test]
+fn an_idempotency_key_is_the_message_s_id() {
+    let f = Fixture::new();
+    let note = SendRequest {
+        to: Some(vec!["rev".into()]),
+        kind: "note".into(),
+        text: vec!["hi".into()],
+        ..SendRequest::default()
+    };
+    let sent = f.send("orchestrator", Some("m-1"), &note);
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    assert_eq!(sent.data.expect("data").message.message_id, "m-1");
+    let again = f.send("orchestrator", Some("m-1"), &note);
+    assert!(again.data.expect("data").duplicate);
+    let differ = SendRequest {
+        id: Some("m-2".into()),
+        ..note
+    };
+    let refused = f.send("orchestrator", Some("m-1"), &differ);
+    assert_eq!(refusal(&refused), "usage.invalid_arguments");
+    assert_eq!(f.delivered(), 1);
+}
+
+/// F1 (review 1): an explicit JSON `data: null` is a data part, as MCP and
+/// serve carried it, whether beside text or alone; the typed request's
+/// `null` value is the same part.
+#[test]
+fn an_explicit_null_data_value_is_a_data_part() {
+    let f = Fixture::new();
+    let null_part = json!({"kind": "data", "data": null, "mediaType": "application/json"});
+    for transport in [Transport::Mcp, Transport::Http] {
+        let id = format!("n-{transport:?}").to_ascii_lowercase();
+        let sent = f.send_over(
+            transport,
+            json!({"to": "rev", "kind": "note", "id": id, "text": "hi", "data": null}),
+        );
+        assert_eq!(sent.failure, None, "{transport:?}: {:?}", sent.diagnostics);
+        assert_eq!(
+            f.parts_of(&id),
+            json!([{"kind": "text", "text": "hi"}, null_part]),
+            "{transport:?}"
+        );
+        // Alone, it's still a body.
+        let alone = format!("{id}-alone");
+        let sent = f.send_over(
+            transport,
+            json!({"to": "rev", "kind": "note", "id": alone, "data": null}),
+        );
+        assert_eq!(sent.failure, None, "{transport:?}: {:?}", sent.diagnostics);
+        assert_eq!(f.parts_of(&alone), json!([null_part]));
+    }
+    let typed = SendRequest {
+        to: Some(vec!["rev".into()]),
+        kind: "note".into(),
+        id: Some("n-typed".into()),
+        data: vec![Value::Null],
+        ..SendRequest::default()
+    };
+    let sent = f.send("orchestrator", None, &typed);
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    assert_eq!(f.parts_of("n-typed"), json!([null_part]));
+}
+
+/// F2 (review 1): decision mail is refused by the handler itself over MCP
+/// and HTTP, in any spelling, before the decision grant is looked at.
+#[test]
+fn decision_mail_is_refused_over_mcp_and_http_by_the_handler() {
+    let f = Fixture::new();
+    for (transport, says) in [
+        (Transport::Mcp, "a channel post doesn't send a `decision`"),
+        (Transport::Http, "a decision isn't sent over HTTP"),
+    ] {
+        for kind in ["decision", " Decision ", "DECISION"] {
+            let refused = f.send_over(
+                transport,
+                json!({"to": "rev", "kind": kind, "text": "approve", "action": "commit", "ref": NODE}),
+            );
+            assert_eq!(
+                refusal(&refused),
+                "usage.invalid_arguments",
+                "{transport:?} {kind:?}"
+            );
+            assert!(
+                refused.diagnostics[0].message.starts_with(says),
+                "{transport:?}: {:?}",
+                refused.diagnostics
+            );
+        }
+    }
+    assert_eq!(f.delivered(), 0);
+}
+
+/// F3 (review 1): over MCP a post to a channel the actor isn't in gets the
+/// not-member refusal first, before any check of the body (`msg.no_parts`
+/// here), `room.not_member` under the older `room` name.
+#[test]
+fn over_mcp_a_non_member_s_post_is_refused_before_its_body_is_checked() {
+    let f = Fixture::new();
+    for (body, code) in [
+        (
+            json!({"channel": "review", "kind": "note"}),
+            "channel.not_member",
+        ),
+        (json!({"room": "review", "kind": "note"}), "room.not_member"),
+        (
+            json!({"channel": "Not A Name", "kind": "note"}),
+            "channel.not_member",
+        ),
+    ] {
+        let refused = f.send_over(Transport::Mcp, body.clone());
+        assert_eq!(refusal(&refused), code, "{body}");
+    }
+}
+
+/// F4 (review 1): `to` given empty beside a channel is refused, as the
+/// CLI's binding of it was; `to: null` is `to` left out.
+#[test]
+fn an_empty_to_beside_a_channel_is_refused() {
+    let f = Fixture::new();
+    let refused = f.send_over(
+        Transport::Http,
+        json!({"channel": "review", "to": [], "kind": "note", "text": "hi"}),
+    );
+    assert_eq!(refusal(&refused), "usage.invalid_arguments");
+    assert!(
+        refused.diagnostics[0]
+            .message
+            .contains("`channel` and `to`"),
+        "{:?}",
+        refused.diagnostics
+    );
+}
+
+/// F5 (review 1): the CLI's `--text-file` and `--data-file` are read where
+/// the send's checks reach them, after the destination's: a bad channel
+/// with a missing file is `msg.bad_id`, not a read error. A file that's
+/// there becomes its part.
+#[test]
+fn files_are_read_after_the_destination_is_checked() {
+    let f = Fixture::new();
+    let missing = f.root.join("no-such-file.txt");
+    let bad_channel = SendRequest {
+        channel: Some("Not A Name".into()),
+        kind: "note".into(),
+        text_files: vec![missing.clone()],
+        ..SendRequest::default()
+    };
+    let refused = f.send("orchestrator", None, &bad_channel);
+    assert_eq!(refusal(&refused), "msg.bad_id");
+    let unread = SendRequest {
+        to: Some(vec!["rev".into()]),
+        kind: "note".into(),
+        text_files: vec![missing],
+        ..SendRequest::default()
+    };
+    assert_eq!(
+        refusal(&f.send("orchestrator", None, &unread)),
+        "io.read_failed"
+    );
+    std::fs::write(f.root.join("body.txt"), "from a file").expect("file");
+    std::fs::write(f.root.join("data.json"), "{\"a\": 1}").expect("file");
+    let read = SendRequest {
+        to: Some(vec!["rev".into()]),
+        kind: "note".into(),
+        id: Some("files-1".into()),
+        text: vec!["first".into()],
+        text_files: vec![f.root.join("body.txt")],
+        data_files: vec![f.root.join("data.json")],
+        url: vec!["https://example.invalid".into()],
+        ..SendRequest::default()
+    };
+    let sent = f.send("orchestrator", None, &read);
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    assert_eq!(
+        f.parts_of("files-1"),
+        json!([
+            {"kind": "text", "text": "first"},
+            {"kind": "text", "text": "from a file"},
+            {"kind": "data", "data": {"a": 1}, "mediaType": "application/json"},
+            {"kind": "url", "url": "https://example.invalid"},
+        ])
+    );
+}
+
+// ---- REVIEWWITHDRAW: a routing request's round withdrawn as its named
+// reviewer's round opens, in the send.
+
+impl Fixture {
+    /// [`Fixture::new`] with a registered graph checkout (on `mdkg-graph`,
+    /// at the fixture's first commit), which agent classes are read from
+    /// in checkout mode: a withdrawal judges who may withdraw from them.
+    fn on_graph_ref() -> Self {
+        let f = Self::new();
+        std::fs::write(f.root.join(".git/info/exclude"), ".worktrees/\n").expect("exclude");
+        git(
+            &f.root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                ".worktrees/graph",
+                "-b",
+                "mdkg-graph",
+                &f.base,
+            ],
+        );
+        git(
+            &f.root,
+            &["config", &format!("mdkg.graph.{GRAPH}.worktree"), "graph"],
+        );
+        f
+    }
+
+    /// A ranged review request on NODE over the fixture's range, from the
+    /// call's actor to `to`, with id `id`.
+    fn request_to(&self, to: &str, id: &str) -> SendRequest {
+        SendRequest {
+            to: Some(vec![to.into()]),
+            ..self.review_request(id)
+        }
+    }
+
+    /// The replacement of round `round` (opened by `source`) by a request
+    /// `id` to `to`.
+    fn replacement(&self, round: &str, source: &str, to: &str, id: &str) -> SendRequest {
+        SendRequest {
+            withdraw_round: Some(round.into()),
+            source_request: Some(source.into()),
+            withdraw_reason: Some("routed to its reviewer".into()),
+            ..self.request_to(to, id)
+        }
+    }
+
+    /// The round on NODE with id `id`, as `entry.list` reads it.
+    fn round(&self, id: &str) -> Value {
+        self.rounds()
+            .into_iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    /// How many messages `mailbox` has been sent.
+    fn delivered_to(&self, mailbox: &str) -> usize {
+        let op = mdkg_api::find("msg.inbox").expect("inbox's row");
+        let read = self.call(mailbox, None).run(
+            op.name,
+            &Request {
+                op: op.name,
+                body: json!({"no_mark": true, "all": true}),
+            },
+        );
+        assert_eq!(read.failure, None, "{:?}", read.diagnostics);
+        read.data.expect("data")["messages"]
+            .as_array()
+            .map_or(0, Vec::len)
+    }
+
+    /// `actor` claims NODE, as its worker.
+    fn claim_node(&self, actor: &str) {
+        let op = mdkg_api::find("lease.claim").expect("claim's row");
+        let claimed = self.call(actor, None).run(
+            op.name,
+            &Request {
+                op: op.name,
+                body: json!({"target": NODE}),
+            },
+        );
+        assert_eq!(claimed.failure, None, "{:?}", claimed.diagnostics);
+    }
+
+    /// `reviewer`'s reply to `requests`, imported by the launcher, and its
+    /// provenance attested as the installed runner's callback does.
+    fn import_reply(
+        &self,
+        reviewer: &str,
+        requests: &[&str],
+        text: &str,
+    ) -> Result<String, mdkg_coord_sqlite::entries::EntryError> {
+        let reply_to: Vec<String> = requests.iter().map(|r| r.to_string()).collect();
+        // Imported through the registry's handler, as the launcher does.
+        let file = self
+            .root
+            .join(format!("reply-{}.txt", mdkg_format::Uuid7::now()));
+        std::fs::write(&file, text).expect("reply file");
+        let op = mdkg_api::find("msg.import").expect("import's row");
+        let imported = self.call("launcher", None).run(
+            op.name,
+            &Request {
+                op: op.name,
+                body: json!({
+                    "to": "wkr", "kind": "findings", "from": reviewer,
+                    "reply_to": reply_to, "file": file.to_string_lossy(),
+                }),
+            },
+        );
+        assert_eq!(imported.failure, None, "{:?}", imported.diagnostics);
+        let message_id = imported.data.expect("data")["message"]["messageId"]
+            .as_str()
+            .expect("id")
+            .to_owned();
+        let mut store =
+            mdkg_coord_sqlite::Store::open_for_repo(&self.root, 2 * 60 * 60 * 1000).expect("store");
+        let (_, digest, _) =
+            mdkg_coord_sqlite::mail::body_digest(&mdkg_api::mail::imported_parts(text))
+                .expect("digest");
+        let env = mdkg_api::git_env::GitEnv::new(&self.root).expect("git env");
+        store
+            .entry_attest_review_import(
+                &mdkg_coord_sqlite::entries::ReviewImportEvidence {
+                    reviewer,
+                    launcher: "launcher",
+                    turn: "reviewer-turn",
+                    message: &message_id,
+                    digest: &digest,
+                    requests: &reply_to,
+                    now_ms: 20,
+                },
+                &env,
+            )
+            .map(|()| message_id)
+    }
+}
+
+/// R1 and R3: the routing mailbox's replacement, sent in process through
+/// the typed handler (as Omni calls it), withdraws the worker's round and
+/// opens the named reviewer's in the send: the receipt names both rounds
+/// and both requests, the source is closed `withdrawn` for the successor,
+/// which names it, and only the reviewer gets the new request. The exact
+/// repeat is a duplicate returning the same linked receipt with nothing
+/// new; another source under that id is `msg.id_reused`.
+#[test]
+fn a_routing_round_is_replaced_in_process_and_a_repeat_returns_its_receipt() {
+    let f = Fixture::on_graph_ref();
+    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    assert_eq!(f.round("V1")["routing"], "omni");
+    let replacement = f.replacement("V1", "rr-1", "rev2", "rr-2");
+    let done = f.send("omni", None, &replacement);
+    assert_eq!(done.failure, None, "{:?}", done.diagnostics);
+    let data = serde_json::to_value(done.data.expect("data")).expect("json");
+    assert_eq!(data["message"]["messageId"], "rr-2", "{data:#}");
+    assert_eq!(data["round"]["entry"], format!("{NODE}#V2"), "{data:#}");
+    assert_eq!(
+        data["round"]["withdrew"],
+        json!({"entry": format!("{NODE}#V1"), "request": "rr-1"}),
+        "{data:#}"
+    );
+    let source = f.round("V1");
+    assert_eq!(source["state"], "closed");
+    assert_eq!(source["withdrawn"]["successor"], "rr-2");
+    assert_eq!(source["withdrawn"]["successor_round"], "V2");
+    assert_eq!(source["withdrawn"]["by"], "omni");
+    assert_eq!(source["reviewers"], json!(["omni"]));
+    assert_eq!(source["request"], "rr-1");
+    let next = f.round("V2");
+    assert_eq!(next["state"], "requested");
+    assert_eq!(next["predecessor"], format!("{NODE}#V1"));
+    assert_eq!(next["reviewers"], json!(["rev2"]));
+    assert_eq!(next["range"], source["range"]);
+    assert_eq!(f.delivered_to("rev2"), 1);
+
+    let again = f.send("omni", None, &replacement);
+    assert_eq!(again.failure, None, "{:?}", again.diagnostics);
+    let again = serde_json::to_value(again.data.expect("data")).expect("json");
+    assert_eq!(again["duplicate"], true, "{again:#}");
+    assert_eq!(again["round"], data["round"], "the same linked receipt");
+    assert_eq!(f.rounds().len(), 2);
+    assert_eq!(f.delivered_to("rev2"), 1);
+    let other = f.send("omni", None, &f.replacement("V1", "rr-x", "rev2", "rr-2"));
+    assert_eq!(refusal(&other), "msg.id_reused");
+    // F4 (review 1): another reason under the same id is another request.
+    let reason = SendRequest {
+        withdraw_reason: Some("another reason".into()),
+        ..replacement.clone()
+    };
+    assert_eq!(refusal(&f.send("omni", None, &reason)), "msg.id_reused");
+    let late = f.send("omni", None, &f.replacement("V1", "rr-1", "rev2", "rr-3"));
+    assert_eq!(refusal(&late), "entry.round_withdrawn");
+    assert_eq!(f.rounds().len(), 2);
+}
+
+/// R1: the same operation through the registry's JSON handler over MCP,
+/// with the request a tool call gives.
+#[test]
+fn a_routing_round_is_replaced_through_the_json_handler_over_mcp() {
+    let f = Fixture::on_graph_ref();
+    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    let op = mdkg_api::find("msg.send").expect("send's row");
+    let done = f.call_via("omni", None, Transport::Mcp).run(
+        op.name,
+        &Request {
+            op: op.name,
+            body: json!({
+                "to": "rev2", "kind": "review_request", "id": "rr-2",
+                "text": "Review the fix", "node": NODE, "range": f.range(),
+                "withdraw_round": "V1", "source_request": "rr-1",
+                "withdraw_reason": "routed",
+            }),
+        },
+    );
+    assert_eq!(done.failure, None, "{:?}", done.diagnostics);
+    let data = done.data.expect("data");
+    assert_eq!(data["round"]["entry"], format!("{NODE}#V2"), "{data:#}");
+    assert_eq!(data["round"]["withdrew"]["entry"], format!("{NODE}#V1"));
+    assert_eq!(f.round("V1")["withdrawn"]["successor"], "rr-2");
+    // F2 (review 1): over MCP a post names a node and range only to
+    // withdraw and replace; an ordinary ranged request, or mail bound to a
+    // node, is refused there whole, as before.
+    for body in [
+        json!({"to": "rev", "kind": "review_request", "id": "rr-3", "text": "Review",
+               "node": NODE, "range": f.range()}),
+        json!({"to": "rev", "kind": "note", "id": "n-1", "text": "About it", "node": NODE}),
+    ] {
+        let refused = f.call_via("wkr", None, Transport::Mcp).run(
+            op.name,
+            &Request {
+                op: op.name,
+                body: body.clone(),
+            },
+        );
+        assert_eq!(refusal(&refused), "usage.invalid_arguments", "{body}");
+    }
+    assert_eq!(f.rounds().len(), 2, "no round opened over MCP");
+    assert_eq!(f.delivered_to("rev"), 0, "nothing sent");
+}
+
+/// R2: the worker withdrawing its own request, another agent, and a
+/// request no routing mailbox received alone are refused whole: nothing
+/// sent and no round opened. The node's coordinator, though, withdraws
+/// its worker's routing round. Malformed requests are usage refusals.
+#[test]
+fn only_the_routing_mailbox_or_the_coordinator_withdraws_and_a_refusal_sends_nothing() {
+    let f = Fixture::on_graph_ref();
+    f.claim_node("wkr");
+    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    for actor in ["wkr", "rev"] {
+        let refused = f.send(actor, None, &f.replacement("V1", "rr-1", "rev2", "rr-2"));
+        assert_eq!(refusal(&refused), "entry.not_allowed", "{actor}");
+        assert_eq!(f.rounds().len(), 1, "{actor}");
+        assert_eq!(f.delivered_to("rev2"), 0, "{actor}: nothing sent");
+    }
+    // F1 (review 1): the successor must be a named local reviewer: a
+    // committed worker, a role mailbox or an undefined name can't complete
+    // it (another graph's address: the kernel's test).
+    for to in ["wkr2", "role:reviewer", "ghost"] {
+        let refused = f.send("omni", None, &f.replacement("V1", "rr-1", to, "rr-2"));
+        assert_eq!(refusal(&refused), "entry.not_withdrawable", "{to}");
+        assert_eq!(f.rounds().len(), 1, "{to}");
+    }
+    // Malformed: no id, no range, a bad round, a source alone.
+    let no_id = SendRequest {
+        id: None,
+        ..f.replacement("V1", "rr-1", "rev2", "rr-2")
+    };
+    assert_eq!(
+        refusal(&f.send("omni", None, &no_id)),
+        "usage.invalid_arguments"
+    );
+    let bad_round = f.replacement("F1", "rr-1", "rev2", "rr-2");
+    assert_eq!(
+        refusal(&f.send("omni", None, &bad_round)),
+        "usage.invalid_arguments"
+    );
+    let alone = SendRequest {
+        withdraw_round: None,
+        ..f.replacement("V1", "rr-1", "rev2", "rr-2")
+    };
+    assert_eq!(
+        refusal(&f.send("omni", None, &alone)),
+        "usage.invalid_arguments"
+    );
+    let unranged = SendRequest {
+        node: Vec::new(),
+        range: None,
+        ..f.replacement("V1", "rr-1", "rev2", "rr-2")
+    };
+    assert_eq!(
+        refusal(&f.send("omni", None, &unranged)),
+        "usage.invalid_arguments"
+    );
+    assert_eq!(f.delivered_to("rev2"), 0);
+    // The coordinator: its worker's lease names it.
+    let done = f.send(
+        "orchestrator",
+        None,
+        &f.replacement("V1", "rr-1", "rev2", "rr-2"),
+    );
+    assert_eq!(done.failure, None, "{:?}", done.diagnostics);
+    assert_eq!(f.round("V1")["withdrawn"]["by"], "orchestrator");
+    assert_eq!(f.delivered_to("rev2"), 1);
+    // A named reviewer's round is no routing round: its replacement is
+    // refused.
+    let named = f.send("omni", None, &f.replacement("V2", "rr-2", "rev", "rr-3"));
+    assert_eq!(refusal(&named), "entry.not_withdrawable");
+}
+
+/// R5: review evidence that wins the race refuses the withdrawal, and the
+/// replacement send is rolled back; a withdrawal that wins refuses the
+/// late reply before the importer stores its provenance.
+#[test]
+fn an_imported_reply_and_a_withdrawal_race_and_one_wins_whole() {
+    // The reply wins.
+    let f = Fixture::on_graph_ref();
+    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    f.import_reply("omni", &["rr-1"], "I read it.\n")
+        .expect("imported");
+    assert!(f.round("V1")["review_imports"].is_object());
+    let refused = f.send("omni", None, &f.replacement("V1", "rr-1", "rev2", "rr-2"));
+    assert_eq!(refusal(&refused), "entry.not_withdrawable");
+    assert_eq!(f.rounds().len(), 1, "no successor");
+    assert_eq!(f.delivered_to("rev2"), 0, "the replacement wasn't sent");
+    // The withdrawal wins.
+    let f = Fixture::on_graph_ref();
+    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    let done = f.send("omni", None, &f.replacement("V1", "rr-1", "rev2", "rr-2"));
+    assert_eq!(done.failure, None, "{:?}", done.diagnostics);
+    let late = f
+        .import_reply("omni", &["rr-1"], "Verdict: clean\n")
+        .expect_err("a late reply");
+    assert_eq!(late.code(), Some("entry.round_withdrawn"));
+    let source = f.round("V1");
+    assert!(source.get("review_imports").is_none(), "{source:#}");
+    assert_eq!(source["completed"], json!([]));
+    assert_eq!(f.round("V2")["state"], "requested");
+}
+
+/// FINDINGSIMPORT R2: a findings reply to a withdrawn round is refused
+/// before the importer stores anything, so it opens no finding; the same
+/// reply to the successor, from its named reviewer, records its findings
+/// as that reviewer and completes the successor `findings`.
+#[test]
+fn a_late_findings_reply_to_a_withdrawn_round_records_no_finding() {
+    let f = Fixture::on_graph_ref();
+    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    let done = f.send("omni", None, &f.replacement("V1", "rr-1", "rev2", "rr-2"));
+    assert_eq!(done.failure, None, "{:?}", done.diagnostics);
+    let reply = "Verdict: major\n\nF1 (major): retry never stops.\n";
+    let late = f
+        .import_reply("omni", &["rr-1"], reply)
+        .expect_err("a late reply");
+    assert_eq!(late.code(), Some("entry.round_withdrawn"));
+    assert!(f.entries("finding").is_empty());
+    assert!(f.round("V1").get("review_imports").is_none());
+
+    f.import_reply("rev2", &["rr-2"], reply)
+        .expect("the successor's reply");
+    let successor = f.round("V2");
+    assert_eq!(successor["state"], "closed", "{successor:#}");
+    assert_eq!(successor["completed"][0]["verdict"], "findings");
+    assert_eq!(successor["completed"][0]["reviewer"], "rev2");
+    let findings = f.entries("finding");
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0]["recorded"]["via"], "import", "{findings:#?}");
+    assert_eq!(findings[0]["recorded"]["round"], "V2", "{findings:#?}");
+}
+
+/// R4, rehearsal 4 in process: one real round and the worker's
+/// placeholder fill the cap; the replacement opens, and a third real round
+/// is refused with `entry.round_cap`.
+#[test]
+fn a_placeholder_is_replaced_within_the_cap_and_a_third_real_round_is_refused() {
+    let f = Fixture::on_graph_ref();
+    assert_eq!(
+        f.send("wkr", None, &f.request_to("rev", "rr-1")).failure,
+        None
+    );
+    assert_eq!(
+        f.send("wkr", None, &f.request_to("omni", "rr-2")).failure,
+        None
+    );
+    let plain = f.send("omni", None, &f.request_to("rev2", "rr-x"));
+    assert_eq!(refusal(&plain), "entry.round_cap");
+    let done = f.send("omni", None, &f.replacement("V2", "rr-2", "rev2", "rr-3"));
+    assert_eq!(done.failure, None, "{:?}", done.diagnostics);
+    let third = f.send("wkr", None, &f.request_to("rev", "rr-4"));
+    assert_eq!(refusal(&third), "entry.round_cap");
+    assert_eq!(f.rounds().len(), 3);
+}
+
+/// R6's repair through `entry.update`: a coordinator withdraws a round a
+/// schema 6 build opened (no routing mark) for the later round already
+/// open over its range, naming each; the recipient's designation is read
+/// from the committed config now.
+#[test]
+fn a_coordinator_repairs_a_pre_upgrade_placeholder_through_entry_update() {
+    let f = Fixture::on_graph_ref();
+    f.claim_node("wkr");
+    assert_eq!(
+        f.send("wkr", None, &f.request_to("omni", "rr-1")).failure,
+        None
+    );
+    let db = mdkg_coord_sqlite::git::store_path(&f.root).expect("store path");
+    rusqlite::Connection::open(&db)
+        .expect("db")
+        .execute(
+            "UPDATE entries SET data = json_remove(data, '$.routing') WHERE entry_id = 'V1'",
+            [],
+        )
+        .expect("as a 6 build left it");
+    assert_eq!(
+        f.send("orchestrator", None, &f.request_to("rev", "rr-2"))
+            .failure,
+        None
+    );
+    let op = mdkg_api::find("entry.update").expect("update's row");
+    let repair = |actor: &str| {
+        f.call(actor, None).run(
+            op.name,
+            &Request {
+                op: op.name,
+                body: json!({"node": NODE, "op": {
+                    "op": "review.withdraw", "round": "V1", "request": "rr-1",
+                    "recipient": "omni", "range": f.range(), "successor": "V2",
+                    "text": "pre-upgrade placeholder"}}),
+            },
+        )
+    };
+    let refused = repair("omni");
+    let data = refused.data.clone().unwrap_or_default();
+    assert!(
+        refused.failure.is_some() || data["results"][0]["ok"] == false,
+        "{data:#} {:?}",
+        refused.diagnostics
+    );
+    assert!(f.round("V1").get("withdrawn").is_none());
+    let done = repair("orchestrator");
+    assert_eq!(done.failure, None, "{:?}", done.diagnostics);
+    let source = f.round("V1");
+    assert_eq!(source["withdrawn"]["successor_round"], "V2", "{source:#}");
+    assert_eq!(source["withdrawn"]["repair"], true);
+    assert_eq!(f.round("V2")["predecessor"], format!("{NODE}#V1"));
+    // Review 2 opens now.
+    assert_eq!(
+        f.send("wkr", None, &f.request_to("rev", "rr-3")).failure,
+        None
+    );
+}
+
+impl Fixture {
+    /// A commit on main touching `path`, as a fix after a review: its SHA.
+    fn fix(&self, path: &str) -> String {
+        let file = self.root.join(path);
+        std::fs::create_dir_all(file.parent().expect("a parent")).expect(path);
+        std::fs::write(file, format!("{path}\n")).expect(path);
+        git(&self.root, &["add", path]);
+        git(&self.root, &["commit", "-qm", path]);
+        git(&self.root, &["rev-parse", "HEAD"])
+    }
+
+    /// Closes every open review round on NODE, as a clean completion does.
+    fn close_rounds(&self) {
+        let db = mdkg_coord_sqlite::git::store_path(&self.root).expect("store path");
+        rusqlite::Connection::open(&db)
+            .expect("db")
+            .execute(
+                "UPDATE entries SET state = 'closed' WHERE kind = 'review'",
+                [],
+            )
+            .expect("close");
+    }
+
+    /// A review request `id` on NODE over `base..head`, marked verify.
+    fn verify_request(&self, id: &str, base: &str, head: &str) -> SendRequest {
+        SendRequest {
+            range: Some(format!("{base}..{head}")),
+            verify: true,
+            ..self.review_request(id)
+        }
+    }
+
+    /// `review.rounds` on NODE, through its registry row.
+    fn round_count(&self) -> Value {
+        let op = mdkg_api::find("review.rounds").expect("the rounds row");
+        let read = self.call("rev", None).run(
+            op.name,
+            &Request {
+                op: op.name,
+                body: json!({"node": NODE}),
+            },
+        );
+        assert_eq!(read.failure, None, "{:?}", read.diagnostics);
+        read.data.expect("data")
+    }
+}
+
+/// Which condition an `entry.verify_refused` refusal names, by its
+/// message's fixed words.
+fn verify_why<T>(report: &Report<T>) -> &'static str {
+    assert_eq!(refusal(report), "entry.verify_refused");
+    let message = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code.as_str() == "entry.verify_refused")
+        .map(|d| d.message.clone())
+        .unwrap_or_default();
+    [
+        ("no closed code round", "no_closed_round"),
+        ("latest round isn't closed", "latest_round_open"),
+        (
+            "doesn't start at a closed round's base",
+            "base_not_a_round_base",
+        ),
+        (
+            "doesn't descend from the newest closed round's head",
+            "head_not_after_newest",
+        ),
+        ("graph (design) range", "graph_range"),
+    ]
+    .into_iter()
+    .find(|(words, _)| message.contains(words))
+    .map_or_else(|| panic!("{message}"), |(_, why)| why)
+}
+
+/// P2CAP A and B (VELOCITY1119) in process, against real git: after two
+/// closed code rounds, a verify request over the fixes after the last one
+/// opens a third and a fourth round with no override, each marked with the
+/// head it judges after; a third code request is still refused, and
+/// `review.rounds` gives the same count the cap refused by.
+#[test]
+fn verify_requests_open_past_the_cap_in_process_and_code_requests_dont() {
+    let f = Fixture::new();
+    for id in ["rr-1", "rr-2"] {
+        let sent = f.send("orchestrator", None, &f.review_request(id));
+        assert_eq!(sent.failure, None, "{id}: {:?}", sent.diagnostics);
+    }
+    f.close_rounds();
+    let fix1 = f.fix("src/one.rs");
+    let sent = f.send(
+        "orchestrator",
+        None,
+        &f.verify_request("rr-3", &f.base, &fix1),
+    );
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    assert_eq!(
+        f.round("V3")["verify"],
+        json!({"after": f.head, "round": "V2"})
+    );
+    f.close_rounds();
+    let fix2 = f.fix("src/two.rs");
+    let sent = f.send(
+        "orchestrator",
+        None,
+        &f.verify_request("rr-4", &f.base, &fix2),
+    );
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    assert_eq!(
+        f.round("V4")["verify"],
+        json!({"after": fix1, "round": "V3"})
+    );
+    assert!(
+        f.round("V1").get("verify").is_none(),
+        "a code round has no mark"
+    );
+    let code = SendRequest {
+        range: Some(format!("{}..{fix2}", f.base)),
+        ..f.review_request("rr-5")
+    };
+    assert_eq!(
+        refusal(&f.send("orchestrator", None, &code)),
+        "entry.round_cap"
+    );
+    assert_eq!(
+        f.round_count(),
+        json!({"node": NODE, "rounds": 2, "verify": 2, "overrides": 0, "cap": 2,
+               "allowed": 2, "opens": false})
+    );
+    assert_eq!(f.delivered(), 4, "the refused request isn't sent");
+}
+
+/// P2CAP A in process: each condition a verify request misses refuses it
+/// whole with `entry.verify_refused` naming it, nothing sent and no round
+/// opened: no closed round, a latest round still open, a base no closed
+/// round started at, a head that doesn't descend past the newest closed
+/// round's, and a graph range. `--verify` goes only on a ranged review
+/// request.
+#[test]
+fn a_verify_request_in_process_is_refused_for_each_condition_it_misses() {
+    let f = Fixture::on_graph_ref();
+    let fix1 = f.fix("src/one.rs");
+    let refused = |req: &SendRequest| verify_why(&f.send("orchestrator", None, req));
+    assert_eq!(
+        refused(&f.verify_request("v1", &f.base, &f.head)),
+        "no_closed_round"
+    );
+    assert_eq!(
+        f.send("orchestrator", None, &f.review_request("rr-1"))
+            .failure,
+        None
+    );
+    f.close_rounds();
+    assert_eq!(
+        f.send("orchestrator", None, &f.review_request("rr-2"))
+            .failure,
+        None
+    );
+    assert_eq!(
+        refused(&f.verify_request("v2", &f.base, &fix1)),
+        "latest_round_open"
+    );
+    f.close_rounds();
+    assert_eq!(
+        refused(&f.verify_request("v3", &f.head, &fix1)),
+        "base_not_a_round_base"
+    );
+    assert_eq!(
+        refused(&f.verify_request("v4", &f.base, &f.head)),
+        "head_not_after_newest"
+    );
+    git(&f.root, &["checkout", "-q", "-b", "side", &f.base]);
+    let side = f.fix("src/side.rs");
+    git(&f.root, &["checkout", "-q", "main"]);
+    assert_eq!(
+        refused(&f.verify_request("v5", &f.base, &side)),
+        "head_not_after_newest"
+    );
+    // A design node's text on the graph ref: no cap counts its rounds.
+    let graph = f.root.join(".worktrees/graph");
+    std::fs::write(graph.join("design.md"), "design\n").expect("design");
+    git(&graph, &["add", "design.md"]);
+    git(&graph, &["commit", "-qm", "design"]);
+    let design = git(&graph, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        refused(&f.verify_request("v6", &f.base, &design)),
+        "graph_range"
+    );
+    assert_eq!(f.rounds().len(), 2, "a refused verify opens no round");
+    assert_eq!(f.delivered(), 2, "and sends nothing");
+    // `verify` without a range is a usage error, never a round.
+    let unranged = SendRequest {
+        verify: true,
+        kind: "note".into(),
+        node: Vec::new(),
+        range: None,
+        ..f.review_request("v7")
+    };
+    assert_eq!(
+        refusal(&f.send("orchestrator", None, &unranged)),
+        "usage.invalid_arguments"
+    );
+    let sent = f.send(
+        "orchestrator",
+        None,
+        &f.verify_request("v8", &f.base, &fix1),
+    );
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    assert_eq!(f.round("V3")["verify"]["after"], json!(f.head));
+}
+
+/// P2CAP: `coordination.reviews.round_cap` in the committed config sets
+/// the code rounds a node takes, read as the round opens and by
+/// `review.rounds`.
+#[test]
+fn the_committed_round_cap_sets_the_code_rounds_a_node_takes() {
+    let f = Fixture::new();
+    let config = f.root.join(".mdkg/config.json");
+    let mut value: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config).expect("config")).expect("json");
+    value["coordination"]["reviews"]["round_cap"] = json!(3);
+    std::fs::write(&config, value.to_string()).expect("config");
+    git(&f.root, &["commit", "-qam", "round cap 3"]);
+    for id in ["rr-1", "rr-2", "rr-3"] {
+        let sent = f.send("orchestrator", None, &f.review_request(id));
+        assert_eq!(sent.failure, None, "{id}: {:?}", sent.diagnostics);
+    }
+    assert_eq!(
+        refusal(&f.send("orchestrator", None, &f.review_request("rr-4"))),
+        "entry.round_cap"
+    );
+    let count = f.round_count();
+    assert_eq!(
+        (count["cap"].clone(), count["opens"].clone()),
+        (json!(3), json!(false))
+    );
+}

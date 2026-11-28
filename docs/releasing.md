@@ -54,29 +54,35 @@ glibc and musl. Windows and the PowerShell installer are not built yet
    so the first version of a new crate is published by hand (`cargo
    login` with a short-lived token, `cargo publish -p <crate> --locked`,
    then revoke the token).
-   - On crates.io, in the settings of all thirteen publishable crates,
-     in the order derived by `scripts/publish-crates.py`: mdkg-format,
-     mdkg-git, mdkg-graph, mdkg-index, mdkg-log, mdkg-coord,
-     mdkg-coord-sqlite, mdkg-ops, mdkg-run, mdkg-wire, mdkg-presence,
-     mdkg-serve, mdkg, add a trusted publisher: GitHub, owner `mdkg-dev`,
-     repository `mdkg`, workflow `publish.yml`, environment `crates-io`.
+   - On crates.io, in the settings of all sixteen publishable crates,
+     in the order derived by `scripts/publish-crates.py` (`--plan` prints
+     it): mdkg-format, mdkg-git, mdkg-graph, mdkg-index, mdkg-lock,
+     mdkg-log, mdkg-coord, mdkg-ops, mdkg-session, mdkg-coord-sqlite,
+     mdkg-api, mdkg-run, mdkg-wire, mdkg-presence, mdkg-serve, mdkg, add a
+     trusted publisher: GitHub, owner `mdkg-dev`, repository `mdkg`,
+     workflow `publish.yml`, environment `crates-io`.
    - On GitHub, create the environment `crates-io` on `mdkg-dev/mdkg`, as
      for `pypi`.
    - For 0.7.1, the five new crate names (mdkg-git, mdkg-ops,
      mdkg-presence, mdkg-serve and mdkg-wire) were created as 0.0.1
      placeholders on 2026-11-02. Set up all thirteen trusted publishers
      before approving the 0.7.1 job; no local publication is needed.
+   - 0.7.5 adds three crate names: mdkg-lock, mdkg-api and
+     mdkg-session. Each needs a first version on crates.io (a
+     placeholder, as for 0.7.1) and its trusted publisher before the
+     0.7.5 `crates-io` job is approved.
    - Until `publish.yml` is on `mdkg-dev/mdkg`'s default branch,
      crates.io shows "Workflow file not found" beside each entry. It only
      means crates.io can't see the file there yet; the entry is saved.
      Push public `main` (below) before the tag, and the warning goes.
-   - After all thirteen entries are configured, delete any
+   - After all sixteen entries are configured, delete any
      `CARGO_REGISTRY_TOKEN` secret, run `cargo logout` and revoke the
      local API tokens that can publish these crates.
-6. Optionally, protect `main` and require the CI workflow's checks
-   (`check (ubuntu-24.04)` and `check (macos-15)`). With that rule, a
-   commit reaches `main` only once both have passed on it; see "Updating
-   public main".
+6. Optionally, protect `main` and require the CI workflow's check,
+   `check (ubuntu-24.04)`. With that rule, a commit reaches `main` only
+   once it has passed on it; see "Updating public main". CI runs on
+   Ubuntu only: macOS is verified by the local full check at the release
+   wave (see "Gates before a release"), not by CI.
 7. **The `gh` login** that pushes the release needs the `workflow`
    scope, since a release commit usually changes `.github/workflows/`:
    `gh auth refresh -h github.com -s workflow`, then check that `gh auth
@@ -84,14 +90,19 @@ glibc and musl. Windows and the PowerShell installer are not built yet
 
 ## Gates before a release
 
-- [ ] `scripts/check.sh` passes on main, and CI is green.
-- [ ] `scripts/check.sh --ci-env` passes at the release commit. This is
-      the gate before a release candidate: it runs every check on a
-      fresh public export of HEAD, in CI's environment rather than
-      yours. See "The CI-like local run" below.
+- [ ] `cargo run --quiet --locked -p mdkg-xtask -- check` (`xtask
+      check`) passes on main, and CI is green.
+- [ ] The CI-like run passes at the release commit. This is the gate
+      before a release candidate: it runs every check on a fresh public
+      export of HEAD, in CI's environment rather than yours. See "The
+      CI-like local run" below.
 - [ ] The Linux leg passes at the release commit: public CI on a
       release branch (see "Updating public main"), or a private Linux
       runner. A macOS run can't stand in for it (see below).
+- [ ] The macOS leg passes at the release commit: the local full check
+      (`xtask check`) on a Mac at the release wave. CI doesn't run on
+      macOS, so this is the only macOS check before the release
+      workflows build the darwin binaries.
 - [ ] `crates/mdkg-cli/Cargo.toml` has the version being tagged, and
       `CHANGELOG.md` has its section.
 - [ ] `mdkg --version` from a release build prints `mdkg <version> (commit …)`.
@@ -104,39 +115,68 @@ glibc and musl. Windows and the PowerShell installer are not built yet
 
 Tests pass on a developer's machine that fail on CI because of the
 environment: a git identity in `~/.gitconfig`, this repository's own
-`.mdkg` graph, the shell tools of one platform. `scripts/check.sh
---ci-env` takes them away. It runs in the development repository; the
-public tree ships `check.sh` but not the exporter, so there the mode
-refuses to start.
+`.mdkg` graph, the shell tools of one platform. The CI-like run takes
+them away. It is one command, run in the development checkout at the
+release commit:
 
-- It exports HEAD with `scripts/export-public.sh --init <mdkg>`, so the
-  tree is the public one with a fresh graph, and commits it once as a
-  new repository. `<mdkg>` is `mdkg-next` or `mdkg` from PATH, or the
-  absolute path `--mdkg` names; use a build whose init writes the
-  current graph format.
-- It runs the export's own `scripts/check.sh` under `env -i`, with:
-  - `HOME` a new, empty folder holding only what CI's "Configure git"
-    step writes (an identity and `init.defaultBranch`). As on CI, a test
-    that moves `HOME` loses that identity;
-  - `GIT_CONFIG_NOSYSTEM=1`, and `user.useConfigOnly=true` through
-    `GIT_CONFIG_COUNT`: on macOS, git otherwise makes up an identity
-    from the account and host name, where Linux's git refuses to commit;
-  - `CARGO_TARGET_DIR` a new folder in the export, so nothing compiled
-    before is reused;
-  - `CARGO_HOME` a new folder as well, linking only your Cargo home's
-    download caches (`registry`, `git`) and their lock files. Your
-    `config.toml` (a rustc wrapper, build flags, `[env]`), Cargo
-    credentials and installed binaries stay out;
-  - `CI=true`, and only these from your environment: `RUSTUP_HOME`,
-    `PATH`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TERM`,
-    `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` and `RUST_TEST_THREADS`.
-    No other variable, credentials included, reaches the tests;
-  - the 0.6.0 oracle, as CI installs it: `MDKG_NODE24` (Node 24) and
-    `MDKG_TS_CLI` (mdkg@0.6.0's `dist/cli.js`), as absolute paths, or
-    check.sh's defaults.
-    The mode refuses to start without them, since the write-command
-    tests would otherwise skip their 0.6 checks.
-- It removes the export when it ends, pass or fail.
+```
+cargo run --quiet --locked -p mdkg-xtask -- check --ci-env <dir> --receipt <file>
+```
+
+`<dir>` is a public export of HEAD with a fresh graph, and `<file>` is its
+export receipt (`mdkg.export.receipt.v1`: the exported head and the tree's
+digest). The host check writes both: its configured command names the
+`{export}` and `{receipt}` placeholders, the export goes into a short
+folder under `/tmp` (the tests' Unix socket paths must fit: `--ci-env`
+refuses a `<dir>` longer than 64 bytes), and the receipt into the run's
+results folder, never inside the export.
+
+Before anything is built, `--ci-env` checks, in process:
+- the receipt is a regular file of the one schema, naming this
+  checkout's HEAD, and the checkout is exactly HEAD;
+- the export holds only regular files and folders (no link, `.git`,
+  FIFO, socket or device), nothing its own `.gitignore` files ignore, and
+  exactly the tree the receipt's digest names;
+- the run is CI-like: the 0.6.0 oracle is set (`MDKG_NODE24` and
+  `MDKG_TS_CLI`, or the profile's `oracle_node` and `oracle_cli`), and
+  the machine profile names its test lock and oracle by absolute paths,
+  so the child resolves them as you do, and that lock file exists (a
+  configured lock is provisioned, never made by its taker).
+
+It then commits the export in process (no git starts) as `mdkg CI
+<ci@mdkg.invalid>` at HEAD's committer time, makes a fresh HOME (holding
+CI's `git config --global` identity and `user.useConfigOnly=true`: on
+macOS, git otherwise makes up an identity from the account and host name,
+where Linux's git refuses to commit) and Cargo home (linking only your
+download caches: `registry`, `git`, `.package-cache`,
+`.package-cache-mutate`, `.global-cache`; your `config.toml`,
+credentials and installed binaries stay out), checks the export once more,
+and runs `xtask check` in it with only these variables:
+- `HOME` and `CARGO_HOME` (the fresh ones), `CARGO_TARGET_DIR=<dir>/target`
+  (nothing compiled before is reused), your `RUSTUP_HOME` and your `PATH`
+  without entries inside `<dir>`;
+- `CI=true` and `GIT_CONFIG_NOSYSTEM=1`, and no command-scope git config
+  (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`): the
+  launcher refuses to run under one, so its tests would fail;
+- `MDKG_NODE24`, `MDKG_TS_CLI` and `MDKG_MACHINE_PROFILE`, as resolved;
+  `CARGO_BUILD_JOBS` and `NEXTEST_TEST_THREADS` as resolved, and
+  `FIRST_LAUNCH_DIR` and `FIRST_LAUNCH_WAIT` when set;
+- of the rest of your environment, at most `USER`, `LOGNAME`, `LANG`,
+  `LC_ALL`, `TERM` and `RUST_TEST_THREADS`. No other variable,
+  credentials included, reaches the tests.
+
+The outer run never holds the machine test lock (the inner check takes it
+for its tests), so never run it under a `lockf` of that lock. Its exit
+codes: the inner check's 0, 1, 3 or 75 (the test lock was busy); 1 when
+the export's xtask didn't build; 128 + N for a child ended by signal N;
+and, before anything runs, 10 (no receipt), 11 (an invalid receipt), 12
+(another schema), 13 (another head, or a checkout that isn't exactly
+HEAD), 14 (an entry an export may not hold), 15 (a digest mismatch), 16 (a
+budget: `ci_env_max_entries`, `ci_env_max_bytes` in the profile), 17 (the
+export changed during the run), 18 (not CI-like: among others, no `cargo`
+on the PATH outside the export, or a configured test lock that isn't one
+regular file) or 19 (a write failed).
+The export's `.git` stays after a run; the host check removes the export.
 
 It isolates the environment, not the disk. The tests still run as you,
 so a test that names an absolute path (in your real home, say) can still
@@ -144,10 +184,10 @@ read it, and the toolchain in `RUSTUP_HOME` and the programs on `PATH`
 are yours.
 
 It builds everything from scratch, so it takes about as long as CI's
-first run. Before it, the cheap `test hygiene` step of every
-`scripts/check.sh` run catches the commonest cases by grep: a test file
-that commits with no git identity in it, a path to this repository's own
-`.mdkg` with no "skipped" guard, and `env`'s GNU-only `-C`, or `env`
+first run. Before it, the cheap `test-hygiene` check of the architecture
+guard, which every `xtask check` runs, catches the commonest cases: a test
+file that commits with no git identity in it, a path to this repository's
+own `.mdkg` with no "skipped" guard, and `env`'s GNU-only `-C`, or `env`
 running the `command` builtin.
 
 **What it can't check is the operating system.** Code under
@@ -247,14 +287,13 @@ would start a new graph, with a new identity, beside it.
    GitHub no-reply address).
 
 3. **Run CI on the branch.** With `main` protected, a commit reaches it
-   only after `check (ubuntu-24.04)` and `check (macos-15)` have passed
-   on that commit. CI runs on pushes to `main` and on pull requests, so
+   only after `check (ubuntu-24.04)` has passed on that commit. CI runs on pushes to `main` and on pull requests, so
    start it by hand on the branch. This is the release's Linux gate:
 
    ```sh
    git push origin release-<version>
    gh workflow run CI --ref release-<version>
-   gh run watch               # both checks green
+   gh run watch               # the check is green
    ```
 
    The push needs the `workflow` scope on the `gh` login (one-time
@@ -294,7 +333,7 @@ released. `<version>` is the release's version, as in
 
    Every crate the binary depends on is published with it: crates.io
    refuses a crate whose path dependencies aren't on crates.io. The
-   library crates are internal to mdkg, with no stable API. If this step
+   `mdkg-api` crate is published on crates.io with the binary, but it has no stable API yet. If this step
    fails, fix it before tagging.
 
 2. **Tag the release,** on the commit public `main` now points at. This
@@ -347,18 +386,20 @@ released. `<version>` is the release's version, as in
    2. `mdkg-git`
    3. `mdkg-graph`
    4. `mdkg-index`
-   5. `mdkg-log`
-   6. `mdkg-coord`
-   7. `mdkg-coord-sqlite`
+   5. `mdkg-lock`
+   6. `mdkg-log`
+   7. `mdkg-coord`
    8. `mdkg-ops`
-   9. `mdkg-run`
-   10. `mdkg-wire`
-   11. `mdkg-presence`
-   12. `mdkg-serve`
-   13. `mdkg` (the binary)
+   9. `mdkg-session`
+   10. `mdkg-coord-sqlite`
+   11. `mdkg-api`
+   12. `mdkg-run`
+   13. `mdkg-wire`
+   14. `mdkg-presence`
+   15. `mdkg-serve`
+   16. `mdkg` (the binary)
 
-   The libraries are internal to mdkg, with no stable API: each one's
-   description and README say so, and point at the `mdkg` binary. A crate
+   `mdkg-api` is published on crates.io with the binary, but it has no stable API yet. A crate
    whose version is already there is skipped, so if the job stops part
    way, rerun it. When crates.io rate-limits a publish (HTTP 429), the
    script waits until the time crates.io names, if that's within 25
@@ -423,17 +464,19 @@ released. `<version>` is the release's version, as in
   the npm package, which the GitHub Release carries.
 - **`release.yml` is generated, then pinned.** cargo-dist writes it with
   actions pinned by tag and dist installed by `curl | sh`;
-  `scripts/pin-workflows.py` pins every action by commit and installs dist
+  `cargo run -p mdkg-xtask -- pins` pins every action by commit and installs dist
   with `cargo install cargo-dist --version 0.32.0 --locked`, and
-  `scripts/check.sh` fails on anything unpinned. `allow-dirty = ["ci"]` in
+  `xtask check` fails on anything unpinned. `allow-dirty = ["ci"]` in
   `dist-workspace.toml` keeps `dist generate` from undoing the pins. To
   regenerate (after changing `dist-workspace.toml`, or upgrading
   cargo-dist): drop that line, run `dist generate`, put it back, run
-  `scripts/pin-workflows.py`, and commit all three. A new action or tag
-  needs a pin: `scripts/pin-workflows.py --resolve` looks each tag's
-  commit up (read only); review it, add it to the script's `PINS`, and
-  run the script. `pypa/gh-action-pypi-publish@release/v1` is a branch,
-  so it's pinned by hand to a reviewed commit; until then `--check` warns.
+  `cargo run -p mdkg-xtask -- pins`, and commit all three. A new action or
+  tag needs a pin: `cargo run -p mdkg-xtask -- pins --resolve` looks each
+  tag's commit up (read only); review it, add it to `PINS` in
+  crates/mdkg-xtask/src/pins.rs, and run `pins` again.
+  `xtask pins` replaces `pypa/gh-action-pypi-publish@release/v1` with
+  the commit pinned for `v1.13.0`.
 - **Adding Windows:** add `x86_64-pc-windows-msvc` to `targets` and
   `"powershell"` to `installers`, then run `dist generate`. First make
-  `scripts/check.sh` pass on a Windows runner.
+  `cargo run --quiet --locked -p mdkg-xtask -- check` pass on a Windows
+  runner.

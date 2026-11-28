@@ -1,19 +1,29 @@
-# Scoping test runs with `mdkg affected`
+# Scoping test runs: the affected planner
 
-`mdkg affected` reads the paths that differ between two commits and
-says which tests they need. When it can't account for a change, it says to
-run everything. Use it to keep test runs small while you iterate, then run
-the full suite before you ask for a merge.
+The affected planner reads the paths that differ between two commits and
+says which tests they need. When it can't account for a change, it says
+to run everything. It keeps test runs small while you iterate; run the
+full suite before you ask for a merge.
+
+**What moved in 0.7.5.** mdkg no longer has an `affected` command, a
+`/v1/affected` route or an `affected.select` operation. This repository's
+check runner still uses `mdkg-affected`, an internal library without a
+stable API:
 
 ```sh
-mdkg affected --base <rev> [--head HEAD] [--main <ref>] [--targets] [--json]
+cargo run --quiet --locked -p mdkg-xtask -- check --affected <base> [--main <ref>]
 ```
+
+It plans `<base>..HEAD` in process (no mdkg executable starts, so no
+`MDKG_BIN` is needed) and runs the gates the plan selects (see
+[Running the gates](#running-the-gates)). The rules below, in
+`.mdkg/config.json`'s `affected` section, still apply.
 
 The selection is based on committed paths, explicit config rules, and Go/Rust
 dependency graphs. Graph documents in format 0.7 are ordinary changed paths: a
 rule may select their checks, and an unmapped document requests a full run.
 The 0.7.0 fixture checks are in
-[`crates/mdkg-cli/tests/affected.rs`](../crates/mdkg-cli/tests/affected.rs):
+[`crates/mdkg-xtask/tests/affected.rs`](../crates/mdkg-xtask/tests/affected.rs):
 `v07_graph_document_rules_select_checks` and `unmapped_v07_graph_document_is_full`.
 
 ## Merges of main
@@ -38,14 +48,14 @@ repository's own config file only, never the environment or a worktree's
 config), else the branch `main`. When none of them resolves, nothing is
 skipped, and `data.main` is absent.
 
-Under `--targets`, the verified mode `scripts/check.sh --affected` uses,
+In the verified mode `xtask check --affected` uses,
 only an explicit `--main` naming a branch or remote-tracking ref
 (`refs/heads/*`, `refs/remotes/*`) skips anything, so no ambient setting
 can shrink a verified selection: without `--main` the answer is the one
 without the rule, and a SHA or tag is refused in `data.main.detail`.
-`scripts/check.sh --affected <base> --main main` passes it through and
-prints `affected main:` with the ref, its commit and the `from_main`
-count.
+`cargo run --quiet --locked -p mdkg-xtask -- check --affected <base>
+--main main` passes it through and prints `affected main:` with the ref,
+its commit and the `from_main` count.
 
 mdkg never requires a main branch. Any doubt skips nothing and `data.main.detail` says why: an
 explicit ref that names no commit, a shallow clone, no shared history, a
@@ -58,111 +68,45 @@ What a selective run then misses is the combination: main's change next
 to the branch's own, or a branch that sets a path back to main's version
 (it counts as main's). A full run of the merged result, at integration,
 covers it. `a_lane_merging_main_stays_selective_for_its_own_change` and
-the other `*main*` cases in `crates/mdkg-cli/tests/affected.rs` cover
+the other `*main*` cases in `crates/mdkg-xtask/tests/affected.rs` cover
 the rule, its conflict and mode cases, the no-main fallback, the
-`--targets` rule and the config-only default.
+verified-mode rule and the config-only default.
 
-## On a long-lived branch
 
-A branch that hands off its commits one at a time (a lane) runs
-`affected --base <the head its last handoff named>`, not the merge base
-with main: that merge base can be far back and selects the whole
-workspace. Then:
+## Reading a plan
 
-- Run the Rust plan, `data.selected.rust_targets[].cargo_args`
-  (deduplicated), not `cargo test -p` on each of `data.selected.rust`:
-  that list names the packages for older consumers, and a target rule can
-  select one test of a package. A prose edit under `docs/` selects only
-  `--test commands_doc --test schemas` of `mdkg` here, although `rust`
-  says `mdkg`. Text output prints the plan as `cargo:` lines.
-- Run tests with `TMPDIR` reached through a symlink, as
-  `scripts/check.sh` does, so a path bug only a symlinked folder shows
-  fails on the branch, not first at integration. Keep the base short:
-  a Unix socket path must fit in 104 bytes on macOS, and macOS's default
-  `TMPDIR` under `/var/folders` leaves too little room.
+`check --affected` asks for the verified plan: unresolvable revisions,
+incomplete ancestry, partial clones, unreadable configuration or
+snapshots, and unavailable required metadata or adapters fail with a
+named diagnostic and a corrective hint, and the run stops. A verified
+global or unmapped change can still request a full run. The planner's
+answer has a `mode`:
 
-  ```sh
-  t=$(mktemp -d /tmp/mck.XXXXXX) && mkdir "$t/real" && ln -s real "$t/linked"
-  TMPDIR="$t/linked" cargo test <the plan's arguments>
-  ```
+- `full`: every gate runs. `reasons` says why (a global file, a path
+  nothing maps, ...).
+- `selective`: only what `selected` lists runs.
+  - Rust: `selected.rust_targets` is the plan, each target with its
+    package, kind (`test`, `bin`, `lib`, or `package` for every target of
+    its package) and the grouped cargo arguments. `selected.rust` names
+    the packages; a target rule can select one test of a package, so a
+    prose edit under `docs/` selects only `--test commands_doc --test
+    schemas` of `mdkg` here, although `rust` says `mdkg`. The runner
+    turns the plan into one grouped `cargo nextest` invocation, plus
+    `cargo test --doc` for a whole-package scope.
+  - Go: `selected.go` has one entry per module, its folder and packages.
+    This repository's runner handles Rust, so it refuses a Go selection.
+  - Suites in `selected.suites` are names from the config's rules; a
+    suite the runner doesn't run leaves the result incomplete (exit 3).
+  - An empty selection means only paths that need no tests changed.
 
-## In a review chain
+On a long-lived branch that hands off its commits one at a time (a lane),
+plan from the head its last handoff named, not the merge base with main:
+that merge base can be far back and selects the whole workspace. In a
+review chain, plan from the parent of the chain's first commit, and give
+the reviewer the same selection.
 
-After you commit a fix and before the next review round:
-
-1. Pick the chain's base: the parent of the chain's first commit.
-2. Run:
-
-   ```sh
-   mdkg affected --targets --base <chain-first-commit>^ --json > /tmp/affected.json
-   ```
-
-3. Check `.ok` first. An error has `ok: false`, no `data`, and a nonzero
-   exit: it provides no verified target selection. Read the diagnostic.
-   - For `config.invalid` naming an opt-in or `required-features` target,
-     correct the rule or manifest and retry. A default full-workspace run
-     skips those targets too, so it cannot substitute for correcting that
-     unsupported selection.
-   - For an unverifiable revision or missing metadata, fetch or repair the
-     required local inputs and retry, or perform the repository's complete
-     full-suite verification separately.
-
-   On success, read
-   `data.mode`:
-   - `full`: run the whole suite. `data.reasons` says why (a global file, a
-     path nothing maps, ...).
-   - `selective`: run only what `data.selected` lists. Run each command
-     only when its list is non-empty: `go test` with no packages tests the
-     current folder, and `cargo test` with no `-p` tests the whole
-     workspace.
-     - Go: `data.selected.go` has one entry per module. For each, from its
-       `dir` (relative to the repository's top), run `go test -count=1`
-       on its `packages`:
-
-       ```sh
-       jq -c '.data.selected.go[]' /tmp/affected.json | while read -r m; do
-         (cd "$(jq -r .dir <<<"$m")" && go test -count=1 $(jq -r '.packages[]' <<<"$m"))
-       done
-       ```
-
-     - Rust (older builds): when `jq -e '.data.selected.rust | length > 0'` holds,
-       `cargo test $(jq -r '.data.selected.rust[] | "-p " + .' /tmp/affected.json)`.
-     - Rust target plans: request `--targets` before using
-       `data.selected.rust_targets`, then run each target with nextest from
-       the repository root: `cargo nextest run -p <package> --test <name>` for
-       a `test` target, `cargo nextest run -p <package> --bin <name>` for a
-       `bin` target, and `cargo nextest run -p <package> --lib` for a `lib`
-       target. An entry with `kind: "package"` runs every target of its
-       package: `cargo nextest run -p <package>`. Several scopes also run in
-       one invocation: `cargo nextest run -p <package> -E 'kind(lib) or
-       binary(<name>)'`, which is what `scripts/check.sh --affected` does for
-       the whole plan. nextest runs no doctests, so add `cargo test --doc -p
-       <package>` only when the change touches doc comments. A doc example
-       can also break when the code it calls changes; the wave check, which
-       runs every doctest, catches that. Do not also run
-       `selected.rust`: it preserves the package list for legacy consumers,
-       which covers the supported default test scopes.
-       Empty target lists mean no Cargo invocation. `rust_target_rules_*`
-       in the affected fixture tests cover the plan and legacy projection.
-       On successful output this build always emits `rust_targets` and
-       `warnings`, which may be empty. Their schema fields remain optional
-       for compatibility with older output.
-     - Suites in `data.selected.suites` are names from the config's rules;
-       run whatever your repository means by them.
-     - An empty selection means only paths that need no tests changed.
-4. Give the reviewer the same selection, so the review runs the tests
-   that matter.
-5. Before asking for a merge, run the full suite anyway
-   (`scripts/check.sh` here).
-
-`--targets` is the explicit strict mode for consumers of the target plan.
-Unresolvable revisions, incomplete ancestry, partial clones, unreadable
-configuration or snapshots, and unavailable required metadata/adapters fail
-with `ok: false`, no `data`, a named diagnostic and a corrective hint. A
-verified global or unmapped change can still request a full run. Without
-`--targets`, the shipped v1 full-run fallbacks remain unchanged. The
-`rust_target_mode_requires_local_revisions_even_without_rules` fixture and the
-partial-clone, snapshot and metadata fixtures check both modes.
+The checkout is never read: uncommitted, staged or untracked files don't
+count, so commit first to include them.
 
 It reads only the two commits, never your checkout: uncommitted, staged
 or untracked files don't count, so commit first to include them. The Go
@@ -191,17 +135,16 @@ read-only sandbox (a Codex reviewer's, say) still gets a selection:
 
 `data.snapshot.place` names the one used (`temp`, `user_cache` or
 `cargo_target_dir`) and `data.snapshot.skipped` lists each place passed
-over with why; the text output prints `snapshot:` lines only when a place
-was skipped. When the snapshot isn't written the answer is `full`, with an
+over with why. When the snapshot isn't written the answer is `full`, with an
 `adapter_failed` reason, `place` is `null`, and `data.snapshot.error` says
 why: every place refused a folder (each is in `skipped`), the head's
 tree was refused before any place was tried (a symlink in it, say;
 `skipped` is empty), or writing it failed in the place that took the
 folder (a full disk, say; that place isn't in `skipped`, and the folder
-is removed). Under `--targets` the command fails with that same
+is removed). In the verified mode the plan fails with that same
 error. A head
-with no `Cargo.toml` or `go.mod` needs no snapshot, and `data.snapshot` is
-left out.
+with no `Cargo.toml`, `go.mod` or content selector needs no snapshot, and
+`data.snapshot` is left out.
 
 The committed head's config is checked with mdkg's format/version guard;
 an unsupported version or malformed 0.7 graph identity requests a full run
@@ -283,15 +226,27 @@ override the committed decision. These cases are covered by
   including fixtures under `testdata/` or examples under `docs/`. This also
   covers deletion and rename, even when the head has no Rust adapter.
   Patch/replace tables, paths leaving the snapshot,
-  malformed manifests, a top-level `.cargo/config`, and toolchain files
-  naming a `path` request a full run. A workspace root other than the top
+  malformed manifests, a top-level `.cargo/config` or
+  `.cargo/config.toml` that sets anything but `target.<triple>.runner` and
+  `-C` options in `target.<triple>.rustflags`, and toolchain files
+  naming a `path` request a full run. (Those two settings change how test
+  programs are built and started, not which code they contain; a change
+  to the file still selects everything.) The `-C` options must be ones
+  that name no file: `codegen-units`, `debug-assertions`, `debuginfo`,
+  `embed-bitcode`, `force-frame-pointers`, `force-unwind-tables`, `lto`,
+  `opt-level`, `overflow-checks`, `panic`, `split-debuginfo`, `strip`,
+  `target-cpu` and `target-feature`; any other, such as `link-arg`, `linker`, `llvm-args` or `profile-use`,
+  requests a full run. The runner may name a command on `PATH`, an
+  absolute path or a file under `.cargo/`; a runner naming another
+  repository file requests a full run, since a change to that file would
+  otherwise select only its own rule. A workspace root other than the top
   or a path dependency on any nonmember also requests a full run because
   `--no-deps` cannot show the missing edges.
 - **Submodules:** a changed gitlink at either revision requests a full run,
   including deletion, rename and type changes. Rules cannot override this:
   the submodule's own code and tests are absent from the snapshot.
 
-The `review_*` and `round3_*` cases in `crates/mdkg-cli/tests/affected.rs` exercise these
+The `review_*` and `round3_*` cases in `crates/mdkg-xtask/tests/affected.rs` exercise these
 adapter boundaries. The Rust preflight cases use a Cargo sentinel to check
 that rejected manifests and toolchain files never invoke Cargo.
 `root_manifest_case_variants_override_none_rules_before_cargo` and
@@ -299,11 +254,6 @@ that rejected manifests and toolchain files never invoke Cargo.
 root discovery and removal under a `select: none` rule.
 The `round5_*` tests cover Go manifest preflight, built-in global case variants,
 and preserved case-sensitive matching for user-defined global globs.
-
-Text output escapes control and bidirectional characters in paths, reasons
-and selections. JSON retains the original strings. The
-`round3_text_output_escapes_*` cases check both views using committed paths
-and manifest values containing terminal controls.
 
 ### Known limits
 
@@ -353,13 +303,25 @@ In `.mdkg/config.json`:
   (so `a**b` is `a*b`); everything else matches itself. There are no
   escapes, classes or braces. A leading `/` or `\`, a trailing `/`, or
   an empty, `.` or `..` segment is invalid.
+- A path selector can also be an object such as
+  `{"glob": "src/**/*.rs", "contains": ["git::", "new(&config.git)"]}`.
+  Its glob must match, and the file must contain at least one literal string
+  (case-sensitive, without regex syntax). Selectors in `paths` are alternatives.
+  Content comes from the head commit's snapshot, including repositories
+  without a language manifest; checkout edits cannot change a match. When the
+  head does not match, the committed base blob is checked too, so a modification
+  removing the last literal still selects the rule's tests. A deleted
+  or renamed-away path conservatively matches its glob without a content check.
+  An unreadable snapshot or matching file makes the run full, rather than
+  silently dropping tests. Empty literals, empty lists and unknown keys are
+  invalid. Existing string globs keep their meaning.
 - `select` is `all`, `none` (no tests needed), or named targets: Go
   package patterns (`.`, `./...`, `./dir`, `./dir/...`) that must match a
   package folder `go list` found, workspace crate names, and suite names
   (letters, digits, `.`, `_` and `-`). Targets are taken as named, with
   no dependents added.
 - Rust target rules add `rust_targets` beside `rust`, without changing
-  `affected.version` or the `mdkg.affected.v1` envelope. For example:
+  `affected.version`. For example:
 
   ```json
   {"paths": ["crates/cli/src/query/**"], "select": {"rust_targets": [
@@ -406,11 +368,30 @@ In `.mdkg/config.json`:
   `rust_target_rules_do_not_drop_uncovered_dependents` and
   `rust_target_whole_crate_fallback_dominates_default_scopes_across_paths` cover
   these safeguards.
+- `rust_tests_containing` names literal strings (nonempty, matched byte for
+  byte) and selects every default integration test whose module tree
+  holds a file containing one of them, in any crate: the test's own file
+  or a helper it reaches through `mod`, `#[path]` or `include!`. The set
+  is derived from the head's sources, so a new test using the same
+  helper pattern is selected with no rule edit. A tree that can't be read
+  soundly counts as containing them, and so does a file that can't be
+  read. Only integration tests are in the set; unit tests (`lib` and
+  `bin` targets) aren't read. The tests it adds never count as a
+  package's finer targets: a path that only such a rule names keeps its
+  whole-crate fallback and the warning, so the path's own tests still
+  run:
+
+  ```json
+  {"paths": ["src/git/**"], "select": {"rust_tests_containing": ["join(\"git\")"]}}
+  ```
+
+  `rust_tests_containing_selects_the_tests_whose_sources_hold_a_literal`
+  covers it.
 - Paths mapped by the Rust adapter but lacking a test-target rule keep the
   whole-crate fallback, unless their test targets can be derived (Rust
   test files, above). `data.warnings` names the path and fallback packages,
-  and says why no finer targets were derived; text output prints the
-  warning too. This is selective, not a full-run
+  and says why no finer targets were derived; `check --affected` prints
+  it as an `affected fallback:` line. This is selective, not a full-run
   reason. Paths no adapter or rule accounts for still request a full run.
 - Every matching rule applies, and `all` wins. `none` only says a path
   needs no tests: it never drops an adapter's selection or any reason
@@ -495,109 +476,107 @@ This repository maps every source file and individual integration test
 files in `.mdkg/config.json`. Crate module roots keep whole-package
 coverage, and so do mdkg's shared test helpers
 (`crates/mdkg-cli/tests/common/`). A new integration test file needs no
-rule, since its targets are derived. The binary's credential check
-(`no_tracked_line_looks_like_a_credential_on_its_own`) reads every tracked
-file at run time, so no selection promises to run it for every change:
-it's a gate of the full check (`scripts/check.sh` and each wave), as the
-leak scan is. A newly added module without a rule warns and falls
-back; add its integration coverage to the rules as the module grows. Docs
+rule, since its targets are derived. The credential scan reads every
+tracked and unignored file at run time, so no selection promises to
+cover it: `xtask check` runs it in every mode, affected runs included.
+A newly added module without a rule warns and falls back; add its
+integration coverage to the rules as the module grows. Docs
 changes select `commands_doc` and `schemas`. Changes under `.mdkg/` (nodes,
 skills, agents) select those two and also the tests that read this
 repository's own graph: `recovery`, `setup` and the `mdkg` binary target,
 which holds the credential check. `docs/concepts.md` and
 local templates also select the graph `format07` target, which checks the
 generated headings table and template behavior. Local templates additionally
-select `affected`, whose private fixture uses the configured active set's
+select `mdkg`'s `templates` test, whose private fixture uses the configured active set's
 14 supported node-type templates, checks dependency preservation and rejects
 malformed task data. Partial overrides use bundled defaults for absent kinds.
 Other spec, loop and skill template files are not exercised by this fixture.
 Shared schema/default inputs
 keep whole-package coverage. The configuration is a global file, except
-that a change to its `affected` rules alone selects the `affected` tests
-and the binary's unit tests (beside what the `.mdkg/` rule selects) plus
+that a change to its `affected` rules alone selects the config's own
+rule (the planner's tests in `mdkg-xtask`, the `templates` test and the
+binary's unit tests) (beside what the `.mdkg/` rule selects) plus
 the changed rules' targets, and a version-only change to `Cargo.toml`,
 `crates/*/Cargo.toml` or `Cargo.lock` selects `version` and
 `commands_doc` (see [Narrowed global files](#narrowed-global-files)).
-`.config/nextest.toml` selects everything, like `clippy.toml`: it changes how
-every test runs.
+Changes to `.config/nextest.toml`, `clippy.toml` and `.cargo/` select
+everything because they can change how tests are built or run. For
+plain Cargo commands on macOS, the first-launch runner is opt-in.
+
+The git seam has one rule: a change to `crates/mdkg-git/src/`, or to any
+source file that reaches git (it starts git itself, calls the
+`mdkg-git` crate, or uses the coordinator's re-export of it, which
+covers the signal handling that stops git), selects every test that puts a git shim on `PATH` (its source
+writes a file named `git` with `join("git")`) or says `affected: git
+seam` in a comment, because it depends on what the git mdkg starts
+reports. The caller paths derive from content selectors, without a per-file
+list or completeness guard. Rust sources containing the constructor literal
+`Command::new(` are included conservatively: a configured executable need not
+be named `git` in the source. Imports or type mentions alone do not match it.
+`a_git_seam_change_selects_every_test_that_shims_git` checks additions, configured
+executables and removals on a copy of the workspace.
 
 ## Running the gates
 
 To run the local gates with the committed target plan:
 
 ```sh
-MDKG_BIN=/path/to/pinned/mdkg scripts/check.sh --affected <base-ref>
+cargo run --quiet --locked -p mdkg-xtask -- check --affected <base-ref>
 ```
 
-Both modes run the Cargo tests with `TMPDIR` set to a link the script
-makes to a folder under the run's temp area, on macOS and Linux alike,
-and remove both at exit.
+On macOS, `xtask check` configures its test commands to use the installed
+first-launch runner in both modes. See
+[contributor setup](../CONTRIBUTING.md#build-and-test) for installation
+and the opt-in for plain Cargo commands.
 
-Omit `--affected` for the full gate run. Selective mode keeps format and
-source/script checks, lints the selected packages, and runs one grouped
-`cargo nextest` invocation with four build jobs and four test threads, plus
-`cargo test --doc` for a whole-package scope. An empty Rust selection launches
-no Cargo test or clippy process; formatting still runs. The full run uses
-cargo-nextest for the tests and `cargo test --workspace --doc` for the
-doctests; a missing cargo-nextest stops the gate with an install hint.
-Affected mode pins the checkout, ignores inherited Git routing, refuses
-hidden index flags and compares tracked working bytes with HEAD. It repeats
-the check after execution and prints fallback warnings. These are pre/post
-observations: a write restored during the run is not detected. Ignored files,
-including ignored build configuration, are not verified. The raw comparison
-assumes working bytes match committed blobs; clean/smudge filters or line-ending
-conversion that change those bytes cause a refusal. No filters are executed.
-The gate and its working helpers are trusted programs for one user and one
-writer. Owned Git administrative configuration is trusted; includes are not
-isolated, while external excludes and attributes files are disabled. Concurrent
-same-user replacement of the plan or Git administration is outside this model.
-Tracked inputs are opened through no-follow handles for every parent component.
-Git is pinned once outside both the source checkout and fixture directories;
-Python starts from a trusted system location before PATH is filtered.
-Metadata directory paths resolve symlinks before parent components such as `..`.
-The guard walks that real path through no-follow handles and checks the opened
-directory's device/inode identity and ownership. Metadata files must be owned,
-bounded regular files with one link. A same-user swap between validation and
-Git's own open remains outside this pre/post check. Directory ancestors must be
-readable: a searchable but unreadable parent, such as mode 0711, can be refused
-even when Git can traverse it.
-A `full` decision runs every local gate and reports platform, quint, release
-and scripts checks as outstanding with exit 3, even without explicit suite labels. An
-invalid or failed affected report stops
-the script. The pinned executable must support `--targets`; package-only v1
-plans run their selected packages together. The lint suite runs Clippy for
-its selected packages; a clippy.toml change requests full gates so new crates
-are covered automatically. Workflows use the existing static gates.
-Selected scripts require their own syntax/self-tests, so scripts, platform
-(Ubuntu CI), quint, release and other unhandled suites return an explicit
-incomplete result with exit 3 after local checks. This mode is for
-iteration; full validation before integration remains required.
+Omit `--affected` for the full gate run. Both modes run the architecture
+guard (against the plan's base in affected mode), the credential scan,
+xtask's and the cargo runner's own tests, `cargo fmt --check`,
+cargo-machete and, after the tests, the workflow pins and the third-party
+notices, whatever the plan selects. Selective mode lints the
+selected packages and runs one grouped `cargo nextest` invocation, plus
+`cargo test --doc` for a whole-package scope; build jobs and test
+threads come from the machine's profile (`xtask machine` prints them),
+never from constants. An empty Rust selection launches no Cargo test or
+clippy process. The full run uses cargo-nextest for the tests and
+`cargo test --workspace --doc` for the doctests; a missing cargo-nextest
+or cargo-machete stops the gate with an install hint. Both modes run the
+Cargo tests with `TMPDIR` set to a link xtask makes to a short folder
+under `/tmp`, on macOS and Linux alike, and remove both at exit.
 
-The runner checks its argument routing and verification with 40 self-test cases
-on every gate run, covering nextest filter scopes, whole-package fallback,
-doctests after a failing test run, empty
-selections, legacy plans, rejected invalid plans and raw-byte refusal of a CRLF
-working copy under `eol=crlf`, symlinked-parent refusal and template-root policy.
-A configured template-root change must also update its explicit affected-test
-or full-coverage rule; the self-test checks this invariant, so the global
-configuration gate catches the mismatch before integration.
+Affected mode starts children with no inherited `GIT_*` variable, no
+global or system git config, and only the file transport. It proves the
+checkout is exactly its committed head before it plans and again after
+the tests, in process (`mdkg_git::committed::verify`, which starts no
+`git`): a worktree top other than the checkout, a HEAD other than the
+plan's, assume-unchanged or skip-worktree index flags, an untracked file
+the ignore rules don't ignore, or a tracked file whose raw bytes, type or
+executable bit differ from HEAD's is refused, and a layout the in-process
+reads can't answer is refused rather than handed to git. These are
+pre/post observations: a write restored during the run is not detected.
+Ignored files, including ignored build configuration, are not verified.
+The plan is refused before anything runs when the planner failed, names
+a package or target that isn't a plain name, or selects a target outside
+its package selection. A `full` decision runs every local gate and
+reports platform, quint, release and scripts checks as outstanding with
+exit 3, even without explicit suite labels. The lint suite runs Clippy for its selected packages; a
+clippy.toml change requests full gates so new crates are covered
+automatically. Selected scripts, platform (Ubuntu CI), quint, release
+and other unhandled suites return an explicit incomplete result with
+exit 3 after the local checks. This mode is for iteration; full
+validation before integration remains required.
 
-`python3 -I scripts/leak-scan.py` finds the Git root and uses
-the literal keep/drop/drop_cases paths in `scripts/export-public.policy` when
-that private data is present. The exporter uses the same confined policy
-reader; revision exports read the policy from that commit, while working
-checks use the working policy. Git-backed scans refuse foreign-owned roots
-or `.git` entries. The scanner confines candidate reads and rejects special files,
-and executes no checkout selection code. Git reads disable configured helpers
-and lazy network access. Selection also works before the first commit.
-Narrowing applies only to the
-scanner's own distribution checkout; external trees are scanned without
-applying their policy files, and the output says so. Git lookup ignores
-relative and checkout-contained PATH entries. A non-isolated bare invocation
-prints the required `python3 -I` command before importing other modules.
-In public source trees it scans tracked and non-ignored new working files.
-`check.sh` calls the same default. `--root` and `--files0-from -` retain
-explicit tree/list selection. Explicit-list paths are relative to `--root`, or
-the current directory when it is omitted, and require no Git repository.
-The scanner's `--self-test` checks both default
-selection paths without reading harness configuration or contacting providers.
+xtask's own tests carry the runner's fixture plans (captured once from
+the earlier shell runner's self-test): grouped and whole-package
+selections, doctests, empty selections, legacy plans, refused plans and
+the machine's thread settings. The template-root check runs on every
+gate run: a configured template root must have an affected-test or
+full-coverage rule, so the configuration gate catches the mismatch
+before integration.
+
+The credential scan (`cargo run --quiet --locked -p mdkg-xtask --
+credentials`) reads every tracked file, every untracked file git doesn't
+ignore, and each link's text, unfollowed, with mdkg-api's one detector;
+its exceptions are `guard/credential-allowlist.toml`. The publishing
+exporter keeps its own scanner, `scripts/leak-scan.py`, for the public
+export.

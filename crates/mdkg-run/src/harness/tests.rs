@@ -1,6 +1,6 @@
 use super::*;
-use hook::event::EventName;
-use hook::{Event, Outcome};
+use mdkg_api::hook::event::EventName;
+use mdkg_api::hook::native::{Event, Outcome};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
@@ -104,7 +104,7 @@ fn every_registered_harness_implements_the_complete_trait() {
                 assert!(
                     command
                         .env
-                        .contains(&("MDKG_ACTOR".into(), "adapter-test".into()))
+                        .contains(&(mdkg_ops::caller::ACTOR_ENV.into(), "adapter-test".into()))
                 );
                 assert_eq!(command.prompt_on_stdin, h != Harness::OpenCode);
                 if let Some(session) = resume {
@@ -119,7 +119,7 @@ fn every_registered_harness_implements_the_complete_trait() {
 
         let mcp = adapter.mcp_projection();
         assert_eq!(mcp.name, format!("mcp:{}", adapter.id()));
-        assert!(crate::projection::NAMES.contains(&mcp.name));
+        assert!(mdkg_session::projection::NAMES.contains(&mcp.name));
         assert!(!mcp.present(&fixture.0));
         assert_eq!(mcp.command(&fixture.0), None);
         let plan = adapter
@@ -142,7 +142,7 @@ fn every_registered_harness_implements_the_complete_trait() {
         assert_eq!(mcp.command(&fixture.0).as_deref(), Some("fixture-mdkg"));
         let hooks = adapter.hook_layout();
         assert_eq!(hooks.name, format!("hooks:{}", adapter.id()));
-        assert!(crate::projection::NAMES.contains(&hooks.name));
+        assert!(mdkg_session::projection::NAMES.contains(&hooks.name));
         assert!(hooks.canonical.starts_with(".mdkg/hooks/"));
         assert!(!hooks.target.is_empty());
         assert!(!adapter.hook_project("fixture-mdkg").is_empty());
@@ -184,7 +184,9 @@ fn every_registered_harness_implements_the_complete_trait() {
             adapter.id()
         );
         assert_eq!(input.session.as_deref(), Some("session-fixture"));
-        let rendered = adapter.hook_render(Event::Edit, &Outcome::Deny("claim first".into()));
+        let rendered = adapter
+            .hook_render(Event::Edit, &Outcome::Deny("claim first".into()))
+            .expect("a deny response");
         assert!(rendered.stdout.contains("claim first") || rendered.stderr.contains("claim first"));
         let binding = adapter.hook_bound_actor(&fixture.0, &input);
         if h == Harness::Codex {
@@ -195,7 +197,9 @@ fn every_registered_harness_implements_the_complete_trait() {
 
         let program = fixture.program();
         let env = crate::env::Environment::allowlist(h);
-        let login = adapter.login(&program, &fixture.0, &env);
+        let login = adapter
+            .login(&program, &fixture.0, &env)
+            .expect("the fixture's check answers");
         let keys = KeySource {
             program: program.clone(),
             limit: std::time::Duration::from_secs(2),
@@ -412,4 +416,35 @@ fn each_adapter_answers_the_runners_side_of_a_turn() {
     let oc = Harness::OpenCode.adapter();
     assert!(!oc.resumable("s-1", false, &turns, &opts, None));
     assert!(oc.resumable("s-1", true, &turns, &opts, None));
+}
+
+#[test]
+fn the_capability_matrix_names_what_each_harness_lacks() {
+    use mdkg_api::hook::event::HarnessName;
+    use mdkg_api::hook::rules::{defaults, unsupported};
+    let rules = defaults();
+    let lacks = |h| {
+        unsupported(&rules, h, &hook_supports)
+            .into_keys()
+            .collect::<Vec<_>>()
+    };
+    assert!(lacks(HarnessName::Claude).is_empty());
+    assert!(lacks(HarnessName::OpenCode).is_empty());
+    assert_eq!(lacks(HarnessName::Codex), ["mail.wake"]);
+    assert!(lacks(HarnessName::Git).is_empty());
+    // A rule tuned to an event its harness lacks is listed there; a
+    // rule with a git event isn't listed for git when it has one.
+    let mut mixed = defaults().remove(0);
+    mixed.on = vec![EventName::SessionIdle, EventName::GitPreCommit];
+    assert_eq!(
+        unsupported(
+            std::slice::from_ref(&mixed),
+            HarnessName::Codex,
+            &hook_supports
+        )
+        .into_keys()
+        .collect::<Vec<_>>(),
+        ["mail.notice"]
+    );
+    assert!(unsupported(&[mixed], HarnessName::Git, &hook_supports).is_empty());
 }

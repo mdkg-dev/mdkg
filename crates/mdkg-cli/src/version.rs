@@ -64,12 +64,18 @@ pub fn data() -> VersionData {
     VersionData {
         // A17: each is added when its feature ships. `events` and `msg.watch`
         // ship with the stream's signal ending (A18); `serve.local` with
-        // `mdkg serve`'s socket (its start envelope names the same).
+        // `mdkg serve`'s socket (its start envelope names the same);
+        // `node.extensions` with the `extensions` field of node reads;
+        // `refs.foreign` with `refs --foreign` and its `--map` check;
+        // `msg.relay_in` with `msg relay-in`.
         capabilities: Some(vec![
             "agents.delivery.digest".into(),
             "channels".into(),
             "events".into(),
+            "msg.relay_in".into(),
             "msg.watch".into(),
+            "node.extensions".into(),
+            "refs.foreign".into(),
             "serve.local".into(),
         ]),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -90,9 +96,9 @@ pub fn data() -> VersionData {
 }
 
 /// The same embedded identity used by `version`, for local process receipts.
-pub fn build() -> mdkg_run::builds::Build {
+pub fn build() -> mdkg_session::builds::Build {
     let data = data();
-    mdkg_run::builds::Build {
+    mdkg_session::builds::Build {
         version: data.version,
         commit: data.commit,
         dirty: data.dirty,
@@ -108,10 +114,10 @@ pub fn hold_process(
     kind: mdkg_run::builds::Kind,
     agents: Vec<String>,
 ) -> Option<mdkg_run::builds::Held> {
-    let publish = || -> Result<_, mdkg_run::RunError> {
-        let dir = mdkg_run::state::run_dir(root)?;
+    let publish = || -> Result<_, mdkg_session::RunError> {
+        let dir = mdkg_session::state::run_dir(root)?;
         let executable = std::env::current_exe()
-            .map_err(|e| mdkg_run::RunError::io("can't find the running executable", e))?;
+            .map_err(|e| mdkg_session::RunError::io("can't find the running executable", e))?;
         mdkg_run::builds::publish(&dir, kind, &executable, build(), agents)
     };
     match publish() {

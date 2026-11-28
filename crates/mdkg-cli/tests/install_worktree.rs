@@ -585,9 +585,9 @@ fn unsafe_graph_paths_and_ignore_files_refuse_before_projection_writes() {
     }
 }
 
-fn sync(root: &Path, dry: bool) -> mdkg_run::install::worktree::GraphSync {
-    mdkg_coord_sqlite::git::with_worktree_trust(&Default::default(), || {
-        mdkg_run::install::worktree::sync_graph(root, "main", dry).expect("sync")
+fn sync(root: &Path, dry: bool) -> mdkg_session::install::worktree::GraphSync {
+    mdkg_git::with_worktree_trust(&Default::default(), || {
+        mdkg_session::install::worktree::sync_graph(root, "main", dry).expect("sync")
     })
 }
 
@@ -671,6 +671,31 @@ fn doctor_warns_about_a_graph_branch_main_squash_merged() {
     git(&graph, &["commit", "-qm", "graph work"]);
     advance_main(&r.0);
     // Diverged, but with work main doesn't have: the normal state.
+    let objects = git(&r.0, &["count-objects", "-v"]);
+    let kernel = mdkg_api::Kernel::new(mdkg_api::Options::default());
+    let call = kernel
+        .at(&r.0, mdkg_api::OpenOptions::default().read_only(true))
+        .unwrap()
+        .call_as(mdkg_api::Caller::this_process(), None)
+        .unwrap();
+    let op = mdkg_api::registry::find("doctor.all").unwrap();
+    let report = call.run(
+        op.name,
+        &mdkg_api::Request {
+            op: op.name,
+            body: serde_json::json!({}),
+        },
+    );
+    let data = report.data.expect("doctor response");
+    let check = data["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["name"] == "graph_worktree")
+        .unwrap();
+    assert_eq!(check["status"], "skip", "{check}");
+    assert_eq!(git(&r.0, &["count-objects", "-v"]), objects);
+
     let c = graph_check(&r.0);
     assert_eq!(c["status"], "ok", "{c}");
     git(&r.0, &["merge", "-q", "--squash", "mdkg-graph"]);
@@ -1387,16 +1412,16 @@ fn refresh_reports_freeze_and_graph_membership_changes_need_install() {
         "{hint}"
     );
     assert!(!r.0.join(".worktrees/worker").exists());
-    mdkg_coord_sqlite::git::with_worktree_trust(&Default::default(), || {
-        let report = mdkg_run::install::worktree::refresh_graph(&graph, "main", false);
+    mdkg_git::with_worktree_trust(&Default::default(), || {
+        let report = mdkg_session::install::worktree::refresh_graph(&graph, "main", false);
         assert!(report.note().expect("reported refusal").contains("missing"));
     });
     ok(&r.0, &["install"]);
     assert_eq!(git(&r.0, &["config", "--local", "--get", &key]), "graph");
     git(&r.0, &["rm", "-r", "packages/second/.mdkg"]);
     git(&r.0, &["commit", "-qm", "remove graph"]);
-    mdkg_coord_sqlite::git::with_worktree_trust(&Default::default(), || {
-        let report = mdkg_run::install::worktree::refresh_graph(&graph, "main", false);
+    mdkg_git::with_worktree_trust(&Default::default(), || {
+        let report = mdkg_session::install::worktree::refresh_graph(&graph, "main", false);
         let note = report.note().expect("stale record guidance");
         assert!(
             note.contains(&format!("config --local --unset-all {key}"))
@@ -1409,8 +1434,8 @@ fn refresh_reports_freeze_and_graph_membership_changes_need_install() {
     ok(&r.0, &["install"]);
     let admin = git(&graph, &["rev-parse", "--absolute-git-dir"]);
     fs::write(Path::new(&admin).join("index.lock"), "busy").expect("lock");
-    mdkg_coord_sqlite::git::with_worktree_trust(&Default::default(), || {
-        let report = mdkg_run::install::worktree::refresh_graph(&graph, "main", false);
+    mdkg_git::with_worktree_trust(&Default::default(), || {
+        let report = mdkg_session::install::worktree::refresh_graph(&graph, "main", false);
         let note = report.note().expect("freeze reported");
         assert!(
             note.contains("graph worktree needs repair") && note.contains("git -C"),

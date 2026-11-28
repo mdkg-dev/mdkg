@@ -12,6 +12,33 @@ pub fn dir(prefix: &str) -> PathBuf {
     create_in(&std::env::temp_dir(), prefix, &NEXT).expect("reserve test directory")
 }
 
+/// [`dir`] under a short root, for fixtures whose commands wait for mail.
+///
+/// The mail doorbell binds a Unix socket beside the coordinator store, and a
+/// socket path has at most 103 bytes. macOS's temporary folder
+/// (`/var/folders/...`) is long enough that a fixture's socket path wouldn't
+/// fit, so its waiters would poll instead, unlike on Linux. The temporary
+/// folder is kept when its real path is short (Linux's `/tmp`, or a short
+/// `TMPDIR` a test run sets); otherwise the root is `/tmp`.
+#[allow(dead_code)] // Not every binary that includes this file waits for mail.
+pub fn short(prefix: &str) -> PathBuf {
+    create_in(&short_root(), prefix, &NEXT).expect("reserve short test directory")
+}
+
+/// The longest real temporary folder [`short`] keeps: room for a fixture
+/// folder, `repo/.git/mdkg/wake/` and a socket name within 103 bytes.
+#[allow(dead_code)]
+const SHORT_ROOT: usize = 32;
+
+#[allow(dead_code)]
+fn short_root() -> PathBuf {
+    let temp = std::env::temp_dir();
+    match fs::canonicalize(&temp) {
+        Ok(real) if real.as_os_str().len() <= SHORT_ROOT => real,
+        _ => fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp")),
+    }
+}
+
 /// [`dir`], created so only this user can read or change it: for a build
 /// whose result is kept and reused (a fixture template), which nobody else
 /// may add to while it runs.

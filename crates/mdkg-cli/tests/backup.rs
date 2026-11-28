@@ -68,8 +68,8 @@ fn repo(dir: &Scratch, name: &str) -> PathBuf {
     repo
 }
 
-/// Runs the test build, which sits in a Cargo build folder and so may
-/// upgrade a store only when told to (task-39).
+/// Runs the test build, told to upgrade any store, a managed one included
+/// (task-39, P2PARAMS).
 fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
     let mut all = vec!["--allow-store-upgrade"];
     all.extend_from_slice(args);
@@ -77,7 +77,17 @@ fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
 }
 
 fn run_as(exe: &Path, repo: &Path, args: &[&str]) -> (i32, Value) {
-    let out = isolated(&mut Command::new(exe))
+    run_switched(exe, repo, args, false)
+}
+
+/// [`run_as`], under the host's refuse-upgrade switch when `held`.
+fn run_switched(exe: &Path, repo: &Path, args: &[&str], held: bool) -> (i32, Value) {
+    let mut command = Command::new(exe);
+    isolated(&mut command);
+    if held {
+        command.env(mdkg_coord_sqlite::REFUSE_UPGRADE_ENV, "1");
+    }
+    let out = command
         .arg("--root")
         .arg(repo)
         .args(["--as", "a"])
@@ -140,11 +150,11 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
         .flatten()
         .find(|d| d["code"] == "coord.store_upgraded")
         .unwrap_or_else(|| panic!("no upgrade notice: {out}"));
-    let copy = db.with_file_name("coord.sqlite.pre-1+msg5-to-5+msg5.sqlite");
+    let copy = db.with_file_name("coord.sqlite.pre-1+msg5-to-7+msg5.sqlite");
     assert!(
         notice["message"]
             .as_str()
-            .is_some_and(|m| m.contains("coord.sqlite.pre-1+msg5-to-5+msg5.sqlite")),
+            .is_some_and(|m| m.contains("coord.sqlite.pre-1+msg5-to-7+msg5.sqlite")),
         "{out}"
     );
     assert!(copy.exists());
@@ -177,7 +187,7 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
             &[
                 "store",
                 "restore",
-                "coord.sqlite.pre-1+msg5-to-5+msg5.sqlite",
+                "coord.sqlite.pre-1+msg5-to-7+msg5.sqlite",
             ],
         );
         assert_eq!(
@@ -198,11 +208,11 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
         &[
             "store",
             "restore",
-            "coord.sqlite.pre-1+msg5-to-5+msg5.sqlite",
+            "coord.sqlite.pre-1+msg5-to-7+msg5.sqlite",
         ],
     );
     assert_eq!(code, 0, "{out}");
-    assert_eq!(out["data"]["replaced"], "5+msg5", "{out}");
+    assert_eq!(out["data"]["replaced"], "7+msg5", "{out}");
     assert_eq!(out["data"]["restored"], "1+msg5", "{out}");
     assert!(
         codes(&out).contains(&"coord.store_restored".to_string()),
@@ -254,82 +264,178 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
     assert_eq!(code, 5, "{out}");
 }
 
-/// task-39, the 10-22 incident: the build in the Cargo build folder won't
-/// upgrade an existing store without `--allow-store-upgrade`, and changes
-/// nothing; the same binary copied out of the build folder (as `cargo
-/// install` and the package managers do) upgrades it.
+/// Marks the store of `repo` managed, in the machine-local config beside
+/// it (P2PARAMS).
+fn mark_managed(repo: &Path) {
+    fs::write(
+        repo.join(".git/mdkg/config.local.json"),
+        r#"{"coordination": {"store": {"managed": true}}}"#,
+    )
+    .expect("marker");
+}
+
+/// task-39, the 10-22 incident, and P2PARAMS: the store says who upgrades
+/// it, never where the binary is. The build in the Cargo build folder and
+/// the same binary copied out of it (as `cargo install` and the package
+/// managers do) behave the same: both refuse a store marked managed,
+/// changing nothing, until `--allow-store-upgrade`; both upgrade an
+/// unmarked one unasked. No code path reads the install location for
+/// policy.
 #[test]
-fn only_an_installed_build_upgrades_a_store_unasked() {
+fn the_store_marker_decides_upgrades_wherever_the_binary_is() {
     let dir = scratch();
-    let repo = repo(&dir, "repo");
-    let db = repo.join(".git/mdkg/coord.sqlite");
     let built = Path::new(env!("CARGO_BIN_EXE_mdkg"));
-    // A new store is no upgrade.
-    let (code, out) = run_as(built, &repo, &["claim", "task-1"]);
-    assert_eq!(code, 0, "{out}");
-    set_schema(&db, "1");
-
-    // Commands that act on the coordinator fail; reads warn and go on
-    // without it.
-    for (args, fails) in [
-        (&["renew"][..], true),
-        (&["claim", "task-2"], true),
-        (&["show", "task-1"], false),
-    ] {
-        let (code, out) = run_as(built, &repo, args);
-        assert_eq!(code != 0, fails, "{args:?}: {out}");
-        assert_eq!(codes(&out), vec!["coord.store_failed".to_string()], "{out}");
-        let d = &out["diagnostics"][0];
-        assert!(
-            d["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("Cargo build folder") && m.contains("1+msg5")),
-            "{out}"
-        );
-        assert!(
-            d["hint"]
-                .as_str()
-                .is_some_and(|h| h.contains("--allow-store-upgrade")),
-            "{out}"
-        );
-    }
-    let schema: String = rusqlite::Connection::open(&db)
-        .expect("store")
-        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
-            r.get(0)
-        })
-        .expect("schema");
-    assert_eq!(schema, "1", "not upgraded");
-    let copies: Vec<_> = fs::read_dir(db.parent().expect("dir"))
-        .expect("dir")
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().contains(".pre-"))
-        .collect();
-    assert!(copies.is_empty(), "nothing copied: {copies:?}");
-
-    // Installed: the same binary outside any build folder.
     let bin = dir.0.join("bin");
     fs::create_dir_all(&bin).expect("bin");
     let installed = bin.join("mdkg");
     fs::copy(built, &installed).expect("install");
-    let (code, out) = run_as(&installed, &repo, &["status"]);
-    assert_eq!(
-        code, 4,
-        "status never upgrades even for an installed binary: {out}"
-    );
-    assert!(
-        out["diagnostics"][0]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("needs an upgrade")),
-        "{out}"
-    );
-    assert!(
-        out["diagnostics"][0]["hint"]
-            .as_str()
-            .is_some_and(|m| m.contains("renew")),
-        "{out}"
-    );
-    let (code, out) = run_as(&installed, &repo, &["renew"]);
+    for (name, exe) in [("built", built), ("installed", &*installed)] {
+        let repo = repo(&dir, name);
+        let db = repo.join(".git/mdkg/coord.sqlite");
+        // A new store is no upgrade, managed or not.
+        let (code, out) = run_as(exe, &repo, &["claim", "task-1"]);
+        assert_eq!(code, 0, "{name}: {out}");
+        mark_managed(&repo);
+        set_schema(&db, "1");
+        // Every command refuses it, and changes nothing. Kernel operations
+        // (`renew`, `claim`, `show`) refuse when they open the graph.
+        let before = store_state(&db);
+        for args in [&["renew"][..], &["claim", "task-2"], &["show", "task-1"]] {
+            let (code, out) = run_as(exe, &repo, args);
+            assert_ne!(code, 0, "{name} {args:?}: {out}");
+            assert_eq!(codes(&out), vec!["store.upgrade_refused"], "{name}: {out}");
+            let d = &out["diagnostics"][0];
+            assert!(
+                d["message"].as_str().is_some_and(|m| {
+                    m.contains("coordination.store.managed") && m.contains("1+msg5")
+                }),
+                "{out}"
+            );
+            assert!(
+                d["hint"].as_str().is_some_and(|h| {
+                    h.contains("restart the service that manages this store")
+                        && h.contains("--allow-store-upgrade")
+                }),
+                "{out}"
+            );
+            assert!(before == store_state(&db), "{name} {args:?} changed it");
+        }
+        // Told to, it upgrades the managed store, copying first.
+        let (code, out) = run_as(exe, &repo, &["--allow-store-upgrade", "renew"]);
+        assert_eq!(code, 0, "{name}: {out}");
+        assert!(
+            codes(&out).contains(&"coord.store_upgraded".to_string()),
+            "{out}"
+        );
+        // Unmarked, either upgrades unasked; `status` never upgrades.
+        fs::remove_file(repo.join(".git/mdkg/config.local.json")).expect("unmark");
+        set_schema(&db, "1");
+        let (code, out) = run_as(exe, &repo, &["status"]);
+        assert_eq!(code, 4, "status never upgrades: {out}");
+        assert!(
+            out["diagnostics"][0]["hint"]
+                .as_str()
+                .is_some_and(|m| m.contains("renew")),
+            "{out}"
+        );
+        let (code, out) = run_as(exe, &repo, &["renew"]);
+        assert_eq!(code, 0, "{name}: {out}");
+        assert!(
+            codes(&out).contains(&"coord.store_upgraded".to_string()),
+            "{out}"
+        );
+        // A marker that isn't a boolean refuses the open, naming it.
+        fs::write(
+            repo.join(".git/mdkg/config.local.json"),
+            r#"{"coordination": {"store": {"managed": "yes"}}}"#,
+        )
+        .expect("marker");
+        let (code, out) = run_as(exe, &repo, &["renew"]);
+        assert_ne!(code, 0, "{out}");
+        assert_eq!(codes(&out), vec!["config.invalid"], "{name}: {out}");
+    }
+}
+
+/// The store's file and WAL bytes, and the names beside it but its
+/// SQLite side files, which an open's version check may leave empty (a
+/// refusing open may still keep SQLite's own WAL index, as `Upgrade::Refuse`
+/// says): any content in the WAL shows in its bytes.
+fn store_state(db: &Path) -> (Vec<u8>, Vec<u8>, Vec<String>) {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    let mut names: Vec<String> = fs::read_dir(db.parent().expect("dir"))
+        .expect("dir")
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.ends_with("-shm") && !n.ends_with("-wal"))
+        .collect();
+    names.sort();
+    (
+        fs::read(db).expect("store bytes"),
+        fs::read(wal).unwrap_or_default(),
+        names,
+    )
+}
+
+/// REFUSEUPGRADE: under the host's switch (`MDKG_REFUSE_STORE_UPGRADE`,
+/// which Omni sets on every mdkg process it starts), a build that would
+/// upgrade an older store on its own, or told to with
+/// `--allow-store-upgrade`, refuses it on every writable open with
+/// `store.upgrade_refused`, naming the host's activation, and the store's
+/// bytes are as they were, with no copy taken. Without the switch, the same
+/// builds upgrade it as before.
+#[test]
+fn the_refuse_upgrade_switch_holds_every_upgrade_and_leaves_the_store_untouched() {
+    let dir = scratch();
+    let repo = repo(&dir, "repo");
+    let db = repo.join(".git/mdkg/coord.sqlite");
+    let built = Path::new(env!("CARGO_BIN_EXE_mdkg"));
+    // A new store is no upgrade, under the switch too.
+    let (code, out) = run_switched(built, &repo, &["claim", "task-1"], true);
+    assert_eq!(code, 0, "{out}");
+    set_schema(&db, "1");
+    let bin = dir.0.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    let installed = bin.join("mdkg");
+    fs::copy(built, &installed).expect("install");
+
+    let before = store_state(&db);
+    for (exe, flag) in [
+        (&*installed, None),
+        (built, None),
+        (built, Some("--allow-store-upgrade")),
+    ] {
+        for args in [&["renew"][..], &["claim", "task-2"], &["show", "task-1"]] {
+            let all: Vec<&str> = flag.into_iter().chain(args.iter().copied()).collect();
+            let (code, out) = run_switched(exe, &repo, &all, true);
+            assert_ne!(code, 0, "{all:?}: {out}");
+            assert_eq!(codes(&out), vec!["store.upgrade_refused"], "{all:?}: {out}");
+            let d = &out["diagnostics"][0];
+            assert!(
+                d["message"].as_str().is_some_and(|m| {
+                    m.contains("MDKG_REFUSE_STORE_UPGRADE") && m.contains("1+msg5")
+                }),
+                "{out}"
+            );
+            assert!(
+                d["hint"].as_str().is_some_and(|h| {
+                    h.contains("restart the service that manages this store")
+                        && h.contains("activation")
+                        && !h.contains("--allow-store-upgrade")
+                }),
+                "{out}"
+            );
+            let after = store_state(&db);
+            assert!(before.0 == after.0, "{all:?} changed the store's bytes");
+            assert!(before.1 == after.1, "{all:?} changed the WAL");
+            assert_eq!(before.2, after.2, "{all:?}");
+        }
+    }
+
+    // Without the switch, an unmarked store is upgraded unasked by either
+    // binary (P2PARAMS: no policy reads where it's installed), copying
+    // first.
+    let (code, out) = run_as(built, &repo, &["renew"]);
     assert_eq!(code, 0, "{out}");
     assert!(
         codes(&out).contains(&"coord.store_upgraded".to_string()),

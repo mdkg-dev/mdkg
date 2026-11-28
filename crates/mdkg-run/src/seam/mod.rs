@@ -69,18 +69,18 @@ pub enum TurnResult {
 mod admit;
 mod end;
 mod import;
-pub mod live;
+pub(crate) mod orphan;
 mod output;
 
 pub(crate) use admit::{AdmitRequest, Admitted, Grant, RecordRequest, Recorded, admit, record};
 pub(crate) use end::{Closed, end};
 pub(crate) use import::{ImportRequest, import};
-pub(crate) use live::{StartingRequest, spawned, starting};
 pub(crate) use output::output;
 
 use std::path::PathBuf;
 
-use crate::turn::{journal, receipt};
+use crate::turn::receipt;
+use mdkg_session::journal;
 
 /// One turn as the kernel holds it between its operations. In-process it
 /// lives on the runner's stack for the length of the turn; step 2 keeps it
@@ -105,4 +105,6 @@ pub(crate) struct Turn<'call, 'saved> {
     /// harness exited non-zero (not at capacity or the usage limit), its
     /// output didn't parse, or the store refused the reply's content.
     pub(crate) own_failure: bool,
+    /// Where the turn's spans go when it ends (`telemetry.otlp_file`).
+    pub(crate) telemetry: Option<mdkg_session::otlp::Export>,
 }

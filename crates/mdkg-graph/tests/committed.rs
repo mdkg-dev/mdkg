@@ -657,9 +657,11 @@ fn document_batch_process_count_does_not_grow_with_node_count() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        let log = std::fs::read_to_string(log).expect("spawn log");
-        // Every object and tree read goes through one cat-file reader.
-        // Each line is git's whole argument list, the global options first.
+        // No log at all: no git ran.
+        let log = std::fs::read_to_string(log).unwrap_or_default();
+        // Every object and tree read is in-process: no cat-file reader and
+        // no listing. Each line is git's whole argument list, the global
+        // options first.
         let readers: Vec<_> = log
             .lines()
             .filter_map(|l| {
@@ -668,7 +670,7 @@ fn document_batch_process_count_does_not_grow_with_node_count() {
                     .find_map(|verb| l.find(verb).map(|at| &l[at + 1..]))
             })
             .collect();
-        assert_eq!(readers, ["cat-file --batch-command"], "{log}");
+        assert!(readers.is_empty(), "{log}");
         calls.push(log.lines().count());
     }
     eprintln!("Git calls for 1 and 2,000 documents: {calls:?}");

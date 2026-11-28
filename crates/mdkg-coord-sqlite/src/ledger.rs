@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mdkg_format::actor::{is_protected_person_mailbox, protected_person_sql};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
@@ -273,6 +274,79 @@ pub struct NodeLink {
     pub id: String,
 }
 
+/// What a range's commits say on their `Task:` and `Fixes:` trailer
+/// lines (ASCII in every encoding git stores), read by [`trailers`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Trailers {
+    /// The nodes named on a `Task:` line, as lowercase UUIDs.
+    pub tasks: BTreeSet<String>,
+    /// The findings named on a `Fixes:` line, by node (the lowercase UUID
+    /// a `Task:` line of the same commit names) and finding id (`F<n>`):
+    /// the commits naming each, in the order read.
+    pub fixes: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+/// One commit's `Task:` and `Fixes:` trailer lines, read by
+/// [`commit_lines`], the one parser behind [`trailers`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommitLines {
+    /// The nodes its `Task:` lines name, as lowercase UUIDs.
+    pub tasks: BTreeSet<String>,
+    /// The findings its `Fixes:` lines name (`F<n>`).
+    pub fixes: BTreeSet<String>,
+}
+
+/// The trailer lines of one commit `message`. A `Task:` line names a
+/// node by its first word; a `Fixes:` line names findings (`F<n>`,
+/// several split by commas or spaces), skipping a token that is no
+/// finding id (`#12`).
+pub fn commit_lines(message: &[u8]) -> CommitLines {
+    let mut out = CommitLines::default();
+    for line in message.split(|b| *b == b'\n') {
+        let line = String::from_utf8_lossy(line);
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Task:") {
+            if let Some(link) = rest
+                .split_whitespace()
+                .next()
+                .and_then(|id| NodeLink::of(id).ok())
+            {
+                out.tasks.insert(link.uuid.to_ascii_lowercase());
+            }
+        } else if let Some(rest) = line.strip_prefix("Fixes:") {
+            out.fixes.extend(
+                rest.split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|t| t.starts_with('F') && check_entry_id(t).is_ok())
+                    .map(str::to_string),
+            );
+        }
+    }
+    out
+}
+
+/// The `Task:` and `Fixes:` lines of `commits` (each its full id and its
+/// message, [`commit_lines`]). Each finding a `Fixes:` line names is a
+/// finding of every node a `Task:` line of the same commit names, and of
+/// no node when none does.
+pub fn trailers(commits: &[(String, Vec<u8>)]) -> Trailers {
+    let mut out = Trailers::default();
+    for (sha, message) in commits {
+        let lines = commit_lines(message);
+        for task in &lines.tasks {
+            let named = out.fixes.entry(task.clone()).or_default();
+            for f in &lines.fixes {
+                let commits = named.entry(f.clone()).or_default();
+                if !commits.contains(sha) {
+                    commits.push(sha.to_ascii_lowercase());
+                }
+            }
+        }
+        out.tasks.extend(lines.tasks);
+    }
+    out.fixes.retain(|_, named| !named.is_empty());
+    out
+}
+
 impl NodeLink {
     /// From a format 0.7 node id, `<type>-<uuid>`.
     pub fn of(id: &str) -> Result<Self, LedgerError> {
@@ -331,6 +405,20 @@ pub struct SendFlow {
     /// part of the request, so a retry naming another range is another
     /// request (Terra's #11150). The round records it, not this flow.
     pub range: Option<(String, String)>,
+    /// A review request marked verify (`--verify`): part of the request,
+    /// so a retry with the other mark is another request.
+    pub verify: bool,
+    /// The body's last part is the primary node's pack, which mdkg built
+    /// at send time within this many tokens. The request digests the
+    /// budget instead of that part, so a retry is the same request after
+    /// the node changes or the body is purged.
+    pub pack_budget: Option<usize>,
+    /// A review request that withdraws a routing request's round as its
+    /// own opens (REVIEWWITHDRAW): the source round's id, the request
+    /// that opened it, and the reason given. Part of the request, so a
+    /// retry naming another source or reason under the same id is another
+    /// request.
+    pub withdraw: Option<(String, String, Option<String>)>,
 }
 
 impl SendFlow {
@@ -484,7 +572,7 @@ pub(crate) fn on_send(
         };
         // A message with no hold recorded (sent before 0.7.1) counts as
         // held, as `in_hold` reads it.
-        if is_human(&target.mailbox) && hold.is_none_or(|h| ms(h) > now_ms) {
+        if is_protected_person_mailbox(&target.mailbox) && hold.is_none_or(|h| ms(h) > now_ms) {
             defer(tx, &target, "supersede")?;
             continue;
         }
@@ -502,7 +590,7 @@ pub(crate) fn on_send(
     // (A25), so it is kept here rather than read from `purge_after_ms`.
     let hold_ms = reaches
         .iter()
-        .any(|m| is_human(m))
+        .any(|m| is_protected_person_mailbox(m))
         .then(|| sent_ms.saturating_add(u64::from(human_hold_days) * DAY));
     if !superseded.is_empty() || flow.slot.is_some() || expires_ms.is_some() || hold_ms.is_some() {
         tx.execute(
@@ -544,10 +632,6 @@ const SUPERSEDED_DELIVERIES: &str = "SELECT d.seq, m.message_id, d.mailbox, mm.h
                  AND sm.sender = ?3 AND s.seq < ?4)
            AND (?6 OR d.mailbox IN (SELECT mailbox FROM msg_deliveries WHERE seq = ?4))
          ORDER BY d.seq, d.mailbox";
-
-fn is_human(mailbox: &str) -> bool {
-    mailbox.starts_with("human:")
-}
 
 /// When message `seq`'s human hold ends, if one was recorded at send.
 fn hold_of(conn: &Connection, seq: u64) -> Result<Option<u64>, LedgerError> {
@@ -685,8 +769,14 @@ fn system_ack_in(
         }
         let acked: Vec<Value> = group
             .iter()
-            .map(|a| json!({"message_id": a.message_id, "mailbox": a.mailbox}))
-            .collect();
+            .map(|a| {
+                Ok(json!({
+                    "message_id": a.message_id,
+                    "mailbox": a.mailbox,
+                    "age_ms": crate::mail::age_since_send(tx, a.seq, now_ms)?,
+                }))
+            })
+            .collect::<rusqlite::Result<_>>()?;
         crate::log::append_mail(
             tx,
             crate::log::SYSTEM_ACTOR,
@@ -728,7 +818,10 @@ fn purge_if_done(
         |r| r.get(0),
     )?;
     let humans: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM msg_deliveries WHERE seq = ?1 AND substr(mailbox, 1, 6) = 'human:'",
+        &format!(
+            "SELECT COUNT(*) FROM msg_deliveries WHERE seq = ?1 AND {}",
+            protected_person_sql("mailbox")
+        ),
         params![sql_ms(seq)],
         |r| r.get(0),
     )?;
@@ -742,10 +835,7 @@ fn purge_if_done(
         crate::mail::keep_for_grace(tx, seq, now_ms, grace_ms)?;
         return Ok(false);
     }
-    Ok(tx.execute(
-        "DELETE FROM msg_bodies WHERE seq = ?1",
-        params![sql_ms(seq)],
-    )? > 0)
+    Ok(crate::mail::delete_body(tx, seq)?)
 }
 
 /// A sender to tell that its question or review request expired
@@ -824,7 +914,7 @@ pub(crate) fn expire_due_in(
     for row in rows {
         // No recorded hold means none was known at send: a human's copy
         // then waits, as `in_hold` has it.
-        if is_human(&row.mailbox) && row.hold.is_none_or(|h| h > now_ms) {
+        if is_protected_person_mailbox(&row.mailbox) && row.hold.is_none_or(|h| h > now_ms) {
             continue;
         }
         let after = Expiry::After(row.expires.saturating_sub(row.sent));
@@ -989,14 +1079,18 @@ pub struct MessageFlow {
 }
 
 fn seq_of(conn: &Connection, message_id: &str) -> Result<u64, LedgerError> {
-    conn.query_row(
-        "SELECT seq FROM msg_messages WHERE message_id = ?1",
-        params![message_id],
-        |r| r.get::<_, i64>(0),
-    )
-    .optional()?
-    .map(ms)
-    .ok_or_else(|| LedgerError::UnknownMessage(message_id.into()))
+    message_seq(conn, message_id)?.ok_or_else(|| LedgerError::UnknownMessage(message_id.into()))
+}
+
+pub(crate) fn message_seq(conn: &Connection, message_id: &str) -> Result<Option<u64>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT seq FROM msg_messages WHERE message_id = ?1",
+            params![message_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .map(ms))
 }
 
 fn flow_of(conn: &Connection, seq: u64) -> Result<MessageFlow, LedgerError> {
@@ -1160,8 +1254,108 @@ mod tests {
         s.message(id, 0).expect("message").parts.is_some()
     }
 
+    /// An env for the rounds these tests open: no node, no commit and no
+    /// history resolve, and none is read (every round here is marked).
+    struct NoGit;
+
+    impl crate::entries::Env for NoGit {
+        fn node(&self, handle: &str) -> Result<NodeLink, crate::entries::EntryError> {
+            Err(crate::entries::EntryError::NodeNotFound(handle.into()))
+        }
+        fn commit(&self, sha: &str) -> Result<String, crate::entries::EntryError> {
+            Err(crate::entries::EntryError::UnknownCommit(sha.into()))
+        }
+        fn contains(&self, _: &str, _: &str) -> Result<bool, crate::entries::EntryError> {
+            Ok(false)
+        }
+        fn holds(&self, _: &str, _: &str) -> bool {
+            false
+        }
+    }
+
     fn node(id: &str) -> NodeLink {
         NodeLink::of(id).expect("node id")
+    }
+
+    /// A send whose last part is mdkg's pack of its node: the request is
+    /// the sender's own parts and the budget, so a retry is the same
+    /// request with a pack built later, and after the body is purged.
+    /// Another budget, other parts or no pack is another request.
+    #[test]
+    fn a_packed_send_is_the_same_request_whatever_its_pack_holds() {
+        let dir = Scratch::new("pack");
+        let mut s = dir.store();
+        let packed = |id: &str, asked: &str, pack: &str| {
+            let mut o = out(id, "review_request", "orchestrator", &["rev"], 1_000);
+            o.parts = json!([{"kind": "text", "text": asked}, {"kind": "text", "text": pack}]);
+            o
+        };
+        let flow = |budget| SendFlow {
+            nodes: vec![node(NODE_A)],
+            pack_budget: budget,
+            ..SendFlow::default()
+        };
+        let sent = |s: &mut Store, o: &Outgoing, f: &SendFlow| {
+            s.send_flow(o, f, &ExpiryPolicy::default(), &mut |_, _| Ok(()))
+                .map(|(m, dup, _)| (m, dup))
+        };
+        let (_, dup) = sent(
+            &mut s,
+            &packed("rp", "Review", "pack v1"),
+            &flow(Some(2000)),
+        )
+        .expect("send");
+        assert!(!dup);
+        let (m, dup) = sent(
+            &mut s,
+            &packed("rp", "Review", "pack v2"),
+            &flow(Some(2000)),
+        )
+        .expect("retry");
+        assert!(dup, "a later pack is the same request");
+        assert_eq!(
+            m.parts.expect("body")[1]["text"],
+            "pack v1",
+            "the first pack stays"
+        );
+        for (o, f) in [
+            (packed("rp", "Review", "pack v1"), flow(Some(3000))),
+            (packed("rp", "Review again", "pack v1"), flow(Some(2000))),
+            (packed("rp", "Review", "pack v1"), flow(None)),
+        ] {
+            assert!(
+                matches!(
+                    sent(&mut s, &o, &f),
+                    Err(crate::mail::MailError::IdReused(_))
+                ),
+                "{f:?}"
+            );
+        }
+        // Acked and purged: a retry with a pack built now is still the same.
+        let inbox = s
+            .inbox(&InboxQuery {
+                mailboxes: vec!["rev".into()],
+                now_ms: 2_000,
+                ..InboxQuery::default()
+            })
+            .expect("inbox");
+        let listed: Vec<Shown> = inbox.messages.iter().map(Shown::of).collect();
+        s.mark_shown(&listed, &["rev".into()], 2_000)
+            .expect("shown");
+        s.ack(&["rp".into()], &["rev".into()], "rev", None, None, 2_000)
+            .expect("ack");
+        assert!(!has_body(&mut s, "rp"));
+        let (_, dup) = sent(
+            &mut s,
+            &packed("rp", "Review", "pack v3"),
+            &flow(Some(2000)),
+        )
+        .expect("purged");
+        assert!(dup);
+        // A pack needs a part of the sender's own before it.
+        let mut alone = out("alone", "note", "orchestrator", &["rev"], 3_000);
+        alone.parts = json!([{"kind": "text", "text": "pack"}]);
+        assert!(sent(&mut s, &alone, &flow(Some(2000))).is_err());
     }
 
     #[test]
@@ -1387,7 +1581,7 @@ mod tests {
                 "brief",
                 "note",
                 "orchestrator",
-                &["a-flow", "a-mail", "human:nick"],
+                &["a-flow", "a-mail", "human:peer"],
                 1,
             ),
             &none,
@@ -1399,7 +1593,7 @@ mod tests {
                 "brief2",
                 "note",
                 "orchestrator",
-                &["a-flow", "human:nick"],
+                &["a-flow", "human:peer"],
                 2,
             ),
             &SendFlow {
@@ -1419,7 +1613,7 @@ mod tests {
                 ("a-flow".into(), "acked".into()),
                 ("a-mail".into(), "delivered".into()),
                 // Inside its two-day hold: a system ack leaves it (R41).
-                ("human:nick".into(), "delivered".into()),
+                ("human:peer".into(), "delivered".into()),
             ]
         );
         // a-mail still holds it, so its body stays.
@@ -1605,7 +1799,7 @@ mod tests {
         .expect("q");
         send(
             &mut s,
-            &out("held", "note", "orchestrator", &["human:nick", "a-mail"], 0),
+            &out("held", "note", "orchestrator", &["human:peer", "a-mail"], 0),
             &none,
         )
         .expect("held");
@@ -1627,7 +1821,7 @@ mod tests {
             vec![
                 ("note", "a-flow"),
                 ("held", "a-mail"),
-                ("held", "human:nick")
+                ("held", "human:peer")
             ]
         );
         assert!(
@@ -1665,7 +1859,7 @@ mod tests {
         };
         send(
             &mut s,
-            &out("m", "note", "orchestrator", &["human:nick", "a-flow"], 0),
+            &out("m", "note", "orchestrator", &["human:peer", "a-flow"], 0),
             &flow,
         )
         .expect("m");
@@ -1675,7 +1869,7 @@ mod tests {
         assert!(has_body(&mut s, "m"), "the human's hold keeps the body");
         assert!(s.expire_due(2 * DAY - 1).expect("held").acks.is_empty());
         let second = s.expire_due(2 * DAY).expect("hold over");
-        assert_eq!(second.acks[0].mailbox, "human:nick");
+        assert_eq!(second.acks[0].mailbox, "human:peer");
         assert!(!has_body(&mut s, "m"));
     }
 
@@ -1685,13 +1879,13 @@ mod tests {
         let mut s = dir.store();
         send(
             &mut s,
-            &out("old", "note", "orchestrator", &["a-flow", "human:nick"], 0),
+            &out("old", "note", "orchestrator", &["a-flow", "human:peer"], 0),
             &SendFlow::default(),
         )
         .expect("old");
         let replace = |id: &str, at: u64| {
             (
-                out(id, "note", "orchestrator", &["a-flow", "human:nick"], at),
+                out(id, "note", "orchestrator", &["a-flow", "human:peer"], at),
                 SendFlow {
                     supersedes: vec!["old".into()],
                     ..SendFlow::default()
@@ -1714,7 +1908,7 @@ mod tests {
         assert_eq!(
             deliveries(&mut s, "old")[1],
             (
-                "human:nick".into(),
+                "human:peer".into(),
                 "acked".into(),
                 Some("mdkg".into()),
                 Some("supersede".into())
@@ -1724,13 +1918,13 @@ mod tests {
         // A human who acks first makes the deferred ack a no-op.
         send(
             &mut s,
-            &out("old2", "note", "orchestrator", &["human:nick"], 0),
+            &out("old2", "note", "orchestrator", &["human:peer"], 0),
             &SendFlow::default(),
         )
         .expect("old2");
         send(
             &mut s,
-            &out("new2", "note", "orchestrator", &["human:nick"], 1),
+            &out("new2", "note", "orchestrator", &["human:peer"], 1),
             &SendFlow {
                 supersedes: vec!["old2".into()],
                 ..SendFlow::default()
@@ -1739,18 +1933,18 @@ mod tests {
         .expect("new2");
         let inbox = s
             .inbox(&InboxQuery {
-                mailboxes: vec!["human:nick".into()],
+                mailboxes: vec!["human:peer".into()],
                 now_ms: 2,
                 ..InboxQuery::default()
             })
             .expect("inbox");
         let listed: Vec<Shown> = inbox.messages.iter().map(Shown::of).collect();
-        s.mark_shown(&listed, &["human:nick".into()], 2)
+        s.mark_shown(&listed, &["human:peer".into()], 2)
             .expect("shown");
         s.ack(
             &["old2".into()],
-            &["human:nick".into()],
-            "human:nick",
+            &["human:peer".into()],
+            "human:peer",
             None,
             None,
             2,
@@ -1761,11 +1955,66 @@ mod tests {
         s.verify_log().expect("the chain holds");
     }
 
+    /// KERNELFIRST M1 F1: a legacy lowercase `human:` mailbox the person
+    /// grammar refuses (`human:Ana`) keeps its hold through expiry and
+    /// supersession, as before the shared grammar.
+    #[test]
+    fn a_legacy_human_mailbox_keeps_its_hold() {
+        let dir = Scratch::new("hold-legacy");
+        let mut s = dir.store();
+        let flow = SendFlow {
+            expires: Some(Expiry::After(HOUR)),
+            ..SendFlow::default()
+        };
+        send(
+            &mut s,
+            &out("m", "note", "orchestrator", &["human:Ana", "a-flow"], 0),
+            &flow,
+        )
+        .expect("m");
+        let first = s.expire_due(HOUR).expect("agent copy");
+        assert_eq!(first.acks.len(), 1);
+        assert_eq!(first.acks[0].mailbox, "a-flow");
+        assert!(has_body(&mut s, "m"), "the hold keeps the body");
+        send(
+            &mut s,
+            &out("old", "note", "orchestrator", &["a-flow", "human:Ana"], 0),
+            &SendFlow::default(),
+        )
+        .expect("old");
+        let effects = send(
+            &mut s,
+            &out(
+                "new",
+                "note",
+                "orchestrator",
+                &["a-flow", "human:Ana"],
+                HOUR,
+            ),
+            &SendFlow {
+                supersedes: vec!["old".into()],
+                ..SendFlow::default()
+            },
+        )
+        .expect("new");
+        assert_eq!(effects.acks.len(), 1, "only the agent's copy");
+        assert_eq!(deliveries(&mut s, "old")[1].1, "delivered");
+        assert!(has_body(&mut s, "old"), "the hold keeps the body");
+        assert!(s.expire_due(2 * DAY - 1).expect("held").acks.is_empty());
+        let late = s.expire_due(2 * DAY).expect("hold over");
+        assert!(late.acks.iter().all(|a| a.mailbox == "human:Ana"));
+        assert_eq!(
+            late.acks.len(),
+            2,
+            "the expiry and the deferred supersession"
+        );
+    }
+
     #[test]
     fn a_durable_human_delivery_waits_for_its_hold_whatever_its_expiry() {
         let dir = Scratch::new("hold-durable");
         let mut s = dir.store();
-        let mut o = out("d", "note", "orchestrator", &["human:nick"], 0);
+        let mut o = out("d", "note", "orchestrator", &["human:peer"], 0);
         o.retention = Retention::Durable;
         o.human_hold_days = 7;
         send(
@@ -1803,7 +2052,7 @@ mod tests {
             )
             .expect("request");
             let tx = s.conn.transaction().expect("tx");
-            crate::entries::open_review_from_mail_in(
+            crate::entries::opening::open_review_from_mail_in(
                 &tx,
                 &node(NODE_A),
                 "review",
@@ -1813,6 +2062,10 @@ mod tests {
                 id,
                 0,
                 None,
+                &Default::default(),
+                crate::entries::rounds::RoundKind::Code,
+                None,
+                &NoGit,
             )
             .expect("round");
             tx.commit().expect("commit");
@@ -1875,7 +2128,7 @@ mod tests {
         )
         .expect("request");
         let tx = s.conn.transaction().expect("tx");
-        let opened = crate::entries::open_review_from_mail_in(
+        let opened = crate::entries::opening::open_review_from_mail_in(
             &tx,
             &node(NODE_A),
             "review",
@@ -1885,6 +2138,10 @@ mod tests {
             id,
             0,
             None,
+            &Default::default(),
+            crate::entries::rounds::RoundKind::Code,
+            None,
+            &NoGit,
         )
         .expect("round")
         .is_some();
@@ -1899,7 +2156,7 @@ mod tests {
         assert!(request_with_round(&mut s, "rr", Some(Expiry::After(HOUR))));
         // A second node of the same request, or a resend, opens nothing.
         let tx = s.conn.transaction().expect("tx");
-        let again = crate::entries::open_review_from_mail_in(
+        let again = crate::entries::opening::open_review_from_mail_in(
             &tx,
             &node(NODE_B),
             "review",
@@ -1909,6 +2166,10 @@ mod tests {
             "rr",
             0,
             None,
+            &Default::default(),
+            crate::entries::rounds::RoundKind::Code,
+            None,
+            &NoGit,
         )
         .expect("again");
         tx.commit().expect("commit");
@@ -2101,7 +2362,7 @@ mod tests {
     fn a_deferred_supersession_never_sends_an_expiry_notice() {
         let dir = Scratch::new("deferred-notice");
         let mut s = dir.store();
-        let mut ask = out("q1", "question", "a-flow", &["human:nick"], 0);
+        let mut ask = out("q1", "question", "a-flow", &["human:peer"], 0);
         ask.human_hold_days = 1;
         send(
             &mut s,
@@ -2114,7 +2375,7 @@ mod tests {
         )
         .expect("q1");
         // Superseded inside the hold: deferred until the hold ends.
-        let mut again = out("q2", "question", "a-flow", &["human:nick"], 10);
+        let mut again = out("q2", "question", "a-flow", &["human:peer"], 10);
         again.human_hold_days = 1;
         send(
             &mut s,
@@ -2176,7 +2437,7 @@ mod tests {
             "ask",
             "question",
             "a-flow",
-            &["orchestrator", "human:nick"],
+            &["orchestrator", "human:peer"],
             0,
         );
         ask.human_hold_days = 10;
@@ -2227,7 +2488,7 @@ mod tests {
             .map(|a| (a.message_id.as_str(), a.mailbox.as_str()))
             .filter(|(id, _)| *id == "ask")
             .collect();
-        assert_eq!(human, vec![("ask", "human:nick")]);
+        assert_eq!(human, vec![("ask", "human:peer")]);
         s.verify_log().expect("the chain holds");
     }
 
@@ -2271,5 +2532,50 @@ mod tests {
         )
         .expect("b2");
         assert!(effects.superseded.is_empty());
+    }
+
+    /// `Task:` and `Fixes:` lines: a `Fixes:` line names each
+    /// finding id it lists, split by commas or spaces, for every node a
+    /// `Task:` line of the same commit names, with the commits naming it
+    /// in the order read; a token that's no finding id is skipped, and a
+    /// commit with no `Task:` line ties its fixes to no node.
+    #[test]
+    fn trailers_tie_each_fix_to_its_own_commits_task() {
+        let a = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
+        let b = "task-01a1878e-3e6f-710b-9d01-000000000000";
+        let commits = vec![
+            (
+                "c3".to_string(),
+                format!("fix again\n\nTask: {a}\nFixes: F1\n").into_bytes(),
+            ),
+            (
+                "c2".to_string(),
+                format!("two\n\nTask: {a}\nTask: {b}\nFixes: F1, F2 #12 Q3 F0\n").into_bytes(),
+            ),
+            ("c1".to_string(), b"none\n\nFixes: F7\n".to_vec()),
+            (
+                "c0".to_string(),
+                format!("only\n\nTask: {a}\n").into_bytes(),
+            ),
+        ];
+        let t = trailers(&commits);
+        let ua = "01a1878e-3e6f-710b-9d01-68d002aed3e3".to_string();
+        let ub = "01a1878e-3e6f-710b-9d01-000000000000".to_string();
+        assert_eq!(t.tasks, [ua.clone(), ub.clone()].into());
+        let fixes = |pairs: &[(&str, &[&str])]| -> BTreeMap<String, Vec<String>> {
+            pairs
+                .iter()
+                .map(|(f, cs)| (f.to_string(), cs.iter().map(|c| c.to_string()).collect()))
+                .collect()
+        };
+        assert_eq!(
+            t.fixes,
+            [
+                (ua, fixes(&[("F1", &["c3", "c2"]), ("F2", &["c2"])])),
+                (ub, fixes(&[("F1", &["c2"]), ("F2", &["c2"])])),
+            ]
+            .into()
+        );
+        assert_eq!(trailers(&[]), Trailers::default());
     }
 }

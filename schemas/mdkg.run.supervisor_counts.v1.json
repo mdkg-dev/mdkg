@@ -1,0 +1,174 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "mdkg.run.supervisor_counts.v1",
+  "description": "A supervisor's counters since its process began (a re-exec starts them\nagain, with a new `since_ms`). Counting reads atomics only: it starts\nnothing and polls nothing.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mdkg.run.supervisor_counts.v1"
+    },
+    "since_ms": {
+      "description": "When counting began, in ms since the epoch: this process's image.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "at_ms": {
+      "description": "When these counts were taken, in ms since the epoch.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "spawns": {
+      "$ref": "#/$defs/Spawns"
+    },
+    "wakes": {
+      "$ref": "#/$defs/Wakes"
+    }
+  },
+  "required": [
+    "schema",
+    "since_ms",
+    "at_ms",
+    "spawns",
+    "wakes"
+  ],
+  "$defs": {
+    "Spawns": {
+      "description": "Child processes started, by kind.",
+      "type": "object",
+      "properties": {
+        "harness": {
+          "description": "Harness processes: each turn's harness (`claude`, `codex`,\n`opencode`, or a launch wrapper), each login or version check\n(`claude auth status`, `codex login status`, `--version`), and each\nOpenCode process its preflight starts (version check, private\nserver, API calls).",
+          "$ref": "#/$defs/Starts"
+        },
+        "mdkg_cli": {
+          "description": "mdkg CLI calls (a program named `mdkg` or `mdkg-*`).",
+          "$ref": "#/$defs/Starts"
+        },
+        "git": {
+          "$ref": "#/$defs/Starts"
+        }
+      },
+      "required": [
+        "harness",
+        "mdkg_cli",
+        "git"
+      ]
+    },
+    "Starts": {
+      "description": "Attempts to start a child, and how many started or failed to start.\nA child that started and then exited non-zero counts as started.",
+      "type": "object",
+      "properties": {
+        "attempts": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "started": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "attempts",
+        "started",
+        "failed"
+      ]
+    },
+    "Wakes": {
+      "description": "Mail-wait wakes, and how the latest wait was woken.",
+      "type": "object",
+      "properties": {
+        "rings": {
+          "description": "Wakes by a commit's ring.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "safety_polls": {
+          "description": "Wakes by the safety poll (only on a machine that sets\n`MDKG_WAKE_SAFETY_MS`), or by the poll interval while polling.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "mode": {
+          "description": "`socket` (the doorbell) or `polling`, as of the latest wait; null\nbefore the first.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WakeMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode_reason": {
+          "description": "Why the latest wait polls; null when it doesn't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timers": {
+          "description": "Every timer that wakes this process when nothing happens, by name:\nits interval, its wakes so far and why it exists. The mail wait's\nare `mail_safety_poll` (its wakes as `safety_polls`), its deadline\n(`mail_wait_deadline`) and, while it polls, `mail_stop_look`.\nAbsent from a record an older build wrote.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Timer"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "rings",
+        "safety_polls",
+        "mode",
+        "mode_reason",
+        "timers"
+      ]
+    },
+    "WakeMode": {
+      "type": "string",
+      "enum": [
+        "socket",
+        "polling"
+      ]
+    },
+    "Timer": {
+      "description": "One timer of a supervisor's: the only periodic wakes an idle\nsupervisor has, each named with its reason.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "every_ms": {
+          "description": "Its interval now, in ms.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "wakes": {
+          "description": "Its wakes since this process began.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "every_ms",
+        "wakes",
+        "reason"
+      ]
+    }
+  }
+}

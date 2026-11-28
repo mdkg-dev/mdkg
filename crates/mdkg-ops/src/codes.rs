@@ -152,12 +152,22 @@ mod tests {
                 method: Method::Post,
                 path: "/v1/channels",
             }),
+            mcp_schemas: None,
             input_schema: "mdkg.api.channel.create.request.v1",
             output_schema: "mdkg.api.channel.create.v1",
             keyed: Keyed::Accepted,
             class: Class::Any,
             person: Person::None,
             remote_plan: false,
+            authority_leg: false,
+            idempotent: true,
+            store_opening: crate::registry::StoreOpening::Checked,
+            graph_files: false,
+            needs_actor: true,
+            handler: None,
+            stream: None,
+            when: None,
+            scope: crate::registry::Scope::Graph,
         };
         let ok = Report::ok(serde_json::Value::Null);
         assert_eq!(http_status(Some(&create), &ok), 201);

@@ -1183,7 +1183,7 @@ pub(crate) mod tests {
         Binding {
             graph_id: "graph-1",
             machine_id: "mdkg:machine",
-            human: "human:nick",
+            human: "human:peer",
             kind: PersonKeyKind::Fido2,
             policy,
             commitment: &COMMITMENT,
@@ -1299,20 +1299,20 @@ pub(crate) mod tests {
         let b = binding(Policy::Verified);
         let (handle, evidence) = create(&fake, &b).expect("create");
         handle
-            .save(&evidence, &b, tmp.path(), "nick", &lock)
+            .save(&evidence, &b, tmp.path(), "peer", &lock)
             .expect("save");
         assert!(
             handle
-                .save(&evidence, &b, tmp.path(), "nick", &lock)
+                .save(&evidence, &b, tmp.path(), "peer", &lock)
                 .is_err(),
             "never replaced"
         );
         assert_eq!(
-            Handle::load(tmp.path(), "nick", "graph-1", &lock).expect("load"),
+            Handle::load(tmp.path(), "peer", "graph-1", &lock).expect("load"),
             handle
         );
         let path =
-            device::person_dir(tmp.path(), "nick").join(handle_file("graph-1").expect("file"));
+            device::person_dir(tmp.path(), "peer").join(handle_file("graph-1").expect("file"));
         let text = std::fs::read_to_string(path).expect("read");
         assert!(text.contains("\"policy\": \"uv\""));
         assert!(text.contains("\"evidence\""));
@@ -1329,10 +1329,10 @@ pub(crate) mod tests {
         let b = binding(Policy::Present);
         let (handle, evidence) = create(&fake, &b).expect("create");
         handle
-            .save(&evidence, &b, tmp.path(), "nick", &lock)
+            .save(&evidence, &b, tmp.path(), "peer", &lock)
             .expect("save");
         drop((handle, evidence.clone()));
-        let (again, resent) = resume(tmp.path(), "nick", &b, &lock).expect("resume");
+        let (again, resent) = resume(tmp.path(), "peer", &b, &lock).expect("resume");
         assert_eq!(resent, evidence, "the same evidence, byte for byte");
         let checked = enrol::check(
             &b,
@@ -1352,7 +1352,7 @@ pub(crate) mod tests {
         let b = binding(Policy::Present);
         let (handle, evidence) = create(&fake, &b).expect("create");
         handle
-            .save(&evidence, &b, tmp.path(), "nick", &lock)
+            .save(&evidence, &b, tmp.path(), "peer", &lock)
             .expect("save");
         let other_commitment = [9u8; 32];
         for other in [
@@ -1373,7 +1373,7 @@ pub(crate) mod tests {
                 ..b
             },
         ] {
-            let err = resume(tmp.path(), "nick", &other, &lock).expect_err("refused");
+            let err = resume(tmp.path(), "peer", &other, &lock).expect_err("refused");
             // Another graph has no handle of its own here; the rest find
             // this graph's handle and refuse it.
             let want = if other.graph_id != "graph-1" {
@@ -1397,7 +1397,7 @@ pub(crate) mod tests {
         );
         {
             let held = lock.hold().expect("hold");
-            let dir = device::PersonDir::open(tmp.path(), "nick", true, &held).expect("dir");
+            let dir = device::PersonDir::open(tmp.path(), "peer", true, &held).expect("dir");
             dir.write_new(
                 &held,
                 &handle_file("graph-1").expect("file"),
@@ -1406,8 +1406,8 @@ pub(crate) mod tests {
             .expect("write");
         }
         for err in [
-            Handle::load(tmp.path(), "nick", "graph-1", &lock).expect_err("refused"),
-            resume(tmp.path(), "nick", &binding(Policy::Present), &lock).expect_err("refused"),
+            Handle::load(tmp.path(), "peer", "graph-1", &lock).expect_err("refused"),
+            resume(tmp.path(), "peer", &binding(Policy::Present), &lock).expect_err("refused"),
         ] {
             assert!(
                 err.message.contains("no enrolment evidence"),
@@ -1531,9 +1531,9 @@ pub(crate) mod tests {
             },
         };
         handle
-            .save(&none, &b, tmp.path(), "nick", &lock)
+            .save(&none, &b, tmp.path(), "peer", &lock)
             .expect("save");
-        resume(tmp.path(), "nick", &b, &lock).expect("its own binding resumes");
+        resume(tmp.path(), "peer", &b, &lock).expect("its own binding resumes");
         let other_commitment = [9u8; 32];
         for other in [
             Binding {
@@ -1553,7 +1553,7 @@ pub(crate) mod tests {
                 ..b
             },
         ] {
-            let err = resume(tmp.path(), "nick", &other, &lock).expect_err("refused");
+            let err = resume(tmp.path(), "peer", &other, &lock).expect_err("refused");
             let want = if other.graph_id != "graph-1" {
                 "can't read"
             } else {
@@ -1571,12 +1571,12 @@ pub(crate) mod tests {
         let lock = crate::lock::UserLock::at(&tmp.path().join("locks")).expect("lock");
         let fake = Fake::new(FLAG_UP);
         let b = binding(Policy::Present);
-        let (handle, _) = enrol_credential(&fake, &b, tmp.path(), "nick", &lock).expect("enrols");
+        let (handle, _) = enrol_credential(&fake, &b, tmp.path(), "peer", &lock).expect("enrols");
         assert_eq!(
-            Handle::load(tmp.path(), "nick", "graph-1", &lock).expect("saved"),
+            Handle::load(tmp.path(), "peer", "graph-1", &lock).expect("saved"),
             handle
         );
-        let err = enrol_credential(&fake, &b, tmp.path(), "nick", &lock).expect_err("refused");
+        let err = enrol_credential(&fake, &b, tmp.path(), "peer", &lock).expect_err("refused");
         assert!(err.message.contains("already holds"), "{}", err.message);
     }
 
@@ -1614,12 +1614,12 @@ pub(crate) mod tests {
         };
         assert!(
             handle
-                .save(&at(fit + 1), &b, tmp.path(), "nick", &lock)
+                .save(&at(fit + 1), &b, tmp.path(), "peer", &lock)
                 .is_err(),
             "one over"
         );
         handle
-            .save(&at(fit), &b, tmp.path(), "nick", &lock)
+            .save(&at(fit), &b, tmp.path(), "peer", &lock)
             .expect("exactly at the cap");
     }
 
@@ -1699,7 +1699,7 @@ pub(crate) mod tests {
             &backend,
             &binding(Policy::Present),
             tmp.path(),
-            "nick",
+            "peer",
             &lock,
         )
         .expect("enrols");
@@ -1800,7 +1800,7 @@ pub(crate) mod tests {
                 &backend,
                 &binding(Policy::Present),
                 tmp.path(),
-                "nick",
+                "peer",
                 &lock,
             )
             .expect_err("refused");
@@ -1817,7 +1817,7 @@ pub(crate) mod tests {
             &backend,
             &binding(Policy::Present),
             tmp.path(),
-            "nick",
+            "peer",
             &lock,
         )
         .expect("enrols");
@@ -1832,14 +1832,14 @@ pub(crate) mod tests {
             kind: PersonKeyKind::File,
             ..binding(Policy::Present)
         };
-        assert!(enrol_credential(&backend, &b, tmp.path(), "nick", &lock).is_err());
+        assert!(enrol_credential(&backend, &b, tmp.path(), "peer", &lock).is_err());
         assert_eq!(
             backend.1.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "no credential"
         );
         assert!(
-            !device::person_dir(tmp.path(), "nick")
+            !device::person_dir(tmp.path(), "peer")
                 .join(handle_file("graph-1").expect("file"))
                 .exists(),
             "no handle"
@@ -1861,20 +1861,20 @@ pub(crate) mod tests {
             graph_id: "graph-2",
             ..a
         };
-        let (ha, _) = enrol_credential(&fake, &a, tmp.path(), "nick", &lock).expect("graph A");
-        let (hb, _) = enrol_credential(&other, &b, tmp.path(), "nick", &lock).expect("graph B too");
+        let (ha, _) = enrol_credential(&fake, &a, tmp.path(), "peer", &lock).expect("graph A");
+        let (hb, _) = enrol_credential(&other, &b, tmp.path(), "peer", &lock).expect("graph B too");
         assert_ne!(ha.public_key, hb.public_key, "distinct credentials");
         assert_eq!(
-            Handle::load(tmp.path(), "nick", "graph-1", &lock).expect("A"),
+            Handle::load(tmp.path(), "peer", "graph-1", &lock).expect("A"),
             ha
         );
         assert_eq!(
-            Handle::load(tmp.path(), "nick", "graph-2", &lock).expect("B"),
+            Handle::load(tmp.path(), "peer", "graph-2", &lock).expect("B"),
             hb
         );
-        resume(tmp.path(), "nick", &a, &lock).expect("A resumes");
-        resume(tmp.path(), "nick", &b, &lock).expect("B resumes");
-        let err = enrol_credential(&fake, &a, tmp.path(), "nick", &lock).expect_err("A again");
+        resume(tmp.path(), "peer", &a, &lock).expect("A resumes");
+        resume(tmp.path(), "peer", &b, &lock).expect("B resumes");
+        let err = enrol_credential(&fake, &a, tmp.path(), "peer", &lock).expect_err("A again");
         assert!(err.message.contains("this graph's"), "{}", err.message);
         assert!(handle_file("../x").is_err() && handle_file("").is_err());
         assert!(
@@ -1882,17 +1882,17 @@ pub(crate) mod tests {
             "lowercase only (Claude #9899)"
         );
         // Graph A's handle copied under graph 3's name isn't graph 3's.
-        let dir = device::person_dir(tmp.path(), "nick");
+        let dir = device::person_dir(tmp.path(), "peer");
         let copied = dir.join(handle_file("graph-3").expect("file"));
         fs::copy(dir.join(handle_file("graph-1").expect("file")), &copied).expect("copy");
-        let err = Handle::load(tmp.path(), "nick", "graph-3", &lock).expect_err("refused");
+        let err = Handle::load(tmp.path(), "peer", "graph-3", &lock).expect_err("refused");
         assert!(err.message.contains("another graph's"), "{}", err.message);
         // Over an enrolled graph's handle: refused, and the hint says to
         // revoke that graph's old key first (Terra #10099).
         let b_file = dir.join(handle_file("graph-2").expect("file"));
         fs::remove_file(&b_file).expect("rm");
         fs::copy(dir.join(handle_file("graph-1").expect("file")), &b_file).expect("copy over B");
-        let err = Handle::load(tmp.path(), "nick", "graph-2", &lock).expect_err("refused");
+        let err = Handle::load(tmp.path(), "peer", "graph-2", &lock).expect_err("refused");
         let hint = err.hint.as_deref().expect("hint");
         // Both must be there: None < Some would pass a dropped step
         // (Terra #10276).
@@ -1907,17 +1907,17 @@ pub(crate) mod tests {
         let lock = crate::lock::UserLock::at(&tmp.path().join("locks")).expect("lock");
         {
             let held = lock.hold().expect("hold");
-            let dir = device::PersonDir::open(tmp.path(), "nick", true, &held).expect("dir");
+            let dir = device::PersonDir::open(tmp.path(), "peer", true, &held).expect("dir");
             dir.write_new(&held, LEGACY_FILE_NAME, b"{}")
                 .expect("write");
         }
         let fake = Fake::new(FLAG_UP);
         let b = binding(Policy::Present);
         for err in [
-            enrol_credential(&fake, &b, tmp.path(), "nick", &lock)
+            enrol_credential(&fake, &b, tmp.path(), "peer", &lock)
                 .map(|_| ())
                 .expect_err("enrol"),
-            resume(tmp.path(), "nick", &b, &lock)
+            resume(tmp.path(), "peer", &b, &lock)
                 .map(|_| ())
                 .expect_err("resume"),
         ] {
@@ -1961,7 +1961,7 @@ pub(crate) mod tests {
             &Panicking,
             &binding(Policy::Present),
             tmp.path(),
-            "nick",
+            "peer",
             &lock,
         )
         .expect_err("contained");
@@ -1976,7 +1976,7 @@ pub(crate) mod tests {
                 .is_some_and(|h| h.contains("may now hold a credential"))
         );
         assert!(
-            !device::person_dir(tmp.path(), "nick")
+            !device::person_dir(tmp.path(), "peer")
                 .join(handle_file("graph-1").expect("f"))
                 .exists()
         );
@@ -2037,7 +2037,7 @@ pub(crate) mod tests {
                         backend.as_ref(),
                         &binding(Policy::Present),
                         &state,
-                        "nick",
+                        "peer",
                         &lock,
                     )
                     .is_ok()

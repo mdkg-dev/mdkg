@@ -298,6 +298,46 @@ impl Ledger {
         assert_eq!(out.status.code(), Some(0), "mdkg {args:?}: {v:#}");
         v
     }
+
+    /// One MCP `tools/call` of `tool` as `actor`: the envelope it answers.
+    fn mcp_call(&self, actor: &str, tool: &str, arguments: Value) -> Value {
+        use std::io::{Read as _, Write as _};
+        let mut child = self
+            .env(&mut Command::new(BIN))
+            .args([
+                "--root",
+                self.repo.to_str().expect("root"),
+                "--as",
+                actor,
+                "mcp",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("mdkg mcp");
+        let call = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments}});
+        let mut stdin = child.stdin.take().expect("stdin");
+        writeln!(stdin, "{call}").expect("write call");
+        drop(stdin);
+        let mut out = String::new();
+        child
+            .stdout
+            .take()
+            .expect("stdout")
+            .read_to_string(&mut out)
+            .expect("read reply");
+        child.wait().expect("mcp exits");
+        let reply: Value = serde_json::from_str(out.lines().next().expect("a reply"))
+            .unwrap_or_else(|e| panic!("not one JSON reply ({e}): {out}"));
+        let text = reply["result"]["content"]
+            .as_array()
+            .and_then(|c| c.last())
+            .and_then(|c| c["text"].as_str())
+            .unwrap_or_else(|| panic!("no text result: {reply}"));
+        serde_json::from_str(text).expect("an envelope")
+    }
 }
 
 /// States recorded in an existing store reach `req list` and `pack`: met
@@ -443,4 +483,100 @@ up to 3 times (verify: second)\n";
     let statement = items[3]["statement"].as_str().expect("statement");
     assert!(statement.contains("(verify: first)"), "{out}");
     std::fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+/// `req list` reads several nodes, or every node with requirements
+/// (`--all`), with every state from one store read: a list per node,
+/// tagged by node; one node named prints today's shape.
+#[test]
+fn req_list_reads_several_nodes_or_all_of_them() {
+    const B: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e4";
+    const PLAIN: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e5";
+    let f = Ledger::new(
+        "# Requirements\n\n- R1: The writer shall render.\n- R2: The reader shall parse.\n",
+    );
+    for (id, file, body) in [
+        (
+            B,
+            "task-b.md",
+            "# Requirements\n\n- R1: The store shall keep it.\n",
+        ),
+        (PLAIN, "task-plain.md", "No requirements.\n"),
+    ] {
+        let text = format!(
+            "---\nid: {id}\ntype: task\ntitle: {file}\nstatus: todo\n\
+             created: 2026-10-29T00:00:00.000Z\nupdated: 2026-10-29T00:00:00.000Z\n---\n{body}"
+        );
+        let path = format!(".mdkg/work/{file}");
+        for root in [f.repo.clone(), f.repo.join(".worktrees/graph")] {
+            std::fs::write(root.join(&path), &text).expect("node");
+            let r = root.to_str().expect("root");
+            f.git(&["-C", r, "add", &path]);
+            f.git(&["-C", r, "commit", "-qm", &path]);
+        }
+    }
+    let head = f.git(&["rev-parse", "HEAD"]);
+    for (node, state) in [(LEDGER_NODE, "met"), (B, "unmet")] {
+        f.ok(
+            "rev",
+            &["entry", "req", node, "R1", "--state", state, "--at", &head],
+        );
+    }
+    let lists = |out: &Value| -> Vec<(String, Vec<(String, String)>)> {
+        out["data"]["nodes"]
+            .as_array()
+            .unwrap_or_else(|| panic!("a list per node: {out:#}"))
+            .iter()
+            .map(|n| {
+                let reqs = n["requirements"]
+                    .as_array()
+                    .expect("requirements")
+                    .iter()
+                    .map(|r| {
+                        (
+                            r["id"].as_str().expect("id").to_string(),
+                            r["state"].as_str().unwrap_or("unknown").to_string(),
+                        )
+                    })
+                    .collect();
+                (n["node"].as_str().expect("node").to_string(), reqs)
+            })
+            .collect()
+    };
+    let pair = |id: &str, state: &str| (id.to_string(), state.to_string());
+    let ledger = (
+        LEDGER_NODE.to_string(),
+        vec![pair("R1", "met"), pair("R2", "unverified")],
+    );
+    let b = (B.to_string(), vec![pair("R1", "unmet")]);
+    let out = f.ok("rev", &["req", "list", "--all"]);
+    assert!(codes(&out).is_empty(), "{out}");
+    assert_eq!(lists(&out), [ledger.clone(), b.clone()]);
+    let out = f.ok("rev", &["req", "list", B, LEDGER_NODE]);
+    assert_eq!(lists(&out), [b, ledger]);
+    // One node: today's shape.
+    let out = f.ok("rev", &["req", "list", LEDGER_NODE]);
+    assert!(out["data"].get("nodes").is_none(), "{out}");
+    assert_eq!(out["data"]["requirements"][0]["state"], "met", "{out}");
+    // The MCP tool answers each as the CLI does.
+    for (arguments, words) in [
+        (serde_json::json!({"all": true}), vec!["--all"]),
+        (
+            serde_json::json!({"node": [B, LEDGER_NODE]}),
+            vec![B, LEDGER_NODE],
+        ),
+        (serde_json::json!({"node": LEDGER_NODE}), vec![LEDGER_NODE]),
+    ] {
+        let mut argv = vec!["req", "list"];
+        argv.extend(&words);
+        let cli = f.ok("rev", &argv);
+        let mcp = f.mcp_call("rev", "req_list", arguments.clone());
+        assert_eq!(mcp, cli, "{arguments}");
+    }
+    let refused = f.mcp_call(
+        "rev",
+        "req_list",
+        serde_json::json!({"all": true, "node": B}),
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
 }

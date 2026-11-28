@@ -13,7 +13,10 @@
 
 mod git_hook;
 mod git_serve;
+mod machine;
 mod serve;
+
+pub(crate) use machine::MachineShowData;
 
 pub(crate) use serve::{ServeData, ServeStatusData};
 
@@ -21,20 +24,22 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use clap::{Args, Subcommand};
+use mdkg_api::ErrorKind;
+use mdkg_api::graph_ref::Authority;
 use mdkg_format::{Code, Diagnostic};
-use mdkg_graph::ErrorKind;
 
 use crate::output;
 
 #[derive(Debug, Subcommand)]
 pub enum ServeCommand {
-    /// Serve this graph's coordinator over its socket and, when asked,
-    /// TLS; `serve status` tells whether it runs.
+    /// Serve this graph over a Unix socket and optional loopback TCP.
+    ///
+    /// The network API is still a draft. Use `serve status` to check whether
+    /// the local API is running.
     Serve(serve::ServeArgs),
-    /// This machine's identity and the graph's enrolled machines (not
-    /// built yet).
-    #[command(hide = true)]
-    Machine(Stub),
+    /// This machine: its harnesses and whether each is signed in
+    /// (`machine show`). Enrolment commands aren't built yet.
+    Machine(machine::MachineArgs),
     /// People's keys for acting over the network: enroll, approve, list,
     /// revoke (not built yet).
     #[command(hide = true)]
@@ -106,8 +111,11 @@ impl Stub {
 impl ServeCommand {
     fn stub(&self) -> Option<&Stub> {
         match self {
-            ServeCommand::Machine(s) | ServeCommand::Person(s) | ServeCommand::Remote(s) => Some(s),
-            ServeCommand::Serve(_) | ServeCommand::GitServe(_) | ServeCommand::GitHook(_) => None,
+            ServeCommand::Person(s) | ServeCommand::Remote(s) => Some(s),
+            ServeCommand::Serve(_)
+            | ServeCommand::Machine(_)
+            | ServeCommand::GitServe(_)
+            | ServeCommand::GitHook(_) => None,
         }
     }
 
@@ -121,7 +129,7 @@ impl ServeCommand {
                 ..
             }) => "serve.status",
             ServeCommand::Serve(_) => "serve",
-            ServeCommand::Machine(_) => "machine",
+            ServeCommand::Machine(a) => a.name(),
             ServeCommand::Person(_) => "person",
             ServeCommand::Remote(_) => "remote",
             ServeCommand::GitServe(_) => "git-serve",
@@ -133,6 +141,7 @@ impl ServeCommand {
     pub fn json(&self) -> bool {
         match self {
             ServeCommand::Serve(a) => a.json(),
+            ServeCommand::Machine(a) => a.json(),
             _ => self.stub().is_some_and(Stub::json),
         }
     }
@@ -140,7 +149,7 @@ impl ServeCommand {
 
 /// Runs a command that needs no graph, before main.rs looks for one:
 /// `Some(exit)` when it ran, `None` to go on to [`run`] with the graph.
-pub fn early(_root: Option<&Path>, c: &ServeCommand) -> Option<u8> {
+pub fn early(root: Option<&Path>, c: &ServeCommand) -> Option<u8> {
     match c {
         ServeCommand::GitServe(a) => Some(match this_mdkg() {
             Ok(exe) => git_serve::serve(
@@ -176,6 +185,7 @@ pub fn early(_root: Option<&Path>, c: &ServeCommand) -> Option<u8> {
         }
         // serve needs the graph and its store.
         ServeCommand::Serve(_) => None,
+        ServeCommand::Machine(a) if a.built() => Some(machine::show(root, a.json())),
         _ => Some(not_built(c)),
     }
 }
@@ -188,80 +198,19 @@ fn this_mdkg() -> std::io::Result<std::path::PathBuf> {
 /// Runs a command with the graph at `root` and the checked actor. `gate` is
 /// the committed authority main read in ref mode, where `root` is the
 /// checkout and holds no graph config.
-pub fn run(
-    root: &Path,
-    _actor: Option<String>,
-    gate: Option<&mdkg_graph::graphref::Authority>,
-    c: &ServeCommand,
-) -> u8 {
+pub fn run(root: &Path, _actor: Option<String>, gate: Option<&Authority>, c: &ServeCommand) -> u8 {
     match c {
         ServeCommand::Serve(a) => {
             if let Some(gate) = gate
                 && a.action.is_none()
+                && let Err(e) = mdkg_api::serve::ref_mode_root(root, &gate.graph_id)
             {
-                match nested_root(root, &gate.graph_id) {
-                    Ok(None) => (),
-                    Ok(Some(at)) => {
-                        return refused(
-                            a.json(),
-                            format!("serve can't serve the nested graph at {at} in ref mode yet"),
-                        );
-                    }
-                    // Unknown is refused: started under this graph's id,
-                    // served calls could reach the root graph (#15491).
-                    Err(why) => {
-                        return refused(
-                            a.json(),
-                            format!(
-                                "serve can't tell whether {} is the checkout top: {why}",
-                                root.display()
-                            ),
-                        );
-                    }
-                }
+                return output::emit("serve", a.json(), output::Report::<()>::failed(e), |_| {});
             }
             serve::run(root, gate, a)
         }
         _ => not_built(c),
     }
-}
-
-/// The ref-mode graph `graph_id`'s root below the checkout top, when it
-/// isn't the top: its recorded root, as the authority reader normalizes
-/// it, or `root` itself when that isn't the top. An error when neither the
-/// records nor git can say.
-fn nested_root(root: &Path, graph_id: &str) -> Result<Option<String>, String> {
-    use mdkg_graph::graphref;
-    let recorded = graphref::resolve(root)
-        .map_err(|e| e.message)?
-        .and_then(|g| g.graph_roots.get(graph_id).cloned())
-        .map(|r| graphref::normalize_root(&r))
-        .filter(|r| !r.is_empty());
-    if recorded.is_some() {
-        return Ok(recorded);
-    }
-    let at = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-    let top = crate::coord::graph_git::git::toplevel(&at)
-        .and_then(std::fs::canonicalize)
-        .map_err(|e| e.to_string())?;
-    Ok((at != top).then(|| at.display().to_string()))
-}
-
-/// Served calls run the CLI, which binds a ref-mode clone's root graph:
-/// a nested graph's requests would reach that one instead.
-fn refused(json: bool, message: String) -> u8 {
-    let d = Diagnostic::error(Code::ApiUnsupported, message)
-        .with_hint("serve the repository's root graph: run serve without --root");
-    output::emit(
-        "serve",
-        json,
-        output::Report::<()> {
-            data: None,
-            diagnostics: vec![d],
-            failure: Some(ErrorKind::Usage),
-        },
-        |_| {},
-    )
 }
 
 fn not_built(c: &ServeCommand) -> u8 {
@@ -285,40 +234,6 @@ fn not_built(c: &ServeCommand) -> u8 {
 mod tests {
     use clap::Parser;
 
-    /// Review #15621: when git can't name the checkout top (here, a
-    /// repository marked bare, where `--show-toplevel` fails), the nested
-    /// check is an error, never "not nested". The authority reader runs
-    /// the same lookup first, so this fails there; the later lookup can
-    /// only fail on a transient fault after it.
-    #[test]
-    fn an_unknown_checkout_top_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("mdkg-serve-top-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir(&dir).expect("dir");
-        // The fixture's git reads no inherited repository or config
-        // variable (GIT_DIR, GIT_CONFIG and the rest): every GIT_* goes.
-        let git = |args: &[&str]| {
-            let mut cmd = std::process::Command::new("git");
-            for (key, _) in std::env::vars_os() {
-                if key.to_string_lossy().starts_with("GIT_") {
-                    cmd.env_remove(key);
-                }
-            }
-            cmd.args(args)
-                .current_dir(&dir)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .status()
-                .expect("git")
-        };
-        let init = git(&["init", "-q"]);
-        assert!(init.success());
-        let bare = git(&["config", "core.bare", "true"]);
-        assert!(bare.success());
-        let found = super::nested_root(&dir, "01a19fa0-0000-7000-8000-000000000003");
-        std::fs::remove_dir_all(&dir).ok();
-        assert!(found.is_err(), "{found:?}");
-    }
-
     use crate::{Cli, Command};
 
     fn parse(args: &[&str]) -> super::ServeCommand {
@@ -341,7 +256,9 @@ mod tests {
                 "serve",
                 false,
             ),
-            (&["machine", "show", "--json"], "machine", true),
+            (&["machine", "show", "--json"], "machine.show", true),
+            (&["machine", "show"], "machine.show", false),
+            (&["machine", "list", "--pending", "--json"], "machine", true),
             (
                 &["machine", "approve", "m1", "--code", "12345678"],
                 "machine",
@@ -377,7 +294,12 @@ mod tests {
         // serve is built: it needs the graph and its store.
         assert_eq!(super::early(None, &parse(&["serve"])), None);
         assert_eq!(super::early(None, &parse(&["serve", "status"])), None);
-        for args in [&["machine"][..], &["person"], &["remote"]] {
+        for args in [
+            &["machine"][..],
+            &["machine", "approve", "m1"],
+            &["person"],
+            &["remote"],
+        ] {
             let c = parse(args);
             assert_eq!(super::early(None, &c), Some(1), "{args:?}");
         }

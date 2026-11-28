@@ -100,6 +100,11 @@
               "mailbox": {
                 "type": "string",
                 "description": "A canonical resource path (A2)."
+              },
+              "age_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Milliseconds from the message's send to this ack, on records that carry it."
               }
             },
             "required": [

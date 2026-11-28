@@ -7,6 +7,8 @@ use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
+mod common;
+
 struct Fixture {
     dir: PathBuf,
     root: PathBuf,
@@ -31,20 +33,35 @@ impl Fixture {
         path
     }
     fn project(&self) -> PathBuf {
-        self.git(&["init", "-q", "-b", "main"]);
-        let path = self.write(
-            "project/.mdkg/config.json",
-            &json!({
-                "schema_version":3, "format_version":"0.7",
-                "graph_id":"0192f3a0-0000-7000-8000-000000000000"
-            }),
+        common::template::copy(
+            "config-commands-project",
+            &[],
+            |repo| {
+                self.git_in(repo, &["init", "-q", "-b", "main"]);
+                fs::create_dir_all(repo.join(".mdkg")).expect("graph");
+                fs::write(
+                    repo.join(".mdkg/config.json"),
+                    json!({
+                        "schema_version":3, "format_version":"0.7",
+                        "graph_id":"0192f3a0-0000-7000-8000-000000000000"
+                    })
+                    .to_string(),
+                )
+                .expect("config");
+                self.git_in(repo, &["add", "-A", "--", ".mdkg"]);
+                self.git_in(repo, &["commit", "-q", "-m", "fixture graph"]);
+                common::template::names_none(repo, &self.dir);
+            },
+            &self.root,
         );
-        self.commit_graph();
-        path
+        self.root.join(".mdkg/config.json")
     }
     fn git(&self, args: &[&str]) -> Output {
+        self.git_in(&self.root, args)
+    }
+    fn git_in(&self, repo: &Path, args: &[&str]) -> Output {
         let out = Command::new("git")
-            .current_dir(&self.root)
+            .current_dir(repo)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.dir)
@@ -385,6 +402,56 @@ fn show_uses_one_graph_ref_for_config_and_all_harness_definitions() {
         assert!(!missing.status.success());
         let missing: Value = serde_json::from_slice(&missing.stdout).unwrap();
         assert_eq!(missing["diagnostics"][0]["code"], "graph.ref_missing");
+    }
+}
+
+#[test]
+fn show_reads_a_new_graph_commit_on_the_next_call_in_either_mode() {
+    for ref_mode in [false, true] {
+        let f = Fixture::new();
+        let definition = |model: &str| {
+            f.write(
+                "project/.mdkg/agents/worker.json",
+                &json!({
+                    "schema":"mdkg.agent.v1", "harness":"codex",
+                    "role":"worker", "model":model
+                }),
+            );
+            f.commit_graph();
+            if ref_mode {
+                f.git(&["update-ref", "refs/heads/mdkg-graph", "HEAD"]);
+            }
+        };
+        f.project();
+        // A user layer that sets neither agents nor orchestration, so the
+        // override check's short way is taken too.
+        f.write("home/.config/mdkg/config.json", &json!({"projections":{}}));
+        definition("first-model");
+        if ref_mode {
+            for key in [
+                "mdkg.graph.ref",
+                "mdkg.graph.0192f3a0-0000-7000-8000-000000000000.ref",
+            ] {
+                f.git(&["config", "--local", key, "refs/heads/mdkg-graph"]);
+            }
+        }
+        let first = f.show();
+        assert_eq!(
+            first["data"]["values"]["agents"]["worker"]["model"], "first-model",
+            "{first}"
+        );
+        definition("second-model");
+        let second = f.show();
+        assert_eq!(
+            second["data"]["values"]["agents"]["worker"]["model"], "second-model",
+            "ref mode {ref_mode}: {second}"
+        );
+        if ref_mode {
+            assert_ne!(
+                second["data"]["graph"]["commit"],
+                first["data"]["graph"]["commit"]
+            );
+        }
     }
 }
 
@@ -1338,6 +1405,72 @@ fn doctor_flags_invalid_ack_grace() {
     assert_eq!(code, 0, "{validate}");
 }
 
+/// A registered root folder ref mode doesn't read is refused over MCP when
+/// the graph cache is already at the graph ref's tip too: the cached fast
+/// path refuses it as the full binding does, never serving the cached
+/// graph (review of the moved reads, F1).
+#[test]
+fn a_current_cache_doesnt_serve_a_registered_root_folder() {
+    let f = Fixture::new();
+    f.initialized();
+    let id = f.config()["graph_id"]
+        .as_str()
+        .expect("graph id")
+        .to_owned();
+    f.git(&["update-ref", "refs/heads/mdkg-graph", "HEAD"]);
+    for (key, value) in [
+        ("mdkg.graph.ref".to_owned(), "refs/heads/mdkg-graph"),
+        (format!("mdkg.graph.{id}.ref"), "refs/heads/mdkg-graph"),
+    ] {
+        f.git(&["config", "--local", &key, value]);
+    }
+    // A CLI read binds the cache at the tip.
+    let (code, listed) = f.json(&["list", "--json"]);
+    assert_eq!(code, 0, "{listed}");
+    let dir_key = format!("mdkg.graph.{id}.dir");
+    f.git(&["config", "--local", &dir_key, "knowledge"]);
+    let mut mcp = f
+        .command(&["mcp"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start mcp");
+    {
+        use std::io::Write as _;
+        let mut stdin = mcp.stdin.take().expect("stdin");
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "list", "arguments": {}}});
+        writeln!(stdin, "{call}").expect("write");
+    }
+    let out = mcp.wait_with_output().expect("mcp exits at end of input");
+    let reply: Value = serde_json::from_str(
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .unwrap_or_else(|| panic!("no reply; exit {:?}", out.status)),
+    )
+    .expect("one JSON reply");
+    let text = reply["result"]["content"]
+        .as_array()
+        .and_then(|c| c.last())
+        .and_then(|c| c["text"].as_str())
+        .unwrap_or_else(|| panic!("{reply}"));
+    let listed: Value = serde_json::from_str(text).expect("envelope");
+    assert_eq!(listed["ok"], false, "{listed}");
+    assert_eq!(
+        listed["diagnostics"][0]["code"], "config.invalid",
+        "{listed}"
+    );
+    assert!(
+        listed["diagnostics"][0]["message"]
+            .as_str()
+            .expect("message")
+            .contains(&dir_key),
+        "{listed}"
+    );
+}
+
 /// Terra #16037: ref mode binds the repository-root graph at `.mdkg`, so
 /// doctor and `config show` refuse a registered root folder elsewhere
 /// (`mdkg.graph.<id>.dir`) instead of passing a graph no command opens.
@@ -1941,4 +2074,235 @@ fn show_explains_project_only_coordination() {
         let text = f.output(&["config", "show", "--effective"]);
         assert!(String::from_utf8_lossy(&text.stderr).contains(warning));
     }
+}
+
+impl Fixture {
+    fn metadata(&self) -> (Value, String) {
+        let out = self.output(&["config", "metadata", "--json"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let text = String::from_utf8(out.stdout).expect("UTF-8 output");
+        (serde_json::from_str(&text).expect("parse response"), text)
+    }
+}
+
+/// `config metadata` names the graph, its aliases and agents and where each
+/// layer was read, and no value of any layer: not an agent's instructions,
+/// model or env names, nor an entry the display rules would let through.
+#[test]
+fn metadata_names_identity_aliases_and_agents_without_any_value() {
+    let f = Fixture::new();
+    let project = f.project();
+    let mut value: Value = serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
+    value["workspaces"] = json!({"root": {"path": ".", "enabled": true, "mdkg_dir": ".mdkg"}});
+    value["subgraphs"] = json!({"vendor_docs": {"source_path": "vendor/docs"}});
+    value["agents"] = json!({
+        "scout": {"harness": "opencode", "role": "worker", "model": "SYNTHETIC_INLINE_MODEL"}
+    });
+    fs::write(&project, value.to_string()).unwrap();
+    for (name, harness) in [("worker", "codex"), ("lead", "claude")] {
+        f.write(
+            format!("project/.mdkg/agents/{name}.json"),
+            &json!({
+                "schema": "mdkg.agent.v1", "harness": harness, "role": "worker",
+                "model": "SYNTHETIC_MODEL",
+                "instructions": "Use SYNTHETIC_PLAIN_PASSPHRASE horse battery staple to sign in.",
+                "policy": {"env": {"allow": ["SYNTHETIC_ENV_NAME"]}}
+            }),
+        );
+    }
+    // Keys that themselves look like credentials are shown by label.
+    let url_key = concat!("https://someone:SYNTHETIC_KEY_PASS", "@example.test/x");
+    let header_key = concat!("Authorization: Bearer SYNTHETIC_", "HEADER_KEY");
+    let user = f.write(
+        "home/.config/mdkg/config.json",
+        &json!({
+            "agents": {"worker": {"model": "SYNTHETIC_USER_MODEL"}, url_key: "SYNTHETIC_ACTOR"},
+            "workspaces": {url_key: "SYNTHETIC_WORKSPACE", "api_token": "SYNTHETIC_PLAIN"},
+            "subgraphs": {header_key: ["SYNTHETIC_SUBGRAPH"]}
+        }),
+    );
+    let local = f.write(
+        "project/.git/mdkg/config.local.json",
+        &json!({"agents": {"worker": {"model": "SYNTHETIC_LOCAL_MODEL"}}}),
+    );
+    f.commit_graph();
+    let source = f.source();
+    let before = snapshot(&f.dir);
+    let (result, text) = f.metadata();
+    assert!(!text.contains("SYNTHETIC_"), "a value leaked: {text}");
+    assert!(!text.contains("horse battery"), "instructions leaked");
+    assert!(!text.contains("\"values\""), "{text}");
+    let human = f.output(&["config", "metadata"]);
+    assert!(human.status.success());
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(!human.contains("SYNTHETIC_"), "a value leaked: {human}");
+    assert!(human.contains("graph id: 0192f3a0-0000-7000-8000-000000000000"));
+    assert!(
+        human.contains("agent worker: defined in project, file"),
+        "{human}"
+    );
+
+    assert_eq!(result["schema"], "mdkg.config.metadata.v1");
+    let data = &result["data"];
+    assert_eq!(data["graph_id"], "0192f3a0-0000-7000-8000-000000000000");
+    assert_eq!(data["format_version"], "0.7");
+    assert_eq!(data["schema_version"], 3);
+    assert_eq!(data["defaults_version"], "0.7.0");
+    // The graph's workspaces and subgraphs are the project's: optional
+    // layers never add one, so theirs aren't listed.
+    assert_eq!(data["workspaces"], json!(["root"]));
+    assert_eq!(data["subgraphs"], json!(["vendor_docs"]));
+    assert_eq!(
+        data["agents"],
+        json!([
+            {"name": "[redacted key 1]", "defined_in": "user", "file_backed": false,
+             "layers": ["user"]},
+            {"name": "lead", "defined_in": "project", "file_backed": true,
+             "layers": ["project"]},
+            {"name": "scout", "defined_in": "project", "file_backed": false,
+             "layers": ["project"]},
+            {"name": "worker", "defined_in": "project", "file_backed": true,
+             "layers": ["user", "project", "local"]},
+        ])
+    );
+    assert_eq!(
+        data["sources"],
+        json!({"user": user, "project": source, "local": local})
+    );
+    assert!(data.get("graph").is_none(), "checkout mode");
+    assert_eq!(data["store_id"], Value::Null);
+    assert_eq!(snapshot(&f.dir), before, "read-only");
+    assert!(!f.root.join(".git/mdkg/coord.sqlite").exists());
+}
+
+/// In ref mode the identity and agents come from the graph ref, as `config
+/// show` reads them, with the same `graph` block; outside a project the
+/// read is user-only, with no identity.
+#[test]
+fn metadata_reads_the_graph_ref_and_a_user_only_view() {
+    let f = Fixture::new();
+    f.project();
+    f.write(
+        "project/.mdkg/agents/worker.json",
+        &json!({"schema": "mdkg.agent.v1", "harness": "codex", "role": "worker"}),
+    );
+    f.commit_graph();
+    f.git(&["update-ref", "refs/heads/mdkg-graph", "HEAD"]);
+    f.git(&[
+        "config",
+        "--local",
+        "mdkg.graph.ref",
+        "refs/heads/mdkg-graph",
+    ]);
+    f.git(&[
+        "config",
+        "--local",
+        "mdkg.graph.0192f3a0-0000-7000-8000-000000000000.ref",
+        "refs/heads/mdkg-graph",
+    ]);
+    // The checkout's copy differs and is not read.
+    f.write(
+        "project/.mdkg/agents/other.json",
+        &json!({"schema": "mdkg.agent.v1", "harness": "claude", "role": "worker"}),
+    );
+    f.commit_graph();
+    let before = snapshot(&f.dir);
+    let (result, _) = f.metadata();
+    let data = &result["data"];
+    let show = f.show();
+    assert_eq!(data["graph_id"], "0192f3a0-0000-7000-8000-000000000000");
+    // A format 0.7 config with no `workspaces` key has the implied root.
+    assert_eq!(data["workspaces"], json!(["root"]));
+    assert_eq!(data["subgraphs"], json!([]));
+    assert_eq!(data["graph"], show["data"]["graph"]);
+    assert_eq!(data["graph"]["ref"], "refs/heads/mdkg-graph");
+    assert_eq!(data["sources"], show["data"]["sources"]);
+    let names: Vec<&str> = data["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["worker"]);
+    assert_eq!(snapshot(&f.dir), before, "read-only");
+
+    let outside = Fixture::new();
+    let (result, _) = outside.metadata();
+    let data = &result["data"];
+    assert_eq!(data["graph_id"], Value::Null);
+    assert_eq!(data["format_version"], Value::Null);
+    assert_eq!(data["workspaces"], json!([]));
+    assert_eq!(data["agents"], json!([]));
+    assert_eq!(data["sources"]["project"], Value::Null);
+}
+
+/// A failure never quotes the settings: the graph's refusal of an invalid
+/// alias names the alias, and this read keeps only the code and file.
+#[test]
+fn metadata_failure_keeps_the_code_and_drops_a_reason_that_quotes_a_value() {
+    let f = Fixture::new();
+    let project = f.project();
+    let mut value: Value = serde_json::from_slice(&fs::read(&project).unwrap()).unwrap();
+    let alias = concat!("SYNTHETIC_", "ALIAS_VALUE");
+    value["workspaces"] = json!({
+        "root": {"path": ".", "enabled": true, "mdkg_dir": ".mdkg"},
+        alias: {"path": "docs", "enabled": true, "mdkg_dir": ".mdkg"}
+    });
+    fs::write(&project, value.to_string()).unwrap();
+    f.commit_graph();
+    let out = f.output(&["config", "metadata", "--json"]);
+    assert!(!out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("SYNTHETIC_"), "a value leaked: {text}");
+    let result: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(result["ok"], false);
+    assert_eq!(
+        result["diagnostics"][0]["code"], "graph.authority_invalid",
+        "{text}"
+    );
+    assert!(
+        result["diagnostics"][0]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("config show"),
+        "{text}"
+    );
+    let human = f.output(&["config", "metadata"]);
+    assert!(!human.status.success());
+    for stream in [&human.stdout, &human.stderr] {
+        let stream = String::from_utf8_lossy(stream);
+        assert!(!stream.contains("SYNTHETIC_"), "a value leaked: {stream}");
+    }
+    assert!(!out.stderr.windows(10).any(|w| w == b"SYNTHETIC_"));
+}
+
+/// LEASEWAIT R2: the stale threshold for a waiting lease request is a
+/// config key, 15 minutes by default, shown by `config show`, and a
+/// user-layer value replaces it.
+#[test]
+fn the_lease_request_stale_threshold_is_a_config_key_with_a_fifteen_minute_default() {
+    let f = Fixture::new();
+    let shown = f.show();
+    let data = &shown["data"];
+    assert_eq!(
+        data["values"]["orchestration"]["lease_requests"]["stale_after_minutes"], 15,
+        "{shown}"
+    );
+    assert_eq!(
+        data["origins"]["/orchestration/lease_requests/stale_after_minutes"]["layer"], "built_in",
+        "{shown}"
+    );
+    f.write(
+        "home/.config/mdkg/config.json",
+        &json!({"orchestration":{"lease_requests":{"stale_after_minutes":5}}}),
+    );
+    let shown = f.show();
+    assert_eq!(
+        shown["data"]["values"]["orchestration"]["lease_requests"]["stale_after_minutes"], 5,
+        "{shown}"
+    );
 }

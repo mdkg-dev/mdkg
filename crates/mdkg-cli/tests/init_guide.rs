@@ -666,7 +666,7 @@ git update-ref -d refs/remotes/mine/mdkg-graph
 
 #[test]
 fn documented_agent_setup_commits_the_definition_and_runs_from_the_graph_checkout() {
-    let guide = include_str!("../src/init_readme.md");
+    let guide = include_str!("../../mdkg-api/src/init_readme.md");
     let commands = guide
         .split_once("## Start agents\n")
         .expect("start section")
@@ -829,5 +829,129 @@ fn init_writes_committed_files_with_the_umask_s_mode() {
                 & 0o777;
             assert_eq!(mode, want, "{file} under umask {umask}");
         }
+    }
+}
+
+/// Init and install register the node-file merge driver, once however
+/// often they run; with it, two branches' sections appended to one node
+/// file merge, ours first, while two front-matter changes still conflict.
+/// A checkout without it merges node files as git always has.
+#[test]
+fn node_files_merge_both_appended_sections_once_the_driver_is_registered() {
+    let (scratch, path) = fixture("merge-driver");
+    let repo = scratch.0.join("repo");
+    let script = r#"set -eu
+git init -q -b main
+mdkg init --work local >/dev/null
+test "$(git config --get merge.mdkg-node.driver)" = "mdkg merge-driver node %O %A %B %L %P"
+test "$(grep -cx '/work/\*.md merge=mdkg-node' .mdkg/.gitattributes)" = 1
+mdkg validate >/dev/null 2>&1
+mkdir -p .mdkg/work && f=.mdkg/work/fix-login.md
+printf -- '---\nid: task-1\nstatus: todo\n---\n# Overview\n\nFix the login.\n' > "$f"
+cp "$f" base.txt
+git add -A && git commit -qm base && git tag base
+branch() { git checkout -qb "$1" base; cp base.txt "$f"; printf '%s' "$2" >> "$f"; git commit -qam "$1"; }
+edit() { git checkout -qb "$1" base; sed "s/status: todo/status: $1/" base.txt > "$f"; git commit -qam "$1"; }
+branch a '
+# Progress (a)
+'
+branch b '
+# Progress (b)
+'
+git merge -q --no-edit a
+{ cat base.txt; printf '\n# Progress (b)\n\n# Progress (a)\n'; } | cmp - "$f"
+edit done
+edit backlog
+if git merge -q --no-edit done; then echo "front matter merged"; exit 1; fi
+grep -q '^<<<<<<< ours$' "$f"
+grep -qx 'status: backlog' "$f"
+grep -qx 'status: done' "$f"
+git merge --abort
+echo CASE unregistered
+git config --unset merge.mdkg-node.driver
+branch c '
+# Progress (c)
+'
+if git merge -q --no-edit a; then echo "merged without the driver"; exit 1; fi
+git merge --abort
+echo CASE init on the existing graph
+mdkg init >/dev/null
+test "$(git config --get merge.mdkg-node.driver)" = "mdkg merge-driver node %O %A %B %L %P"
+test "$(grep -cx '/work/\*.md merge=mdkg-node' .mdkg/.gitattributes)" = 1
+git config --unset merge.mdkg-node.driver
+echo CASE install
+mdkg install >/dev/null
+mdkg install >/dev/null
+test "$(git config --get merge.mdkg-node.driver)" = "mdkg merge-driver node %O %A %B %L %P"
+test "$(grep -cx '/work/\*.md merge=mdkg-node' .mdkg/.gitattributes)" = 1
+git merge -q --no-edit a
+{ cat base.txt; printf '\n# Progress (c)\n\n# Progress (a)\n'; } | cmp - "$f"
+"#;
+    let (ok, output) = sh(&scratch, &path, &repo, script);
+    assert!(ok, "{output}");
+}
+
+/// The README's quick start, read from README.md and run as written: its
+/// setup block once and its task block twice, at the repository's top and
+/// in a subfolder. Every step exits 0 (`set -e`), the task is done with
+/// the body `--body-file -` gave it, and the rerun finds that same task by
+/// its request id rather than making a second.
+#[test]
+fn readme_quick_start_runs_verbatim_and_again() {
+    let readme = include_str!("../../../README.md");
+    let section = readme
+        .split_once("## Quick start\n")
+        .expect("quick start section")
+        .1;
+    let section = section.split_once("\n## ").map_or(section, |(s, _)| s);
+    let blocks: Vec<&str> = section
+        .split("```sh\n")
+        .skip(1)
+        .map(|block| block.split_once("\n```").expect("end of shell block").0)
+        .collect();
+    let [setup, task] = blocks[..] else {
+        panic!("the quick start is a setup block and a task block: {blocks:?}");
+    };
+    for (subdir, bucket) in [("", "root"), ("nested folder", "at-nested folder")] {
+        let (scratch, path) = fixture("readme-quick-start");
+        let repo = scratch.0.join("repo");
+        let graph = repo.join(subdir);
+        fs::create_dir_all(&graph).expect("graph folder");
+        let (ok, output) = sh(
+            &scratch,
+            &path,
+            &repo,
+            "set -eux\ngit init -q -b main\ngit commit -q --allow-empty -m Initial\n",
+        );
+        assert!(ok, "{output}");
+        let (ok, output) = sh(
+            &scratch,
+            &path,
+            &graph,
+            &format!("set -eux\n{setup}\n{task}\n"),
+        );
+        assert!(ok, "{bucket}: {output}");
+        let work = repo.join(".git/mdkg/work").join(bucket);
+        let done = |work: &std::path::Path| {
+            let names: Vec<String> = fs::read_dir(work)
+                .unwrap_or_else(|e| panic!("{}: {e}", work.display()))
+                .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+                .filter(|name| name.starts_with("task-"))
+                .collect();
+            assert_eq!(names, ["task-check-the-git-version.md"], "{bucket}");
+            let text = fs::read_to_string(work.join(&names[0])).expect("the task");
+            let (front, body) = text
+                .strip_prefix("---\n")
+                .and_then(|t| t.split_once("\n---\n"))
+                .expect("front matter");
+            assert!(front.lines().any(|l| l == "status: done"), "{text}");
+            assert_eq!(body, "# Overview\n\nRun git --version.\n", "{text}");
+        };
+        done(&work);
+
+        let (ok, output) = sh(&scratch, &path, &graph, &format!("set -eux\n{task}\n"));
+        assert!(ok, "{bucket} rerun: {output}");
+        assert!(output.contains("already made"), "{bucket} rerun: {output}");
+        done(&work);
     }
 }

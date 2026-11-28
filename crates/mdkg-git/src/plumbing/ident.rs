@@ -1,0 +1,135 @@
+//! The time a commit or a ref's log entry is dated with now, as `git var
+//! GIT_COMMITTER_IDENT` prints it after the identity (`<epoch> <+zzzz>`),
+//! computed in-process: the seconds since the epoch and this process's
+//! local time zone (`TZ`, as git takes it).
+
+/// A moment as git writes it in an identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    /// Seconds since the Unix epoch.
+    pub seconds: i64,
+    /// The local time zone's offset from UTC, in minutes east.
+    pub offset_minutes: i32,
+}
+
+impl Stamp {
+    /// Now, in the local time zone, when it is one git and this process
+    /// agree on ([`zone_agrees_with_git`]); `None` otherwise, when git's own
+    /// answer is the one to use.
+    pub fn now() -> Option<Self> {
+        zone_agrees_with_git().then(|| {
+            let now = gix::date::Time::now_local_or_utc();
+            Stamp {
+                seconds: now.seconds,
+                offset_minutes: now.offset / 60,
+            }
+        })
+    }
+
+    /// `<epoch> <+zzzz>`, as git prints it.
+    pub fn render(&self) -> String {
+        let sign = if self.offset_minutes < 0 { '-' } else { '+' };
+        let minutes = self.offset_minutes.abs();
+        format!(
+            "{} {sign}{:02}{:02}",
+            self.seconds,
+            minutes / 60,
+            minutes % 60
+        )
+    }
+}
+
+/// Date both sides of a direct ref update as the same committer. Explicit
+/// dates outside the formats we can read unambiguously are Git's to handle.
+pub(super) fn reflog_time(offset_minutes: i32) -> Option<gix::date::Time> {
+    let Some(date) = std::env::var_os("GIT_COMMITTER_DATE").filter(|date| !date.is_empty()) else {
+        return Some(gix::date::Time::new(
+            super::now_seconds(),
+            offset_minutes * 60,
+        ));
+    };
+    let date = date.to_str()?.trim();
+    let raw = date.strip_prefix('@').unwrap_or(date);
+    let mut fields = raw.split_ascii_whitespace();
+    let first = fields.next()?;
+    if first.bytes().all(|b| b.is_ascii_digit()) {
+        let seconds: i64 = first.parse().ok()?;
+        let zone = fields.next();
+        if fields.next().is_some() || (seconds < 100_000_000 && (raw == date || zone.is_none())) {
+            return None;
+        }
+        let Some(zone) = zone else {
+            // The identity has Git's resolved local offset for this date.
+            return Some(gix::date::Time::new(seconds, offset_minutes * 60));
+        };
+        let (sign, digits) = zone.split_at_checked(1)?;
+        if !matches!(sign, "+" | "-")
+            || digits.len() != 4
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let hours: i32 = digits[..2].parse().ok()?;
+        let minutes: i32 = digits[2..].parse().ok()?;
+        if hours >= 24 || minutes >= 60 {
+            return None;
+        }
+        let offset = (hours * 60 + minutes) * 60;
+        return Some(gix::date::Time::new(
+            seconds,
+            if sign == "-" { -offset } else { offset },
+        ));
+    }
+    // A calendar date needs a time and an explicit zone. Git resolves
+    // other forms itself, including calendar dates in the caller's zone.
+    let (clock, zone) = date.rsplit_once(['+', '-'])?;
+    if !clock.contains(':')
+        || !matches!(
+            zone.as_bytes(),
+            [h1, h2, m1, m2] | [h1, h2, b':', m1, m2]
+                if [h1, h2, m1, m2].into_iter().all(u8::is_ascii_digit)
+        )
+    {
+        return None;
+    }
+    let time = gix::date::parse(date, None).ok()?;
+    (time.seconds >= 0 && time.offset % 60 == 0).then_some(time)
+}
+
+/// Where the zone files both git (the C library) and this process read
+/// a `TZ` name from, when no `TZDIR` names another.
+const ZONEINFO: &str = "/usr/share/zoneinfo";
+
+/// Whether this process dates a moment in the time zone git does: when
+/// `TZ` is unset (both read the system's local zone), or names a zone file
+/// in the time zone database (`Asia/Kolkata`, `:Europe/London`, `UTC`).
+/// Any other `TZ` is left to git: a POSIX rule (`CET-1CEST`, or one with
+/// hours outside 0 to 24), which the C library and jiff read differently,
+/// a path, an empty or unknown name, or one under a `TZDIR`.
+fn zone_agrees_with_git() -> bool {
+    let Some(tz) = std::env::var_os("TZ") else {
+        return true;
+    };
+    if std::env::var_os("TZDIR").is_some() {
+        return false;
+    }
+    let tz = tz.to_string_lossy();
+    let name = tz.strip_prefix(':').unwrap_or(&tz);
+    let named = !name.is_empty()
+        && name.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-+".contains(&b))
+        });
+    let mut magic = [0u8; 4];
+    named
+        && std::fs::File::open(std::path::Path::new(ZONEINFO).join(name))
+            .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic))
+            .is_ok_and(|()| &magic == b"TZif")
+}
+
+#[cfg(test)]
+mod tests;

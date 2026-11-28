@@ -98,23 +98,23 @@ fn title_has(title: &str, words: &[String]) -> bool {
     !words.is_empty() && words.iter().all(|w| title.contains(w.as_str()))
 }
 
-/// Resolves a handle to one node's qid:
-/// 1. an exact 0.6.0 id, qid or identity ref, as 0.6.0 resolves them;
-/// 2. lane 1's order over 0.7 ids: a full id or ref, a `legacy_id`, a
-///    unique UUID prefix (4+ hex digits, type optional);
-/// 3. a title fragment, over every node.
-///
-/// A title fragment matches titles holding every word, ignoring case; one
-/// title equal to the whole handle wins over the rest. `ws` limits every
-/// step to one workspace.
-pub fn resolve_handle(index: &Index, handle: &str, ws: Option<&str>) -> Resolution {
+/// Resolves a handle by its id alone: steps 1 and 2 of [`resolve_handle`],
+/// never a title fragment. For text that names nodes only by id, such as a
+/// skill's include markers and rule citations.
+pub fn resolve_id(index: &Index, handle: &str, ws: Option<&str>) -> Resolution {
+    by_id(index, handle, ws).unwrap_or_else(|| Resolution::Missing(Vec::new()))
+}
+
+/// Steps 1 and 2 of [`resolve_handle`]: what the handle names by id, or
+/// None when only a title fragment could still match it.
+fn by_id(index: &Index, handle: &str, ws: Option<&str>) -> Option<Resolution> {
     let handle = mdkg_format::js::trim(handle);
     if handle.is_empty() {
-        return Resolution::Missing(Vec::new());
+        return Some(Resolution::Missing(Vec::new()));
     }
     match resolve_qid(index, handle, ws) {
         Resolution::Missing(candidates) if candidates.is_empty() => {}
-        found => return found,
+        found => return Some(found),
     }
     let handles = Handles::new(index, ws);
     let to_qids = |matches: &[Candidate]| -> Vec<String> {
@@ -125,22 +125,40 @@ pub fn resolve_handle(index: &Index, handle: &str, ws: Option<&str>) -> Resoluti
     match handle::resolve(handle, index.graph_id, &handles) {
         handle::Resolution::Found { candidate, via, .. } if via != Via::Title => {
             if let Some(qid) = handles.qid(&candidate.id) {
-                return Resolution::Ok(qid);
+                return Some(Resolution::Ok(qid));
             }
         }
         handle::Resolution::Ambiguous { matches, via } if via != Via::Title => {
-            return Resolution::Ambiguous(to_qids(&matches));
+            return Some(Resolution::Ambiguous(to_qids(&matches)));
         }
-        handle::Resolution::OtherGraph(_) => return Resolution::Missing(Vec::new()),
+        handle::Resolution::OtherGraph(_) => return Some(Resolution::Missing(Vec::new())),
         // A full id or ref that names no node is final (format 0.7,
         // section 6): never a title.
         handle::Resolution::NotFound if NodeRef::parse(handle).is_ok() => {
-            return Resolution::Missing(Vec::new());
+            return Some(Resolution::Missing(Vec::new()));
         }
-        // Titles are matched below, once, across 0.7 nodes and nodes still
-        // on 0.6.0 ids (which HandleIndex can't name), by the same rules.
+        // Titles are matched by `resolve_handle`, once, across 0.7 nodes
+        // and nodes still on 0.6.0 ids (which HandleIndex can't name), by
+        // the same rules.
         _ => {}
     }
+    None
+}
+
+/// Resolves a handle to one node's qid:
+/// 1. an exact 0.6.0 id, qid or identity ref, as 0.6.0 resolves them;
+/// 2. lane 1's order over 0.7 ids: a full id or ref, a `legacy_id`, a
+///    unique UUID prefix (4+ hex digits, type optional);
+/// 3. a title fragment, over every node.
+///
+/// A title fragment matches titles holding every word, ignoring case; one
+/// title equal to the whole handle wins over the rest. `ws` limits every
+/// step to one workspace.
+pub fn resolve_handle(index: &Index, handle: &str, ws: Option<&str>) -> Resolution {
+    if let Some(found) = by_id(index, handle, ws) {
+        return found;
+    }
+    let handle = mdkg_format::js::trim(handle);
     let words = title_words(handle);
     let lower = handle.to_lowercase();
     let titled: Vec<&IndexNode> = index

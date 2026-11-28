@@ -231,6 +231,55 @@ fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
     )
 }
 
+#[test]
+fn every_migration_mode_exits_one_when_config_is_missing() {
+    let scratch = scratch();
+    let message = format!("no .mdkg/config.json at {}", scratch.0.display());
+    let hint = "run from the repository root, pass --root <path>, or run `mdkg init`";
+    let text = format!("error config.missing: {message}\n  hint: {hint}\n");
+    // The base build's output, with the scratch path encoded as a JSON string.
+    let json = format!(
+        r#"{{
+  "schema": "mdkg.migrate.v1",
+  "ok": false,
+  "diagnostics": [
+    {{
+      "code": "config.missing",
+      "severity": "error",
+      "message": {message},
+      "hint": {hint}
+    }}
+  ]
+}}
+"#,
+        message = serde_json::to_string(&message).expect("JSON message"),
+        hint = serde_json::to_string(hint).expect("JSON hint"),
+    );
+    for mode in [
+        &["--dry-run"][..],
+        &["--apply", "saved-plan"],
+        &["--rollback"],
+        &["--status"],
+    ] {
+        for (flags, stdout, stderr) in [
+            (&[][..], "", text.as_str()),
+            (&["--json"][..], json.as_str(), ""),
+        ] {
+            let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+                .arg("--root")
+                .arg(&scratch.0)
+                .args(["--as", "a", "migrate"])
+                .args(mode)
+                .args(flags)
+                .output()
+                .expect("run mdkg");
+            assert_eq!(out.status.code(), Some(1), "{mode:?} {flags:?}");
+            assert_eq!(out.stdout, stdout.as_bytes(), "{mode:?} {flags:?}");
+            assert_eq!(out.stderr, stderr.as_bytes(), "{mode:?} {flags:?}");
+        }
+    }
+}
+
 fn codes(envelope: &Value) -> Vec<String> {
     envelope["diagnostics"]
         .as_array()
@@ -238,6 +287,62 @@ fn codes(envelope: &Value) -> Vec<String> {
         .flatten()
         .filter_map(|d| d["code"].as_str().map(String::from))
         .collect()
+}
+
+#[test]
+fn migration_modes_accept_legacy_flags_they_do_not_use() {
+    let dir = scratch();
+    let repo = repo(&dir, "repo");
+    let (code, plan) = run(&repo, &["migrate", "--dry-run"]);
+    assert_eq!(code, 0, "{plan}");
+    assert_eq!(plan["data"]["stage"], "planned");
+    let hash = plan["data"]["plan"].as_str().expect("plan hash");
+
+    // These are the refusal envelopes from the base build.
+    let refusal = |diagnostic| {
+        serde_json::json!({
+            "schema": "mdkg.migrate.v1",
+            "ok": false,
+            "diagnostics": [diagnostic],
+        })
+    };
+    let status = refusal(serde_json::json!({
+        "code": "migrate.not_migrated",
+        "severity": "error",
+        "message": "this worktree has no migration",
+        "hint": "start with `migrate --dry-run`",
+    }));
+    let rollback = refusal(serde_json::json!({
+        "code": "migrate.not_migrated",
+        "severity": "error",
+        "message": "this worktree has no migration to roll back",
+    }));
+    let apply = refusal(serde_json::json!({
+        "code": "migrate.plan_mismatch",
+        "severity": "error",
+        "message": format!("the graph's plan is {hash}, not the one given (work history: git)"),
+        "hint": "run `migrate --dry-run` again and review the new plan; a plan made with --work-history needs the same option on --apply",
+    }));
+    for (args, exit, expected) in [
+        (&["migrate", "--dry-run", "--rewrite-refs"][..], 0, &plan),
+        (&["migrate", "--dry-run", "--force"][..], 0, &plan),
+        (&["migrate", "--status", "--force"][..], 3, &status),
+        (&["migrate", "--status", "--rewrite-refs"][..], 3, &status),
+        (
+            &["migrate", "--rollback", "--rewrite-refs"][..],
+            3,
+            &rollback,
+        ),
+        (
+            &["migrate", "--apply", "sha256:00", "--force"][..],
+            5,
+            &apply,
+        ),
+    ] {
+        let (code, output) = run(&repo, args);
+        assert_eq!(code, exit, "{args:?}: {output}");
+        assert_eq!(&output, expected, "{args:?}");
+    }
 }
 
 /// Every file under `dir` (but `.git`), with its bytes.
@@ -1113,7 +1218,7 @@ fn planned_task2_with(repo: &Path, refs: &str, extra: &[&str]) -> String {
         .to_string()
 }
 
-const SPIKE: &str = "---\nid: spike-1\ntype: spike\ntitle: Look into it\nstatus: todo\nx_acme_owner: nick\ncreated: 2026-10-20\nupdated: 2026-10-20\n---\n";
+const SPIKE: &str = "---\nid: spike-1\ntype: spike\ntitle: Look into it\nstatus: todo\nx_acme_owner: peer\ncreated: 2026-10-20\nupdated: 2026-10-20\n---\n";
 
 #[test]
 fn a_ref_to_a_finished_test_on_another_branch_is_kept() {
@@ -1169,7 +1274,7 @@ fn a_ref_to_a_node_another_branch_already_migrated_gets_its_id() {
     let (code, out) = run(&other, &["migrate", "--apply", &hash]);
     assert_eq!(code, 0, "{out}");
     let migrated = fs::read_to_string(other.join(".mdkg/work/spike-1-look.md")).expect("spike");
-    assert!(migrated.contains("x-acme.owner: nick"), "{migrated}");
+    assert!(migrated.contains("x-acme.owner: peer"), "{migrated}");
     let spike_id = migrated
         .lines()
         .find_map(|l| l.strip_prefix("id: ").map(str::to_string))
@@ -1413,7 +1518,13 @@ fn a_store_this_build_cant_open_stops_the_migration_first() {
     let repo = repo(&dir, "repo");
     let (code, out) = run(&repo, &["claim", "task-2"]);
     assert_eq!(code, 0, "{out}");
-    // An older schema: a build-folder binary may not upgrade it.
+    // An older schema in a store marked managed (P2PARAMS): this build
+    // may not upgrade it unasked.
+    std::fs::write(
+        repo.join(".git/mdkg/config.local.json"),
+        r#"{"coordination": {"store": {"managed": true}}}"#,
+    )
+    .expect("marker");
     rusqlite::Connection::open(repo.join(".git/mdkg/coord.sqlite"))
         .expect("store")
         .execute("UPDATE meta SET value = '2' WHERE key = 'schema'", [])

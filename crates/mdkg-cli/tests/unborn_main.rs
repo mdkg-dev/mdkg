@@ -79,6 +79,7 @@ fn work_starts_before_the_first_commit() {
     sh(&repo, &["init", "-q", "-b", "main"]);
     let (code, out) = run(&repo, &["init"]);
     assert_eq!(code, 0, "{out}");
+    common::claimable_work_template(&repo, "task");
     let task = ok(&repo, &["new", "task", "First"]);
     let id = task["data"]["node"]["id"].as_str().expect("id").to_string();
     let claimed = ok(&repo, &["claim", &id]);

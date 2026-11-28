@@ -43,7 +43,7 @@ fn outgoing() -> Outgoing {
 }
 fn grant() -> DecisionGrant {
     DecisionGrant {
-        human: "human:nick".into(),
+        human: "human:peer".into(),
         source_file: "/operator/config.json".into(),
         action: "implement".into(),
         node_ref: "dec-0192f3a4-7b2c-7def-8a9b-1c2d3e4f5a6b".into(),
@@ -128,7 +128,7 @@ fn decision_schema_upgrade_is_additive_copied_and_audit_read_never_upgrades() {
         upgraded
             .backup()
             .expect("decision fixture")
-            .ends_with("coord.sqlite.pre-5+msg4-to-5+msg5.sqlite")
+            .ends_with("coord.sqlite.pre-7+msg4-to-7+msg5.sqlite")
     );
     assert_eq!(
         upgraded

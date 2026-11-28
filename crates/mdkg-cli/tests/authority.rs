@@ -41,14 +41,15 @@ fn local_turn_child(program: &Path, root: &Path, config: &Path) -> Command {
 // A verified renewal is ready; only its bounded process-start timeout retries.
 fn local_turn_ready(
     allowance: std::time::Duration,
-    mut renew: impl FnMut() -> Result<u64, mdkg_run::RunError>,
-) -> Result<u64, mdkg_run::RunError> {
+    mut renew: impl FnMut() -> Result<u64, mdkg_session::RunError>,
+) -> Result<u64, mdkg_session::RunError> {
     let start = std::time::Instant::now();
     loop {
         match renew() {
             Err(error)
-                if error.code == mdkg_run::error::CODE_MAIL_FAILED
-                    && error.message.contains("turn lease check timed out")
+                if error.code == mdkg_session::error::CODE_MAIL_FAILED
+                    && error.message.contains("timed out")
+                    && error.message.contains("turn lease check")
                     && start.elapsed() < allowance =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -64,9 +65,9 @@ fn local_turn_readiness_waits_for_verified_renewal() {
     let deadline = local_turn_ready(LOCAL_TURN_STARTUP, || {
         attempts += 1;
         if attempts < 3 {
-            Err(mdkg_run::RunError::failure(
-                mdkg_run::error::CODE_MAIL_FAILED,
-                "can't run fixture: turn lease check timed out",
+            Err(mdkg_session::RunError::failure(
+                mdkg_session::error::CODE_MAIL_FAILED,
+                "`mdkg renew` timed out (not started: no time left) under the turn lease check's 5 s bound",
             ))
         } else {
             Ok(123)
@@ -81,13 +82,16 @@ fn local_turn_readiness_waits_for_verified_renewal() {
 fn local_turn_readiness_never_retries_other_failures() {
     for (code, message) in [
         (
-            mdkg_run::error::CODE_MAIL_FAILED,
+            mdkg_session::error::CODE_MAIL_FAILED,
             "receiver turn lease expired or changed holder",
         ),
         ("coord.authority_failed", "turn lease check timed out"),
-        (mdkg_run::error::CODE_MAIL_FAILED, "invalid JSON contract"),
+        (
+            mdkg_session::error::CODE_MAIL_FAILED,
+            "invalid JSON contract",
+        ),
     ] {
-        let error = mdkg_run::RunError::failure(code, message);
+        let error = mdkg_session::RunError::failure(code, message);
         let mut attempts = 0;
         let result = local_turn_ready(LOCAL_TURN_STARTUP, || {
             attempts += 1;
@@ -100,9 +104,9 @@ fn local_turn_readiness_never_retries_other_failures() {
 
 #[test]
 fn local_turn_readiness_stops_at_its_startup_allowance() {
-    let error = mdkg_run::RunError::failure(
-        mdkg_run::error::CODE_MAIL_FAILED,
-        "can't run fixture: turn lease check timed out",
+    let error = mdkg_session::RunError::failure(
+        mdkg_session::error::CODE_MAIL_FAILED,
+        "`mdkg renew` timed out (not started: no time left) under the turn lease check's 5 s bound",
     );
     let mut attempts = 0;
     let result = local_turn_ready(std::time::Duration::ZERO, || {
@@ -1752,6 +1756,7 @@ fn profile_c_work_leases_renew_here() {
     {
         fs::remove_file(entry.path()).ok();
     }
+    common::claimable_work_template(&s.repo, "task");
     for args in [&["add", "-A"][..], &["commit", "-q", "-m", "profile c"]] {
         let out = isolated(Command::new("git").arg("-C").arg(&s.repo).args(args))
             .output()
@@ -1783,7 +1788,7 @@ fn profile_c_work_leases_renew_here() {
 
 #[test]
 fn receiver_local_turn_renewal_never_starts_configured_authority() {
-    use mdkg_run::Mail;
+    use mdkg_session::mail::Mail;
     if let Some(root) = std::env::var_os(LOCAL_TURN_CHILD) {
         let root = PathBuf::from(root);
         let invoked = root.parent().unwrap().join("authority-invoked");
@@ -1799,7 +1804,7 @@ fn receiver_local_turn_renewal_never_starts_configured_authority() {
             result
         })
         .unwrap();
-        assert!(deadline > mdkg_run::state::now_ms());
+        assert!(deadline > mdkg_format::time::now_ms());
         mail.release("run:alice").unwrap();
         return;
     }

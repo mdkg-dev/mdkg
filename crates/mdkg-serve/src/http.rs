@@ -3,8 +3,8 @@
 //! TLS behind [`Codec`](mdkg_wire::codec::Codec); everything after
 //! parsing is here, through [`HeadExt`].
 
+use mdkg_api::ErrorKind;
 use mdkg_format::Code;
-use mdkg_graph::ErrorKind;
 pub use mdkg_wire::codec::{RequestHead, Response};
 
 use crate::refusal::Refusal;

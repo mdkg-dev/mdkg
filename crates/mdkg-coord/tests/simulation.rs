@@ -43,7 +43,7 @@ const SCOPES: [&str; 6] = [
 ];
 /// `root/b/n` starts absent, so commits create it.
 const LEAVES: [&str; 5] = ["root/a", "root/a/x", "root/a/y", "root/b", "root/b/n"];
-const AGENTS: [&str; 3] = ["claude", "codex", "nick"];
+const AGENTS: [&str; 3] = ["claude", "codex", "peer"];
 
 struct Rng(u64);
 

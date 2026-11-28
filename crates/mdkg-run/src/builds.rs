@@ -11,19 +11,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::RunError;
+use mdkg_session::RunError;
+use mdkg_session::builds::Build;
 
 const SCHEMA: &str = "mdkg.process-build.v1";
 const CAP: u64 = 65536;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Build {
-    pub version: String,
-    pub commit: String,
-    pub dirty: Option<bool>,
-    pub built: String,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -202,7 +194,7 @@ fn folder(run_dir: &Path, create: bool) -> Result<Option<PathBuf>, RunError> {
 }
 
 /// Publish a locked receipt for this process, outside committed agent state.
-/// `run_dir` is the path returned by [`crate::state::run_dir`].
+/// `run_dir` is the path returned by [`mdkg_session::state::run_dir`].
 /// A missing store directory returns `None` without creating it.
 pub fn publish(
     run_dir: &Path,
@@ -244,6 +236,10 @@ pub fn publish(
         .open(&temporary)
         .map_err(|e| RunError::io("can't create build record", e))?;
     let mut write = || -> std::io::Result<()> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "holds the build record while its process is live"
+        )]
         file.lock()?;
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -282,7 +278,8 @@ fn read_live(path: &Path) -> Result<Option<Process>, RunError> {
             "process build record isn't an owned, protected regular file of at most 64 KiB",
         ));
     }
-    match file.try_lock_shared() {
+    let acquired = file.try_lock_shared();
+    match acquired {
         Ok(()) => return Ok(None),
         Err(fs::TryLockError::WouldBlock) => (),
         Err(fs::TryLockError::Error(e)) => {
@@ -601,6 +598,7 @@ mod tests {
             .create_new(true)
             .open(&bad)
             .expect("bad");
+        #[expect(clippy::disallowed_methods, reason = "simulates a live build record")]
         file.lock().expect("lock");
         file.write_all(b"{").expect("write");
         symlink(&bin, d.run().join("builds/link.json")).expect("link");

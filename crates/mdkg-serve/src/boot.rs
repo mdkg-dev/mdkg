@@ -9,7 +9,7 @@
 
 use std::io;
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::random;
 
@@ -46,10 +46,7 @@ impl Default for SystemClocks {
 
 impl Clocks for SystemClocks {
     fn wall_ms(&self) -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
+        mdkg_format::time::now_ms()
     }
 
     fn mono(&self) -> Duration {

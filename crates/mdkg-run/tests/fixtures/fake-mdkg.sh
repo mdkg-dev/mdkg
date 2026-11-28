@@ -7,6 +7,11 @@ root="$2"
 printf '%s\n' "$*" >> "$root/fake.log"
 printf '%s\n' "${MDKG_TRUSTED_COMMON_DIR:-unset}" >> "$root/trusted.log"
 printf '%s\n' "${MDKG_TRUSTED_WORKTREE:-unset}" >> "$root/trusted-worktree.log"
+# A fake-children file stands for children this CLI starts: each of its
+# bytes counts one in the caller's spawn tally.
+if [ -f "$root/fake-children" ] && [ -n "${MDKG_SPAWN_TALLY:-}" ]; then
+  cat "$root/fake-children" >> "$MDKG_SPAWN_TALLY"
+fi
 cmd=""
 for a in "$@"; do
   case "$a" in msg|claim|release) [ -z "$cmd" ] && cmd="$a" ;; inbox|wait|import|ack) [ "$cmd" = msg ] && cmd="msg $a" ;; esac

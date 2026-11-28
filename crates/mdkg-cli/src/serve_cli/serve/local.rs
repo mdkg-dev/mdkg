@@ -26,15 +26,15 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use mdkg_api::ErrorKind;
 use mdkg_format::{Code, Diagnostic};
-use mdkg_graph::ErrorKind;
 use mdkg_ops::wire::Report;
 use mdkg_wire::codec::{
     Closer, Codec, HeadLimits, HttpConnection, Io, ReadError, RequestHead, Response,
 };
 use serde_json::{Value, json};
 
-use crate::output::DiagnosticOut;
+use mdkg_api::envelope::DiagnosticOut;
 
 /// The local socket's capability: a client checks it before using the
 /// unsigned socket, so a later signed one can't be mistaken for it.
@@ -78,7 +78,7 @@ pub enum Peer {
 /// actor it names, is inside an agent turn. `Err` holds the reason. Pid 0
 /// (loopback, which has none) checks the actor alone.
 /// Production's walks the launcher ancestry
-/// (`mdkg_run::approval::outside_turn_from`); tests inject their own.
+/// (`mdkg_session::approval::outside_turn`); tests inject their own.
 pub type TurnCheck = Arc<dyn Fn(u32, &str) -> Result<(), String> + Send + Sync>;
 
 /// Production's turn check for the repository whose git common dir is
@@ -96,7 +96,7 @@ pub type TurnCheck = Arc<dyn Fn(u32, &str) -> Result<(), String> + Send + Sync>;
 /// checks the same way.
 pub fn turn_check(common: std::path::PathBuf) -> TurnCheck {
     Arc::new(move |pid, actor| {
-        mdkg_run::approval::outside_turn_from(&common, actor, &[], false, pid)
+        mdkg_session::approval::outside_turn(&common, actor, &[], false, pid)
     })
 }
 
@@ -137,16 +137,14 @@ pub struct Request<'a> {
     pub cancel: &'a Cancel,
 }
 
-/// When a request's CLI call must stop, killing its child and everything
-/// that started (B4). A long poll is a read, so it stops as soon as its
+/// When a request's call must stop (B4). A long poll is a read, so it stops as soon as its
 /// client goes away or serve starts stopping; any other call runs to its
 /// end, even with its client gone, unless the drain cuts it off.
 #[derive(Debug, Default)]
 pub struct Cancel {
-    /// A long poll: the client went away, or serve is stopping.
-    pub poll: AtomicBool,
-    /// Any call: the drain cut it off.
-    pub call: AtomicBool,
+    /// A long poll: the client went away, or serve is stopping. Shared
+    /// with an in-process call, whose wait it stops.
+    pub poll: std::sync::Arc<AtomicBool>,
     /// The request is a long poll, so what its client sends while it
     /// waits is read and dropped, to see the client go behind it.
     pub long_poll: AtomicBool,
@@ -158,15 +156,14 @@ pub struct Cancel {
 impl Cancel {
     fn reset(&self) {
         self.poll.store(false, Ordering::SeqCst);
-        self.call.store(false, Ordering::SeqCst);
         self.long_poll.store(false, Ordering::SeqCst);
         self.dropped.store(false, Ordering::SeqCst);
     }
 
-    /// The drain's cut: every call stops.
+    /// The drain's cut: a long poll stops; any other call's connection
+    /// is closed.
     fn cut(&self) {
-        self.poll.store(true, Ordering::SeqCst);
-        self.call.store(true, Ordering::SeqCst);
+        mdkg_api::sub::cancel(&self.poll);
     }
 }
 
@@ -195,8 +192,9 @@ pub struct Identity {
     pub graph_id: String,
 }
 
-/// Production's dispatch: `GET /`, `GET /v1/events`, and the CLI's
-/// operations ([`super::ops::Ops`]; `None` in tests that run no CLI).
+/// Production's dispatch: `GET /`, the events stream at its row's route
+/// (`GET /v1/events`, [`super::events::routed`]), and the CLI's operations
+/// ([`super::ops::Ops`]; `None` in tests that run no CLI).
 #[derive(Debug)]
 pub struct Routes {
     pub identity: Identity,
@@ -211,21 +209,21 @@ impl Dispatch for Routes {
         let (method, path) = (req.head.method.as_str(), req.head.path.as_str());
         match (method, path) {
             ("GET", "/") => root(&self.identity).into(),
-            ("GET", super::events::PATH) => {
-                let actor = req
-                    .head
-                    .headers
-                    .iter()
-                    .find(|(n, _)| n == "mdkg-actor")
-                    .map(|(_, v)| v.as_str());
-                match self.watch.open(req.head, actor) {
-                    Ok(stream) => Reply::Stream(stream),
-                    Err(r) => r.into(),
+            _ => match (super::events::routed(method, path), &self.ops) {
+                (Some(op), _) => {
+                    let actor = req
+                        .head
+                        .headers
+                        .iter()
+                        .find(|(n, _)| n == "mdkg-actor")
+                        .map(|(_, v)| v.as_str());
+                    match self.watch.open(op, req.head, actor) {
+                        Ok(stream) => Reply::Stream(stream),
+                        Err(r) => r.into(),
+                    }
                 }
-            }
-            _ => match &self.ops {
-                Some(ops) => ops.answer(req).into(),
-                None => unsupported().into(),
+                (None, Some(ops)) => ops.answer(req).into(),
+                (None, None) => unsupported().into(),
             },
         }
     }
@@ -389,8 +387,6 @@ pub struct Local {
     grace_ended: AtomicBool,
     live: AtomicUsize,
     conns: Mutex<Vec<Weak<Conn>>>,
-    /// Where its requests' children are recorded, for the drain's kill.
-    scope: u64,
 }
 
 impl std::fmt::Debug for Local {
@@ -418,7 +414,6 @@ impl Local {
             grace_ended: AtomicBool::new(false),
             live: AtomicUsize::new(0),
             conns: Mutex::new(Vec::new()),
-            scope: crate::ops_exec::new_scope(),
         })
     }
 
@@ -502,7 +497,6 @@ impl Local {
         self.register(&conn);
         let me = self.clone();
         std::thread::spawn(move || {
-            crate::ops_exec::enter_scope(me.scope);
             let http = me.codec.connection(stream, me.limits.head);
             me.connection(http, &conn, peer);
             conn.closer.close();
@@ -602,7 +596,7 @@ impl Local {
         loop {
             if self.stopping.load(Ordering::SeqCst) {
                 let frame = stream.draining_frame();
-                let _ = http.write_event(None, "mdkg.stream.error", &frame);
+                let _ = http.write_event(None, mdkg_format::event_type::STREAM_ERROR, &frame);
                 break;
             }
             match stream.next(Duration::from_millis(250)) {
@@ -735,7 +729,7 @@ impl Local {
                         gone = ahead.gone || dropped >= AHEAD;
                     }
                     if self.stopping.load(Ordering::SeqCst) || gone {
-                        conn.cancel.poll.store(true, Ordering::SeqCst);
+                        mdkg_api::sub::cancel(&conn.cancel.poll);
                         return;
                     }
                     std::thread::park_timeout(WATCH);
@@ -899,7 +893,7 @@ impl Local {
             if c.claim_cut() {
                 c.closer.close();
             } else {
-                c.cancel.poll.store(true, Ordering::SeqCst);
+                mdkg_api::sub::cancel(&c.cancel.poll);
             }
         }
         let until = Instant::now() + DRAIN_INFLIGHT;
@@ -946,13 +940,6 @@ impl Local {
         {
             std::thread::sleep(POLL);
         }
-        // Whatever child is still live, its owner late past every wait,
-        // is killed now with its process group, so none outlives serve
-        // (orchestrator #15424). Its owner still reaps it.
-        let left = crate::ops_exec::kill_live_groups(self.scope);
-        if left > 0 {
-            super::log::line("warn", "serve.children_killed", json!({"count": left}));
-        }
         outcome
     }
 }
@@ -977,12 +964,12 @@ mod tests {
                 serve_id: "s1".into(),
                 graph_id: "g1".into(),
             },
-            watch: super::super::events::Watch {
-                binary: Arc::new(super::super::binary::Binary::fixed(std::path::Path::new(
+            watch: super::super::events::Watch::new(
+                Arc::new(super::super::binary::Binary::fixed(std::path::Path::new(
                     "/nonexistent",
                 ))),
-                root: ".".into(),
-            },
+                ".".into(),
+            ),
             ops: None,
         };
         let response = |r: Reply| match r {
@@ -1027,12 +1014,12 @@ mod tests {
                 serve_id: "s1".into(),
                 graph_id: "g1".into(),
             },
-            watch: super::super::events::Watch {
-                binary: Arc::new(super::super::binary::Binary::fixed(std::path::Path::new(
+            watch: super::super::events::Watch::new(
+                Arc::new(super::super::binary::Binary::fixed(std::path::Path::new(
                     "/nonexistent",
                 ))),
-                root: ".".into(),
-            },
+                ".".into(),
+            ),
             ops: None,
         };
         let before = mdkg_git::fresh_reads_count();

@@ -1,6 +1,8 @@
 //! Offline receiver integration: the fake Codex records argv, never a model.
+use mdkg_api::hook::mail as hook_mail;
+use mdkg_api::hook::native::{HarnessEvent, HookEvent, StartProvenance};
 use mdkg_run::{
-    hooks::{self, HarnessEvent, HookEvent, HookObservation, ThreadState},
+    hooks::{HookObservation, ThreadState},
     receiver::route,
 };
 use serde_json::{Value, json};
@@ -288,7 +290,7 @@ impl Fixture {
                 },
                 harness_event: Some(event),
                 start_provenance: None,
-                at_ms: mdkg_run::state::now_ms(),
+                at_ms: mdkg_format::time::now_ms(),
             },
         )
         .expect("receiver fixture succeeds");
@@ -422,7 +424,7 @@ fn manual_once_does_not_dispatch_new_mail_after_completion_before_finish() {
     assert_eq!(record["progress"]["ran"], 1);
     assert_eq!(record["finished"], true);
     let watch = record["watch_id"].clone();
-    let reminded = hooks::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap();
+    let reminded = hook_mail::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap();
     // This is the durable snapshot immediately before finish: completion has
     // charged this manual pass, but a crash or failed finish left it unfinished.
     record["finished"] = json!(false);
@@ -445,7 +447,7 @@ fn manual_once_does_not_dispatch_new_mail_after_completion_before_finish() {
     assert_eq!(after["progress"]["ran"], 1);
     assert_eq!(after["finished"], true);
     assert_eq!(
-        hooks::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap(),
+        hook_mail::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap(),
         reminded
     );
     // Once finalization has succeeded, a later manual invocation is new work.
@@ -470,7 +472,7 @@ fn slow_pre_spawn_renewal_still_queues_exactly_once() {
     assert_eq!(attempt.delivery, route::Delivery::Queued);
     assert_eq!(attempt.through, seq);
     assert_eq!(
-        hooks::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap(),
+        hook_mail::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap(),
         seq
     );
 }
@@ -495,7 +497,7 @@ fn pre_spawn_renewal_failure_is_not_sent_and_retryable() {
             );
             assert_eq!(f.calls(), 0);
             assert_eq!(
-                hooks::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap(),
+                hook_mail::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap(),
                 0
             );
             if stage == 4 {
@@ -545,7 +547,7 @@ fn post_spawn_renewal_failure_stays_unknown_and_consumed() {
             route::Delivery::DeliveryUnknown
         );
         assert_eq!(
-            hooks::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap(),
+            hook_mail::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap(),
             seq
         );
         f.fake("exit 0");
@@ -646,7 +648,7 @@ fn early_renewal_failure_preserves_a_previous_unknown_attempt() {
         assert_eq!(after.id, previous.id);
         assert_eq!(after.delivery, route::Delivery::DeliveryUnknown);
         assert_eq!(
-            hooks::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap(),
+            hook_mail::try_reminded_through(&f.root.join(".git"), "alice", SESSION).unwrap(),
             old
         );
         f.fake("exit 0");
@@ -690,7 +692,7 @@ fn queue_uses_only_new_headers_and_leaves_mail_unshown() {
     assert!(!ack.status.success());
     assert!(String::from_utf8_lossy(&ack.stdout).contains("msg.not_shown"));
     // An actual no-mark wait uses the same typed header parser and leaves ack refused.
-    use mdkg_run::Mail;
+    use mdkg_session::mail::Mail;
     let mut mail = mdkg_run::CliMail::new(
         env!("CARGO_BIN_EXE_mdkg").into(),
         f.root.clone(),
@@ -733,7 +735,7 @@ fn definite_spawn_failure_can_be_retried_but_busy_and_conflict_do_not_claim() {
     f.post("question");
     assert_eq!(f.up()["wake"]["status"], "busy");
     assert_eq!(
-        hooks::try_reminded_through(&f.root.join(".git"), "alice", SESSION)
+        hook_mail::try_reminded_through(&f.root.join(".git"), "alice", SESSION)
             .expect("receiver fixture succeeds"),
         0
     );
@@ -741,7 +743,7 @@ fn definite_spawn_failure_can_be_retried_but_busy_and_conflict_do_not_claim() {
     fs::remove_file(&f.program).expect("receiver fixture succeeds");
     assert_eq!(f.up()["wake"]["status"], "not_sent");
     assert_eq!(
-        hooks::try_reminded_through(&f.root.join(".git"), "alice", SESSION)
+        hook_mail::try_reminded_through(&f.root.join(".git"), "alice", SESSION)
             .expect("receiver fixture succeeds"),
         0
     );
@@ -781,8 +783,8 @@ fn corrupted_route_and_reminder_never_dispatch() {
     f.post("note");
     // Direct notes wake; damaged reminder evidence must still refuse dispatch.
     let common = f.root.join(".git");
-    hooks::claim_reminder(&common, "alice", SESSION, 1);
-    let reminder = hooks::dir(&common).join("reminded/alice.json");
+    hook_mail::claim_reminder(&common, "alice", SESSION, 1);
+    let reminder = mdkg_session::hooks::dir(&common).join("reminded/alice.json");
     fs::write(reminder, "broken").expect("receiver fixture succeeds");
     let o = f.call("launcher", &["agents", "up", "alice", "--once"]);
     assert!(String::from_utf8_lossy(&o.stdout).contains("trouble"));
@@ -807,7 +809,7 @@ fn loop_guard_stays_paused_until_explicit_thread_resume() {
     let g = policy.loop_guard.expect("receiver fixture succeeds");
     mdkg_run::supervise::Guard::update(&dir, "alice", false, |guard| {
         for _ in 0..g.turns {
-            guard.record(&g, &key, mdkg_run::state::now_ms());
+            guard.record(&g, &key, mdkg_format::time::now_ms());
         }
         Ok(())
     })
@@ -825,7 +827,7 @@ fn loop_guard_stays_paused_until_explicit_thread_resume() {
 
     assert_eq!(f.calls(), 0);
     assert_eq!(
-        hooks::try_reminded_through(&f.root.join(".git"), "alice", SESSION)
+        hook_mail::try_reminded_through(&f.root.join(".git"), "alice", SESSION)
             .expect("receiver fixture succeeds"),
         0
     );
@@ -1011,6 +1013,10 @@ fn install_and_undo_exclude_interactive_dispatch_after_installation_check() {
         .truncate(false)
         .open(guard_path)
         .unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "blocks installation on its guard"
+    )]
     guard.lock().unwrap();
     let checked = f.root.join("installation-checked");
     let shim = f.root.join("mail-shim");
@@ -1114,8 +1120,8 @@ fn install_holds_idle_interactive_registration_before_writing() {
     f.ready();
     assert!(!f.root.join(".git/mdkg/run/alice.json").exists());
     let common = f.root.join(".git");
-    let path =
-        mdkg_run::install::undo_dir(&common.join("mdkg/install"), &f.cwd).with_extension("lock");
+    let path = mdkg_session::install::record::undo_dir(&common.join("mdkg/install"), &f.cwd)
+        .with_extension("lock");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let lock = fs::OpenOptions::new()
         .read(true)
@@ -1124,6 +1130,10 @@ fn install_holds_idle_interactive_registration_before_writing() {
         .truncate(false)
         .open(path)
         .unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "blocks installation on its undo lock"
+    )]
     lock.lock().unwrap();
     let mut child = f
         .command("installer")
@@ -1139,7 +1149,7 @@ fn install_holds_idle_interactive_registration_before_writing() {
         &mut child,
         "install never held the registered interactive actor",
         || {
-            let record: mdkg_run::state::LeaseRecord =
+            let record: mdkg_session::state::LeaseRecord =
                 serde_json::from_slice(&fs::read(&record_path).ok()?).ok()?;
             (record.holder == holder).then_some(())
         },
@@ -1198,7 +1208,7 @@ fn large_body_batches_are_small_header_pages_and_stay_unshown() {
     if clean_child("large_body_batches_are_small_header_pages_and_stay_unshown") {
         return;
     }
-    use mdkg_run::Mail;
+    use mdkg_session::mail::Mail;
     let f = Fixture::new();
     let body = "x".repeat(63 * 1024);
     let mut ids = Vec::new();
@@ -1316,7 +1326,8 @@ fn supervisor_interruption_stops_a_delayed_queue_and_keeps_reservation() {
             route::Delivery::DeliveryUnknown
         );
         assert!(
-            hooks::try_reminded_through(&f.root.join(".git"), "alice", SESSION).expect("watermark")
+            hook_mail::try_reminded_through(&f.root.join(".git"), "alice", SESSION)
+                .expect("watermark")
                 > 0
         );
     }
@@ -1495,8 +1506,8 @@ fn abandoned_marker_blocks_restart_after_registry_pruning_until_full_resume() {
         &HookObservation {
             event: HookEvent::Start,
             harness_event: Some(HarnessEvent::SessionStart),
-            start_provenance: Some(hooks::StartProvenance::parse(Some("startup"), None)),
-            at_ms: mdkg_run::state::now_ms(),
+            start_provenance: Some(StartProvenance::parse(Some("startup"), None)),
+            at_ms: mdkg_format::time::now_ms(),
         },
     )
     .expect("pending observation");
@@ -1539,7 +1550,7 @@ fn corrupt_registry_refuses_before_reserving_the_reminder() {
     let out = f.call("launcher", &["agents", "up", "alice", "--once"]);
     assert!(String::from_utf8_lossy(&out.stdout).contains("trouble"));
     assert_eq!(
-        hooks::try_reminded_through(&common, "alice", SESSION).expect("reminder"),
+        hook_mail::try_reminded_through(&common, "alice", SESSION).expect("reminder"),
         0
     );
     assert_eq!(f.calls(), 0);
@@ -1558,7 +1569,7 @@ fn incomplete_or_partial_observation_cannot_reuse_old_idle_authority() {
         event: HookEvent::Start,
         harness_event: Some(HarnessEvent::UserPromptSubmit),
         start_provenance: None,
-        at_ms: mdkg_run::state::now_ms(),
+        at_ms: mdkg_format::time::now_ms(),
     };
     let _unfinished =
         route::begin_observation(&f.root.join(".git"), "alice", SESSION, &f.cwd, &observation)
@@ -1598,7 +1609,7 @@ fn legacy_routes_need_a_complete_observation_and_stale_tickets_cannot_clear_pend
         event: HookEvent::Stop,
         harness_event: Some(HarnessEvent::Stop),
         start_provenance: None,
-        at_ms: mdkg_run::state::now_ms(),
+        at_ms: mdkg_format::time::now_ms(),
     };
     let common = f.root.join(".git");
     let first =
@@ -1742,7 +1753,7 @@ fn lease_expiry_during_registry_wait_refuses_queue_and_preserves_takeover() {
         // Clock pinning is scoped to child commands. A normal two-hour lease
         // cannot expire on the way to the lock, regardless of CPU scheduling.
         // Advance only after observing that the receiver holds the route lock.
-        let now = mdkg_run::state::now_ms() + 3_600_000;
+        let now = mdkg_format::time::now_ms() + 3_600_000;
         let clock = f.root.join("coordinator-clock");
         fs::write(&clock, now.to_string()).unwrap();
         let common = f.root.join(".git");
@@ -1751,6 +1762,10 @@ fn lease_expiry_during_registry_wait_refuses_queue_and_preserves_takeover() {
             .write(true)
             .open(common.join("mdkg/hooks/threads.lock"))
             .unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "holds the receiver thread-evidence lock"
+        )]
         registry.lock().unwrap();
         let probe = fs::OpenOptions::new()
             .read(true)
@@ -1770,18 +1785,21 @@ fn lease_expiry_during_registry_wait_refuses_queue_and_preserves_takeover() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        wait_for_ready(
-            &mut child,
-            "receiver never reached registry wait",
-            || match probe.try_lock() {
+        wait_for_ready(&mut child, "receiver never reached registry wait", || {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "probes the receiver observation lock"
+            )]
+            let acquired = probe.try_lock();
+            match acquired {
                 Err(fs::TryLockError::WouldBlock) => Some(()),
                 Ok(()) => {
                     probe.unlock().unwrap();
                     None
                 }
                 Err(e) => panic!("{e}"),
-            },
-        );
+            }
+        });
         let expired = now + 2 * 60 * 60 * 1000 + 1;
         fs::write(&clock, expired.to_string()).unwrap();
         let dir = common.join("mdkg/run");
@@ -1811,8 +1829,10 @@ fn lease_expiry_during_registry_wait_refuses_queue_and_preserves_takeover() {
         assert_eq!(event["data"]["wake"]["status"], "not_sent", "{event}");
         if takeover {
             assert_eq!(
-                serde_json::from_slice::<mdkg_run::state::LeaseRecord>(&fs::read(path).unwrap())
-                    .unwrap(),
+                serde_json::from_slice::<mdkg_session::state::LeaseRecord>(
+                    &fs::read(path).unwrap()
+                )
+                .unwrap(),
                 replacement
             );
             assert_eq!(
@@ -1829,7 +1849,7 @@ fn paused_guard_startup_past_absolute_deadline_does_not_launch() {
     use std::os::unix::process::CommandExt;
     use std::time::Duration;
     let f = Fixture::new();
-    let deadline = mdkg_run::state::now_ms() + 700;
+    let deadline = mdkg_format::time::now_ms() + 700;
     let spec = json!({
         "deadline": deadline,
         "program": f.program, "session": SESSION, "line": "headers"
@@ -1864,7 +1884,7 @@ fn paused_guard_startup_past_absolute_deadline_does_not_launch() {
             .stopped()
     );
     std::thread::sleep(Duration::from_millis(
-        deadline.saturating_sub(mdkg_run::state::now_ms()) + 50,
+        deadline.saturating_sub(mdkg_format::time::now_ms()) + 50,
     ));
     kill_process(pid, Signal::CONT).expect("resume guard after expiry");
     assert_eq!(child.wait().expect("guard refuses").code(), Some(125));
@@ -1889,7 +1909,7 @@ fn absolute_guard_deadline_stops_running_child_and_never_reports_delivery() {
     let release = f.root.join("release-canary");
     let queue_pid = f.root.join("queue-pid");
     f.fake("printf '%s' \"$$\" > \"$QUEUE_PID\"; while [ ! -e \"$RECEIVER_RELEASE\" ]; do /bin/sleep 0.01; done; printf LATE >> \"$RECEIVER_ARGV\"");
-    let deadline = mdkg_run::state::now_ms() + STARTUP_ALLOWANCE.as_millis() as u64 + 1000;
+    let deadline = mdkg_format::time::now_ms() + STARTUP_ALLOWANCE.as_millis() as u64 + 1000;
     let spec = json!({
         "deadline": deadline,
         "program": f.program, "session": SESSION, "line": "headers"
@@ -1926,7 +1946,7 @@ fn absolute_guard_deadline_stops_running_child_and_never_reports_delivery() {
     assert!(!status.success());
     assert_ne!(status.code(), Some(125), "child actually started");
     assert_eq!(f.calls(), 1);
-    let overshoot = mdkg_run::state::now_ms().saturating_sub(deadline);
+    let overshoot = mdkg_format::time::now_ms().saturating_sub(deadline);
     eprintln!("fake queue expiry: guard reaped {overshoot} ms after deadline (5 ms test polling)");
     wait_pid_gone(queue, STARTUP_ALLOWANCE);
     fs::write(release, "go").expect("release only after cancellation");
@@ -1991,7 +2011,7 @@ fn terminating_native_guard_cleans_queue_even_with_stopped_receiver() {
             route::Delivery::DeliveryUnknown
         );
         assert!(
-            hooks::try_reminded_through(&f.root.join(".git"), "alice", SESSION)
+            hook_mail::try_reminded_through(&f.root.join(".git"), "alice", SESSION)
                 .expect("reservation")
                 > 0
         );

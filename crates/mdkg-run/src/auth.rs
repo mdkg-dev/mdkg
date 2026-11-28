@@ -34,10 +34,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::error::{CODE_UNSUPPORTED, RunError};
-use crate::profile::Harness;
+use crate::harness::Adapted as _;
+use mdkg_session::Harness;
+use mdkg_session::error::{CODE_UNSUPPORTED, RunError};
 
 /// Provider key and token variables no agent inherits, by name: the ones
 /// Claude Code, Codex and OpenCode read to bill an API account instead of
@@ -294,7 +295,11 @@ pub fn host_session(name: &std::ffi::OsStr) -> bool {
 /// whether set or not.
 pub fn withheld_vars() -> Vec<std::ffi::OsString> {
     let mut vars: Vec<std::ffi::OsString> = KEY_VARS.iter().map(Into::into).collect();
-    vars.push(crate::supervise::reload::EXEC_ENV.into());
+    vars.extend(
+        crate::supervise::reload::LAUNCHER_ONLY
+            .iter()
+            .map(Into::into),
+    );
     vars.extend(
         std::env::vars_os()
             .map(|(k, _)| k)
@@ -370,12 +375,7 @@ pub struct KeySource {
 
 impl Default for KeySource {
     fn default() -> Self {
-        Self {
-            program: std::env::var_os("MDKG_RUN_SECURITY")
-                .filter(|v| !v.is_empty())
-                .map_or_else(|| PathBuf::from("/usr/bin/security"), PathBuf::from),
-            limit: CHECK_LIMIT,
-        }
+        Self::in_source(&mdkg_session::env::Source::Process)
     }
 }
 
@@ -387,16 +387,31 @@ fn bounded(cmd: &mut Command) -> std::io::Result<std::process::Output> {
 }
 
 fn bounded_within(cmd: &mut Command, limit: Duration) -> std::io::Result<std::process::Output> {
-    crate::turn::output_within(cmd, limit)
+    mdkg_session::bounded::output_within(cmd, limit)
 }
 
 impl KeySource {
+    /// The default source, with `$MDKG_RUN_SECURITY` read from `source`:
+    /// a host's set, or this process's environment.
+    pub fn in_source(source: &mdkg_session::env::Source) -> Self {
+        Self {
+            program: source
+                .var("MDKG_RUN_SECURITY")
+                .filter(|v| !v.is_empty())
+                .map_or_else(|| PathBuf::from("/usr/bin/security"), PathBuf::from),
+            limit: CHECK_LIMIT,
+        }
+    }
+
     /// Whether the Keychain holds an item for `service`, without reading
-    /// its secret.
-    pub fn has(&self, service: &str) -> bool {
+    /// its secret. Its `security` starts as `env` starts a helper
+    /// ([`crate::env::Environment::apply_helper`]): from a host's set,
+    /// never this process's environment.
+    pub fn has(&self, service: &str, env: &crate::env::Environment) -> bool {
+        let mut cmd = Command::new(&self.program);
+        env.apply_helper(&mut cmd);
         bounded_within(
-            Command::new(&self.program)
-                .args(["find-generic-password", "-s", service])
+            cmd.args(["find-generic-password", "-s", service])
                 .stdin(std::process::Stdio::null()),
             self.limit,
         )
@@ -452,9 +467,41 @@ pub fn login_command(h: Harness) -> &'static str {
 
 /// Asks the harness whether it's logged in (`claude auth status --json`,
 /// `codex login status`), through its adapter, which reads the answer from
-/// [`login_probe`]. Prints nothing it says.
+/// [`login_probe`]. Prints nothing it says. A check that can't tell counts
+/// as logged out here, so a turn is refused; [`login_known`] keeps the
+/// difference.
 pub fn login(h: Harness, program: &Path, cwd: &Path, env: &crate::env::Environment) -> Login {
+    login_known(h, program, cwd, env).unwrap_or(Login::Out)
+}
+
+/// As [`login`], but `None` when the check can't tell: it didn't run or
+/// finish, or answered in a way the adapter doesn't know.
+pub fn login_known(
+    h: Harness,
+    program: &Path,
+    cwd: &Path,
+    env: &crate::env::Environment,
+) -> Option<Login> {
     h.adapter().login(program, cwd, env)
+}
+
+/// The first line `<program> --version` prints, run as the login check runs
+/// ([`login_probe`]): `None` when it can't run, doesn't finish in time,
+/// fails or prints nothing, which is how a harness that isn't installed
+/// shows. Control characters are dropped and the line is capped.
+pub fn version(
+    h: Harness,
+    program: &Path,
+    cwd: &Path,
+    env: &crate::env::Environment,
+) -> Option<String> {
+    let out = login_probe(program, cwd, h.adapter().version_probe(), env)?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(line.chars().filter(|c| !c.is_control()).take(120).collect())
 }
 
 /// Runs a harness's login check, `program args`, as an agent would start
@@ -473,7 +520,15 @@ pub(crate) fn login_probe(
     env.apply(&mut cmd);
     cmd.stdin(std::process::Stdio::null());
     cmd.args(args);
-    bounded(&mut cmd).ok()
+    let out = bounded(&mut cmd);
+    // A login or version check is a harness process too. One that ran out
+    // of time had started; any other error is one that couldn't start.
+    let started = match &out {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::TimedOut,
+    };
+    mdkg_git::children::count_start(mdkg_git::children::Kind::Harness, started);
+    out.ok()
 }
 
 /// What a turn bills.
@@ -505,7 +560,7 @@ pub fn choose(
         }
         | Login::Own => Ok(Billing::Subscription),
         Login::Out | Login::In { .. } => Err(RunError::usage(
-            crate::error::CODE_LOGIN_REQUIRED,
+            mdkg_session::error::CODE_LOGIN_REQUIRED,
             match &login {
                 Login::In { method, .. } => format!(
                     "{} is logged in with {method}, an API key rather than a subscription, \
@@ -540,18 +595,18 @@ pub fn choose(
 /// turn, for a limit or any other reason.
 pub fn key_next_path(dir: &Path, agent: &str) -> PathBuf {
     dir.join("billing")
-        .join(format!("{}.json", crate::state::file_name(agent)))
+        .join(format!("{}.json", mdkg_session::state::file_name(agent)))
 }
 
 /// Syncs the folder holding the mark, so a rename or removal in it
 /// survives a crash.
 fn sync_folder(path: &Path) -> std::io::Result<()> {
-    std::fs::File::open(path.parent().unwrap_or(Path::new(".")))?.sync_all()
+    mdkg_format::fs::sync_dir(path.parent().unwrap_or(Path::new(".")))
 }
 
 fn mark_error(path: &Path, what: &str, e: std::io::Error) -> RunError {
     RunError::failure(
-        crate::error::CODE_IO,
+        mdkg_session::error::CODE_IO,
         format!("can't {what} the key fallback in {}: {e}", path.display()),
     )
 }
@@ -693,7 +748,7 @@ fn present(path: &Path) -> Result<bool, RunError> {
 /// the key on the mark ([`settle_held`]).
 pub fn held_path(dir: &Path, agent: &str) -> PathBuf {
     dir.join("billing")
-        .join(format!("{}.unsure", crate::state::file_name(agent)))
+        .join(format!("{}.unsure", mdkg_session::state::file_name(agent)))
 }
 
 /// Serializes everything that writes, consumes or revokes an agent's mark
@@ -702,7 +757,7 @@ pub fn held_path(dir: &Path, agent: &str) -> PathBuf {
 fn mark_lock(dir: &Path, agent: &str) -> Result<std::fs::File, RunError> {
     let path = dir
         .join("billing")
-        .join(format!("{}.lock", crate::state::file_name(agent)));
+        .join(format!("{}.lock", mdkg_session::state::file_name(agent)));
     (|| -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
         billing_folder(dir)?;
@@ -733,6 +788,10 @@ fn mark_lock(dir: &Path, agent: &str) -> Result<std::fs::File, RunError> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => open_existing()?,
             Err(e) => return Err(e),
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "serializes changes to the auth mark"
+        )]
         file.lock()?;
         Ok(file)
     })()
@@ -790,7 +849,7 @@ pub fn read_mark(dir: &Path, agent: &str) -> MarkRead {
             id,
         }),
         _ => MarkRead::Unreadable(RunError::failure(
-            crate::error::CODE_IO,
+            mdkg_session::error::CODE_IO,
             format!("{} isn't a use-key mark", path.display()),
         )),
     }
@@ -907,7 +966,7 @@ fn hold(
 /// status` can offer the key. Display only: it never bills anything.
 pub fn limited_path(dir: &Path, agent: &str) -> PathBuf {
     dir.join("billing")
-        .join(format!("{}.limited", crate::state::file_name(agent)))
+        .join(format!("{}.limited", mdkg_session::state::file_name(agent)))
 }
 
 /// Leaves the note; a failure only costs the status line.
@@ -916,7 +975,7 @@ pub fn note_limited(dir: &Path, agent: &str) -> std::io::Result<()> {
     let path = limited_path(dir, agent);
     let tmp = path.with_extension("limited.tmp");
     billing_folder(dir)?;
-    create_fresh(&tmp)?.write_all(format!("{}\n", crate::state::now_ms()).as_bytes())?;
+    create_fresh(&tmp)?.write_all(format!("{}\n", mdkg_format::time::now_ms()).as_bytes())?;
     std::fs::rename(&tmp, &path)
 }
 
@@ -996,7 +1055,7 @@ pub const USE_KEY_NOTE: &str = "use-key: your next turn bills the user's API key
 /// The wake notes' ids use-key recorded for an agent, newest last.
 fn wake_path(dir: &Path, agent: &str) -> PathBuf {
     dir.join("billing")
-        .join(format!("{}.wake", crate::state::file_name(agent)))
+        .join(format!("{}.wake", mdkg_session::state::file_name(agent)))
 }
 
 /// The ids of the wake notes use-key sent the agent, as recorded. A record
@@ -1076,7 +1135,9 @@ pub fn use_key(
     // A hold that can't be removed would clear the new mark at the next
     // turn: refuse rather than report it armed (review of 807dde3a).
     if let Some(w) = settle_held_locked(dir, agent)? {
-        return Err(RunError::failure(crate::error::CODE_IO, w).with_hint(held_hint(dir, agent)));
+        return Err(
+            RunError::failure(mdkg_session::error::CODE_IO, w).with_hint(held_hint(dir, agent))
+        );
     }
     let mark = Mark {
         harness: h.as_str().to_string(),
@@ -1118,7 +1179,7 @@ pub fn consume_mark(dir: &Path, agent: &str, mark: &Mark) -> Result<(), RunError
     // billed on (review of bc72ad53).
     if present(&held_path(dir, agent))? {
         return Err(RunError::failure(
-            crate::error::CODE_IO,
+            mdkg_session::error::CODE_IO,
             format!(
                 "the use-key mark in {} is held: it couldn't be recorded durably",
                 path.display()
@@ -1133,13 +1194,13 @@ pub fn consume_mark(dir: &Path, agent: &str, mark: &Mark) -> Result<(), RunError
         MarkRead::For(m) if m.id == mark.id => {}
         MarkRead::None => {
             return Err(RunError::failure(
-                crate::error::CODE_IO,
+                mdkg_session::error::CODE_IO,
                 format!("the use-key mark in {} is gone", path.display()),
             ));
         }
         _ => {
             return Err(RunError::failure(
-                crate::error::CODE_IO,
+                mdkg_session::error::CODE_IO,
                 format!(
                     "the use-key mark in {} changed after this turn read it",
                     path.display()
@@ -1176,7 +1237,7 @@ pub fn revoke_mark_read(dir: &Path, agent: &str, id: &str) -> Result<Option<Stri
 fn unfit_folder(dir: &Path) -> Result<(), RunError> {
     let folder = dir.join("billing");
     checked_folder(&folder).map(|_| ()).map_err(|e| {
-        RunError::failure(crate::error::CODE_IO, e.to_string()).with_hint(format!(
+        RunError::failure(mdkg_session::error::CODE_IO, e.to_string()).with_hint(format!(
             "make it a folder of yours that no one else can write: `chmod 700 {}`, or \
              remove it if it isn't yours; turns are refused until then",
             folder.display()
@@ -1368,13 +1429,13 @@ pub fn capacity_error(line: &str) -> bool {
 
 /// The account a harness would bill now, for `agents status` and `doctor`,
 /// without reading any key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AuthStatus {
     /// `subscription`, `own_config` (OpenCode) or `none`; never `api_key`
     /// (0.7.0's fallback), since the key bills only a turn use-key marks.
     pub source: String,
     /// The login method the harness reports, when logged in.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
     pub api_key_fallback: bool,
     /// Whether the Keychain holds the fallback's key.
@@ -1390,7 +1451,7 @@ pub fn status(
     env: &crate::env::Environment,
 ) -> AuthStatus {
     let service = keychain_service(h);
-    let key_in_keychain = service.is_some_and(|s| keys.has(s));
+    let key_in_keychain = service.is_some_and(|s| keys.has(s, env));
     let (source, method) = match login(h, program, cwd, env) {
         Login::In {
             method,
@@ -2113,5 +2174,33 @@ mod tests {
         ] {
             assert!(!held(k), "{k}: a login, a model choice or the work's own");
         }
+    }
+
+    #[test]
+    fn each_login_or_version_check_counts_as_a_harness_start() {
+        use mdkg_git::children::{Kind, starts};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mdkg-probe-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("claude");
+        std::fs::write(&program, "#!/bin/sh\necho 2.1.0\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = crate::env::Environment::allowlist(Harness::Claude);
+        let before = starts(Kind::Harness);
+        assert!(login_probe(&program, &dir, &["auth", "status"], &env).is_some());
+        assert_eq!(
+            version(Harness::Claude, &program, &dir, &env).as_deref(),
+            Some("2.1.0")
+        );
+        assert!(login_probe(&dir.join("missing"), &dir, &[], &env).is_none());
+        let after = starts(Kind::Harness);
+        // Counters are process-wide, so another test's starts may add more.
+        assert!(
+            after.attempts - before.attempts >= 3,
+            "{before:?} {after:?}"
+        );
+        assert!(after.started - before.started >= 2, "{before:?} {after:?}");
+        assert!(after.failed > before.failed, "{before:?} {after:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

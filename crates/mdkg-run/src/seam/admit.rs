@@ -14,30 +14,33 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::Turn;
-use crate::error::RunError;
-use crate::mail::{Inbox, Mail};
-use crate::profile::Role;
+use crate::mail::LauncherMail;
 use crate::state::{self, AgentState};
 use crate::turn::{
-    BranchRule, CLEARS_SET_ASIDE, Outcome, PAGE, SET_ASIDE, SET_ASIDE_CODE, TurnOptions,
-    TurnReport, base_report, base_sha, check_branch, check_planned_branch, conversation,
-    default_reply_kind, delivery_thread_key, find_pin, full_ref, index, journal, list_worktrees,
-    note_object_format, receipt, recovery_prompt_note, render_turn_prompt, reviewer_rules,
-    set_aside_suggested, sibling_hint, stall_check, stall_why, starting_head, unanswerable,
-    verify_pin,
+    CLEARS_SET_ASIDE, Outcome, PAGE, SET_ASIDE, SET_ASIDE_CODE, TurnOptions, TurnReport,
+    base_report, base_sha, check_branch, conversation, default_reply_kind, delivery_thread_key,
+    find_pin, index, receipt, recovery_prompt_note, render_turn_prompt, reviewer_rules,
+    set_aside_suggested, sibling_hint, stall_check, stall_hint, stall_why, starting_head,
+    unanswerable, verify_pin,
 };
+use mdkg_session::Role;
+use mdkg_session::branch::{BranchRule, check_planned_branch};
+use mdkg_session::error::RunError;
+use mdkg_session::journal;
+use mdkg_session::launcher_git::{full_ref, list_worktrees, note_object_format};
+use mdkg_session::mail::Inbox;
 
 // Reserve the complete trusted section in the actual digest prefix, then
 // measure the same bounded view admission will send to the harness.
 fn fit_digest_approvals(
     approvals: crate::approval::Approved,
-    messages: &[crate::mail::Message],
+    messages: &[mdkg_session::mail::Message],
     budget: usize,
     hard_cap: usize,
     prefix_len: usize,
 ) -> crate::approval::Approved {
     if prefix_len <= hard_cap
-        && crate::digest_view::compute(
+        && mdkg_session::digest_view::compute(
             messages,
             budget.saturating_sub(prefix_len),
             hard_cap - prefix_len,
@@ -83,10 +86,10 @@ pub(crate) struct Grant {
     pub(crate) launcher_notes: Vec<String>,
     pub(crate) not_answered: Vec<String>,
     /// The agent's show counts, as admission read them.
-    pub(crate) shows: state::Shows,
+    pub(crate) shows: mdkg_session::state::Shows,
     /// The repository's git folder and the agent's pinned worktree.
     pub(crate) common: PathBuf,
-    pub(crate) pin: state::Pinned,
+    pub(crate) pin: mdkg_session::state::Pinned,
     /// The account's home and config folder, for the turn's environment.
     pub(crate) home: Option<PathBuf>,
     pub(crate) xdg_config: Option<PathBuf>,
@@ -106,9 +109,126 @@ pub(crate) struct Grant {
     pub(crate) stem: PathBuf,
 }
 
+/// The repository's git folder, from the launcher's own root, and the
+/// agent's worktree, pinned the first time and checked every turn.
+fn admission_common(opts: &TurnOptions, agent: &AgentState) -> Result<PathBuf, RunError> {
+    opts.common_dir
+        .clone()
+        .or_else(|| {
+            opts.roots
+                .is_empty()
+                .then(|| mdkg_git::common_dir(&agent.spec.cwd).ok())
+                .flatten()
+        })
+        .and_then(|c| fs::canonicalize(c).ok())
+        .ok_or_else(|| {
+            RunError::usage(
+                mdkg_session::error::CODE_CWD_OUTSIDE,
+                "can't find the repository's git folder",
+            )
+        })
+}
+
+/// What `agent`'s earlier turns in `common` do to this one
+/// ([`super::orphan`]): a supervisor waits while one may still run, with
+/// its fault to `reports_to`; a one-shot run is refused at once.
+fn hold_for_earlier(
+    mail: &mut dyn LauncherMail,
+    dir: &Path,
+    agent: &AgentState,
+    opts: &TurnOptions,
+    common: &Path,
+) -> Result<(), RunError> {
+    use super::orphan::{self, Held};
+    let name = &agent.spec.name;
+    if !crate::supervise::supervised() {
+        let held = mdkg_session::seam::classify::sweep(common, name).map_err(orphan::unreadable)?;
+        return if held.is_empty() {
+            Ok(())
+        } else {
+            Err(orphan::refusal(&held))
+        };
+    }
+    struct Admission<'a> {
+        mail: &'a mut dyn LauncherMail,
+        dir: &'a Path,
+        agent: &'a AgentState,
+        warned: bool,
+    }
+    impl orphan::Report for Admission<'_> {
+        fn raise(
+            &mut self,
+            record: &mdkg_session::seam::live::LiveRecord,
+            state: mdkg_session::seam::classify::TurnState,
+        ) -> bool {
+            let name = &self.agent.spec.name;
+            if !std::mem::replace(&mut self.warned, true) {
+                eprintln!(
+                    "warning: {}: an earlier turn may still run ({}{}); no turn starts until it ends",
+                    mdkg_session::digest::clean(name),
+                    state.as_str(),
+                    record
+                        .process
+                        .as_ref()
+                        .map(|p| format!(", harness pid {}", p.pid))
+                        .unwrap_or_default()
+                );
+            }
+            let mut fault = orphan::fault(name, &self.agent.spec.reports_to, record, state);
+            fault.worktree = crate::fault::Worktree::of(&self.agent.spec.cwd);
+            let done = crate::fault::deliver(self.mail, self.dir, &fault);
+            if let Some(e) = done.send_error.as_ref().or(done.file_error.as_ref()) {
+                eprintln!(
+                    "warning: can't report the earlier turn to {}: {}",
+                    mdkg_session::digest::clean(&self.agent.spec.reports_to),
+                    mdkg_session::digest::terminal_safe(&e.message)
+                );
+            }
+            // Sent, even if its pending file is left: a resend of that is a
+            // no-op. Unsent, it's sent again at the wait's next read.
+            done.send_error.is_none()
+        }
+        fn clear(&mut self) -> bool {
+            match crate::fault::clear(self.mail, self.dir, &self.agent.spec.name, orphan::CLEARS) {
+                Ok(_) => true,
+                Err(e) => {
+                    eprintln!(
+                        "warning: can't clear the earlier turn's fault, trying again: {}",
+                        mdkg_session::digest::terminal_safe(&e.message)
+                    );
+                    false
+                }
+            }
+        }
+        fn renew(&mut self) -> Result<(), RunError> {
+            self.mail
+                .renew(&crate::turn::lease_scope(&self.agent.spec.name))
+        }
+    }
+    let mut report = Admission {
+        mail,
+        dir,
+        agent,
+        warned: false,
+    };
+    let cadence = orphan::Cadence::new(opts.renew_every);
+    match orphan::hold(
+        common,
+        name,
+        &mut report,
+        &cadence,
+        &crate::supervise::stop_requested,
+    )? {
+        Held::Clear | Held::Waited => Ok(()),
+        Held::Stopped => Err(orphan::refusal(
+            &mdkg_session::seam::classify::sweep(common, name).unwrap_or_default(),
+        )),
+    }
+}
+
 /// Admits a turn for `agent`, under its run lease.
 pub(crate) fn admit(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     agent: &mut AgentState,
     opts: &TurnOptions,
@@ -116,6 +236,15 @@ pub(crate) fn admit(
     req: AdmitRequest<'_>,
 ) -> Result<Admitted, RunError> {
     let name = agent.spec.name.clone();
+    // Before anything of the turn, the agent's earlier turns: gone ones'
+    // records are removed, and one that may still run (a supervisor killed
+    // mid-turn, its harness running on) holds this turn until it ends, so
+    // the mail is read afresh after it (part 2's reader 3; D2 and D3).
+    if !opts.dry_run
+        && let Ok(common) = admission_common(opts, agent)
+    {
+        hold_for_earlier(mail, dir, agent, opts, &common)?;
+    }
     // Mail no reply is for, set aside before the conversation is chosen,
     // each message on its own (review of 80df07c):
     // - a launcher note (a refused commit's, sent to an agent this launcher
@@ -225,16 +354,16 @@ pub(crate) fn admit(
     let mut paused: Vec<String> = Vec::new();
     let select_waking = opts.mail_triggered && opts.digest_budget.is_none();
     let wake_kinds = opts.wake_kinds.as_deref();
-    let has_wake = |messages: &[crate::mail::Message]| {
+    let has_wake = |messages: &[mdkg_session::mail::Message]| {
         !select_waking || messages.iter().any(|m| crate::turn::wakes(m, wake_kinds))
     };
     if opts.loop_guard.is_some() || select_waking {
         let pausing = if let Some(g) = &opts.loop_guard {
-            crate::supervise::Guard::read(dir, &name)?.paused(g, state::now_ms())
+            crate::supervise::Guard::read(dir, &name)?.paused(g, mdkg_format::time::now_ms())
         } else {
             Vec::new()
         };
-        let keep = |m: &crate::mail::Message, paused: &mut Vec<String>| {
+        let keep = |m: &mdkg_session::mail::Message, paused: &mut Vec<String>| {
             let key = delivery_thread_key(m, opts.digest_budget.is_some());
             if pausing.contains(&key) {
                 if !paused.contains(&key) {
@@ -304,7 +433,7 @@ pub(crate) fn admit(
     // this turn acks it alone, before choosing the conversation, and sends
     // `reports_to` a fault (friction 62; orchestrator, 2026-10-30, #12639).
     // Failed turns themselves never ack.
-    let mut shows = state::Shows::load(dir, &name);
+    let mut shows = mdkg_session::state::Shows::load(dir, &name);
     let (poison, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut inbox.messages)
         .into_iter()
         .partition(|m| shows.count(&m.message_id) >= state::SHOWS_MAX);
@@ -316,7 +445,7 @@ pub(crate) fn admit(
         // keeps only the agent's latest fault of a code open, so each one
         // carries the earlier ones forward (orchestrator, #12818). Its
         // occurrence is the set it names, so a retry is the same fault.
-        let now = state::now_ms();
+        let now = mdkg_format::time::now_ms();
         let mut set_aside = state::SetAside::load(dir, &name, now);
         for m in &poison {
             set_aside.add(&m.message_id, &m.sender, now);
@@ -341,13 +470,13 @@ pub(crate) fn admit(
         if let Some(e) = done.send_error.as_ref().or(done.file_error.as_ref()) {
             eprintln!(
                 "warning: can't report the mail set aside to {}{}: {}",
-                crate::digest::clean(&agent.spec.reports_to),
+                mdkg_session::digest::clean(&agent.spec.reports_to),
                 if recorded {
                     ""
                 } else {
                     ", so it stays unacked"
                 },
-                crate::digest::terminal_safe(&e.message)
+                mdkg_session::digest::terminal_safe(&e.message)
             );
         }
         // The record counts too: unsaved, the next set-aside's fault would
@@ -359,7 +488,7 @@ pub(crate) fn admit(
                 |e| {
                     eprintln!(
                         "warning: can't record the mail set aside, so it stays unacked: {}",
-                        crate::digest::terminal_safe(&e.message)
+                        mdkg_session::digest::terminal_safe(&e.message)
                     );
                     false
                 },
@@ -432,29 +561,16 @@ pub(crate) fn admit(
     // `.git`, which an agent can repoint (orchestrator, 2026-10-21).
     // Only callers that skip the folder check (tests) may leave it out: the
     // agent's own folder can't be trusted to name it.
-    let common = opts
-        .common_dir
-        .clone()
-        .or_else(|| {
-            opts.roots
-                .is_empty()
-                .then(|| mdkg_coord_sqlite::git::common_dir(&agent.spec.cwd).ok())
-                .flatten()
-        })
-        .and_then(|c| fs::canonicalize(c).ok())
-        .ok_or_else(|| {
-            RunError::usage(
-                crate::error::CODE_CWD_OUTSIDE,
-                "can't find the repository's git folder",
-            )
-        })?;
+    let common = admission_common(opts, agent)?;
     note_object_format(&common)?;
     // Only a dry run plans: a real turn always has its folder.
     let planned = opts.dry_run && opts.planned_worktree;
     let pin = if planned {
-        state::Pinned {
+        mdkg_session::state::Pinned {
             top: agent.spec.cwd.clone(),
-            git_dir: common.join("worktrees").join(state::file_name(&name)),
+            git_dir: common
+                .join("worktrees")
+                .join(mdkg_session::state::file_name(&name)),
         }
     } else {
         let pin = match agent.spec.pinned.clone() {
@@ -480,10 +596,10 @@ pub(crate) fn admit(
     // A harness's permission rules and the sandbox take paths as text.
     if let Some(t) = tops.iter().find(|t| t.to_str().is_none()) {
         return Err(RunError::usage(
-            crate::error::CODE_CWD_OUTSIDE,
+            mdkg_session::error::CODE_CWD_OUTSIDE,
             format!(
                 "the worktree {} has a name that isn't UTF-8; nothing ran",
-                crate::digest::clean(&t.display().to_string())
+                mdkg_session::digest::clean(&t.display().to_string())
             ),
         ));
     }
@@ -493,7 +609,7 @@ pub(crate) fn admit(
         .collect();
     if !planned && !resolved.contains(&pin.top) {
         return Err(RunError::failure(
-            crate::error::CODE_CWD_OUTSIDE,
+            mdkg_session::error::CODE_CWD_OUTSIDE,
             "can't list the repository's worktrees to protect them; nothing ran",
         ));
     }
@@ -523,7 +639,7 @@ pub(crate) fn admit(
             .find(|t| **t != pin.top && t.starts_with(&pin.top))
     {
         return Err(RunError::usage(
-            crate::error::CODE_CWD_OUTSIDE,
+            mdkg_session::error::CODE_CWD_OUTSIDE,
             format!(
                 "{} holds another worktree ({}), and no worker may use a worktree that does",
                 pin.top.display(),
@@ -535,7 +651,7 @@ pub(crate) fn admit(
     // Nor a worktree inside the common dir (a bare repository's).
     if worker && pin.top.starts_with(&common) {
         return Err(RunError::usage(
-            crate::error::CODE_CWD_OUTSIDE,
+            mdkg_session::error::CODE_CWD_OUTSIDE,
             format!(
                 "{} is inside the repository's git folder, where no worker can write",
                 pin.top.display()
@@ -580,12 +696,13 @@ pub(crate) fn admit(
         None => None,
     };
     if worker && let Some((why, hint)) = refused {
-        return Err(RunError::usage(crate::error::CODE_CWD_OUTSIDE, why).with_hint(hint));
+        return Err(RunError::usage(mdkg_session::error::CODE_CWD_OUTSIDE, why).with_hint(hint));
     }
     let rule = BranchRule {
         common: common.clone(),
         agent: name.clone(),
         own: opts.names.branch_for(&name),
+        names: opts.names.clone(),
         protect: agent.spec.protect.clone(),
         // Where the launcher reads its graph (as `profile::graph_ref` does):
         // a launcher pinned to its trusted worktree can resolve only there.
@@ -615,7 +732,7 @@ pub(crate) fn admit(
     // folder, with every branch, sits inside its folder.
     if worker && pin.git_dir == common {
         return Err(RunError::usage(
-            crate::error::CODE_UNSUPPORTED,
+            mdkg_session::error::CODE_UNSUPPORTED,
             format!(
                 "a {} worker must work in a linked worktree, not the main checkout",
                 agent.spec.harness.as_str()
@@ -639,7 +756,7 @@ pub(crate) fn admit(
         } else {
             "Your reviewer role is read-only; do not edit or commit."
         },
-        crate::profile::SHELL_INSTRUCTION,
+        mdkg_session::projection::SHELL_INSTRUCTION,
         agent.spec.reports_to
     ));
     let rules = (agent.spec.role == Role::Reviewer).then(|| {
@@ -667,13 +784,18 @@ pub(crate) fn admit(
             .filter_map(|m| base_sha(m).map(|b| (m.seq, b)))
             .max_by_key(|(seq, _)| *seq)
             .map(|(_, b)| b);
-        reviewer_rules(
+        let rules = reviewer_rules(
             &common,
             &pin.top,
             agent.spec.base.as_deref(),
             mail_base.as_deref(),
             main.as_deref(),
-        )
+        );
+        // What its shell admits, before a refusal has to teach it.
+        match crate::profile::reviewer_shell_note(agent.spec.harness) {
+            Some(shell) => format!("{shell}\n\n{rules}"),
+            None => rules,
+        }
     });
     let note = match (note, rules) {
         (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
@@ -694,7 +816,7 @@ pub(crate) fn admit(
         (note, false) => {
             let base = notes
                 .iter()
-                .map(|n| format!("- {}", crate::digest::clean(n)))
+                .map(|n| format!("- {}", mdkg_session::digest::clean(n)))
                 .collect::<Vec<_>>()
                 .join("\n");
             let base = format!("From the launcher, about your worktree:\n{base}");
@@ -703,6 +825,16 @@ pub(crate) fn admit(
                 None => base,
             })
         }
+    };
+    // Lease requests still waiting on the agent come first (friction 381):
+    // a held lease blocks someone until its holder answers or lets go. The
+    // inbox read above named them, so this starts no process.
+    let note = match (
+        mdkg_session::mail::lease_request_note(&inbox.lease_requests),
+        note,
+    ) {
+        (Some(r), Some(n)) => Some(format!("{r}\n\n{n}")),
+        (r, n) => r.or(n),
     };
     let note = recovery_prompt_note(note, lifecycle)?;
     let render = |inbox: &Inbox| {
@@ -757,8 +889,7 @@ pub(crate) fn admit(
         .as_deref()
         .or(opts.launcher_root.as_deref())
         .unwrap_or(&pin.top);
-    let approval_top =
-        mdkg_coord_sqlite::git::toplevel(approval_root).unwrap_or_else(|_| pin.top.clone());
+    let approval_top = mdkg_git::toplevel(approval_root).unwrap_or_else(|_| pin.top.clone());
     let approvals = crate::approval::for_turn(
         mail,
         &name,
@@ -791,7 +922,7 @@ pub(crate) fn admit(
         }
     });
     let digest_prefix = |note: Option<&str>, kind: &str| {
-        let mut prefix = crate::digest::digest_at(
+        let mut prefix = mdkg_session::digest::digest_at(
             &name,
             opts.definition_commit.as_deref(),
             &[],
@@ -803,7 +934,7 @@ pub(crate) fn admit(
         );
         prefix.push_str(&format!(
             "\nYour final reply goes to {} as {}. A notice stays readable without starting its recipient's turn. If nothing needs a reply, respond exactly NO_REPLY. Only complete bodies are acknowledged.\n",
-            crate::digest::clean(&agent.spec.reports_to),
+            mdkg_session::digest::clean(&agent.spec.reports_to),
             kind
         ));
         prefix
@@ -847,7 +978,7 @@ pub(crate) fn admit(
         let hard = prompt_max
             .unwrap_or(usize::MAX)
             .saturating_sub(prefix.len());
-        let view = crate::digest_view::compute_for(
+        let view = mdkg_session::digest_view::compute_for(
             &inbox.messages,
             Some(&agent.spec.reports_to),
             budget.saturating_sub(prefix.len()),
@@ -920,7 +1051,7 @@ pub(crate) fn admit(
         )));
     }
     let number = agent.turns + 1;
-    let turns = state::turns_dir(dir, &name);
+    let turns = mdkg_session::state::turns_dir(dir, &name);
     let stem = turns.join(format!("turn-{number}"));
     // Nothing in the agent's worktree that would stall git, and no nested
     // repository: checked before any git lists it, refusing the turn
@@ -935,10 +1066,14 @@ pub(crate) fn admit(
         .then(|| stall_check(&pin.top, &common, &others))
         .flatten()
     {
-        return Err(RunError::usage(
-            crate::error::CODE_CWD_OUTSIDE,
+        let refused = RunError::usage(
+            mdkg_session::error::CODE_CWD_OUTSIDE,
             format!("{}; nothing ran", stall_why(&pin.top, &stall)),
-        ));
+        );
+        return Err(match stall_hint(&pin.top, &common, &name, &stall) {
+            Some(hint) => refused.with_hint(hint),
+            None => refused,
+        });
     }
     Ok(Admitted::Grant(Box::new(Grant {
         inbox,
@@ -966,18 +1101,20 @@ pub(crate) fn admit(
 /// `record`'s request, in-process: the grant's facts its records need,
 /// and the runner's session.
 pub(crate) struct RecordRequest<'a> {
-    pub(crate) pin: &'a state::Pinned,
+    pub(crate) pin: &'a mdkg_session::state::Pinned,
     pub(crate) number: u64,
     pub(crate) turns: &'a Path,
     pub(crate) stem: &'a Path,
     /// The mail shown, and its ids.
-    pub(crate) messages: &'a [crate::mail::Message],
+    pub(crate) messages: &'a [mdkg_session::mail::Message],
     pub(crate) shown: &'a Vec<String>,
     pub(crate) thread: &'a Option<String>,
-    pub(crate) shows: &'a mut state::Shows,
+    pub(crate) shows: &'a mut mdkg_session::state::Shows,
     /// The session the turn resumes or the runner chose, when known before
     /// the harness runs.
     pub(crate) session: Option<String>,
+    /// Why the turn starts in that session ([`crate::turn::session`]).
+    pub(crate) session_start: &'static str,
     /// The runner's own step once progress has admitted the turn.
     /// In-process only.
     pub(crate) admitted: &'a mut dyn FnMut(),
@@ -995,7 +1132,7 @@ pub(crate) struct Recorded {
 /// turn's folder and its keep mark, the agent's turn count and cursor, the
 /// attempt's session and the shows. Each record is synced before the next.
 pub(crate) fn record(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     agent: &mut AgentState,
     opts: &TurnOptions,
@@ -1013,12 +1150,18 @@ pub(crate) fn record(
         thread,
         shows,
         session,
+        session_start,
         admitted,
     } = req;
     let starting_head = starting_head(pin)?;
     let body_messages = messages.iter().filter(|m| shown.contains(&m.message_id));
     let shown_max = body_messages.clone().map(|m| m.seq).max();
-    let turn_id = uuid::Uuid::now_v7().to_string();
+    // The supervisor's id when it minted one before the turn's lifecycle
+    // start, so both name the same turn.
+    let turn_id = opts
+        .turn_id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
     // A7, before admission: finish earlier attempts' records, then the
     // index start line, the journals' retention and this turn's journal,
     // each synced before the next step.
@@ -1032,19 +1175,24 @@ pub(crate) fn record(
             turn_id: turn_id.clone(),
             number: api_number,
             files: format!("turn-{number}"),
-            started_at: crate::supervise::timestamp(state::now_ms()),
+            started_at: mdkg_format::time::rfc3339_ms(mdkg_format::time::now_ms()),
             supervisor_id: crate::supervise::supervisor_id(),
             host,
             pid,
             pid_started_at,
+            cause: opts.cause.map(str::to_string),
+            session_start: Some(session_start.to_string()),
         }),
     )?;
     lifecycle.indexed = Some(turn_id.clone());
+    // The index names the turn now: its lifecycle end may name the id.
+    opts.turn_indexed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     // Retention counts this turn among the last 3 (A11, A22 #19).
-    journal::retain(dir, &name, &index::read(dir, &name)?);
+    index::retain(dir, &name, &index::read(dir, &name)?);
     lifecycle.journal = Some(journal::Writer::create(dir, &name, &turn_id, api_number)?);
     if let Some(watch) = lifecycle.watch.as_mut() {
-        watch.admit(crate::supervise::progress::Turn {
+        watch.admit(mdkg_session::progress::Turn {
             id: turn_id.clone(),
             number,
             start_head: starting_head.clone(),
@@ -1060,7 +1208,7 @@ pub(crate) fn record(
     {
         eprintln!(
             "warning: can't clear digest fault: {}",
-            crate::digest::terminal_safe(&e.message)
+            mdkg_session::digest::terminal_safe(&e.message)
         );
     }
     lifecycle.receipt = Some(receipt::delivery::Admission::capture(
@@ -1088,7 +1236,7 @@ pub(crate) fn record(
         if !threads.is_empty() {
             crate::supervise::Guard::update(dir, &name, false, |guard| {
                 for t in &threads {
-                    guard.record(g, t, state::now_ms());
+                    guard.record(g, t, mdkg_format::time::now_ms());
                 }
                 Ok(())
             })?;
@@ -1140,7 +1288,7 @@ mod digest_approval_tests {
 
     #[test]
     fn digest_fits_approval_after_large_ordinary_mail_is_reduced() {
-        let message = |id: &str, seq: u64, kind: &str, text: String| crate::mail::Message {
+        let message = |id: &str, seq: u64, kind: &str, text: String| mdkg_session::mail::Message {
             message_id: id.into(),
             seq,
             context_id: Some("conversation".into()),
@@ -1166,7 +1314,7 @@ mod digest_approval_tests {
         let result = fit_digest_approvals(approvals, &mail, 48_000, 96_000, 1_000);
         assert_eq!(result.decision_ids, ["decision"]);
         assert!(result.dropped.is_empty());
-        let view = crate::digest_view::compute(&mail, 47_000, 95_000).unwrap();
+        let view = mdkg_session::digest_view::compute(&mail, 47_000, 95_000).unwrap();
         assert_eq!(view.bodies, ["decision"]);
         assert!(view.text.len() + 1_000 <= 96_000);
     }

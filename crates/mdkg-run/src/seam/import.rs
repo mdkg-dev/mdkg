@@ -8,10 +8,9 @@ use std::fs;
 use std::path::Path;
 
 use super::Turn;
-use crate::error::RunError;
-use crate::mail::{DigestImport, Import, Mail, Message, ReviewImport};
-use crate::state;
 use crate::turn::Outcome;
+use mdkg_session::error::RunError;
+use mdkg_session::mail::{DigestImport, Import, Mail, Message, ReviewImport};
 
 /// `import`'s request, in-process.
 pub(crate) struct ImportRequest<'a> {
@@ -57,6 +56,12 @@ fn refused_reply(code: &str) -> Option<&'static str> {
     match code {
         "msg.secret_refused" => Some("the mail secret filter"),
         "msg.too_large" => Some("the mail size cap"),
+        // Any other refusal of the reply, its kind or where it goes (an
+        // address no mailbox here can take): acked as refused too, so no
+        // refusal shows the same mail to the next turn again, whatever its
+        // cause. Failures that may pass on a retry (the store, the
+        // transport) aren't refusals and leave the mail as it was.
+        c if c.starts_with("msg.") || c.starts_with("usage.") => Some("mdkg's mail checks"),
         _ => None,
     }
 }
@@ -65,7 +70,7 @@ fn refused_reply(code: &str) -> Option<&'static str> {
 pub(crate) fn import(
     mail: &mut dyn Mail,
     dir: &Path,
-    shows: &mut state::Shows,
+    shows: &mut mdkg_session::state::Shows,
     lifecycle: &mut Turn<'_, '_>,
     req: ImportRequest<'_>,
 ) -> Result<Imported, RunError> {
@@ -91,7 +96,7 @@ pub(crate) fn import(
     // sender doesn't count. The shown mail is acked as answered,
     // as for NO_REPLY, and the receipt says why (#20931).
     let already_mailed = match (newest, sent_before) {
-        (Some(m), Some(before)) if !crate::digest::is_no_reply(&reply) => {
+        (Some(m), Some(before)) if !mdkg_session::digest::is_no_reply(&reply) => {
             mail.sent_to(name, m, before).is_ok_and(|top| top > before)
         }
         _ => false,
@@ -104,11 +109,14 @@ pub(crate) fn import(
     match newest {
         // Nothing to say: no reply goes anywhere, and the mail shown is
         // acked as answered (friction 83), so it doesn't come back.
-        Some(_) if already_mailed || crate::digest::is_no_reply(&reply) => {
+        Some(_) if already_mailed || mdkg_session::digest::is_no_reply(&reply) => {
             let outcome = if already_mailed {
                 "answered: the turn already mailed its recipient".to_string()
             } else {
-                format!("answered: nothing to say ({})", crate::digest::NO_REPLY)
+                format!(
+                    "answered: nothing to say ({})",
+                    mdkg_session::digest::NO_REPLY
+                )
             };
             for one in &shown {
                 match mail.ack(name, std::slice::from_ref(one), &outcome) {
@@ -200,7 +208,7 @@ pub(crate) fn import(
             .map_err(|e| {
                 e.and_hint(format!(
                     "the reply is kept in {}",
-                    crate::digest::clean(&reply_file.display().to_string())
+                    mdkg_session::digest::clean(&reply_file.display().to_string())
                 ))
             });
             let id = match imported {

@@ -1,8 +1,11 @@
 # Migrating from mdkg 0.6
 
 mdkg 0.7.0 replaced the TypeScript mdkg 0.6.x under the same name. This
-guide targets mdkg 0.7.1 or later, which reads a 0.6.x graph as it is. `mdkg migrate` then moves the graph to the 0.7
-format, in one reviewed commit that you can roll back.
+guide targets mdkg 0.7.5, which reads a 0.6.x graph without
+migrating it, except a graph in 0.6.0's identity format v2, which only
+`mdkg migrate` reads ([below](#identity-format-v2-graphs)). `mdkg migrate`
+moves the graph to the 0.7 format, in one reviewed commit that you can
+roll back.
 
 ## Before you start
 
@@ -20,22 +23,23 @@ format, in one reviewed commit that you can roll back.
   refuses the graph rather than misread it (its config is
   `schema_version: 3`). Upgrade every machine, CI job and agent that runs
   `mdkg` in this repository together.
-- **Commit or stash your work.** Migrate refuses a dirty worktree,
-  untracked files included (`git stash -u` takes those too), and anything
-  staged, a submodule pointer included. Ignored files and changes inside a
-  submodule's own checkout don't count.
+- **Commit or stash your work before applying.** `migrate --dry-run` can
+  plan in a dirty worktree. `migrate --apply` refuses a dirty worktree
+  (`migrate.dirty`), including untracked files (`git stash -u` takes
+  those too) and staged changes such as a submodule pointer. Ignored
+  files and changes inside a submodule's own checkout don't count.
 - **Not a shallow clone.** The `graph_id` comes from the repository's first
   commit, which a shallow clone doesn't have, so migrate refuses one:
   `git fetch --unshallow` first. CI checkouts are often shallow.
 - **Merge what you can first.** Every branch that will still merge needs
   its own migration, before it merges ("Branches that merge later",
   below).
-- **Install 0.7.1 or later** (see the README) and check the setup:
+- **Install 0.7.5** (see [installing mdkg](install.md)) and check the setup:
 
   ```sh
-  mdkg --version      # mdkg 0.7.1 (commit …), or the newer version installed
+  mdkg --version      # mdkg 0.7.5 (commit …)
   mdkg doctor         # warns "no graph_id: a 0.6.0-era graph", as expected
-  mdkg validate       # 0.7.1 reads the 0.6 graph as it is
+  mdkg validate       # 0.7.5 reads the 0.6 graph as it is (except identity v2)
   ```
 
   If `mdkg --version` prints a 0.6 version, the old CLI comes first on
@@ -215,7 +219,7 @@ or send messages until main has moved.
 ## 3. Check, and refresh the agents' setup
 
 ```sh
-mdkg doctor          # config: graph <graph_id>; migrated work stays in git
+mdkg doctor          # ok   config   graph <graph_id>, profile B, config schema 3
 mdkg validate
 mdkg list --status todo
 mdkg show <old id>   # a legacy_id still resolves
@@ -319,11 +323,12 @@ is explicit, and receipt failure never reruns the agent. Mailed summaries
 can be shortened while full local summaries remain available.
 
 After upgrading from 0.7.0, restart supervisors still running that old
-build once. Supervisors already running 0.7.1 detect executable replacement
+build once. Supervisors in 0.7.5 detect executable replacement
 and committed changes to their selected definitions/config, drain turns
 and re-exec; see [reloads](agents.md#reloads-restarts-and-stopping).
-`config set`, interactive receiver policy refresh and broader
-receipt-evidence previews are [deferred beyond 0.7.1](agents.md#deferred-beyond-071).
+`config set` and `config unset` change the committed project config in
+0.7.5. Policy refresh for running interactive receivers and broader
+receipt-evidence previews are [not yet shipped](agents.md#not-yet-shipped).
 
 ## Making shared work local
 
@@ -370,7 +375,7 @@ is not possible. Do not restore the whole backup over subsequent edits.
 
 The [localize CLI tests](../crates/mdkg-cli/tests/localize.rs) cover plan
 staleness, reference and lease refusals, exact commit scope and idempotence;
-[filesystem tests](../crates/mdkg-cli/src/work/apply.rs) cover interruption
+[filesystem tests](../crates/mdkg-api/src/work/apply.rs) cover interruption
 and non-overwrite behavior.
 
 ## Bringing back history 0.7.0 moved out of git
@@ -439,7 +444,7 @@ A branch whose main migrated first has to merge main in by hand: take
 main's file for each node that conflicts and redo the branch's change in
 it, and make each node only the branch has again on 0.7 (`mdkg new`).
 Migrating such a branch against main, with main's ids for the nodes they
-share, comes in 0.7.2.
+share, has yet to ship in 0.7.5.
 
 A branch that will never merge needs nothing.
 
@@ -474,15 +479,16 @@ copy them first.
 
 ## Commands that changed
 
-For one release, the busiest 0.6.0 spellings still run their new
-equivalents, each printing a `usage.deprecated` notice with the new name,
-in JSON output too (`skill` is simply accepted). They go away in 0.8.
+0.7.5 removed the busiest 0.6.0 spellings, which 0.7.0 to 0.7.4 ran as
+aliases of their new equivalents with a `usage.deprecated` notice. Each is
+now an unknown command. `skill` is a separate case: it stays accepted for
+`skills`, with no notice.
 
 | 0.6.0 | 0.7.0 |
 |---|---|
 | `mdkg task start <id>` | `mdkg claim <id>` |
-| `mdkg task update <id> --status …` | `mdkg update <id> --status review\|blocked`; the alias claims for `progress` and finishes for `done`, and refuses field edits. `backlog` and `todo` are edits to the file's `status:` line |
-| `mdkg task done <id>` | `mdkg done <id>` (a `--checkpoint` title is accepted and ignored) |
+| `mdkg task update <id> --status …` | `mdkg update <id> --status review\|blocked`; `progress` is `mdkg claim <id>` and `done` is `mdkg done <id>`. `backlog` and `todo` are edits to the file's `status:` line, and the field edits are file edits too |
+| `mdkg task done <id>` | `mdkg done <id>` |
 | `mdkg goal claim [goal] [work]` | `mdkg goal next`, then `mdkg claim <id>` |
 | `mdkg checkpoint new …` | `mdkg new checkpoint …` |
 | `mdkg skill …` | `mdkg skills …` (accepted, with no notice) |

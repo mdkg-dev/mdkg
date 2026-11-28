@@ -3,22 +3,39 @@
 //! a field that drifts from `schemas/` fails whichever test prints it.
 #![allow(dead_code)]
 
+pub mod children;
 pub mod temp;
 pub mod template;
+mod work_template;
+
+pub use work_template::claimable_work_template;
 
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use mdkg_api::host;
 use serde_json::Value;
 
+// The names come from the kernel's one definition (`mdkg_api::host`), so
+// a renamed variable is still cleared.
 const LAUNCHER_ENV: &[&str] = &[
-    "MDKG_RUN_TURN",
+    host::TURN_MARK,
     "MDKG_BIN",
-    "MDKG_ACTOR",
-    "MDKG_MAIN_REF",
-    "MDKG_TRUSTED_COMMON_DIR",
-    "MDKG_TRUSTED_WORKTREE",
+    host::ACTOR_ENV,
+    host::MAIN_REF_ENV,
+    host::TRUSTED_COMMON_DIR_ENV,
+    host::TRUSTED_WORKTREE_ENV,
+    // The session a launcher started the process for: a claim then holds
+    // its lease for that session, which a test's store doesn't have.
+    host::SESSION_ENV,
+    // A caller's W3C trace context, which every record a command writes
+    // carries; a test sets it only on purpose.
+    "TRACEPARENT",
+    // A host's refuse-upgrade switch (Omni sets it on every process it
+    // starts, a worker's shell included): a test upgrading its own scratch
+    // store sets it only on purpose.
+    host::REFUSE_UPGRADE_ENV,
 ];
 
 /// Keep a test's temporary repository independent of the outer launcher.
@@ -102,7 +119,7 @@ pub fn agent_turn_args(root: &Path, args: &[&str]) -> Vec<String> {
     for (key, values) in lists {
         definition[key] = Value::Array(values);
     }
-    if changed && mdkg_run::state::check_name(name).is_ok() && name != "defaults" {
+    if changed && mdkg_session::state::check_name(name).is_ok() && name != "defaults" {
         definition["schema"] = Value::String("mdkg.agent.v1".into());
         // Old execution cases explicitly exercise the worker-layout refusal;
         // their fixture has no implicit worktree. Agent-management tests
@@ -140,6 +157,35 @@ fn fixture_git(dir: &Path, args: &[&str]) -> std::process::Output {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .expect("git runs")
+}
+
+/// Publish the fixture template on the graph ref before the measured
+/// commands, leaving the code checkout unchanged.
+pub fn claimable_work_template_on_ref(root: &Path, graph_ref: &str, kind: &str) {
+    let checkout = temp::private("mdkg-fixture-graph");
+    let dir = checkout.to_str().expect("fixture path");
+    let git = |cwd: &Path, args: &[&str]| {
+        let out = fixture_git(cwd, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).expect("git output")
+    };
+    let before = git(root, &["rev-parse", graph_ref]);
+    git(root, &["worktree", "add", "--detach", dir, before.trim()]);
+    let file = claimable_work_template(&checkout, kind);
+    git(
+        &checkout,
+        &["add", "--", file.to_str().expect("template path")],
+    );
+    git(
+        &checkout,
+        &["commit", "-qm", "Complete the fixture work template"],
+    );
+    let after = git(&checkout, &["rev-parse", "HEAD"]);
+    git(
+        root,
+        &["update-ref", graph_ref, after.trim(), before.trim()],
+    );
+    git(root, &["worktree", "remove", dir]);
 }
 
 /// Where `root`'s graph authority is committed: the same folder in the
@@ -285,4 +331,18 @@ pub fn conforms_envelope(envelope: &Value) {
         .and_then(|r| r.strip_suffix(".v1"))
         .unwrap_or_else(|| panic!("not a v1 schema id: {envelope}"));
     conforms(command, envelope);
+}
+
+/// The coordinator store at `store` held open as a live one is: a
+/// connection holds it, as a running supervisor's or server's does, so
+/// its `-wal` and `-shm` stay beside it (one read makes them). A raw
+/// connection, which never upgrades or recovers it. A store no
+/// connection holds has neither, and a `--read-only` read refuses it
+/// (`store.read_would_create`); a test of a read-only command on a live
+/// store holds it with this for as long as the command runs.
+pub fn hold_store(store: &Path) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open(store).expect("hold the store");
+    conn.query_row("PRAGMA schema_version", [], |_| Ok(()))
+        .expect("a first read makes the side files");
+    conn
 }

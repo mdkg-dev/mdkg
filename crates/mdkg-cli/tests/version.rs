@@ -9,7 +9,7 @@ mod common;
 
 /// The commit build.rs recorded for this build: the binary under test was
 /// compiled from the same run, so it must report this one. Live HEAD can
-/// move after the build (a commit while check.sh runs).
+/// move after the build (a commit while `xtask check` runs).
 const BUILT_FROM: &str = env!("MDKG_BUILD_COMMIT");
 
 /// Whether `commit` is the checkout's HEAD or an ancestor of it. Git
@@ -64,6 +64,8 @@ fn version_names_the_commit_it_was_built_from() {
         "channels",
         "events",
         "msg.watch",
+        "node.extensions",
+        "refs.foreign",
         "serve.local",
     ] {
         assert!(
@@ -90,7 +92,7 @@ fn version_names_the_commit_it_was_built_from() {
     // The line says "no FIDO2" exactly when mdkg-presence, as Cargo
     // resolved its features for this build, has no backend
     // (`mdkg_presence::fido2::BACKEND`, set by the backend module that
-    // compiled). check.sh also runs this test with `mdkg-serve/fido2` on
+    // compiled). `xtask check` also runs this test with `mdkg-serve/fido2` on
     // and the CLI's `fido2` off, and with no FIDO2 at all.
     assert_eq!(
         text.contains("; no FIDO2 in this build: "),

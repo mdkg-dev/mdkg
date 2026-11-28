@@ -7,8 +7,6 @@ use std::time::Duration;
 use rustix::process::{Signal, getpgrp, getppid, kill_process_group};
 use serde::{Deserialize, Serialize};
 
-use crate::state;
-
 pub(super) const NOT_SENT: u8 = 125;
 pub(super) const UNKNOWN: u8 = 1;
 pub(super) const TICK: Duration = Duration::from_millis(10);
@@ -30,7 +28,7 @@ fn alive(spec: &Spec, parent: u32, now: u64) -> bool {
 /// argv, queue output or errors. Exit 125 is reserved for proven non-launch;
 /// the child's own exit codes are never passed through as that proof.
 pub fn run(json: &str, owner: u32) -> u8 {
-    run_at(json, owner, state::now_ms)
+    run_at(json, owner, mdkg_format::time::now_ms)
 }
 
 fn run_at(json: &str, owner: u32, now: impl Fn() -> u64) -> u8 {
@@ -123,12 +121,14 @@ mod tests {
                 .and_then(|owner| owner.parse().ok());
             let clock = std::env::var_os(TEST_CLOCK);
             let now = || {
-                clock.as_ref().map_or_else(state::now_ms, |path| {
-                    std::fs::read_to_string(path)
-                        .expect("test clock")
-                        .parse()
-                        .expect("test clock value")
-                })
+                clock
+                    .as_ref()
+                    .map_or_else(mdkg_format::time::now_ms, |path| {
+                        std::fs::read_to_string(path)
+                            .expect("test clock")
+                            .parse()
+                            .expect("test clock value")
+                    })
             };
             std::process::exit(
                 owner

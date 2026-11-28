@@ -80,6 +80,7 @@ impl Fixture {
         git(&root, &["add", "README.md"]);
         git(&root, &["commit", "-qm", "start"]);
         ok(&root, &["init", "--work", "shared", "--no-gitignore"]);
+        common::claimable_work_template(&root, "task");
         let goal = ok(&root, &["new", "goal", "Keep design"]);
         let goal_id = goal["data"]["node"]["id"]
             .as_str()

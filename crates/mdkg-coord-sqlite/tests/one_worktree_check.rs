@@ -108,13 +108,12 @@ fn child_probe_then_open() {
     let repo = PathBuf::from(repo);
     let which = std::env::var("MDKG_TEST_ONE_CHECK_TRUST").unwrap_or_default();
     if which == "scoped" {
-        // The CLI sets its request trust through the coordinator's API; the
-        // probe through mdkg-git sees the same scope.
-        let trust = git::WorktreeTrust {
+        // The ref probe and the coordinator both see the CLI's request trust.
+        let trust = mdkg_git::WorktreeTrust {
             common: Some(repo.join(".git")),
             worktree: Some(repo.clone()),
         };
-        git::with_worktree_trust(&trust, || probe_then_open(&repo));
+        mdkg_git::with_worktree_trust(&trust, || probe_then_open(&repo));
     } else {
         probe_then_open(&repo);
     }
@@ -145,6 +144,9 @@ fn a_ref_mode_probe_then_the_coordinator_open_check_the_worktree_once() {
         ])
         .env(CHILD, &repo)
         .env("MDKG_TEST_ONE_CHECK_TRUST", which)
+        // A plain worktree is found in-process; a ceiling above nothing
+        // here sends the check to git, where the log counts it.
+        .env("GIT_CEILING_DIRECTORIES", "/nonexistent-ceiling")
         .env("PATH", &path)
         .env("SPAWN_LOG", &log)
         .env("HOME", &dir)

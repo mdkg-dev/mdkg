@@ -47,7 +47,7 @@ CREDENTIALS = [
 ALLOWED = {
     ("crates/mdkg-cli/tests/msg.rs", "AKIA" + "IOSFODNN7EXAMPLE"),
     ("crates/mdkg-cli/tests/msg.rs", "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"),
-    ("crates/mdkg-cli/src/migrate/mint.rs", "sk-" + "9" * 20),
+    ("crates/mdkg-api/src/migrate/mint.rs", "sk-" + "9" * 20),
 }
 PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 B64 = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
@@ -303,8 +303,10 @@ def parse_policy(chunks):
             if current in arrays:
                 raise ValueError("duplicate export policy section")
             arrays[current] = []
+        # A [drop] entry ending in "/" is a folder: its whole subtree.
         elif (current is None
-              or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", line)
+              or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*"
+                                  + ("/?" if current == "DROP" else ""), line)
               or any(p in (".", "..") for p in line.split("/")) or line.startswith("-")):
             raise ValueError("export policy needs literal relative paths")
         else:
@@ -334,6 +336,7 @@ def policy_paths(root, policy):
             continue
         rel = os.fsdecode(raw)
         if rel in policy["DROP"] or any(
+                d.endswith("/") and rel.startswith(d) for d in policy["DROP"]) or any(
                 rel.startswith(f"conformance/{kind}/{case}/")
                 for case in policy["DROP_CASES"] for kind in ("cases", "expected")):
             continue

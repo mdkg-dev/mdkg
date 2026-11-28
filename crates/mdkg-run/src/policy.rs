@@ -15,11 +15,11 @@
 //! |---|---|---|
 //! | `trigger` | `mail`, or `manual` (a named `agents up --once` wakes it) | `schedule`, `claim`, `file-change` |
 //! | `shape` | `batch` (default), or `digest` with a rendered byte budget | `until-done`, `per-message` |
-//! | `session` | `resume` (`--fresh` starts over) | `fresh-each-turn`, `resume-until` |
+//! | `session` | `fresh-per-task` (default): a turn that begins on a task its session hasn't worked starts a fresh session; `resume`: every turn resumes (`--fresh` starts over either way) | `fresh-each-turn`, `resume-until` |
 //! | `loop_guard` | on: 10 automatic turns per thread per hour, then the thread pauses until a person runs the agent or the hour cools down; `false` turns it off | per-thread budgets |
 //! | `concurrency` | unset: no cap; a number caps this supervisor's turns at once | per-role, per-harness caps |
 //! | `timeout` | unset: none; seconds per turn | per role |
-//! | `retry` | `none`: the mail stays unacked, the next trigger retries | `backoff`, `escalate` |
+//! | `retry` | `backoff` (default): a turn that failed for a transient cause runs again on a schedule; `none`: the mail stays unacked, the next trigger retries | `escalate` |
 //! | `budget` | unset: none | tokens or cost per turn or day |
 //!
 //! Every field takes a string (its kind) or an object with a `kind` and
@@ -29,16 +29,15 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::error::RunError;
-
-/// The code a bad policy is refused with.
-pub const CODE_POLICY: &str = "usage.invalid_arguments";
+use mdkg_session::digest::DIGEST_BUDGET;
+use mdkg_session::error::RunError;
+use mdkg_session::policy_shape::{bad, check_fields, kind, number, section};
 
 /// A kind a later release adds, read now so the config doesn't break.
-#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Later {
     pub field: String,
     /// The kind as written (`schedule`); the field's own `kind` says
@@ -50,7 +49,7 @@ pub struct Later {
     pub settings: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum Trigger {
     /// Mail to the agent or its rooms wakes it.
@@ -60,7 +59,7 @@ pub enum Trigger {
     Later(Later),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum Shape {
     /// One run shows the agent's unacked mail (one conversation, up to
@@ -75,16 +74,20 @@ pub enum Shape {
     Later(Later),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum Session {
+    /// The default: a turn resumes the agent's session, unless it begins
+    /// on a task that session hasn't worked, which starts a fresh one
+    /// ([`crate::turn::session`]).
+    FreshPerTask,
     /// Each turn resumes the agent's session.
     Resume,
     Later(Later),
 }
 
 /// At most `turns` automatic turns per thread in any `window`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LoopGuard {
     pub turns: usize,
     #[serde(with = "secs")]
@@ -92,18 +95,57 @@ pub struct LoopGuard {
     pub window: Duration,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case", tag = "kind")]
 pub enum Retry {
     /// A failed turn leaves its mail unacked; the next trigger retries.
     None,
+    /// A failed turn leaves its mail unacked, and by its cause runs again
+    /// on this schedule, waits for a usage cap's reset, or never retries
+    /// ([`crate::supervise::retry`]).
+    Backoff(Backoff),
     Later(Later),
+}
+
+/// When a turn that failed for a transient cause runs again: after each
+/// of `delays` in turn, then every `every`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Backoff {
+    #[serde(rename = "delays_secs", with = "secs_list")]
+    #[schemars(rename = "delays_secs", with = "Vec<u64>")]
+    pub delays: Vec<Duration>,
+    #[serde(rename = "every_secs", with = "secs")]
+    #[schemars(rename = "every_secs", with = "u64")]
+    pub every: Duration,
+}
+
+/// The default schedule: 1, 5 and 15 minutes, then every 30.
+impl Default for Backoff {
+    fn default() -> Self {
+        Self {
+            delays: [60, 300, 900].map(Duration::from_secs).to_vec(),
+            every: Duration::from_secs(1800),
+        }
+    }
+}
+
+impl Backoff {
+    /// The wait before retry number `attempt` (from 0).
+    pub fn delay(&self, attempt: u32) -> Duration {
+        usize::try_from(attempt)
+            .ok()
+            .and_then(|a| self.delays.get(a))
+            .copied()
+            .unwrap_or(self.every)
+    }
 }
 
 /// Which account an agent's turns bill: its harness's subscription login,
 /// and an API key from the Keychain only for a turn `mdkg agents use-key`
 /// marks, which `api_key_fallback` permits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 pub struct Auth {
     /// Always `subscription` in 0.7.0.
     pub prefer: Prefer,
@@ -117,7 +159,7 @@ pub struct Auth {
 /// allowlist plus `allow`'s names, or with `inherit: true` the launcher's
 /// whole environment less provider keys. Names only: a value is never
 /// stored in config.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Env {
     /// Variable names a turn inherits besides the allowlist; a final `*`
     /// is a prefix, which never admits a credential-shaped name.
@@ -140,7 +182,9 @@ impl Env {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, schemars::JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Prefer {
     #[default]
@@ -148,7 +192,7 @@ pub enum Prefer {
 }
 
 /// An agent's policy, every field resolved.
-#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Policy {
     pub trigger: Trigger,
     pub shape: Shape,
@@ -185,20 +229,18 @@ pub const LOOP_GUARD: LoopGuard = LoopGuard {
 
 /// The most messages a batch shows by default.
 pub const BATCH_MAX: usize = 20;
-/// Default rendered digest budget, in bytes.
-pub const DIGEST_BUDGET: usize = 48 * 1024;
 
 impl Default for Policy {
-    /// 0.7.0's defaults: only the loop guard is on.
+    /// The defaults: the loop guard, and retry by backoff.
     fn default() -> Self {
         Self {
             trigger: Trigger::Mail,
             shape: Shape::Batch { max: BATCH_MAX },
-            session: Session::Resume,
+            session: Session::FreshPerTask,
             loop_guard: Some(LOOP_GUARD),
             concurrency: None,
             timeout: None,
-            retry: Retry::None,
+            retry: Retry::Backoff(Backoff::default()),
             budget: None,
             auth: Auth::default(),
             env: Env::default(),
@@ -212,6 +254,20 @@ mod secs {
     pub fn serialize<S: serde::Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_u64(d.as_secs())
     }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+        <u64 as serde::Deserialize>::deserialize(d).map(Duration::from_secs)
+    }
+}
+
+mod secs_list {
+    use std::time::Duration;
+    pub fn serialize<S: serde::Serializer>(d: &[Duration], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(d.iter().map(Duration::as_secs))
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Duration>, D::Error> {
+        let secs = <Vec<u64> as serde::Deserialize>::deserialize(d)?;
+        Ok(secs.into_iter().map(Duration::from_secs).collect())
+    }
 }
 
 mod opt_secs {
@@ -222,136 +278,72 @@ mod opt_secs {
             None => s.serialize_none(),
         }
     }
-}
-
-const FIELDS: &[&str] = &[
-    "auth",
-    "env",
-    "trigger",
-    "shape",
-    "session",
-    "loop_guard",
-    "concurrency",
-    "timeout",
-    "retry",
-    "budget",
-];
-
-/// The later kinds the design names for each field.
-fn planned(field: &str) -> &'static [&'static str] {
-    match field {
-        "trigger" => &["schedule", "claim", "file-change"],
-        "shape" => &["until-done", "per-message"],
-        "session" => &["fresh-each-turn", "resume-until"],
-        "loop_guard" => &["per-thread-budget"],
-        "concurrency" => &["per-role", "per-harness"],
-        "timeout" => &["per-role"],
-        "retry" => &["backoff", "escalate"],
-        "budget" => &["tokens", "cost"],
-        _ => &[],
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Duration>, D::Error> {
+        <Option<u64> as serde::Deserialize>::deserialize(d).map(|s| s.map(Duration::from_secs))
     }
 }
 
-fn bad(field: &str, what: impl std::fmt::Display) -> RunError {
-    RunError::usage(CODE_POLICY, format!("policy {field}: {what}"))
-        .with_hint("see the turn policy in docs/agents.md for the policy object's fields")
-}
-
-/// A field's kind, and its settings when written as an object.
-type Kind<'a> = (&'a str, Option<&'a Map<String, Value>>);
-
-/// A field's kind and settings: `"mail"` or `{"kind": "mail", …}`.
-fn kind_of<'a>(field: &str, v: &'a Value) -> Result<Kind<'a>, RunError> {
-    match v {
-        Value::String(s) => Ok((s.as_str(), None)),
-        Value::Object(o) => match o.get("kind") {
-            Some(Value::String(k)) => Ok((k.as_str(), Some(o))),
-            _ => Err(bad(field, "an object needs a string `kind`")),
-        },
-        _ => Err(bad(field, "must be a string or an object with a `kind`")),
+/// A kind this release doesn't run, which [`check_fields`] found planned
+/// for later: kept, and refused by `agents up`.
+fn later(field: &str, v: &Value) -> Later {
+    Later {
+        field: field.into(),
+        kind: kind(v).0.into(),
+        settings: v.clone(),
     }
 }
 
-/// A kind this release doesn't run: a later one, or an error.
-fn later(field: &str, kind: &str, v: &Value) -> Result<Later, RunError> {
-    if planned(field).contains(&kind) {
-        Ok(Later {
-            field: field.into(),
-            kind: kind.into(),
-            settings: v.clone(),
-        })
-    } else {
-        Err(bad(field, format!("unknown kind {kind:?}")))
+/// `retry: backoff`'s settings over the default schedule: `delays_secs`, a
+/// list of seconds (empty: straight to `every_secs`), and `every_secs`.
+fn backoff(o: Option<&Map<String, Value>>) -> Backoff {
+    let mut b = Backoff::default();
+    let secs = |v: &Value| Duration::from_secs(number(v) as u64);
+    if let Some(items) = o
+        .and_then(|o| o.get("delays_secs"))
+        .and_then(Value::as_array)
+    {
+        b.delays = items.iter().map(secs).collect();
     }
-}
-
-/// Settings a 0.7.0 kind doesn't take are refused, so a typo isn't
-/// silently ignored.
-fn only(field: &str, o: Option<&Map<String, Value>>, keys: &[&str]) -> Result<(), RunError> {
-    if let Some(k) = o.and_then(|o| {
-        o.keys()
-            .find(|k| *k != "kind" && !keys.contains(&k.as_str()))
-    }) {
-        return Err(bad(field, format!("no setting {k:?}")));
+    if let Some(v) = o.and_then(|o| o.get("every_secs")).filter(|v| !v.is_null()) {
+        b.every = secs(v);
     }
-    Ok(())
-}
-
-fn count(field: &str, v: &Value) -> Result<usize, RunError> {
-    v.as_u64()
-        .filter(|n| *n > 0)
-        .and_then(|n| usize::try_from(n).ok())
-        .ok_or_else(|| bad(field, "must be a whole number above 0"))
+    b
 }
 
 /// `base` with the `env` object `v` over it: `allow` adds its names to
-/// `base`'s, and a set `inherit` replaces `base`'s.
+/// `base`'s, and a set `inherit` replaces `base`'s. A well-formed name the
+/// launcher never passes (a provider key, a variable only it sets) is the
+/// launcher's to refuse.
 fn env(base: &Env, v: &Value) -> Result<Env, RunError> {
-    const SHAPE: &str =
-        "must be an object: {\"allow\": [\"NAME\", \"PREFIX_*\"], \"inherit\": false}";
-    let Value::Object(o) = v else {
-        return Err(bad("env", SHAPE));
-    };
-    if let Some(k) = o.keys().find(|k| *k != "allow" && *k != "inherit") {
-        return Err(bad("env", format!("no setting {k:?}")));
-    }
     let mut out = base.clone();
-    match o.get("allow") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(names)) => {
-            for name in names {
-                // A malformed entry isn't quoted back: it may be a
-                // `NAME=value` with a secret in it.
-                let Some(name) = name.as_str().filter(|n| crate::env::valid_entry(n)) else {
-                    return Err(bad(
-                        "env.allow",
-                        "each entry must be a variable name, or a name prefix ending in `*`; names only, never values",
-                    ));
-                };
-                if let Some(why) = crate::env::refused_entry(name) {
-                    return Err(bad("env.allow", format!("{name} {why}")));
-                }
-                if !out.allow.iter().any(|n| n == name) {
-                    out.allow.push(name.to_string());
-                }
-            }
+    let names = v
+        .get("allow")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for name in names.filter_map(Value::as_str) {
+        if let Some(why) = crate::env::refused_entry(name) {
+            return Err(bad("env.allow", format!("{name} {why}")));
         }
-        Some(_) => return Err(bad("env.allow", "must be a list of variable names")),
+        if !out.allow.iter().any(|n| n == name) {
+            out.allow.push(name.to_string());
+        }
     }
-    match o.get("inherit") {
-        None | Some(Value::Null) => {}
-        Some(Value::Bool(b)) => out.inherit = Some(*b),
-        Some(_) => return Err(bad("env.inherit", "must be true or false")),
+    if let Some(b) = v.get("inherit").and_then(Value::as_bool) {
+        out.inherit = Some(b);
     }
     Ok(out)
 }
 
 impl Policy {
-    /// This policy with the fields `o` sets put over it.
+    /// This policy with the fields `o` sets put over it. The shape is
+    /// [`check_fields`]'s alone to judge, as `config set` judges it; this
+    /// reads the checked values, and refuses only what the launcher alone
+    /// judges (an `env.allow` name it never passes).
     pub fn apply(mut self, o: &Map<String, Value>) -> Result<Self, RunError> {
-        if let Some(k) = o.keys().find(|k| !FIELDS.contains(&k.as_str())) {
-            return Err(bad(k, "no such field"));
-        }
+        check_fields(o)?;
         for (field, v) in o {
             let field = field.as_str();
             // This field's value replaces a later kind set before it.
@@ -373,146 +365,76 @@ impl Policy {
                 }
                 continue;
             }
+            let (kind, s) = kind(v);
+            let setting = |key: &str| s.and_then(|s| s.get(key)).map(number);
             match field {
                 "trigger" => {
-                    let (kind, s) = kind_of(field, v)?;
                     self.trigger = match kind {
-                        "mail" => only(field, s, &[]).map(|()| Trigger::Mail)?,
-                        "manual" => only(field, s, &[]).map(|()| Trigger::Manual)?,
-                        k => Trigger::Later(later(field, k, v)?),
+                        "mail" => Trigger::Mail,
+                        "manual" => Trigger::Manual,
+                        _ => Trigger::Later(later(field, v)),
                     };
                 }
                 "shape" => {
-                    let (kind, s) = kind_of(field, v)?;
                     self.shape = match kind {
-                        "batch" => {
-                            only(field, s, &["max"])?;
-                            let max = match s.and_then(|s| s.get("max")) {
-                                Some(m) => count("shape.max", m)?,
-                                None => BATCH_MAX,
-                            };
-                            Shape::Batch { max }
-                        }
-                        "digest" => {
-                            only(field, s, &["budget"])?;
-                            let budget = match s.and_then(|s| s.get("budget")) {
-                                Some(v) => count("shape.budget", v)?,
-                                None => DIGEST_BUDGET,
-                            };
-                            Shape::Digest { budget }
-                        }
-                        k => Shape::Later(later(field, k, v)?),
+                        "batch" => Shape::Batch {
+                            max: setting("max").unwrap_or(BATCH_MAX),
+                        },
+                        "digest" => Shape::Digest {
+                            budget: setting("budget").unwrap_or(DIGEST_BUDGET),
+                        },
+                        _ => Shape::Later(later(field, v)),
                     };
                 }
                 "session" => {
-                    let (kind, s) = kind_of(field, v)?;
                     self.session = match kind {
-                        "resume" => only(field, s, &[]).map(|()| Session::Resume)?,
-                        k => Session::Later(later(field, k, v)?),
+                        "fresh-per-task" => Session::FreshPerTask,
+                        "resume" => Session::Resume,
+                        _ => Session::Later(later(field, v)),
                     };
                 }
                 "loop_guard" => {
                     self.loop_guard = match v {
-                        Value::Bool(false) => None,
-                        Value::Bool(true) => Some(LOOP_GUARD),
+                        Value::Bool(on) => on.then_some(LOOP_GUARD),
                         Value::String(s) if s == "off" => None,
                         Value::String(s) if s == "on" => Some(LOOP_GUARD),
                         Value::Object(o) if !o.contains_key("kind") || o["kind"] == "on" => {
-                            only(field, Some(o), &["turns", "window_secs"])?;
                             Some(LoopGuard {
-                                turns: match o.get("turns") {
-                                    Some(t) => count("loop_guard.turns", t)?,
-                                    None => LOOP_GUARD.turns,
-                                },
-                                window: match o.get("window_secs") {
-                                    Some(w) => {
-                                        Duration::from_secs(
-                                            count("loop_guard.window_secs", w)? as u64
-                                        )
-                                    }
-                                    None => LOOP_GUARD.window,
-                                },
+                                turns: o.get("turns").map_or(LOOP_GUARD.turns, number),
+                                window: o.get("window_secs").map_or(LOOP_GUARD.window, |w| {
+                                    Duration::from_secs(number(w) as u64)
+                                }),
                             })
                         }
                         _ => {
-                            let (kind, _) = kind_of(field, v)?;
                             // Kept as the field's later kind; the guard
                             // stays as it was, and `agents up` refuses the
                             // policy.
-                            self.later.push(later(field, kind, v)?);
+                            self.later.push(later(field, v));
                             continue;
                         }
                     };
                 }
-                "concurrency" => {
-                    self.concurrency = match v {
-                        Value::Number(_) => Some(count(field, v)?),
-                        _ => {
-                            let (kind, _) = kind_of(field, v)?;
-                            self.later.push(later(field, kind, v)?);
-                            continue;
-                        }
-                    };
-                }
-                "timeout" => {
-                    self.timeout = match v {
-                        Value::Number(_) => Some(Duration::from_secs(count(field, v)? as u64)),
-                        _ => {
-                            let (kind, _) = kind_of(field, v)?;
-                            self.later.push(later(field, kind, v)?);
-                            continue;
-                        }
-                    };
-                }
+                "concurrency" | "timeout" if !v.is_number() => self.later.push(later(field, v)),
+                "concurrency" => self.concurrency = Some(number(v)),
+                "timeout" => self.timeout = Some(Duration::from_secs(number(v) as u64)),
                 "auth" => {
-                    let Value::Object(o) = v else {
-                        return Err(bad(
-                            field,
-                            "must be an object: {\"prefer\": \"subscription\", \"api_key_fallback\": false}",
-                        ));
-                    };
-                    if let Some(k) = o
-                        .keys()
-                        .find(|k| *k != "prefer" && *k != "api_key_fallback")
-                    {
-                        return Err(bad(field, format!("no setting {k:?}")));
-                    }
-                    match o.get("prefer") {
-                        None | Some(Value::Null) => {}
-                        Some(Value::String(p)) if p == "subscription" => {}
-                        Some(p) => {
-                            return Err(bad(
-                                field,
-                                format!(
-                                    "prefer {p} isn't one 0.7.0 runs; it takes \"subscription\""
-                                ),
-                            ));
-                        }
-                    }
                     self.auth.prefer = Prefer::Subscription;
-                    self.auth.api_key_fallback = match o.get("api_key_fallback") {
-                        None | Some(Value::Null) => false,
-                        Some(Value::Bool(b)) => *b,
-                        Some(_) => {
-                            return Err(bad(field, "api_key_fallback must be true or false"));
-                        }
-                    };
+                    self.auth.api_key_fallback = v
+                        .get("api_key_fallback")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                 }
                 "env" => self.env = env(&self.env, v)?,
                 "retry" => {
-                    let (kind, s) = kind_of(field, v)?;
                     self.retry = match kind {
-                        "none" => only(field, s, &[]).map(|()| Retry::None)?,
-                        k => Retry::Later(later(field, k, v)?),
+                        "none" => Retry::None,
+                        "backoff" => Retry::Backoff(backoff(s)),
+                        _ => Retry::Later(later(field, v)),
                     };
                 }
                 _ => {
-                    let (kind, _) = kind_of(field, v)?;
-                    self.budget = if kind == "none" {
-                        None
-                    } else {
-                        Some(later(field, kind, v)?)
-                    };
+                    self.budget = (kind != "none").then(|| later(field, v));
                 }
             }
         }
@@ -523,22 +445,14 @@ impl Policy {
     /// defaults, then `agents.defaults`, then `agents.<name>.policy`.
     pub fn for_agent(config: &Value, name: &str) -> Result<Self, RunError> {
         let agents = config.get("agents");
-        let section =
-            |v: Option<&Value>, what: &str| -> Result<Option<Map<String, Value>>, RunError> {
-                match v {
-                    None | Some(Value::Null) => Ok(None),
-                    Some(Value::Object(o)) => Ok(Some(o.clone())),
-                    Some(_) => Err(bad(what, "must be an object")),
-                }
-            };
         let mut p = Policy::default();
         if let Some(d) = section(agents.and_then(|a| a.get("defaults")), "agents.defaults")? {
-            p = p.apply(&d)?;
+            p = p.apply(d)?;
         }
         if let Some(a) = section(agents.and_then(|a| a.get(name)), &format!("agents.{name}"))?
             && let Some(own) = section(a.get("policy"), &format!("agents.{name}.policy"))?
         {
-            p = p.apply(&own)?;
+            p = p.apply(own)?;
         }
         Ok(p)
     }
@@ -576,7 +490,7 @@ impl Policy {
             .map(|l| format!("{} {}", l.field, l.kind))
             .collect();
         Err(RunError::usage(
-            crate::error::CODE_UNSUPPORTED,
+            mdkg_session::error::CODE_UNSUPPORTED,
             format!(
                 "{agent}'s policy names {}, which comes in a later release",
                 names.join(", ")
@@ -633,7 +547,7 @@ mod tests {
         assert_eq!(p, Policy::default());
         assert_eq!(p.trigger, Trigger::Mail);
         assert_eq!(p.batch_max(), 20);
-        assert_eq!(p.session, Session::Resume);
+        assert_eq!(p.session, Session::FreshPerTask);
         assert_eq!(
             p.loop_guard,
             Some(LoopGuard {
@@ -643,7 +557,7 @@ mod tests {
         );
         assert_eq!(
             (p.concurrency, p.timeout, &p.retry, &p.budget),
-            (None, None, &Retry::None, &None)
+            (None, None, &Retry::Backoff(Backoff::default()), &None)
         );
         assert!(p.check_supported("a").is_ok());
     }
@@ -684,12 +598,77 @@ mod tests {
     }
 
     #[test]
+    fn retry_is_backoff_by_default_with_its_schedule_and_none_turns_it_off() {
+        let d = Policy::for_agent(&json!({}), "a").expect("defaults");
+        let Retry::Backoff(b) = &d.retry else {
+            panic!("{:?}", d.retry)
+        };
+        let secs: Vec<u64> = (0..5).map(|n| b.delay(n).as_secs()).collect();
+        assert_eq!(secs, [60, 300, 900, 1800, 1800]);
+        let own = Policy::for_agent(
+            &json!({"agents": {"defaults": {"retry": "none"},
+                "a": {"policy": {"retry": {"kind": "backoff", "delays_secs": [10], "every_secs": 20}}}}}),
+            "a",
+        )
+        .expect("own");
+        let Retry::Backoff(b) = &own.retry else {
+            panic!("{:?}", own.retry)
+        };
+        assert_eq!((b.delay(0).as_secs(), b.delay(1).as_secs()), (10, 20));
+        assert!(own.check_supported("a").is_ok());
+        let off = Policy::for_agent(&json!({"agents": {"defaults": {"retry": "none"}}}), "a")
+            .expect("off");
+        assert_eq!(off.retry, Retry::None);
+        for bad in [
+            json!({"kind": "backoff", "max": 3}),
+            json!({"kind": "backoff", "delays_secs": [0]}),
+            json!({"kind": "backoff", "delays_secs": 60}),
+            json!({"kind": "backoff", "every_secs": -1}),
+        ] {
+            let cfg = json!({"agents": {"defaults": {"retry": bad.clone()}}});
+            assert!(Policy::for_agent(&cfg, "a").is_err(), "{bad}");
+        }
+        assert_eq!(
+            serde_json::to_value(&d.retry).unwrap(),
+            json!({"kind": "backoff", "delays_secs": [60, 300, 900], "every_secs": 1800})
+        );
+    }
+
+    /// A fresh session per task is the default (decided 2026-11-13); an
+    /// agent's own policy, in its committed definition, turns it off with
+    /// `resume`, and either kind runs.
+    #[test]
+    fn session_defaults_to_fresh_per_task_and_an_agent_can_resume_instead() {
+        let cfg = json!({"agents": {
+            "defaults": {},
+            "lane": {"policy": {"session": "resume"}},
+            "other": {"policy": {"session": {"kind": "fresh-per-task"}}},
+        }});
+        for (agent, session) in [
+            ("a", Session::FreshPerTask),
+            ("lane", Session::Resume),
+            ("other", Session::FreshPerTask),
+        ] {
+            let p = Policy::for_agent(&cfg, agent).expect("read");
+            assert_eq!(p.session, session, "{agent}");
+            p.check_supported(agent).expect("runs");
+        }
+        assert_eq!(
+            serde_json::to_value(Session::FreshPerTask).unwrap(),
+            json!({"kind": "fresh-per-task"})
+        );
+        let bad =
+            json!({"agents": {"a": {"policy": {"session": {"kind": "fresh-per-task", "x": 1}}}}});
+        assert!(Policy::for_agent(&bad, "a").is_err());
+    }
+
+    #[test]
     fn later_kinds_are_read_now_and_refused_only_when_run() {
         let cfg = json!({"agents": {"defaults": {
             "trigger": {"kind": "schedule", "cron": "0 * * * *"},
             "shape": "until-done",
             "session": {"kind": "resume-until", "context_tokens": 100000},
-            "retry": {"kind": "backoff", "max": 3},
+            "retry": {"kind": "escalate", "to": "lead"},
             "budget": {"kind": "cost", "usd_per_day": 5},
         }}});
         let p = Policy::for_agent(&cfg, "a").expect("read");
@@ -704,7 +683,7 @@ mod tests {
                 "trigger schedule",
                 "shape until-done",
                 "session resume-until",
-                "retry backoff",
+                "retry escalate",
                 "budget cost"
             ]
         );
@@ -723,7 +702,7 @@ mod tests {
         assert_eq!(b.concurrency, Some(3));
         assert_eq!(b.unsupported().len(), 1, "only the guard's later kind");
         let e = p.check_supported("a").expect_err("later");
-        assert_eq!(e.code, crate::error::CODE_UNSUPPORTED);
+        assert_eq!(e.code, mdkg_session::error::CODE_UNSUPPORTED);
         assert!(e.message.contains("trigger schedule"), "{}", e.message);
     }
 
@@ -838,7 +817,28 @@ mod tests {
         }
         let m = refused(json!({"allow": ["ANTHROPIC_API_KEY"]}));
         assert!(m.contains("provider key"), "{m}");
-        let m = refused(json!({"allow": ["MDKG_TRUSTED_WORKTREE"]}));
+        let m = refused(json!({"allow": [mdkg_git::TRUSTED_WORKTREE_ENV]}));
         assert!(m.contains("only by the launcher"), "{m}");
+    }
+
+    /// The launcher refuses what the kernel's shape check passes (C11, G5
+    /// option b): a well-formed `env.allow` name it never passes, which
+    /// `config set` no longer refuses, is refused when `agents up` reads
+    /// the policy. Every shape error is refused here too, by the same check
+    /// and message.
+    #[test]
+    fn an_env_allow_name_only_the_launcher_refuses_passes_the_shape_and_is_refused_here() {
+        for name in ["ANTHROPIC_API_KEY", mdkg_git::TRUSTED_WORKTREE_ENV] {
+            let config = json!({"agents": {"defaults": {"env": {"allow": [name]}}}});
+            assert!(
+                mdkg_session::policy_shape::check(&config, "a").is_ok(),
+                "{name}"
+            );
+            assert!(Policy::for_agent(&config, "a").is_err(), "{name}");
+        }
+        let config = json!({"agents": {"a": {"policy": {"env": {"inherit": "yes"}}}}});
+        let shape = mdkg_session::policy_shape::check(&config, "a").expect_err("shape");
+        let launcher = Policy::for_agent(&config, "a").expect_err("launcher");
+        assert_eq!(shape.message, launcher.message);
     }
 }

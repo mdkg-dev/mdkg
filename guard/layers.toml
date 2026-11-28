@@ -1,0 +1,127 @@
+# Workspace package names and ranks. A dependency may go down or stay at
+# the same rank, and must be named in [allow]. The [[exception]] edges
+# are temporary and must be removed from this file when their task removes
+# them from Cargo.toml. External dependencies have no layer.
+# See README.md for owner task descriptions.
+[rank]
+mdkg-format = 0
+mdkg-git = 0
+mdkg-lock = 0
+# Development tooling: the macOS cargo runner, std only. A maintainer
+# approved its layer on 2026-11-24 (check runner decision D4).
+mdkg-first-launch = 0
+mdkg-graph = 1
+mdkg-log = 1
+mdkg-coord = 2
+mdkg-ops = 2
+mdkg-coord-sqlite = 3
+mdkg-index = 3
+# Rank 3 since install::skill_md moved here (its include filling resolves
+# node ids with mdkg_index). A maintainer pre-approved rank 3 as the
+# maximum on 2026-11-20 (layer plan decision Q6).
+mdkg-session = 3
+mdkg-wire = 3
+mdkg-api = 4
+mdkg-presence = 4
+mdkg-affected = 5
+mdkg-run = 5
+mdkg-serve = 6
+# Test support: the fake harness binary. Its library and binary depend
+# only on mdkg-session (the harness ids); the rank is for its scenario
+# test's dev-dependency on mdkg-run.
+mdkg-fake-harness = 6
+# Test support: the launcher migration's recorded trace corpus and its
+# replay. Its library reads and writes a scratch store.
+mdkg-launcher-traces = 6
+# Development tooling: the check runner (`cargo run -p mdkg-xtask --
+# check`). It uses the host API for the architecture guard and test lock.
+# Nothing depends on it. A maintainer approved its
+# layer on 2026-11-24 (check runner decision D4).
+mdkg-xtask = 7
+mdkg = 7
+
+[allow.mdkg-git]
+targets = ["mdkg-format"]
+permanent = "Generated SSH and merge-driver commands quote their shell words with mdkg_format::shell, default features off. A maintainer approved this on 2026-11-21 (shared shell quoting decision D3)."
+
+[allow.mdkg-first-launch]
+targets = ["mdkg-lock"]
+permanent = "The runner shares the std-only machine lock primitive and profile reader (approved machine-lock owner decision)."
+
+[allow.mdkg-graph]
+targets = ["mdkg-format", "mdkg-git"]
+permanent = "Graph storage uses format and Git primitives."
+
+[allow.mdkg-log]
+targets = ["mdkg-format"]
+permanent = "Log records use the shared format."
+
+[allow.mdkg-session]
+targets = ["mdkg-format", "mdkg-git", "mdkg-graph", "mdkg-index"]
+permanent = "The launcher error moved here: RunError's facts field is an mdkg_format::Facts, and RunError::into_graph_error builds an mdkg_graph::GraphError from an mdkg_format::Diagnostic. A maintainer approved these edges in the launcher error move (decision D1). The launcher's folder moved here: state::run_dir calls mdkg_git::common_dir. A maintainer approved that edge in the launcher state move (decision D1). install::skill_md moved here: a skill's include markers name nodes by id, resolved with mdkg_index::resolve::resolve_id. A maintainer approved rank 3 as the maximum in the layer plan (decision Q6)."
+
+[allow.mdkg-coord]
+targets = ["mdkg-format", "mdkg-log"]
+permanent = "Coordination uses the shared format and event log."
+
+[allow.mdkg-ops]
+targets = ["mdkg-format", "mdkg-git", "mdkg-graph"]
+permanent = "Operation contracts use graph and format types, and the request context carries WorktreeTrust from mdkg-git."
+
+[allow.mdkg-coord-sqlite]
+targets = ["mdkg-coord", "mdkg-format", "mdkg-git", "mdkg-log", "mdkg-session"]
+permanent = "The store implements coordination over the format, log and Git primitives. Its entries name roles by the session's Role id, from the shared role identity work and the layer review for the mail type move."
+
+[allow.mdkg-index]
+targets = ["mdkg-format", "mdkg-graph"]
+permanent = "Index reads use the graph and format primitives."
+
+[allow.mdkg-wire]
+targets = ["mdkg-format", "mdkg-git", "mdkg-ops"]
+permanent = "The wire protocol uses the shared format, Git and operation contracts."
+
+[allow.mdkg-api]
+targets = [
+  "mdkg-coord", "mdkg-coord-sqlite", "mdkg-format", "mdkg-git",
+  "mdkg-graph", "mdkg-index", "mdkg-lock", "mdkg-log", "mdkg-ops", "mdkg-session",
+]
+permanent = "The kernel composes lower storage, graph and operation primitives, shares harness and role identities through mdkg-session, and exposes the machine lock through its host API."
+
+[allow.mdkg-presence]
+targets = ["mdkg-format", "mdkg-ops", "mdkg-wire"]
+permanent = "Presence uses the shared format, operation and wire contracts."
+
+[allow.mdkg-affected]
+targets = ["mdkg-format", "mdkg-git", "mdkg-graph"]
+permanent = "Test selection reads graph configuration and Git changes."
+
+[allow.mdkg-run]
+targets = ["mdkg-api", "mdkg-format", "mdkg-git", "mdkg-graph", "mdkg-ops", "mdkg-session"]
+permanent = "The launcher calls the kernel's operations and adds its own rows to the kernel's operation registry, uses the lower format, Git, graph and operation primitives, and shares harness and role identities with the kernel through mdkg-session."
+
+[allow.mdkg-serve]
+targets = ["mdkg-api", "mdkg-format", "mdkg-ops", "mdkg-presence", "mdkg-wire"]
+permanent = "The server hosts the kernel, transport and presence interfaces."
+
+[allow.mdkg-fake-harness]
+targets = ["mdkg-run", "mdkg-session"]
+permanent = "Test-only harness: its launcher test drives mdkg-run and names mdkg-session's Harness and Role (D1, LANECEDGES)."
+
+# Test-support oracle crate: dated with its corpus, deleted with it. The
+# launcher retirement work moves the recorded corpus to Omni-next or deletes it.
+[allow.mdkg-launcher-traces]
+targets = ["mdkg-coord", "mdkg-coord-sqlite"]
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2027-03-01
+
+[allow.mdkg]
+targets = [
+  "mdkg-api", "mdkg-coord", "mdkg-coord-sqlite", "mdkg-format",
+  "mdkg-git", "mdkg-graph", "mdkg-log", "mdkg-ops", "mdkg-run",
+  "mdkg-serve", "mdkg-session", "mdkg-wire",
+]
+permanent = "The executable composes the workspace interfaces and their lower-level types. Its CLI uses harness and role identities from mdkg-session."
+
+[allow.mdkg-xtask]
+targets = ["mdkg-affected", "mdkg-api", "mdkg-first-launch", "mdkg-git", "mdkg-session"]
+permanent = "The check runner plans `check --affected` in process (mdkg_affected::decide, its rules read through mdkg_session::orchestration::authority, the edges a maintainer approved on 2026-11-25), calls the architecture guard in process (mdkg_api::guard), takes the machine test lock through mdkg_api::host, uses mdkg-first-launch for its protocol and install command, and verifies the checkout strictly in process through mdkg-git (toplevel under without_spawn, committed::verify on the in-process tree reader). A maintainer approved these edges on 2026-11-24 (check runner decision D4)."

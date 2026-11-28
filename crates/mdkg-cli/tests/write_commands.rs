@@ -3,8 +3,9 @@
 //! `done`, pick up work with `next`, and run goals, all through the binary.
 //!
 //! When `MDKG_ORACLE_NODE` and `MDKG_ORACLE_CLI` name a Node binary and the
-//! 0.6.0 CLI (`scripts/check.sh` sets both), the test also checks that 0.6.0
-//! still reads every file the commands wrote (dec-2 decision 12).
+//! 0.6.0 CLI (`xtask check` sets both from its oracle settings), the test
+//! also checks that 0.6.0 still reads every file the commands wrote
+//! (dec-2 decision 12).
 
 use std::ffi::OsStr;
 use std::fs;
@@ -157,6 +158,7 @@ fn two_worktrees_write_without_collisions() {
         &conformance.join("cases/g01-valid-basic/.mdkg"),
         &repo.join(".mdkg"),
     );
+    common::claimable_work_template(&repo, "task");
     sh(&repo, &["init", "-q", "-b", "main"]);
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
@@ -278,18 +280,18 @@ fn two_worktrees_write_without_collisions() {
         (0, vec!["node.none_ready".to_string()])
     );
 
-    // The 0.6.0 spellings still work, with a hint on stderr.
-    ok(&wb, "b", 19, &["task", "start", "task-4"]);
+    // Claiming makes a node progress, and done finishes it.
+    ok(&wb, "b", 19, &["claim", "task-4"]);
     assert_eq!(status_of(&wb, "b", 20, "task-4"), "progress");
-    ok(&wb, "b", 21, &["task", "done", "task-4"]);
+    ok(&wb, "b", 21, &["done", "task-4"]);
     assert_eq!(status_of(&wb, "b", 22, "task-4"), "done");
 
     // Merging both branches settles everything, and the graph still validates.
     sh(&repo, &["merge", "-q", "--no-ff", "-m", "merge a", "a"]);
     sh(&repo, &["merge", "-q", "--no-ff", "-m", "merge b", "b"]);
-    let status = ok(&repo, "nick", 23, &["status"]);
+    let status = ok(&repo, "peer", 23, &["status"]);
     assert_eq!(status["data"]["queue"], serde_json::json!([]));
-    let validate = ok(&repo, "nick", 24, &["validate"]);
+    let validate = ok(&repo, "peer", 24, &["validate"]);
     assert_eq!(validate["data"]["errors"], 0);
     oracle_validates(&repo);
 }
@@ -574,7 +576,7 @@ fn review_regressions_for_the_write_commands() {
     assert!(!dirty.contains("chk-"), "{dirty}");
     ok(&wa, "a", 10, &["release", "task-2"]);
 
-    // `goal claim --json` prints one envelope, with the lease.
+    // `goal next` offers the goal's item, and claiming it takes the lease.
     let goal = ok(&wb, "b", 11, &["new", "goal", "Ship"]);
     let path = wb.join(goal["data"]["node"]["path"].as_str().expect("path"));
     let text = fs::read_to_string(&path).expect("read");
@@ -584,9 +586,10 @@ fn review_regressions_for_the_write_commands() {
         text.replacen("\ntitle:", "\nscope_refs: [task-2]\ntitle:", 1)
     };
     fs::write(&path, scoped).expect("write");
-    let claimed = ok(&wb, "b", 12, &["goal", "claim"]);
-    assert_eq!(claimed["data"]["node"]["id"], "task-2", "{claimed}");
-    assert_eq!(claimed["data"]["leases"][0]["owner"], "b", "{claimed}");
+    let next = ok(&wb, "b", 12, &["goal", "next"]);
+    assert_eq!(next["data"]["node"]["id"], "task-2", "{next}");
+    let claimed = ok(&wb, "b", 12, &["claim", "task-2"]);
+    assert_eq!(claimed["data"]["lease"]["owner"], "b", "{claimed}");
 
     // `validate --changed-only` still reports errors in unchanged files.
     sh(&wa, &["rm", "-q", ".mdkg/work/task-2-other.md"]);
@@ -1753,6 +1756,7 @@ fn a_refused_done_leaves_no_checkpoint() {
     fs::write(repo.join("README.md"), "x\n").expect("readme");
     sh(&repo, &["init", "-q", "-b", "main"]);
     ok(&repo, "a", 0, &["init", "--work", "shared"]);
+    common::claimable_work_template(&repo, "task");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     let made = ok(&repo, "a", 1, &["new", "task", "Linked"]);
@@ -1774,4 +1778,234 @@ fn a_refused_done_leaves_no_checkpoint() {
         .map(|e| e.expect("entry").file_name())
         .collect();
     assert_eq!(work_after, work_before, "no orphan checkpoint");
+}
+
+/// READSEAM F1 and F2: goal reads take each lane's goal from the
+/// launcher's read of the committed definitions. A committed config whose
+/// `agents` isn't an object refuses them beside a valid definition file
+/// (bare `goal next` fails; `goal current` warns and names no lane's
+/// goal), and a definition the launcher refuses is reported by agent,
+/// never by echoing the value it holds.
+#[test]
+fn goal_reads_refuse_a_bad_agents_config_and_never_echo_a_definitions_value() {
+    let (_dir, repo, _wa, _wb) = fixture();
+    fs::write(
+        repo.join(".mdkg/work/task-3-lane.md"),
+        "---\nid: task-3\ntype: task\ntitle: Lane work\nstatus: todo\ncreated: 2026-10-18\nupdated: 2026-10-18\n---\n# Overview\n\nBody text.\n",
+    )
+    .expect("task");
+    fs::write(
+        repo.join(".mdkg/work/goal-2-lane.md"),
+        "---\nid: goal-2\ntype: goal\ntitle: Goal\nstatus: progress\ngoal_state: paused\ngoal_condition: Its task is done\nscope_refs: [task-3]\ncreated: 2026-10-18\nupdated: 2026-10-18\n---\n# Objective\n\nBody text.\n",
+    )
+    .expect("goal");
+    let agents = repo.join(".mdkg/agents");
+    fs::create_dir_all(&agents).expect("agents");
+    let lane = |harness: &str| {
+        format!(
+            "{{\"schema\":\"mdkg.agent.v1\",\"harness\":\"{harness}\",\"role\":\"worker\",\"goal\":\"goal-2\"}}\n"
+        )
+    };
+    fs::write(agents.join("lane-a.json"), lane("claude")).expect("definition");
+    sh(&repo, &["add", "."]);
+    sh(&repo, &["commit", "-q", "-m", "a lane goal"]);
+    let next = ok(&repo, "lane-a", 1, &["goal", "next"]);
+    assert_eq!(next["data"]["goal"]["id"], "goal-2", "{next}");
+
+    let config_path = repo.join(".mdkg/config.json");
+    let original = fs::read(&config_path).expect("config");
+    let mut config: Value = serde_json::from_slice(&original).expect("json");
+    config["agents"] = serde_json::json!(7);
+    fs::write(
+        &config_path,
+        serde_json::to_vec_pretty(&config).expect("json"),
+    )
+    .expect("write");
+    sh(&repo, &["commit", "-q", "-am", "agents isn't an object"]);
+    let (code, next) = run(&repo, "lane-a", 2, &["goal", "next"]);
+    assert_ne!(code, 0, "{next}");
+    let current = ok(&repo, "lane-a", 3, &["goal", "current"]);
+    assert!(
+        current["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|d| d["severity"] == "warning"
+                && d["message"].as_str().unwrap_or_default().contains("agents")),
+        "{current}"
+    );
+    assert!(
+        !current.to_string().contains("\"lane-a\""),
+        "no lane's goal is named: {current}"
+    );
+
+    // Assembled, never whole in source.
+    let planted = format!("{}{}", "ghp_", "Q7rT2vX9mK4pL8wN3sY6bD1fH5jG0cZa");
+    fs::write(&config_path, &original).expect("write");
+    fs::write(agents.join("lane-a.json"), lane(&planted)).expect("definition");
+    sh(&repo, &["commit", "-q", "-am", "a bad harness"]);
+    let (code, next) = run(&repo, "lane-a", 4, &["goal", "next"]);
+    assert_ne!(code, 0, "{next}");
+    let current = ok(&repo, "lane-a", 5, &["goal", "current"]);
+    for out in [&next, &current] {
+        let text = out.to_string();
+        assert!(text.contains("agents.lane-a"), "{out}");
+        assert!(!text.contains(&planted), "{out}");
+    }
+}
+
+/// Lanes carry goals: a definition's `goal` is its actor's own, so bare
+/// `goal next` takes it (an id still takes any goal), and `goal current`
+/// lists every goal being pursued with its next item and the agents
+/// naming it. A lane's goal that is active doesn't compete for the
+/// workspace's focus or warn `goal.multiple_active`, and rule 5 (both
+/// `status: progress` and `goal_state: active`) still validates.
+#[test]
+fn lanes_pull_from_the_goals_their_definitions_name() {
+    let (_dir, repo, _wa, _wb) = fixture();
+    let task = |id: &str| {
+        fs::write(
+            repo.join(format!(".mdkg/work/{id}-lane.md")),
+            format!(
+                "---\nid: {id}\ntype: task\ntitle: Lane work {id}\nstatus: todo\ncreated: 2026-10-18\nupdated: 2026-10-18\n---\n# Overview\n\nBody text.\n"
+            ),
+        )
+        .expect("task");
+    };
+    let goal = |id: &str, status: &str, state: &str, scope: &str| {
+        fs::write(
+            repo.join(format!(".mdkg/work/{id}-lane.md")),
+            format!(
+                "---\nid: {id}\ntype: goal\ntitle: Goal {id}\nstatus: {status}\ngoal_state: {state}\ngoal_condition: Its task is done\nscope_refs: [{scope}]\ncreated: 2026-10-18\nupdated: 2026-10-18\n---\n# Objective\n\nBody text.\n"
+            ),
+        )
+        .expect("goal");
+    };
+    for id in ["task-3", "task-5", "task-6", "task-7"] {
+        task(id);
+    }
+    // The workspace's focus; three lane goals, one of them active; one
+    // paused goal nobody pursues, and one achieved goal a lane still names.
+    goal("goal-9", "todo", "active", "task-1");
+    goal("goal-2", "progress", "paused", "task-3");
+    goal("goal-3", "todo", "active", "task-5");
+    goal("goal-5", "todo", "paused", "task-6");
+    goal("goal-4", "todo", "paused", "task-7");
+    goal("goal-6", "done", "achieved", "task-7");
+    let agents = repo.join(".mdkg/agents");
+    fs::create_dir_all(&agents).expect("agents");
+    for (name, goal) in [
+        ("lane-a", "goal-2"),
+        ("lane-b", "goal-3"),
+        ("lane-c", "goal-5"),
+        ("lane-d", "goal-2"),
+        ("lane-e", "goal-6"),
+    ] {
+        fs::write(
+            agents.join(format!("{name}.json")),
+            format!(
+                "{{\"schema\":\"mdkg.agent.v1\",\"harness\":\"claude\",\"role\":\"worker\",\"goal\":\"{goal}\"}}\n"
+            ),
+        )
+        .expect("definition");
+    }
+    sh(&repo, &["add", "."]);
+    sh(&repo, &["commit", "-q", "-m", "lane goals"]);
+
+    // Two actors, two goals: each bare `goal next` takes its own.
+    let next = ok(&repo, "lane-a", 1, &["goal", "next"]);
+    assert_eq!(next["data"]["goal"]["id"], "goal-2", "{next}");
+    assert_eq!(next["data"]["node"]["id"], "task-3", "{next}");
+    let next = ok(&repo, "lane-b", 2, &["goal", "next"]);
+    assert_eq!(next["data"]["goal"]["id"], "goal-3", "{next}");
+    assert_eq!(next["data"]["node"]["id"], "task-5", "{next}");
+    // An id still wins, and an actor with no goal gets the focus.
+    let next = ok(&repo, "lane-a", 3, &["goal", "next", "goal-9"]);
+    assert_eq!(next["data"]["node"]["id"], "task-1", "{next}");
+    let next = ok(&repo, "peer", 4, &["goal", "next"]);
+    assert_eq!(next["data"]["goal"]["id"], "goal-9", "{next}");
+
+    // A lane's lease hides its item from the others, not from the lane.
+    ok(&repo, "lane-a", 5, &["claim", "task-3"]);
+    let current = ok(&repo, "peer", 6, &["goal", "current"]);
+    assert_eq!(current["data"]["goal"]["id"], "goal-9", "{current}");
+    assert!(
+        !codes(&current).iter().any(|c| c == "goal.multiple_active"),
+        "{current}"
+    );
+    let goals = current["data"]["goals"].as_array().expect("goals");
+    let row = |g: &Value| {
+        (
+            g["goal"]["id"].as_str().unwrap_or_default().to_string(),
+            g["next"]["id"].as_str().unwrap_or("-").to_string(),
+            g["actors"].clone(),
+        )
+    };
+    let rows: Vec<_> = goals.iter().map(row).collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "goal-2".to_string(),
+                "task-3".to_string(),
+                serde_json::json!(["lane-a", "lane-d"])
+            ),
+            (
+                "goal-3".to_string(),
+                "task-5".to_string(),
+                serde_json::json!(["lane-b"])
+            ),
+            (
+                "goal-5".to_string(),
+                "task-6".to_string(),
+                serde_json::json!(["lane-c"])
+            ),
+            (
+                "goal-9".to_string(),
+                "task-1".to_string(),
+                serde_json::json!([])
+            ),
+        ],
+        "{current}"
+    );
+
+    // The goal's second lane holds its only item: the row still shows
+    // it, as that lane's `goal next` does.
+    ok(&repo, "lane-a", 7, &["release", "task-3"]);
+    ok(&repo, "lane-d", 8, &["claim", "task-3"]);
+    let next = ok(&repo, "lane-d", 9, &["goal", "next"]);
+    assert_eq!(next["data"]["node"]["id"], "task-3", "{next}");
+    let current = ok(&repo, "peer", 10, &["goal", "current"]);
+    let goals = current["data"]["goals"].as_array().expect("goals");
+    assert_eq!(goals[0]["goal"]["id"], "goal-2", "{current}");
+    assert_eq!(goals[0]["next"]["id"], "task-3", "{current}");
+
+    // Two active goals no definition names still warn.
+    goal("goal-4", "todo", "active", "task-7");
+    sh(&repo, &["commit", "-q", "-am", "another focus"]);
+    let current = ok(&repo, "peer", 11, &["goal", "current"]);
+    assert!(
+        codes(&current).iter().any(|c| c == "goal.multiple_active"),
+        "{current}"
+    );
+    let validate = ok(&repo, "peer", 12, &["validate"]);
+    assert_eq!(validate["data"]["errors"], 0, "{validate}");
+
+    // A definition naming no goal node: bare `goal next` is refused for
+    // that actor, and `goal current` warns and goes on.
+    fs::write(
+        agents.join("lane-f.json"),
+        "{\"schema\":\"mdkg.agent.v1\",\"harness\":\"claude\",\"role\":\"worker\",\"goal\":\"task-7\"}\n",
+    )
+    .expect("definition");
+    sh(&repo, &["add", "."]);
+    sh(&repo, &["commit", "-q", "-m", "a lane naming a task"]);
+    let (code, out) = run(&repo, "lane-f", 13, &["goal", "next"]);
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(codes(&out), ["goal.not_goal"], "{out}");
+    let current = ok(&repo, "peer", 14, &["goal", "current"]);
+    assert!(
+        codes(&current).iter().any(|c| c == "goal.not_goal"),
+        "{current}"
+    );
 }

@@ -1,0 +1,47 @@
+[package]
+name = "mdkg-xtask"
+version = "0.7.5"
+description = "This repository's check runner (`cargo run -p mdkg-xtask -- check`): the gates a change passes before it merges. Development tooling, never published or shipped"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+readme = "README.md"
+# Development tooling only: never on crates.io, never in a release archive.
+publish = false
+
+[package.metadata.dist]
+dist = false
+
+[dependencies]
+# `check --affected`'s selection, in process: the planner library.
+mdkg-affected = { path = "../mdkg-affected" }
+# The architecture guard runs in process (`mdkg_api::guard`).
+mdkg-api = { path = "../mdkg-api" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The checkout's top and the clean-checkout verification: mdkg-git's
+# strict in-process reads (it starts no git).
+mdkg-git = { path = "../mdkg-git" }
+# The planner's rules: the graph authority's committed config, read the
+# way the kernel reads it (`mdkg_session::orchestration::authority`).
+mdkg-session = { path = "../mdkg-session" }
+# The build's niceness, and no-follow opens for the guard's metadata file.
+rustix = { workspace = true, features = ["fs", "process"] }
+# bench-calls' output digests (SHA-256).
+sha2.workspace = true
+
+# The CI-like run's cases launch a copy of this test program as the fake
+# `cargo` child, so it has its own main (no libtest).
+[[test]]
+name = "ci_env"
+harness = false
+
+[dev-dependencies]
+# The runner registration case reads .cargo/config.toml.
+toml_edit.workspace = true
+
+[lints]
+workspace = true

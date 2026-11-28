@@ -70,6 +70,7 @@ fn repo(legacy: bool, files: &[(&str, String)]) -> Scratch {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/base"),
         &dir,
     );
+    common::claimable_work_template(&dir, "task");
     let path = dir.join(".mdkg/config.json");
     let mut config: Value =
         serde_json::from_str(&fs::read_to_string(&path).expect("config")).expect("json");
@@ -94,13 +95,6 @@ fn repo(legacy: bool, files: &[(&str, String)]) -> Scratch {
     Scratch(dir)
 }
 
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or_default())
-        .unwrap_or_default()
-}
-
 fn run(root: &Path, args: &[&str]) -> (i32, Value) {
     let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
         .arg("--root")
@@ -108,7 +102,7 @@ fn run(root: &Path, args: &[&str]) -> (i32, Value) {
         .args(["--as", "lane-a"])
         .args(args)
         .arg("--json")
-        .env("MDKG_NOW_MS", now().to_string())
+        .env("MDKG_NOW_MS", mdkg_format::time::now_ms().to_string())
         .output()
         .expect("run mdkg");
     let envelope: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
@@ -207,28 +201,7 @@ fn new_mints_ids_and_names_files_by_type_and_slug() {
 fn updated_is_never_before_created() {
     // created a minute in the future, as a UUID's time may run ahead.
     let task = "task-0192f3a4-0000-7000-8000-000000000002";
-    let ahead = {
-        let ms = now() + 60_000;
-        let secs = ms / 1000;
-        let (days, rem) = (secs / 86_400, secs % 86_400);
-        // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-        let z = i64::try_from(days).expect("days") + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let y = yoe + era * 400 + i64::from(m <= 2);
-        format!(
-            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
-            rem / 3600,
-            rem % 3600 / 60,
-            rem % 60,
-            ms % 1000
-        )
-    };
+    let ahead = mdkg_format::time::rfc3339_ms(mdkg_format::time::now_ms() + 60_000);
     let r = repo(
         false,
         &[(
@@ -713,7 +686,7 @@ fn run_as(root: &Path, actor: &str, args: &[&str]) -> (i32, Value) {
         .args(["--as", actor])
         .args(args)
         .arg("--json")
-        .env("MDKG_NOW_MS", now().to_string())
+        .env("MDKG_NOW_MS", mdkg_format::time::now_ms().to_string())
         .output()
         .expect("run mdkg");
     let envelope: Value = serde_json::from_slice(&out.stdout).expect("json");
@@ -872,4 +845,604 @@ fn a_node_new_writes_never_lacks_a_recommended_heading() {
         .filter(|c| c == "node.heading_missing")
         .collect();
     assert!(missing.is_empty(), "{out}");
+}
+
+/// Every file under `dir`, with its bytes, for an unchanged-tree check.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries {
+        let entry = entry.expect("entry");
+        if entry.file_type().expect("type").is_dir() {
+            out.extend(snapshot(&entry.path()));
+        } else {
+            out.push((entry.path(), fs::read(entry.path()).unwrap_or_default()));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn node_reads_print_stored_extension_keys() {
+    let (r, task, other) = two_tasks();
+    let b = r.0.join(".mdkg/work/task-b.md");
+    let text = fs::read_to_string(&b).expect("b");
+    fs::write(
+        &b,
+        text.replace(
+            "status: todo\n",
+            "status: todo\nx-acme.delegation.state: granted\nx-acme.delegation.to: [lane-a, lane-b]\nx-acme.flag: true\n",
+        ),
+    )
+    .expect("write");
+    sh(&r.0, &["commit", "-qam", "extensions"]);
+    let want = serde_json::json!({
+        "x-acme.delegation.state": "granted",
+        "x-acme.delegation.to": ["lane-a", "lane-b"],
+        "x-acme.flag": true,
+    });
+    // A lease on the other task gives the reads a coordinator to open.
+    ok(&r.0, &["claim", task]);
+    let head = sh(&r.0, &["rev-parse", "HEAD"]);
+    let refs = sh(&r.0, &["for-each-ref"]);
+    let git = snapshot(&r.0.join(".git"));
+    assert!(
+        git.iter()
+            .any(|(p, _)| p.extension().is_some_and(|e| e == "sqlite")),
+        "no store to check: {:?}",
+        git.iter().map(|(p, _)| p).collect::<Vec<_>>()
+    );
+
+    // `show --json`: every stored extension key, as stored.
+    let shown = ok(&r.0, &["show", other]);
+    assert_eq!(shown["data"]["node"]["extensions"], want, "{shown}");
+    // A node without extension keys prints none.
+    let plain = ok(&r.0, &["show", task]);
+    assert!(plain["data"]["node"].get("extensions").is_none(), "{plain}");
+    assert!(plain["data"]["node"].get("id").is_some(), "{plain}");
+
+    let node = |out: &Value, id: &str| -> Value {
+        out["data"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} missing: {out}"))
+    };
+    // The default `list --json` is unchanged.
+    let listed = ok(&r.0, &["list"]);
+    for id in [task, other] {
+        let n = node(&listed, id);
+        assert!(n.get("extensions").is_none(), "{n}");
+        assert!(n.get("fields").is_none(), "{n}");
+    }
+    // `--fields all` and `--fields extensions` print them.
+    let all = ok(&r.0, &["list", "--fields", "all"]);
+    assert_eq!(node(&all, other)["extensions"], want, "{all}");
+    assert!(node(&all, task).get("extensions").is_none(), "{all}");
+    let picked = ok(&r.0, &["list", "--fields", "extensions"]);
+    let n = node(&picked, other);
+    assert_eq!(n["extensions"], want, "{picked}");
+    assert!(n.get("title").is_none(), "{n}");
+    let meta = ok(&r.0, &["show", other, "--meta", "--fields", "extensions"]);
+    assert_eq!(meta["data"]["node"]["extensions"], want, "{meta}");
+
+    // The reads wrote nothing: the graph's refs, the work tree and the
+    // repository's folder (where the coordinator lives) are as they were.
+    assert_eq!(sh(&r.0, &["rev-parse", "HEAD"]), head);
+    assert_eq!(sh(&r.0, &["for-each-ref"]), refs);
+    assert_eq!(sh(&r.0, &["status", "--porcelain"]), "");
+    assert!(snapshot(&r.0.join(".git")) == git, "a read changed .git");
+}
+
+/// `mdkg` at `root`, run from `cwd`, with `vars` set; the exit code and
+/// the envelope (`Null` when a crash printed none).
+fn run_in(cwd: &Path, root: &Path, args: &[&str], vars: &[(&str, &str)]) -> (i32, Value) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    isolated(&mut cmd)
+        .current_dir(cwd)
+        .arg("--root")
+        .arg(root)
+        .args(["--as", "lane-a"])
+        .args(args)
+        .arg("--json")
+        .env("MDKG_NOW_MS", mdkg_format::time::now_ms().to_string());
+    for (k, v) in vars {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("run mdkg");
+    let envelope = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    (out.status.code().unwrap_or(-1), envelope)
+}
+
+/// The work files whose name starts with `stem`.
+fn work_files(root: &Path, stem: &str) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(root.join(".mdkg/work"))
+        .expect("work")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(stem))
+        .collect();
+    names.sort();
+    names
+}
+
+/// `new --request-id` in a checkout: a retry with the same id and request
+/// returns the node the first call made and writes nothing; the same id
+/// asking for another node is refused, as a request id another kind of
+/// write used is; without the id, `new` mints a node each time.
+#[test]
+fn new_with_a_request_id_makes_its_node_once() {
+    let r = repo(false, &[(".mdkg/work/goal-ship.md", goal(GOAL))]);
+    let args = [
+        "new",
+        "task",
+        "Queued",
+        "--parent",
+        "goal-4",
+        "--request-id",
+        "op-1",
+    ];
+    let a = ok(&r.0, &args);
+    let id = a["data"]["node"]["id"].as_str().expect("id").to_owned();
+    let text = fs::read_to_string(r.0.join(".mdkg/work/task-queued.md")).expect("file");
+    let b = ok(&r.0, &args);
+    assert_eq!(b["data"]["node"]["id"], id.as_str(), "{b}");
+    assert_eq!(b["data"]["node"]["path"], ".mdkg/work/task-queued.md");
+    assert!(codes(&b).contains(&"graph.intents".to_string()), "{b}");
+    assert_eq!(work_files(&r.0, "task-queued"), ["task-queued.md"]);
+    assert_eq!(
+        fs::read_to_string(r.0.join(".mdkg/work/task-queued.md")).expect("file"),
+        text,
+        "the retry rewrites nothing"
+    );
+
+    // The same id for another request: another title, type or option.
+    for other in [
+        vec!["new", "task", "Something else", "--parent", "goal-4"],
+        vec!["new", "bug", "Queued", "--parent", "goal-4"],
+        vec!["new", "task", "Queued"],
+    ] {
+        let mut args = other.clone();
+        args.extend(["--request-id", "op-1"]);
+        let (code, out) = run(&r.0, &args);
+        assert_ne!(code, 0, "{other:?}: {out}");
+        assert_eq!(codes(&out), ["node.exists"], "{other:?}: {out}");
+        assert!(
+            out["diagnostics"][0]["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("--request-id")),
+            "{out}"
+        );
+    }
+    assert_eq!(work_files(&r.0, "task-"), ["task-queued.md"]);
+
+    // Without one, as before: another node each time.
+    let c = ok(&r.0, &["new", "task", "Queued"]);
+    assert_ne!(c["data"]["node"]["id"], id.as_str());
+    assert_eq!(c["data"]["node"]["path"], ".mdkg/work/task-queued-2.md");
+    // A malformed id is refused before anything is written.
+    for bad in ["-op", "op 1", "op/1", &"x".repeat(129)] {
+        let flag = format!("--request-id={bad}");
+        let (code, out) = run(&r.0, &["new", "task", "Bad", &flag]);
+        assert_ne!(code, 0, "{bad}: {out}");
+        assert_eq!(codes(&out), ["usage.invalid_arguments"], "{bad}: {out}");
+    }
+    assert!(work_files(&r.0, "task-bad").is_empty());
+    ok(&r.0, &["validate"]);
+}
+
+/// A `new` under a request id that stopped before its file got its name,
+/// or after, is finished by the retry: one node, under one id.
+#[test]
+fn a_retried_request_after_a_crash_makes_one_node() {
+    let r = repo(false, &[]);
+    for (step, rid, title) in [("staged", "op-s", "Staged"), ("linked", "op-l", "Linked")] {
+        let args = ["new", "task", title, "--request-id", rid];
+        let (code, _) = run_in(&r.0, &r.0, &args, &[("MDKG_CRASH_AFTER", step)]);
+        assert_eq!(code, 86, "{step}");
+        let stem = format!("task-{}", title.to_lowercase());
+        let first = ok(&r.0, &args);
+        let id = first["data"]["node"]["id"].as_str().expect("id").to_owned();
+        let again = ok(&r.0, &args);
+        assert_eq!(again["data"]["node"]["id"], id.as_str(), "{step}: {again}");
+        assert_eq!(work_files(&r.0, &stem), [format!("{stem}.md")], "{step}");
+    }
+    ok(&r.0, &["validate"]);
+}
+
+/// The id works the same from inside an agent's turn and from another
+/// repository's turn naming this graph with `--root`: the turn's mark and
+/// actor in the environment, run from the other repository's folder.
+#[test]
+fn a_request_id_works_from_a_turn_and_another_repository() {
+    let r = repo(false, &[]);
+    let other = repo(false, &[]);
+    let turn = [("MDKG_RUN_TURN", "turn-1"), ("MDKG_ACTOR", "lane-x")];
+    let args = ["new", "goal", "Queued here", "--request-id", "queue-7"];
+    for cwd in [&r.0, &other.0] {
+        let (code, out) = run_in(cwd, &r.0, &args, &turn);
+        assert_eq!(code, 0, "{out}");
+        let (code, again) = run_in(cwd, &r.0, &args, &turn);
+        assert_eq!(code, 0, "{again}");
+        assert_eq!(again["data"]["node"]["id"], out["data"]["node"]["id"]);
+    }
+    assert_eq!(
+        work_files(&r.0, "goal-queued-here"),
+        ["goal-queued-here.md"]
+    );
+    assert!(!other.0.join(".mdkg/work/goal-queued-here.md").exists());
+}
+
+/// A node retyped since its request made it keeps its UUID: a retry
+/// returns it under its new id and never writes a second node.
+#[test]
+fn a_retry_finds_its_node_after_a_retype() {
+    let r = repo(false, &[]);
+    let args = ["new", "task", "Queued", "--request-id", "op-t"];
+    let a = ok(&r.0, &args);
+    let id = a["data"]["node"]["id"].as_str().expect("id").to_owned();
+    sh(&r.0, &["add", "-A"]);
+    sh(&r.0, &["commit", "-qm", "queued"]);
+    ok(&r.0, &["retype", &id, "bug"]);
+    let uuid = id.strip_prefix("task-").expect("a task id");
+    let b = ok(&r.0, &args);
+    assert_eq!(b["data"]["node"]["id"], format!("bug-{uuid}"), "{b}");
+    let holding: Vec<_> = fs::read_dir(r.0.join(".mdkg/work"))
+        .expect("work")
+        .filter_map(|e| fs::read_to_string(e.ok()?.path()).ok())
+        .filter(|text| {
+            text.contains(&format!("id: task-{uuid}")) || text.contains(&format!("id: bug-{uuid}"))
+        })
+        .collect();
+    assert_eq!(holding.len(), 1, "one node holds the UUID");
+    ok(&r.0, &["validate"]);
+}
+
+/// A retry from another worktree of the clone finds the receipt but not
+/// the node, which is uncommitted in the first: refused, never remade.
+#[test]
+fn a_request_made_in_another_worktree_is_not_made_again() {
+    let r = repo(false, &[]);
+    let wt = r.0.join("wt-b");
+    sh(
+        &r.0,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "b",
+            wt.to_str().expect("utf-8"),
+        ],
+    );
+    let args = ["new", "task", "Once", "--request-id", "op-w"];
+    ok(&r.0, &args);
+    let (code, out) = run(&wt, &args);
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(codes(&out), ["node.exists"], "{out}");
+    assert!(!wt.join(".mdkg/work/task-once.md").exists());
+}
+
+/// The text the source keys wrap: `guide/intro.md` in the repository.
+const INTRO: &str = "# Getting started\n\nWrapped text.\n";
+
+/// [`INTRO`]'s tree digest, as a one-file target.
+fn intro_digest() -> String {
+    use mdkg_format::source_digest::{Entry, Mode, digest};
+    digest(&[Entry::of(Vec::new(), Mode::Regular, INTRO.as_bytes())])
+        .expect("digest")
+        .to_string()
+}
+
+/// The four source keys, as a node file's frontmatter lines: `.`'s
+/// `guide/intro.md`, at its `getting-started` heading.
+fn source_lines() -> String {
+    format!(
+        "x-mdkg.source.name: .\nx-mdkg.source.path: guide/intro.md\n\
+         x-mdkg.source.anchor: getting-started\nx-mdkg.source.digest: {}\n",
+        intro_digest()
+    )
+}
+
+/// `text` with the source keys after its `title:` line.
+fn with_source(text: &str) -> String {
+    let at = text.find("\ntitle: ").expect("title") + 1;
+    let end = at + text[at..].find('\n').expect("line end") + 1;
+    format!("{}{}{}", &text[..end], source_lines(), &text[end..])
+}
+
+/// A node made by `new`, then its source keys written through `node edit`
+/// and `node save`: kept as written, and printed by `show` under
+/// `extensions`. On an edd, a prd, a prop and a proposed dec they validate.
+#[test]
+fn source_keys_round_trip_through_new_edit_and_show() {
+    let r = repo(false, &[]);
+    fs::create_dir_all(r.0.join("guide")).expect("guide");
+    fs::write(r.0.join("guide/intro.md"), INTRO).expect("intro");
+    let digest = intro_digest();
+    let want = serde_json::json!({
+        "x-mdkg.source.name": ".",
+        "x-mdkg.source.path": "guide/intro.md",
+        "x-mdkg.source.anchor": "getting-started",
+        "x-mdkg.source.digest": digest,
+    });
+    for t in ["edd", "prd", "prop", "dec"] {
+        let made = ok(&r.0, &["new", t, &format!("Wrapped {t}")]);
+        let id = made["data"]["node"]["id"].as_str().expect("id").to_string();
+        let path = made["data"]["node"]["path"]
+            .as_str()
+            .expect("path")
+            .to_string();
+        let edit = ok(&r.0, &["node", "edit", &id]);
+        let copy = PathBuf::from(edit["data"]["copy"].as_str().expect("copy"));
+        let text = fs::read_to_string(&copy).expect("copy");
+        fs::write(&copy, with_source(&text)).expect("edit");
+        let saved = ok(&r.0, &["node", "save", &id]);
+        assert_eq!(saved["data"]["written"], true, "{saved}");
+        let stored = fs::read_to_string(r.0.join(&path)).expect("node");
+        assert!(stored.contains(&source_lines()), "{stored}");
+        let shown = ok(&r.0, &["show", &id]);
+        assert_eq!(shown["data"]["node"]["extensions"], want, "{t}: {shown}");
+    }
+    let v = ok(&r.0, &["validate"]);
+    let found = codes(&v);
+    assert!(!found.iter().any(|c| c.starts_with("source.")), "{found:?}");
+}
+
+/// Source keys on a rule or an accepted dec are refused by `validate`
+/// with `source.authority_node`, and on a work item with
+/// `source.wrong_type`: wrapped text never takes a node's authority.
+#[test]
+fn source_keys_are_refused_where_authority_lives() {
+    let cases = [
+        ("rule", None, "source.authority_node"),
+        ("dec", Some("accepted"), "source.authority_node"),
+        ("task", None, "source.wrong_type"),
+    ];
+    for (t, status, code) in cases {
+        let r = repo(false, &[]);
+        let mut args = vec!["new", t, "Wrapped"];
+        if let Some(s) = status {
+            args.extend(["--status", s]);
+        }
+        let made = ok(&r.0, &args);
+        let path = made["data"]["node"]["path"]
+            .as_str()
+            .expect("path")
+            .to_string();
+        let before = ok(&r.0, &["validate"]);
+        assert!(!codes(&before).iter().any(|c| c.starts_with("source.")));
+        let file = r.0.join(&path);
+        let text = fs::read_to_string(&file).expect("node");
+        fs::write(&file, with_source(&text)).expect("write");
+        let (exit, out) = run(&r.0, &["validate"]);
+        assert_ne!(exit, 0, "{t}: {out}");
+        let found: Vec<&Value> = out["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .filter(|d| d["code"] == code)
+            .collect();
+        assert_eq!(found.len(), 1, "{t}: {out}");
+        assert_eq!(found[0]["severity"], "error", "{t}: {out}");
+        assert_eq!(found[0]["path"], path.as_str(), "{t}: {out}");
+    }
+}
+
+/// [`run`], with `stdin` as the command's standard input.
+fn run_stdin(root: &Path, args: &[&str], stdin: &str) -> (i32, Value) {
+    use std::io::Write as _;
+    let mut child = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .arg("--root")
+        .arg(root)
+        .args(["--as", "lane-a"])
+        .args(args)
+        .arg("--json")
+        .env("MDKG_NOW_MS", mdkg_format::time::now_ms().to_string())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run mdkg");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+    let out = child.wait_with_output().expect("mdkg exits");
+    let envelope: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{args:?}: not JSON: {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    common::conforms_envelope(&envelope);
+    (out.status.code().unwrap_or(-1), envelope)
+}
+
+/// A node file's front matter keys, and its body.
+fn keys_and_body(root: &Path, envelope: &Value) -> (Vec<String>, String) {
+    let path = envelope["data"]["node"]["path"]
+        .as_str()
+        .expect("node path");
+    let text = fs::read_to_string(root.join(path)).expect("node file");
+    let (front, body) = text
+        .strip_prefix("---\n")
+        .and_then(|t| t.split_once("\n---\n"))
+        .unwrap_or_else(|| panic!("no front matter: {text}"));
+    let keys = front
+        .lines()
+        .filter_map(|l| l.split_once(':').map(|(k, _)| k.to_owned()))
+        .collect();
+    (keys, body.to_owned())
+}
+
+/// NEWBODY R1: `new --body-file` puts the file's text, or stdin's for
+/// `-`, in place of the template's body, under the front matter `new`
+/// writes without it, in a format 0.7 graph and a 0.6.0 one. Its CRLF line
+/// ends become LF and blank lines at its ends go; every other byte stays.
+#[test]
+fn new_takes_its_body_from_a_file_or_stdin_under_the_template_s_front_matter() {
+    for legacy in [false, true] {
+        let r = repo(legacy, &[]);
+        let file = r.0.join("body.md");
+        fs::write(
+            &file,
+            "\r\n# Overview\r\n\r\nFrom a file.\r\n\r\n# Requirements\r\n\r\nNone yet.\r\n\r\n",
+        )
+        .expect("body file");
+        let plain = ok(&r.0, &["new", "task", "Plain"]);
+        let from_file = ok(
+            &r.0,
+            &[
+                "new",
+                "task",
+                "From a file",
+                "--body-file",
+                file.to_str().expect("path"),
+            ],
+        );
+        let (code, from_stdin) = run_stdin(
+            &r.0,
+            &["new", "task", "From stdin", "--body-file", "-"],
+            "# Overview\n\nFrom stdin.\n",
+        );
+        assert_eq!(code, 0, "{from_stdin}");
+        let (plain_keys, plain_body) = keys_and_body(&r.0, &plain);
+        assert!(plain_body.contains("# Overview"), "{plain_body}");
+        let (keys, body) = keys_and_body(&r.0, &from_file);
+        assert_eq!(keys, plain_keys, "legacy={legacy}");
+        assert_eq!(
+            body, "# Overview\n\nFrom a file.\n\n# Requirements\n\nNone yet.\n",
+            "legacy={legacy}"
+        );
+        let (keys, body) = keys_and_body(&r.0, &from_stdin);
+        assert_eq!(keys, plain_keys, "legacy={legacy}");
+        assert_eq!(body, "# Overview\n\nFrom stdin.\n", "legacy={legacy}");
+        // Byte for byte apart from blank lines at the ends (review 1's
+        // F2): an indented first line and trailing spaces stay, and a
+        // leading thematic break that isn't front matter is body (F4).
+        for exact in [
+            "    let x = 1;  \n\nIndented code first.\n",
+            "---\n\nAfter a rule.\n",
+        ] {
+            let (code, out) = run_stdin(
+                &r.0,
+                &["new", "task", "Exact", "--body-file", "-"],
+                &format!("\n\n{exact}\n\n"),
+            );
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(keys_and_body(&r.0, &out).1, exact, "legacy={legacy}");
+        }
+    }
+}
+
+/// The alias number of a 0.6.0 node's id (`task-<n>`).
+fn alias(envelope: &Value) -> u64 {
+    let id = envelope["data"]["node"]["id"].as_str().expect("id");
+    id.rsplit_once('-')
+        .and_then(|(_, n)| n.parse().ok())
+        .unwrap_or_else(|| panic!("no alias number: {id}"))
+}
+
+/// NEWBODY R1's refusals, each with its own code, before any side effect,
+/// in a format 0.7 graph and a 0.6.0 one (review 1's F1 and F3): a body
+/// file that can't be read (`io.read_failed`), a body over
+/// `index.limits.max_file_bytes` (`index.limit_exceeded`), one with no
+/// text (`node.body_empty`), and a whole node file given as a body
+/// (`node.body_invalid`). `.mdkg/` is unchanged, no coordinator store
+/// is created, and the request id is still unused.
+#[test]
+fn new_refuses_a_bad_body_before_any_side_effect() {
+    for legacy in [false, true] {
+        let r = repo(legacy, &[]);
+        let missing = r.0.join("no-such-body.md");
+        let folder = r.0.join(".mdkg");
+        let store = r.0.join(".git/mdkg");
+        let before = snapshot(&folder);
+        assert!(!store.exists(), "no store before the first command");
+        let big = "x".repeat(9 * 1024 * 1024);
+        let refusals: [(&[&str], &str, &str, i32); 5] = [
+            (
+                &["--body-file", missing.to_str().expect("path")],
+                "",
+                "io.read_failed",
+                1,
+            ),
+            (
+                &["--body-file", folder.to_str().expect("path")],
+                "",
+                "io.read_failed",
+                1,
+            ),
+            (&["--body-file", "-"], &big, "index.limit_exceeded", 4),
+            (&["--body-file", "-"], " \n\t\n", "node.body_empty", 1),
+            (
+                &["--body-file", "-"],
+                "---\nid: task-1\ntype: task\n---\n# Overview\n",
+                "node.body_invalid",
+                1,
+            ),
+        ];
+        for (flags, stdin, code, exit) in refusals {
+            let mut args = vec!["new", "task", "Refused"];
+            if !legacy {
+                args.extend(["--request-id", "r-1"]);
+            }
+            args.extend_from_slice(flags);
+            let (status, out) = run_stdin(&r.0, &args, stdin);
+            assert_eq!(status, exit, "{code}, legacy={legacy}: {out}");
+            assert_eq!(codes(&out), [code], "{out}");
+            assert!(
+                !out.to_string().contains("no-such-body"),
+                "the path isn't quoted: {out}"
+            );
+            assert_eq!(snapshot(&folder), before, "{code}: .mdkg/ unchanged");
+            assert!(!store.exists(), "{code}, legacy={legacy}: no store");
+        }
+        // A request id needs a 0.7 graph; there the refused one is unused.
+        let mut args = vec!["new", "task", "Refused", "--body-file", "-"];
+        if !legacy {
+            args.extend(["--request-id", "r-1"]);
+        }
+        let (status, out) = run_stdin(&r.0, &args, "# Overview\n\nNow with a body.\n");
+        assert_eq!(status, 0, "{out}");
+        assert!(!codes(&out).iter().any(|c| c == "graph.intents"), "{out}");
+    }
+}
+
+/// A body under the limit whose node would be over it is refused before
+/// a file, a folder or (in a 0.6.0 graph) an alias is used up (F1).
+#[test]
+fn new_refuses_a_node_its_body_puts_over_the_file_limit() {
+    for legacy in [false, true] {
+        let r = repo(legacy, &[]);
+        let path = r.0.join(".mdkg/config.json");
+        let mut config: Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("config")).expect("json");
+        config["index"]["limits"]["max_file_bytes"] = 4096.into();
+        fs::write(&path, config.to_string()).expect("write");
+        sh(&r.0, &["commit", "-q", "-am", "limit"]);
+        let first = ok(&r.0, &["new", "task", "First"]);
+        let folder = r.0.join(".mdkg");
+        let before = snapshot(&folder);
+        let (status, out) = run_stdin(
+            &r.0,
+            &["new", "task", "Over", "--body-file", "-"],
+            &"y".repeat(4000),
+        );
+        assert_ne!(status, 0, "{out}");
+        assert_eq!(codes(&out), ["index.limit_exceeded"], "{out}");
+        assert_eq!(snapshot(&folder), before, "legacy={legacy}");
+        let next = ok(&r.0, &["new", "task", "Next"]);
+        if legacy {
+            assert_eq!(alias(&next), alias(&first) + 1, "no alias used up");
+        }
+    }
 }

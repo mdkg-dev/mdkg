@@ -79,6 +79,11 @@ pub struct Config {
     pub templates_set: String,
     pub limits: Limits,
     pub tolerant: bool,
+    /// What one source read may take (`sources.limits`).
+    pub source_limits: crate::source::Limits,
+    /// The most tokens one pointer's text takes in a pack
+    /// (`sources.excerpt_budget`).
+    pub source_excerpt_budget: usize,
     /// Registered read-only subgraph aliases (not loaded in phase 1).
     pub subgraphs: Vec<String>,
     /// Each subgraph's `source_path` inside this repository, when it
@@ -168,7 +173,8 @@ impl LeaseScope {
 ///   "default": "exclusive",
 ///   "paths": [{"glob": "go.sum", "mode": "shared"}],
 ///   "unleased": "warn",
-///   "scope": "repository"
+///   "scope": "repository",
+///   "max_per_actor": 32
 /// }}}
 /// ```
 ///
@@ -183,6 +189,28 @@ pub struct LeasePolicy {
     pub paths: Vec<(String, LeaseMode)>,
     pub unleased: Unleased,
     pub scope: LeaseScope,
+    pub max_per_actor: MaxLeases,
+}
+
+/// `coordination.leases.max_per_actor`: the most live leases one actor
+/// holds at once, so no actor can block everything (P2PARAMS). The cap
+/// itself is the kernel's, checked inside each claim's transaction; only
+/// its number is the graph's, a whole number from 1 to
+/// [`MaxLeases::CEILING`], [`MaxLeases::DEFAULT`] when the config sets none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaxLeases(pub usize);
+
+impl MaxLeases {
+    /// The cap when the config sets none.
+    pub const DEFAULT: usize = 32;
+    /// The largest cap a config may set.
+    pub const CEILING: usize = 1_000;
+}
+
+impl Default for MaxLeases {
+    fn default() -> Self {
+        Self(Self::DEFAULT)
+    }
 }
 
 /// The lowercase form lease scopes compare by.
@@ -346,6 +374,16 @@ fn lease_policy(v: &Value, errors: &mut Vec<String>) -> LeasePolicy {
         Some(None) => {
             errors.push("coordination.leases.scope must be \"repository\" or \"branch\"".into());
         }
+    }
+    match leases.get("max_per_actor").map(Value::as_u64) {
+        None => {}
+        Some(Some(n)) if (1..=MaxLeases::CEILING as u64).contains(&n) => {
+            policy.max_per_actor = MaxLeases(n as usize);
+        }
+        Some(_) => errors.push(format!(
+            "coordination.leases.max_per_actor must be a whole number of leases from 1 to {}",
+            MaxLeases::CEILING
+        )),
     }
     match leases.get("paths") {
         None => {}
@@ -942,6 +980,8 @@ fn from_value_at(
             max_depth: int_at(&v, &["index", "limits", "max_depth"]).unwrap_or(64) as u64,
         },
         tolerant: bool_at(&v, &["index", "tolerant"]).unwrap_or(false),
+        source_limits: crate::source::Limits::from_config(&v),
+        source_excerpt_budget: crate::source_excerpt::budget_from_config(&v),
         subgraphs,
         subgraph_sources,
         leases,
@@ -1509,6 +1549,7 @@ mod tests {
             paths: paths.iter().map(|(g, m)| (g.to_string(), *m)).collect(),
             unleased: Unleased::Warn,
             scope: LeaseScope::Repository,
+            max_per_actor: MaxLeases::default(),
         }
     }
 
@@ -1649,6 +1690,38 @@ mod tests {
             lease_policy(&Value::Null, &mut errors),
             LeasePolicy::default()
         );
+    }
+
+    /// P2PARAMS: the per-actor lease cap is today's 32 with no setting, a
+    /// set one replaces it, and a value outside 1 to 1000 (or not a whole
+    /// number) is refused, naming the key.
+    #[test]
+    fn the_lease_cap_defaults_to_32_and_reads_a_whole_number_from_1_to_1000() {
+        use serde_json::json;
+        let read = |v: Value| {
+            let mut errors = Vec::new();
+            let cap = lease_policy(&v, &mut errors).max_per_actor;
+            (cap, errors)
+        };
+        assert_eq!(MaxLeases::default(), MaxLeases(32));
+        assert_eq!(read(Value::Null), (MaxLeases(32), vec![]));
+        assert_eq!(
+            read(json!({"coordination": {"leases": {"default": "exclusive"}}})),
+            (MaxLeases(32), vec![])
+        );
+        for n in [1, 5, 1000] {
+            let v = json!({"coordination": {"leases": {"max_per_actor": n}}});
+            assert_eq!(read(v), (MaxLeases(n), vec![]));
+        }
+        for bad in [json!(0), json!(1001), json!(-1), json!(2.5), json!("8")] {
+            let (cap, errors) = read(json!({"coordination": {"leases": {"max_per_actor": bad}}}));
+            assert_eq!(cap, MaxLeases(32), "{bad}");
+            assert_eq!(errors.len(), 1, "{bad}: {errors:?}");
+            assert!(
+                errors[0].contains("coordination.leases.max_per_actor"),
+                "{errors:?}"
+            );
+        }
     }
 
     impl LeasePolicy {

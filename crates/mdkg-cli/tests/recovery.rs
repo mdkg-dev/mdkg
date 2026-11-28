@@ -139,6 +139,7 @@ fn practice_chain(repo: &Path) -> String {
             .unwrap_or_else(|| panic!("its path: {out}"));
         (id.to_string(), repo.join(path))
     };
+    common::claimable_work_template(repo, "task");
     let start = created("Recovery practice start", "done");
     let one = created("Recovery practice one", "todo");
     let two = created("Recovery practice two", "todo");

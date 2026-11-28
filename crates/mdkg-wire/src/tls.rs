@@ -132,7 +132,7 @@ impl Write for Deadlined {
         match self.write_by.get() {
             // Without blocking past the deadline, which the socket's send
             // timeout alone doesn't ensure on macOS (Terra 1 #9908).
-            Some(deadline) => crate::codec::write_nonblocking(
+            Some(deadline) => crate::codec::write::write_nonblocking(
                 &mut self.sock,
                 TcpStream::set_nonblocking,
                 buf,

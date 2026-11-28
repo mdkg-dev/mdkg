@@ -170,6 +170,285 @@ fn anchor_export_and_verify() {
     assert_eq!(code, 1, "{v}");
 }
 
+/// Relative paths are the caller's: a bundle, an anchor and a store copy
+/// named from a folder outside the graph, with `--root`, resolve there,
+/// never in the graph's folder.
+#[test]
+fn relative_paths_resolve_in_the_callers_folder() {
+    let dir = scratch();
+    let repo = repo(&dir);
+    let root = repo.to_str().expect("utf-8");
+    let (code, out) = run_in(&repo, &["claim", "task-1"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run_in(&repo, &["anchor"]);
+    assert_eq!(code, 0, "{out}");
+    let store = out["data"]["store"].as_str().expect("store").to_string();
+    let anchored = out["data"]["seq"].as_u64().expect("seq");
+    let outside = dir.0.join("elsewhere");
+    fs::create_dir_all(&outside).expect("dir");
+    fs::copy(
+        repo.join(format!(".mdkg/anchors/{store}.json")),
+        outside.join("anchor.json"),
+    )
+    .expect("copy anchor");
+
+    // The bundle lands in the caller's folder, and verifies from there.
+    let (code, out) = run_in(
+        &outside,
+        &["--root", root, "export", "--work", "--out", "work.jsonl"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(outside.join("work.jsonl").is_file());
+    assert!(!repo.join("work.jsonl").exists());
+    let (code, v) = run_in(
+        &outside,
+        &[
+            "--root",
+            root,
+            "verify",
+            "work.jsonl",
+            "--anchor",
+            "anchor.json",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["source"], "bundle", "{v}");
+    assert_eq!(v["data"]["anchored"], anchored, "{v}");
+    // The store, against an anchor named relative to the caller.
+    let (code, v) = run_in(
+        &outside,
+        &["--root", root, "verify", "--anchor", "anchor.json"],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["source"], "store", "{v}");
+    assert_eq!(v["data"]["anchored"], anchored, "{v}");
+    // Not found in the graph's folder, where no such file is.
+    let (code, v) = run_in(&repo, &["verify", "work.jsonl"]);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(codes(&v), ["io.read_failed"], "{v}");
+
+    // A copy named relative to the caller restores; a bare name that
+    // isn't there is a copy beside the store.
+    let db = repo.join(".git/mdkg/coord.sqlite");
+    let copy = mdkg_coord_sqlite::snapshot(&db, "test").expect("snapshot");
+    fs::copy(&copy, outside.join("copy.sqlite")).expect("copy");
+    let (code, out) = run_in(
+        &outside,
+        &["--root", root, "store", "restore", "copy.sqlite"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out["data"]["restored_from"],
+        outside.join("copy.sqlite").display().to_string(),
+        "{out}"
+    );
+    let name = copy.file_name().and_then(|n| n.to_str()).expect("name");
+    let (code, out) = run_in(&outside, &["--root", root, "store", "restore", name]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        out["data"]["restored_from"],
+        copy.display().to_string(),
+        "{out}"
+    );
+    let (code, out) = run_in(&outside, &["--root", root, "store", "snapshots"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["store"], db.display().to_string(), "{out}");
+}
+
+/// A crashed writer left the store in rollback mode with a hot journal:
+/// `export --work`, a kernel operation, recovers it through the graph's
+/// writable open (which reads the versions from a recovered copy first)
+/// and exports the last committed state, leaving no copy behind.
+#[test]
+fn export_recovers_a_hot_journal() {
+    let dir = scratch();
+    let repo = repo(&dir);
+    let (code, out) = run_in(&repo, &["claim", "task-1"]);
+    assert_eq!(code, 0, "{out}");
+    let store = repo.join(".git/mdkg/coord.sqlite");
+    let journal = store.with_file_name("coord.sqlite-journal");
+    {
+        let writer = rusqlite::Connection::open(&store).expect("writer");
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN IMMEDIATE;
+                 CREATE TABLE spill(x TEXT);",
+            )
+            .expect("rollback mode");
+        for _ in 0..200 {
+            writer
+                .execute("INSERT INTO spill(x) VALUES (?1)", ["x".repeat(4000)])
+                .expect("spill pages");
+        }
+        let database = fs::read(&store).expect("hot database");
+        let hot = fs::read(&journal).expect("hot journal");
+        writer.execute_batch("ROLLBACK;").expect("rollback");
+        drop(writer);
+        fs::write(&store, database).expect("crash the database");
+        fs::write(&journal, hot).expect("crash the journal");
+    }
+
+    let (code, out) = run_in(&repo, &["export", "--work", "--out", "bundle.jsonl"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out["data"]["count"].as_u64().expect("count") > 0, "{out}");
+    assert!(repo.join("bundle.jsonl").is_file(), "{out}");
+    assert!(!journal.exists(), "the journal is rolled back: {out}");
+    let copies = fs::read_dir(store.parent().expect("store folder"))
+        .expect("store folder")
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".recover-"))
+        .count();
+    assert_eq!(copies, 0, "no recovery copy left");
+}
+
+/// `export` runs in the kernel's library, and still writes a relative
+/// `--out`, and its default file, in the caller's folder (here outside
+/// the graph, named by `--root`), reporting the path as it was given.
+#[test]
+fn export_writes_relative_paths_in_the_callers_folder() {
+    let dir = scratch();
+    let repo = repo(&dir);
+    let (code, out) = run_in(&repo, &["claim", "task-1"]);
+    assert_eq!(code, 0, "{out}");
+    // The caller's folder is outside the graph, which --root names.
+    let sub = dir.0.join("elsewhere");
+    fs::create_dir_all(&sub).expect("folder");
+    let root = repo.to_str().expect("utf-8");
+
+    let (code, out) = run_in(
+        &sub,
+        &["--root", root, "export", "--work", "--out", "bundle.jsonl"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["path"], "bundle.jsonl", "{out}");
+    assert!(sub.join("bundle.jsonl").is_file(), "{out}");
+    assert!(!repo.join("bundle.jsonl").exists(), "{out}");
+
+    let (code, out) = run_in(&sub, &["--root", root, "export", "--work"]);
+    assert_eq!(code, 0, "{out}");
+    let named = out["data"]["path"].as_str().expect("path").to_string();
+    let store = out["data"]["store"].as_str().expect("store");
+    let count = out["data"]["count"].as_u64().expect("count");
+    assert_eq!(named, format!("mdkg-work-{store}-{count}.jsonl"), "{out}");
+    assert!(sub.join(&named).is_file(), "{out}");
+
+    // Once there, the file is refused unless --force replaces it.
+    let (code, again) = run_in(
+        &sub,
+        &["--root", root, "export", "--work", "--out", "bundle.jsonl"],
+    );
+    assert_eq!(code, 4, "{again}");
+    assert_eq!(codes(&again), ["io.write_failed"], "{again}");
+    let (code, out) = run_in(
+        &sub,
+        &[
+            "--root",
+            root,
+            "export",
+            "--work",
+            "--out",
+            "bundle.jsonl",
+            "--force",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+}
+
+/// The records of the bundle `repo`'s store exports, oldest first.
+fn records(repo: &Path, dir: &Scratch, name: &str) -> Vec<Value> {
+    let bundle = dir.0.join(name);
+    let (code, out) = run_in(
+        repo,
+        &["export", "--work", "--out", bundle.to_str().expect("utf-8")],
+    );
+    assert_eq!(code, 0, "{out}");
+    fs::read_to_string(&bundle)
+        .expect("bundle")
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|v| v.get("kind").is_some())
+        .collect()
+}
+
+/// A caller's W3C traceparent, from `--traceparent` or `$TRACEPARENT`,
+/// goes into the body of every record its command writes: the lease
+/// records here, under the standard key. The flag wins over the variable,
+/// and an invalid value is refused before anything is written.
+#[test]
+fn records_carry_the_callers_traceparent() {
+    let dir = scratch();
+    let repo = repo(&dir);
+    let from_env = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let from_flag = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+    let run_env = |args: &[&str], traceparent: &str| -> (i32, Value) {
+        let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+            .current_dir(&repo)
+            .env("TRACEPARENT", traceparent)
+            .args(["--as", "a"])
+            .args(args)
+            .arg("--json")
+            .output()
+            .expect("run mdkg");
+        let envelope: Value = serde_json::from_slice(&out.stdout).expect("json");
+        (out.status.code().unwrap_or(-1), envelope)
+    };
+    let (code, out) = run_env(&["claim", "task-1"], from_env);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run_env(&["renew"], from_env);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run_env(&["release", "task-1", "--traceparent", from_flag], from_env);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run_env(&["update", "task-1", "--status", "blocked"], from_env);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run_env(
+        &[
+            "msg",
+            "send",
+            "--to",
+            "b",
+            "--kind",
+            "note",
+            "--text",
+            "hello",
+            "--traceparent",
+            from_flag,
+        ],
+        from_env,
+    );
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run_in(&repo, &["claim", "task-2"]);
+    assert_eq!(code, 0, "{out}");
+    let before = records(&repo, &dir, "before.jsonl").len();
+
+    // An invalid flag is a usage error, and writes nothing; an invalid
+    // variable is ignored, as W3C Trace Context says of a bad header.
+    let (code, out) = run_in(&repo, &["claim", "README.md", "--traceparent", "00-xyz"]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(codes(&out), ["usage.invalid_arguments"], "{out}");
+    let (code, out) = run_env(&["claim", "README.md"], "not-a-traceparent");
+    assert_eq!(code, 0, "{out}");
+
+    let all = records(&repo, &dir, "after.jsonl");
+    assert_eq!(all.len(), before + 1, "only README.md's claim was added");
+    let trace_of = |kind: &str, subject: &str| -> Vec<Option<String>> {
+        all.iter()
+            .filter(|r| r["kind"] == kind)
+            .filter(|r| r["subject"].to_string().contains(subject))
+            .map(|r| r["body"]["traceparent"].as_str().map(String::from))
+            .collect()
+    };
+    assert_eq!(trace_of("lease.claim", "task-1"), [Some(from_env.into())]);
+    assert_eq!(trace_of("lease.renew", "task-1"), [Some(from_env.into())]);
+    assert_eq!(
+        trace_of("lease.release", "task-1"),
+        [Some(from_flag.into())]
+    );
+    assert_eq!(trace_of("work.status", "task-1"), [Some(from_env.into())]);
+    assert_eq!(trace_of("msg.send", "msg:"), [Some(from_flag.into())]);
+    assert_eq!(trace_of("lease.claim", "task-2"), [None]);
+    assert_eq!(trace_of("lease.claim", "README.md"), [None]);
+}
+
 /// A store restored from an older copy no longer holds the anchored
 /// record: verify and anchor say so, and `anchor --force` re-anchors.
 #[test]

@@ -16,7 +16,7 @@ use rusqlite::params;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::store::{Db, IndexError};
+use crate::store::{Db, IndexError, SourceTexts};
 
 /// What a provider is shown of one node.
 #[derive(Debug, Clone, Copy)]
@@ -113,7 +113,8 @@ fn key(provider: &dyn DerivedProvider) -> String {
 }
 
 /// Brings a provider's outputs up to date with the graph `index`, read
-/// from `root`: the index is synced, nodes the provider hasn't seen at
+/// from `root`: the index is synced (with `sources`, as
+/// [`Db::sync_then`] takes them), nodes the provider hasn't seen at
 /// their current row hash go to [`DerivedProvider::derive`] in batches,
 /// and outputs of nodes that are gone are dropped. Each batch is stored in
 /// its own transaction, only against the row hash it was derived from, so
@@ -123,6 +124,7 @@ pub fn refresh(
     db: &mut Db,
     root: &Path,
     index: &Index,
+    sources: &SourceTexts,
     provider: &mut dyn DerivedProvider,
 ) -> Result<RefreshStats, RefreshError> {
     let name = key(provider);
@@ -131,7 +133,7 @@ pub fn refresh(
     // rows, so each captured row hash is of the document `index` holds,
     // whatever another process synced before.
     let (_, stale) = db
-        .sync_then(root, index, |db| {
+        .sync_then(root, index, sources, |db| {
             let mut stmt = db.conn().prepare(
                 "SELECT n.qid, n.row_hash, n.file_hash FROM nodes n \
                  LEFT JOIN derived d ON d.provider = ?1 AND d.qid = n.qid \

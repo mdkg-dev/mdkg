@@ -124,6 +124,27 @@ pub struct Journal {
     common: PathBuf,
 }
 
+/// How many graph write intents await replay in the clone whose git
+/// common folder is `common`, read without creating or changing anything
+/// (`--read-only`): 0 when the journal's folder isn't there.
+pub fn pending_count_read_only(common: &Path) -> io::Result<usize> {
+    let dir = common.join("mdkg").join("graph").join("intents");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut count = 0;
+    for entry in entries {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".json") && !name.starts_with('.') {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 impl Journal {
     /// `<common>/mdkg/graph/intents`, created private when missing.
     pub fn open(common: &Path) -> io::Result<Self> {
@@ -219,7 +240,7 @@ impl Journal {
                 return Err(refwrite::Error::RequestIdReused(request.id.clone()));
             }
             File::open(dir.join(&name))?.sync_all()?;
-            sync_dir(&dir)?;
+            mdkg_format::fs::sync_dir(&dir)?;
             return Ok(());
         }
         let bytes = serde_json::to_vec(&request_json(request)).map_err(io::Error::other)?;
@@ -239,7 +260,7 @@ impl Journal {
         drop(f);
         fs::remove_file(&tmp).ok();
         match linked {
-            Ok(()) => sync_dir(&dir)?,
+            Ok(()) => mdkg_format::fs::sync_dir(&dir)?,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let had = self.request(&request.id)?;
                 if had.as_ref() != Some(request) {
@@ -248,7 +269,7 @@ impl Journal {
                 // Relied on only once durable: an earlier folder sync may
                 // have failed (Terra #9366).
                 File::open(dir.join(&name))?.sync_all()?;
-                sync_dir(&dir)?;
+                mdkg_format::fs::sync_dir(&dir)?;
             }
             Err(e) => return Err(e.into()),
         }
@@ -280,7 +301,7 @@ impl Journal {
     pub fn forget(&self, id: &str) -> io::Result<()> {
         let dir = self.requests()?;
         match fs::remove_file(dir.join(file_name(id)?)) {
-            Ok(()) => sync_dir(&dir),
+            Ok(()) => mdkg_format::fs::sync_dir(&dir),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
         }
@@ -297,7 +318,7 @@ impl Journal {
     /// Removes an intent; an absent one is fine.
     pub fn remove(&self, id: &str) -> io::Result<()> {
         match fs::remove_file(self.dir.join(file_name(id)?)) {
-            Ok(()) => sync_dir(&self.dir),
+            Ok(()) => mdkg_format::fs::sync_dir(&self.dir),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e),
         }
@@ -334,13 +355,20 @@ impl Journal {
         }
         let mut out = Vec::new();
         let intents = self.pending()?;
+        let pins = writer.pending()?;
+        // A replay moves refs: a writer opened without the up-front
+        // writability check (`RefWriter::open_unchecked`, a command's
+        // binding) is refused here, whole, as `RefWriter::open` refuses.
+        if !intents.is_empty() || !pins.is_empty() {
+            writer.writable()?;
+        }
         for intent in &intents {
             out.push(self.replay_one(writer, lock, intent, &mut recorded));
         }
         // A pin with no intent: a crash between the pin and the intent
         // write, or after a lockless publish and before its unpin. The
         // store never recorded it (the intent comes first), so it goes.
-        for (id, commit) in writer.pending()? {
+        for (id, commit) in pins {
             if !intents.iter().any(|i| i.id() == id) {
                 if writer.unpin_orphan(lock, &id, &commit)? {
                     out.push(Replayed::Unpinned { id });
@@ -479,10 +507,6 @@ fn file_name(id: &str) -> io::Result<String> {
     Ok(format!("{id}.json"))
 }
 
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
-}
-
 /// Replaces `dir/name` whole and durably: a private temporary file,
 /// fsynced, renamed over it, then the folder fsynced.
 pub(crate) fn write_durably(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
@@ -493,7 +517,7 @@ pub(crate) fn write_durably(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<
         f.write_all(bytes)?;
         f.sync_all()?;
         fs::rename(&tmp, dir.join(name))?;
-        sync_dir(dir)
+        mdkg_format::fs::sync_dir(dir)
     })();
     if result.is_err() {
         fs::remove_file(&tmp).ok();

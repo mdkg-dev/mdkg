@@ -1,0 +1,2353 @@
+[
+  {
+    "name": "changeset_sync",
+    "title": "Sync changeset versions",
+    "description": "Bring open changeset versions for the named scope into this worktree.",
+    "annotations": {
+      "title": "Sync changeset versions",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "type": "string"
+        }
+      },
+      "description": "`sync`'s request: the node id or folder path to sync (default: the\nwhole graph).",
+      "title": "SyncRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.sync.v1"
+  },
+  {
+    "name": "channel_create",
+    "title": "Create a channel",
+    "description": "Create a channel with the caller and the named members.",
+    "annotations": {
+      "title": "Create a channel",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The channel's name: lowercase letters, digits, `.`, `_` and `-`."
+        },
+        "member": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "[^,]"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "contains": {
+                "type": "string",
+                "pattern": "[^,]"
+              }
+            }
+          ],
+          "description": "Mailboxes to add or remove instead of (for create: besides) the\nactor. Left out, the actor alone; given, it names someone: a null\nor an empty list is refused, never read as the actor."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "A channel command's request (`channel create|join|leave`): the\nchannel, and the mailboxes to add or remove instead of the actor (for\ncreate: besides it).",
+      "title": "ChannelRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.channel.create.v1"
+  },
+  {
+    "name": "channel_join",
+    "title": "Join a channel",
+    "description": "Add the caller or named members subject to channel access.",
+    "annotations": {
+      "title": "Join a channel",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The channel's name: lowercase letters, digits, `.`, `_` and `-`."
+        },
+        "member": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "[^,]"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "contains": {
+                "type": "string",
+                "pattern": "[^,]"
+              }
+            }
+          ],
+          "description": "Mailboxes to add or remove instead of (for create: besides) the\nactor. Left out, the actor alone; given, it names someone: a null\nor an empty list is refused, never read as the actor."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "A channel command's request (`channel create|join|leave`): the\nchannel, and the mailboxes to add or remove instead of the actor (for\ncreate: besides it).",
+      "title": "ChannelRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.channel.join.v1"
+  },
+  {
+    "name": "channel_leave",
+    "title": "Leave a channel",
+    "description": "Remove the caller or named members subject to channel access.",
+    "annotations": {
+      "title": "Leave a channel",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The channel's name: lowercase letters, digits, `.`, `_` and `-`."
+        },
+        "member": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "[^,]"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "contains": {
+                "type": "string",
+                "pattern": "[^,]"
+              }
+            }
+          ],
+          "description": "Mailboxes to add or remove instead of (for create: besides) the\nactor. Left out, the actor alone; given, it names someone: a null\nor an empty list is refused, never read as the actor."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "A channel command's request (`channel create|join|leave`): the\nchannel, and the mailboxes to add or remove instead of the actor (for\ncreate: besides it).",
+      "title": "ChannelRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.channel.leave.v1"
+  },
+  {
+    "name": "channel_list",
+    "title": "List channels",
+    "description": "List channels with members and the caller's unacked counts.",
+    "annotations": {
+      "title": "List channels",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mine": {
+          "type": "boolean",
+          "description": "Only channels the actor is a member of.",
+          "default": false
+        }
+      },
+      "description": "`channel list`'s request.",
+      "title": "ChannelListRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.channel.list.v1"
+  },
+  {
+    "name": "coordination_status",
+    "title": "Read coordinator status",
+    "description": "Read the graph's leases, work state and settlement queue.",
+    "annotations": {
+      "title": "Read coordinator status",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "all": {
+          "type": "boolean",
+          "default": false
+        },
+        "mine": {
+          "type": "boolean",
+          "default": false
+        },
+        "no_observe": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "description": "Status flags preserve the CLI's projected snapshot and text selection.",
+      "title": "StatusRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.status.v1"
+  },
+  {
+    "name": "entry_add",
+    "title": "Add a ledger entry",
+    "description": "Add a ledger entry with its kind, title and text.",
+    "annotations": {
+      "title": "Add a ledger entry",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "kind": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The text: a reason, an answer, a note.",
+          "default": null
+        },
+        "severity": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "anchor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "requirement": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "asked_of": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "blocking": {
+          "type": "boolean",
+          "default": false
+        },
+        "slot": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "ref": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "supersedes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "node",
+        "kind",
+        "title"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.add.v1"
+  },
+  {
+    "name": "entry_answer",
+    "title": "Answer a ledger question",
+    "description": "Record an answer to an existing question.",
+    "annotations": {
+      "title": "Answer a ledger question",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "text": {
+          "type": "string",
+          "description": "The text: a reason, an answer, a note."
+        }
+      },
+      "required": [
+        "node",
+        "entry",
+        "text"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.answer.v1"
+  },
+  {
+    "name": "entry_ask",
+    "title": "Ask a ledger question",
+    "description": "Record a question on a node and name who should answer it.",
+    "annotations": {
+      "title": "Ask a ledger question",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "title": {
+          "type": "string"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The text: a reason, an answer, a note.",
+          "default": null
+        },
+        "severity": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "anchor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "requirement": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "asked_of": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "blocking": {
+          "type": "boolean",
+          "default": false
+        },
+        "slot": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "ref": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "node",
+        "title"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.ask.v1"
+  },
+  {
+    "name": "entry_attest",
+    "title": "Attest ledger evidence",
+    "description": "Add an attestation to the named ledger entry.",
+    "annotations": {
+      "title": "Attest ledger evidence",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`).",
+          "default": null
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The text: a reason, an answer, a note.",
+          "default": null
+        },
+        "severity": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "anchor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "commit": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "at"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "oneOf": [
+        {
+          "required": [
+            "entry"
+          ],
+          "properties": {
+            "entry": {
+              "type": "string"
+            },
+            "title": {
+              "type": "null"
+            },
+            "text": {
+              "type": "null"
+            },
+            "severity": {
+              "type": "null"
+            },
+            "anchor": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "required": [
+            "title",
+            "commit"
+          ],
+          "properties": {
+            "entry": {
+              "type": "null"
+            },
+            "title": {
+              "type": "string"
+            },
+            "commit": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    },
+    "outputSchema": "mdkg.entry.attest.v1"
+  },
+  {
+    "name": "entry_close",
+    "title": "Close a ledger entry",
+    "description": "Close the named ledger entry through its transition rules.",
+    "annotations": {
+      "title": "Close a ledger entry",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        }
+      },
+      "required": [
+        "node",
+        "entry"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.close.v1"
+  },
+  {
+    "name": "entry_complete",
+    "title": "Complete a review round",
+    "description": "Record a review verdict for a named round and commit range.",
+    "annotations": {
+      "title": "Complete a review round",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "range": {
+          "type": "string"
+        },
+        "verdict": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "entry",
+        "range",
+        "verdict"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.complete.v1"
+  },
+  {
+    "name": "entry_confirm",
+    "title": "Confirm a ledger entry",
+    "description": "Record confirmation through the ledger's authority checks.",
+    "annotations": {
+      "title": "Confirm a ledger entry",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        }
+      },
+      "required": [
+        "node",
+        "entry"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.confirm.v1"
+  },
+  {
+    "name": "entry_dispute",
+    "title": "Dispute a ledger entry",
+    "description": "Record a dispute and its reason on the named entry.",
+    "annotations": {
+      "title": "Dispute a ledger entry",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "text": {
+          "type": "string",
+          "description": "The text: a reason, an answer, a note."
+        }
+      },
+      "required": [
+        "node",
+        "entry",
+        "text"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.dispute.v1"
+  },
+  {
+    "name": "entry_duplicate",
+    "title": "Mark a duplicate entry",
+    "description": "Link an entry to the ledger entry it duplicates.",
+    "annotations": {
+      "title": "Mark a duplicate entry",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "of": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "entry",
+        "of"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.duplicate.v1"
+  },
+  {
+    "name": "entry_fix",
+    "title": "Record a finding fix",
+    "description": "Record the fix and its commit evidence on a finding.",
+    "annotations": {
+      "title": "Record a finding fix",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "sha": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "supersede": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "node",
+        "entry",
+        "sha"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.fix.v1"
+  },
+  {
+    "name": "entry_landing",
+    "title": "Check a task's landing",
+    "description": "Check whether the task's reviewed commits landed at the requested head.",
+    "annotations": {
+      "title": "Check a task's landing",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string"
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The head to check at (default: the checkout's HEAD).",
+          "default": null
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "description": "`entry landing`'s request.",
+      "title": "LandingRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.landing.v1"
+  },
+  {
+    "name": "entry_move",
+    "title": "Move a ledger entry",
+    "description": "Move an entry to the named node.",
+    "annotations": {
+      "title": "Move a ledger entry",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "entry",
+        "to"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.move.v1"
+  },
+  {
+    "name": "entry_outdated",
+    "title": "Mark an outdated entry",
+    "description": "Record why the named entry is outdated.",
+    "annotations": {
+      "title": "Mark an outdated entry",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The text: a reason, an answer, a note.",
+          "default": null
+        }
+      },
+      "required": [
+        "node",
+        "entry"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.outdated.v1"
+  },
+  {
+    "name": "entry_propose",
+    "title": "Propose a ledger outcome",
+    "description": "Record a proposed decision and name its slot or the entries it supersedes.",
+    "annotations": {
+      "title": "Propose a ledger outcome",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "title": {
+          "type": "string"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The text: a reason, an answer, a note.",
+          "default": null
+        },
+        "slot": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "supersedes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "node",
+        "title"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.propose.v1"
+  },
+  {
+    "name": "entry_reject",
+    "title": "Reject a ledger entry",
+    "description": "Reject the named ledger entry with a reason.",
+    "annotations": {
+      "title": "Reject a ledger entry",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "text": {
+          "type": "string",
+          "description": "The text: a reason, an answer, a note."
+        }
+      },
+      "required": [
+        "node",
+        "entry",
+        "text"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.reject.v1"
+  },
+  {
+    "name": "entry_reopen",
+    "title": "Reopen a ledger entry",
+    "description": "Reopen a settled entry and record why.",
+    "annotations": {
+      "title": "Reopen a ledger entry",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The text: a reason, an answer, a note.",
+          "default": null
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "node",
+        "entry"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.reopen.v1"
+  },
+  {
+    "name": "entry_req",
+    "title": "Record a requirement verdict",
+    "description": "Record a verdict and evidence for a node requirement.",
+    "annotations": {
+      "title": "Record a requirement verdict",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The text: a reason, an answer, a note.",
+          "default": null
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "state": {
+          "type": "string"
+        },
+        "for": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For `decide`, `req` and `residual`, by the node's coordinator\noutside any turn: the person (`human:<name>`) whose ruling, given\nin chat, this records as theirs, with `ruling`.",
+          "default": null
+        },
+        "ruling": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "With `for`: the person's words, as they gave them.",
+          "default": null
+        }
+      },
+      "required": [
+        "node",
+        "entry",
+        "state"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.req.v1"
+  },
+  {
+    "name": "entry_resolve",
+    "title": "Resolve a ledger entry",
+    "description": "Record a resolution on the named entry.",
+    "annotations": {
+      "title": "Resolve a ledger entry",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        }
+      },
+      "required": [
+        "node",
+        "entry"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.resolve.v1"
+  },
+  {
+    "name": "entry_verify",
+    "title": "Verify a finding fix",
+    "description": "Verify a recorded fix against the requested head.",
+    "annotations": {
+      "title": "Verify a finding fix",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "entry",
+        "at"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.verify.v1"
+  },
+  {
+    "name": "entry_withdraw",
+    "title": "Withdraw a ledger entry",
+    "description": "Withdraw the named entry through the ledger's authority checks.",
+    "annotations": {
+      "title": "Withdraw a ledger entry",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "The node: an id, a qid or a unique prefix. The head-checked ops\n(`verify`, `review.verdict`, `review.complete`) take only its full\nid (`<type>-<uuid>`), as the review request gave it."
+        },
+        "entry": {
+          "type": "string",
+          "description": "The entry the op acts on (`F3`; `R2` for `req`; `V1` for\n`complete`)."
+        }
+      },
+      "required": [
+        "node",
+        "entry"
+      ],
+      "description": "An op command's request (`entry add`, `entry fix`, ...): the fields\ngiven, by the CLI's long names. Each op refuses a field it doesn't\ntake, naming it.",
+      "title": "OpRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.entry.withdraw.v1"
+  },
+  {
+    "name": "goal_current",
+    "title": "Read current goals",
+    "description": "List the active and pursued goals and their leases.",
+    "annotations": {
+      "title": "Read current goals",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from_worktree": {
+          "type": "boolean",
+          "description": "Read this checkout's own graph folder, not the authority's commit.",
+          "default": false
+        }
+      },
+      "description": "`goal current`'s request: the CLI's flags.",
+      "title": "GoalCurrentRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.goal.current.v1"
+  },
+  {
+    "name": "goal_next",
+    "title": "Find a goal's next item",
+    "description": "Find the next ready item in the goal's scope.",
+    "annotations": {
+      "title": "Find a goal's next item",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "goal": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The goal; without one, the goal the actor's definition names, else\nthe workspace's focus.",
+          "default": null
+        },
+        "from_worktree": {
+          "type": "boolean",
+          "description": "Read this checkout's own graph folder, not the authority's commit.",
+          "default": false
+        }
+      },
+      "description": "`goal next`'s request: the CLI's arguments.",
+      "title": "GoalNextRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.goal.next.v1"
+  },
+  {
+    "name": "graph_backrefs",
+    "title": "Read incoming graph edges",
+    "description": "List the references from other nodes to one node.",
+    "annotations": {
+      "title": "Read incoming graph edges",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "A full id, a unique id prefix or a title fragment."
+        },
+        "ws": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Workspace hint.",
+          "default": null
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "description": "`graph refs` and `graph backrefs`' request: the CLI's arguments, by\ntheir long names.",
+      "title": "EdgesRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.graph.backrefs.v1"
+  },
+  {
+    "name": "graph_critical_path",
+    "title": "Read a goal's critical path",
+    "description": "Find the longest chain of unfinished work in a goal's scope.",
+    "annotations": {
+      "title": "Read a goal's critical path",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "goal": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The goal (default: the active goal).",
+          "default": null
+        }
+      },
+      "description": "`graph critical-path`'s request: the CLI's arguments.",
+      "title": "CriticalPathRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.graph.critical-path.v1"
+  },
+  {
+    "name": "graph_ready",
+    "title": "List ready work",
+    "description": "List ready work and report items passed over because of a lease or review.",
+    "annotations": {
+      "title": "List ready work",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "At most this many (default: all).",
+          "default": null
+        }
+      },
+      "description": "`graph ready`'s request: the CLI's arguments, by their long names.",
+      "title": "ReadyRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.graph.ready.v1"
+  },
+  {
+    "name": "graph_refs",
+    "title": "Read outgoing graph edges",
+    "description": "List the references from one node to other nodes.",
+    "annotations": {
+      "title": "Read outgoing graph edges",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "type": "string",
+          "description": "A full id, a unique id prefix or a title fragment."
+        },
+        "ws": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Workspace hint.",
+          "default": null
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "description": "`graph refs` and `graph backrefs`' request: the CLI's arguments, by\ntheir long names.",
+      "title": "EdgesRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.graph.refs.v1"
+  },
+  {
+    "name": "graph_validate",
+    "title": "Validate graph files",
+    "description": "Report graph validation errors and warnings without changing the graph.",
+    "annotations": {
+      "title": "Validate graph files",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "changed_only": {
+          "type": "boolean",
+          "description": "Warnings only on the graph files changed since the code base\n(`mdkg.mainRef`); every error still counts.",
+          "default": false
+        },
+        "quiet": {
+          "type": "boolean",
+          "description": "How text output shows warnings (none); the report always carries\nevery one.",
+          "default": false
+        },
+        "warnings": {
+          "type": "boolean",
+          "description": "How text output shows warnings (each in full); the report always\ncarries every one.",
+          "default": false
+        }
+      },
+      "description": "`validate`'s request: the CLI's arguments, by their long names.",
+      "title": "ValidateRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.validate.v1"
+  },
+  {
+    "name": "index_status",
+    "title": "Read graph index status",
+    "description": "Bring the graph index up to date and report its status.",
+    "annotations": {
+      "title": "Read graph index status",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "verbose": {
+          "type": "boolean",
+          "description": "The CLI's timing on stderr; the operation's result doesn't change.",
+          "default": false
+        }
+      },
+      "description": "`index status`' and `index rebuild`'s request: the CLI's arguments,\nby their long names.",
+      "title": "StatusRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.index.status.v1"
+  },
+  {
+    "name": "lease_holds",
+    "title": "Check a held lease",
+    "description": "Check whether the actor holds a lease that covers the scope.",
+    "annotations": {
+      "title": "Check a held lease",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "string"
+        },
+        "node": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detached": {
+          "type": "boolean",
+          "default": false
+        },
+        "actor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "scope"
+      ],
+      "title": "HoldsRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.holds.v1"
+  },
+  {
+    "name": "lease_renew",
+    "title": "Renew held leases",
+    "description": "Renew the caller's held leases or the named local turn lease.",
+    "annotations": {
+      "title": "Renew held leases",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "local_turn": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "title": "RenewRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.renew.v1"
+  },
+  {
+    "name": "msg_digest",
+    "title": "Read a mail digest",
+    "description": "Summarize the caller's unacked mail within a requested size.",
+    "annotations": {
+      "title": "Read a mail digest",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mailbox": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Read a selected mailbox. Over MCP only the caller's mailbox is\navailable, including when this field is omitted.",
+          "default": null
+        },
+        "budget": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Target rendered size in bytes (1 or more).",
+          "default": null
+        }
+      },
+      "description": "`msg digest`'s request.",
+      "title": "DigestRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.msg.digest.v1"
+  },
+  {
+    "name": "msg_forward",
+    "title": "Forward messages",
+    "description": "Forward named messages and acknowledge the forwarded deliveries.",
+    "annotations": {
+      "title": "Forward messages",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          ],
+          "description": "Message ids, or the `#N` (or `N`) a listing shows, in the order to\nforward them: at least one."
+        },
+        "channel": {
+          "type": "string",
+          "description": "Post the forward to this channel's members."
+        },
+        "room": {
+          "type": "string",
+          "description": "`channel`'s older name."
+        },
+        "to": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "[^,]"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "contains": {
+                "type": "string",
+                "pattern": "[^,]"
+              }
+            }
+          ],
+          "description": "Send the forward to these mailboxes. Given, it names at least one:\na null or an empty list is refused, never read as no `to`."
+        },
+        "kind": {
+          "type": "string",
+          "description": "The new message's kind (default: the forwarded messages' kind, when\nthey all have one). Never `decision`. Given, it names one: a null\nis refused."
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Text parts to put before the forwarded messages, in order.",
+          "default": []
+        },
+        "mailbox": {
+          "type": "string",
+          "description": "Forward and ack deliveries from a selected mailbox. Over MCP only\nthe caller's mailbox is available, including when this field is\nomitted. A supplied value must be a mailbox name."
+        },
+        "outcome": {
+          "type": "string",
+          "description": "The outcome recorded with the acks (default: `forwarded as <id>`).\nA blank one records the default, as the CLI's `--outcome ''` does;\na null is refused."
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "description": "`msg forward`'s request: the CLI's arguments, by their long names.",
+      "oneOf": [
+        {
+          "required": [
+            "channel"
+          ]
+        },
+        {
+          "required": [
+            "room"
+          ]
+        },
+        {
+          "required": [
+            "to"
+          ]
+        }
+      ],
+      "title": "ForwardRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.msg.forward.v1"
+  },
+  {
+    "name": "msg_pending",
+    "title": "Read pending mail",
+    "description": "Read the caller's unanswered questions and review requests, oldest first.",
+    "annotations": {
+      "title": "Read pending mail",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Continue after this store-wide message sequence.",
+          "default": null
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The most unanswered messages to return: 1 to 1000 (default 100).",
+          "default": null
+        }
+      },
+      "description": "`msg pending`'s request.",
+      "title": "PendingRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.msg.pending.v1"
+  },
+  {
+    "name": "msg_stats",
+    "title": "Read mail statistics",
+    "description": "Read mail counts and ages for the agents the caller may see.",
+    "annotations": {
+      "title": "Read mail statistics",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only these agents; each must be one the reader may see.",
+          "default": []
+        }
+      },
+      "description": "`msg health`'s and `msg stats`' request.",
+      "title": "HealthRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.msg.stats.v1"
+  },
+  {
+    "name": "node_done",
+    "title": "Finish graph work",
+    "description": "Complete the node through its ledger and lease checks.",
+    "annotations": {
+      "title": "Finish graph work",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "checkpoint": {
+          "type": "boolean",
+          "default": false
+        },
+        "residual": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Text recorded with the completion in the ledger."
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "title": "DoneRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.done.v1"
+  },
+  {
+    "name": "node_new",
+    "title": "Create a graph node",
+    "description": "Create a node from its type, title and fields.",
+    "annotations": {
+      "title": "Create a graph node",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "node_type": {
+          "type": "string"
+        },
+        "title": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "priority": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "default": null
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "epic": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "prev": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "owners": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "relates": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "blocked_by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "scope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "body": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "The node's Markdown body, replacing its template's; the CLI's\n`--body-file` reads it from a file or stdin."
+        }
+      },
+      "required": [
+        "node_type",
+        "title"
+      ],
+      "description": "`new`'s request, as the CLI's arguments name it: the type, the title's\nwords, and the node's fields, lists as the CLI's comma lists.",
+      "title": "NewRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.new.v1"
+  },
+  {
+    "name": "node_update",
+    "title": "Update a node's work state",
+    "description": "Set or clear a node's temporary coordinator status.",
+    "annotations": {
+      "title": "Update a node's work state",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clear": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "title": "UpdateRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.update.v1"
+  },
+  {
+    "name": "queue_cancel",
+    "title": "Cancel a work item",
+    "description": "Cancel one queued item through its queue state rules.",
+    "annotations": {
+      "title": "Cancel a work item",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "item": {
+          "type": "string",
+          "description": "The item's id."
+        },
+        "incarnation": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "The incarnation `session boot` minted: required unless `session`\nnames an external session.",
+          "default": null
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Who ends it: a claim made for no session is its `by`'s to\ncomplete. The call's actor when absent."
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session ending it: a claim made for a session is that\nsession's to complete."
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A short lowercase token saying why."
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "description": "`queue complete`'s and `queue cancel`'s request.",
+      "title": "EndRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.queue.cancel.v1"
+  },
+  {
+    "name": "queue_enqueue",
+    "title": "Enqueue a work item",
+    "description": "Add a work item under an incarnation and idempotency key.",
+    "annotations": {
+      "title": "Enqueue a work item",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "incarnation": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "The incarnation `session boot` minted.",
+          "default": null
+        },
+        "key": {
+          "type": "string",
+          "description": "The caller's idempotency key: the same key names the same item."
+        },
+        "kind": {
+          "type": "string",
+          "description": "What happened, a token the caller's rules name."
+        },
+        "class": {
+          "type": "string",
+          "description": "The class the caller orders and coalesces by, a token."
+        },
+        "priority": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "0 (highest) to 9; 2 when absent.",
+          "default": null
+        },
+        "subject": {
+          "type": "string",
+          "description": "What the item is about: a node id, a session id, a message id."
+        },
+        "handler": {
+          "type": "string",
+          "description": "What acts on it, a token the caller names."
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent whose pending work it is."
+        },
+        "deadline_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "When it is due, in milliseconds since the epoch.",
+          "default": null
+        }
+      },
+      "required": [
+        "key",
+        "kind",
+        "class",
+        "subject",
+        "handler"
+      ],
+      "description": "`queue enqueue`'s request.",
+      "title": "EnqueueRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.queue.enqueue.v1"
+  },
+  {
+    "name": "queue_show",
+    "title": "Read a queue item",
+    "description": "Read one work item and its recorded state.",
+    "annotations": {
+      "title": "Read a queue item",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "item": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "description": "`queue show`'s request.",
+      "title": "ShowRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.queue.show.v1"
+  },
+  {
+    "name": "skills_list",
+    "title": "List graph skills",
+    "description": "List graph skills and optionally filter by tag.",
+    "annotations": {
+      "title": "List graph skills",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tags": {
+          "$ref": "#/$defs/TagList",
+          "description": "Tags (such as `stage:plan`), as a list or one comma-separated text.",
+          "default": []
+        },
+        "tags_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TagsMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "description": "`skills list`'s request: the tags to filter by, and how.",
+      "title": "ListRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "TagList": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "A list given as an array of texts, or as one text of comma-separated\nvalues (a query's form)."
+        },
+        "TagsMode": {
+          "type": "string",
+          "enum": [
+            "any",
+            "all"
+          ],
+          "description": "Whether a listed skill needs any or all of the wanted tags."
+        }
+      }
+    },
+    "outputSchema": "mdkg.skills.list.v1"
+  },
+  {
+    "name": "skills_show",
+    "title": "Read a graph skill",
+    "description": "Read a skill's recorded metadata and optionally its body.",
+    "annotations": {
+      "title": "Read a graph skill",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "slug": {
+          "type": "string"
+        },
+        "meta": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "slug"
+      ],
+      "description": "`skills show`'s request: the skill's slug, and whether to leave out\nits body.",
+      "title": "ShowRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.skills.show.v1"
+  },
+  {
+    "name": "skills_validate",
+    "title": "Validate graph skills",
+    "description": "Check the graph's skill files and report errors and warnings.",
+    "annotations": {
+      "title": "Validate graph skills",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "slug": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "description": "`skills validate`'s request: only this skill, when named.",
+      "title": "ValidateRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.skills.validate.v1"
+  }
+]

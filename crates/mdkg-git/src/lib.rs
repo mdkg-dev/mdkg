@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::io::{self, Read, Write as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -13,7 +14,43 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
+mod cat_file;
 pub mod children;
+
+use cat_file::CatFile;
+
+#[cfg(test)]
+extern crate self as mdkg_git;
+pub mod commit;
+pub mod config;
+mod config_files;
+pub mod discover;
+#[cfg(test)]
+#[path = "../tests/gitparity/suite.rs"]
+mod gitparity;
+pub mod hand_edits;
+pub mod history;
+mod hooks;
+mod lockfile;
+pub mod merge;
+mod objects;
+pub mod plumbing;
+pub mod probe;
+mod refs;
+pub mod source;
+mod status;
+mod tracking;
+
+use config_files::{config_env, config_files, is_device, racy};
+use hooks::config_hooks;
+pub use hooks::{ConfigDeps, EnvOverlay, HOOK_KEYS, Unkept, hook_names, read_with_deps};
+pub use refs::{
+    FileKind, TreeFile, check_ref_format, commit_of, head, no_commits, ref_exists, rev_verify,
+    subtree, symbolic_ref, tree_entry_kind, tree_files,
+};
+pub use status::{Budget, Conversion, Layout, Limit, Refusal};
+pub use status::{Place, Tracked, committed, tracked, walk, working};
+pub use tracking::{branch_tracked, branch_tracked_in_process};
 
 fn failure(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
@@ -90,12 +127,11 @@ pub struct Checkout {
     /// The repository's common git folder.
     pub common: PathBuf,
     empty_tree: &'static str,
-    /// Hooks config defines (git 2.54 and later runs `hook.<name>.command`
-    /// whatever `core.hooksPath` says): each is switched off.
-    config_hooks: Vec<std::ffi::OsString>,
     /// Whether `$MDKG_TRUSTED_COMMON_DIR` pinned the repository (the
     /// launcher, the MCP server).
     pinned: bool,
+    /// The top folder's (device, inode) when it was checked.
+    top_id: (u64, u64),
 }
 
 /// Pins supplied by the caller. A shared daemon's environment is not the
@@ -111,6 +147,87 @@ thread_local! {
     // Synchronous request scope only: never inherited by another thread or
     // left installed after an unwind. No process environment is changed.
     static REQUEST_TRUST: std::cell::RefCell<Option<WorktreeTrust>> = const { std::cell::RefCell::new(None) };
+    // Some(None) deliberately ignores the process's override. None is
+    // outside a request, where the existing CLI default still applies.
+    static REQUEST_MAIN_REF: std::cell::RefCell<Option<Option<String>>> = const { std::cell::RefCell::new(None) };
+    // Some(_) is the request's own answer; None is outside a request,
+    // where the process environment still applies.
+    static REQUEST_DISCOVERY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The variables git honours when it finds a repository, which in-process
+/// discovery leaves to git when any is set.
+const DISCOVERY_VARS: [&str; 3] = [
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_TEST_ASSUME_DIFFERENT_OWNER",
+];
+
+/// Whether this process's environment sets a variable that changes how
+/// git finds a repository (`GIT_CEILING_DIRECTORIES` and the like): what
+/// an interface running as its user captures for its calls.
+pub fn process_discovery_overridden() -> bool {
+    DISCOVERY_VARS
+        .iter()
+        .any(|var| std::env::var_os(var).is_some())
+}
+
+/// Whether repository discovery is left to git: the request's own answer
+/// ([`with_discovery_overridden`]); outside a request, this process's
+/// environment.
+pub fn discovery_overridden() -> bool {
+    REQUEST_DISCOVERY
+        .with(std::cell::Cell::get)
+        .unwrap_or_else(process_discovery_overridden)
+}
+
+/// Supply the interface's discovery answer for one synchronous operation:
+/// no environment is read for it in this scope. Nested scopes and unwinds
+/// restore their parent.
+pub fn with_discovery_overridden<T>(overridden: bool, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REQUEST_DISCOVERY.with(|value| value.set(self.0));
+        }
+    }
+    let _restore = Restore(REQUEST_DISCOVERY.with(|value| value.replace(Some(overridden))));
+    f()
+}
+
+/// The variable naming the branch an mdkg process treats as main, over
+/// `mdkg.mainRef` ([`main_ref_override`]).
+pub const MAIN_REF_ENV: &str = "MDKG_MAIN_REF";
+
+/// The variable naming the git common dir every mdkg process a launcher
+/// starts must use ([`WorktreeTrust`]).
+pub const TRUSTED_COMMON_DIR_ENV: &str = "MDKG_TRUSTED_COMMON_DIR";
+
+/// The variable naming the worktree every mdkg process a launcher starts
+/// must find its root in ([`WorktreeTrust`]).
+pub const TRUSTED_WORKTREE_ENV: &str = "MDKG_TRUSTED_WORKTREE";
+
+/// The main-ref override supplied for this request; outside a request,
+/// the invoking CLI's environment. A scoped `None` uses configured main.
+pub fn main_ref_override() -> Option<String> {
+    REQUEST_MAIN_REF
+        .with(|value| value.borrow().clone())
+        .unwrap_or_else(|| std::env::var(MAIN_REF_ENV).ok())
+}
+
+/// Supply the interface's main-ref input for one synchronous operation.
+/// No environment is read in this scope, including when the explicit
+/// input is absent. Nested scopes and unwinds restore their parent.
+pub fn with_main_ref<T>(main_ref: Option<&str>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Option<String>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REQUEST_MAIN_REF.with(|value| *value.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore =
+        Restore(REQUEST_MAIN_REF.with(|value| value.replace(Some(main_ref.map(str::to_owned)))));
+    f()
 }
 
 impl WorktreeTrust {
@@ -119,8 +236,8 @@ impl WorktreeTrust {
         REQUEST_TRUST
             .with(|t| t.borrow().clone())
             .unwrap_or_else(|| Self {
-                common: std::env::var_os("MDKG_TRUSTED_COMMON_DIR").map(PathBuf::from),
-                worktree: std::env::var_os("MDKG_TRUSTED_WORKTREE").map(PathBuf::from),
+                common: std::env::var_os(TRUSTED_COMMON_DIR_ENV).map(PathBuf::from),
+                worktree: std::env::var_os(TRUSTED_WORKTREE_ENV).map(PathBuf::from),
             })
     }
 
@@ -128,17 +245,13 @@ impl WorktreeTrust {
     /// In particular, remove stale daemon pins from a discovery request.
     pub fn apply_to(&self, command: &mut Command) {
         for (name, pin) in [
-            ("MDKG_TRUSTED_COMMON_DIR", &self.common),
-            ("MDKG_TRUSTED_WORKTREE", &self.worktree),
+            (TRUSTED_COMMON_DIR_ENV, &self.common),
+            (TRUSTED_WORKTREE_ENV, &self.worktree),
         ] {
             match pin {
-                Some(pin) => {
-                    command.env(name, pin);
-                }
-                None => {
-                    command.env_remove(name);
-                }
-            }
+                Some(pin) => command.env(name, pin),
+                None => command.env_remove(name),
+            };
         }
     }
 }
@@ -227,7 +340,19 @@ pub fn with_checkout<T>(checkout: &Checkout, f: impl FnOnce() -> T) -> T {
 /// The trusted worktree `dir` is in, checking it the first time.
 fn checkout_for(dir: &Path) -> io::Result<Checkout> {
     let trust = WorktreeTrust::current();
-    let bound = BOUND.with(|b| {
+    match bound_checkout(dir, &trust) {
+        Some(Ok(Some(checkout))) => Ok(checkout),
+        Some(Err(e)) => Err(e),
+        // Ended by a fresh check: not the shared cache, which another
+        // thread may have refilled with an older answer.
+        Some(Ok(None)) => check_worktree_with_trust(dir, &trust),
+        None => checked_worktree_with_trust(dir, &trust),
+    }
+}
+
+/// A matching thread-local binding, with its failure or ended state preserved.
+fn bound_checkout(dir: &Path, trust: &WorktreeTrust) -> Option<io::Result<Option<Checkout>>> {
+    BOUND.with(|b| {
         let bound = b.borrow();
         if bound.is_empty() {
             return None;
@@ -238,7 +363,7 @@ fn checkout_for(dir: &Path) -> io::Result<Checkout> {
         bound
             .iter()
             .rev()
-            .find(|(t, top, _)| *t == trust && (*top == real || top == dir))
+            .find(|(t, top, _)| t == trust && (*top == real || top == dir))
             .map(|(_, top, c)| match c {
                 Some(c) if *top == real => Ok(Some(c.clone())),
                 Some(_) => Err(failure(format!(
@@ -248,15 +373,7 @@ fn checkout_for(dir: &Path) -> io::Result<Checkout> {
                 ))),
                 None => Ok(None),
             })
-    });
-    match bound {
-        Some(Ok(Some(checkout))) => Ok(checkout),
-        Some(Err(e)) => Err(e),
-        // Ended by a fresh check: not the shared cache, which another
-        // thread may have refilled with an older answer.
-        Some(Ok(None)) => check_worktree_with_trust(dir, &trust),
-        None => checked_worktree_with_trust(dir, &trust),
-    }
+    })
 }
 
 /// The trusted worktree `dir` is in, for a read (decided 2026-10-31: cache
@@ -264,13 +381,11 @@ fn checkout_for(dir: &Path) -> io::Result<Checkout> {
 /// immediately before a write calls [`check_worktree`] or
 /// [`ready_to_write`] instead, which always check again.
 ///
-/// - What's cached: the [`Checkout`] a check returned (its folders, object
-///   format and the hooks its config defines), for this canonical folder
-///   and trust context. A hook defined after the check changes nothing a
-///   read does, because every command is hardened (`core.hooksPath`
-///   is `/dev/null`, fsmonitor off, no optional locks) and switches off
-///   each of [`HOOK_EVENTS`] by name, and the reads mdkg runs fire none of
-///   them. A change to either keeps that true, or this cache isn't safe.
+/// - What's cached: the [`Checkout`] a check returned (its folders and
+///   object format), for this canonical folder and trust context. The
+///   hooks its config defines aren't part of it: each command reads them
+///   through [`config_hooks`]'s cache, kept only while the config files
+///   are unchanged.
 /// - For how long: this process, until [`fresh_reads`] clears it. A
 ///   long-running process (a supervisor's turns, a server's requests)
 ///   must call it at the start of each turn or request.
@@ -308,6 +423,9 @@ pub fn fresh_reads() {
     if let Ok(mut list) = PARSED.lock() {
         list.clear();
     }
+    tracking::forget();
+    hooks::forget_answers();
+    objects::forget();
 }
 
 /// A file's identity and last change, `None` when it's missing: a value
@@ -318,7 +436,6 @@ type FileStamp = Option<(u64, u64, u64, i64, i64, i64, i64)>;
 /// The stamp of `path`, or `None` when it can't be stamped (unreadable, or
 /// a link, whose target the stamp wouldn't see): then nothing is kept.
 fn file_stamp(path: &Path) -> Option<FileStamp> {
-    use std::os::unix::fs::MetadataExt;
     match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => None,
         Ok(m) => Some(Some((
@@ -545,10 +662,7 @@ pub fn find_git(path: Option<&std::ffi::OsStr>) -> (PathBuf, std::ffi::OsString)
     let program = dirs
         .iter()
         .map(|d| d.join("git"))
-        .find(|p| {
-            use std::os::unix::fs::PermissionsExt;
-            fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
         // Not found: spawning fails with "not found" as before.
         .unwrap_or_else(|| PathBuf::from("/usr/bin/git"));
     let path = std::env::join_paths(&dirs).unwrap_or_default();
@@ -655,8 +769,48 @@ pub fn command(dir: &Path) -> Git {
             command
                 .env("GIT_COMMON_DIR", &checkout.common)
                 .arg(format!("--attr-source={}", checkout.empty_tree));
-            switch_off_hooks(&mut command, &checkout.config_hooks);
+            // Hooks config defines (git 2.54 and later runs
+            // `hook.<name>.command` whatever `core.hooksPath` says) are
+            // each switched off; a worktree whose hooks can't be read runs
+            // nothing.
+            match config_hooks(&checkout.git_dir, &checkout.common) {
+                Ok(hooks) => switch_off_hooks(&mut command, &hooks),
+                Err(e) => {
+                    return Git {
+                        command,
+                        refused: Some(failure(format!("{}: {e}", checkout.top.display()))),
+                    };
+                }
+            }
             command
+                .arg("--git-dir")
+                .arg(&checkout.git_dir)
+                .arg("--work-tree")
+                .arg(&checkout.top);
+            Git {
+                command,
+                refused: None,
+            }
+        }
+        Err(e) => Git {
+            command,
+            refused: Some(e),
+        },
+    }
+}
+
+/// [`command`] for `git config` and `git var` reads, which run no hook:
+/// the same checked worktree and hardening, without reading which hooks
+/// config defines (a `git config` run of its own, whenever the config
+/// files change) to switch them off. Never for a command that can run a
+/// hook.
+pub fn config_command(dir: &Path) -> Git {
+    let mut command = hardened(dir);
+    match checkout_for(dir) {
+        Ok(checkout) => {
+            command
+                .env("GIT_COMMON_DIR", &checkout.common)
+                .arg(format!("--attr-source={}", checkout.empty_tree))
                 .arg("--git-dir")
                 .arg(&checkout.git_dir)
                 .arg("--work-tree")
@@ -806,6 +960,115 @@ impl Git {
             .env("GIT_SSH_VARIANT", "ssh")
             .env("GIT_SSH_COMMAND", ssh_command);
         self
+    }
+}
+
+/// What [`Git::source_fetch`] sets through git's config environment
+/// beside each transport's own `protocol.<name>.allow`: no other
+/// transport, objects checked on transfer, every fetched pack kept whole
+/// (never unpacked into loose objects), no submodule fetched, and no
+/// maintenance started.
+const SOURCE_FETCH_CONFIG: [(&str, &str); 7] = [
+    ("protocol.allow", "never"),
+    ("transfer.fsckObjects", "true"),
+    ("fetch.unpackLimit", "1"),
+    ("fetch.recurseSubmodules", "no"),
+    ("submodule.recurse", "false"),
+    ("gc.auto", "0"),
+    ("maintenance.auto", "false"),
+];
+
+impl Git {
+    /// Lets this one command fetch a source (format document §8, run only
+    /// on an explicit `source fetch`, `outdated` or `update`) over the
+    /// `allowed` ones of https, ssh and a local file path, and nothing
+    /// else, on top of [`bare_command`]'s hardening: no hook runs, no
+    /// system or global config, nothing can prompt. Beside
+    /// [`SOURCE_FETCH_CONFIG`]: `protocol.<name>.allow=always` and
+    /// `GIT_ALLOW_PROTOCOL` for the allowed ones alone (`none` when none
+    /// is); and ssh in BatchMode on every
+    /// call ([`source_ssh_command`]): the user's own `GIT_SSH_COMMAND` or
+    /// `GIT_SSH` (and an ssh agent) is kept, so the user's keys work as
+    /// graph sync's do, with BatchMode added to it. Opt-in: no other
+    /// command gets a transport.
+    pub fn source_fetch(mut self, allowed: source::Transports) -> Self {
+        for (key, value) in SOURCE_FETCH_CONFIG {
+            add_config(&mut self.command, key, value);
+        }
+        let names = allowed.names();
+        for name in &names {
+            add_config(
+                &mut self.command,
+                &format!("protocol.{name}.allow"),
+                "always",
+            );
+        }
+        let allow = if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(":")
+        };
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+        if let Some(ssh) = source_ssh_command(
+            var("GIT_SSH_COMMAND").as_deref(),
+            var("GIT_SSH").as_deref(),
+            var("GIT_SSH_VARIANT").as_deref(),
+        ) {
+            self.command.env("GIT_SSH_COMMAND", ssh);
+        }
+        self.command
+            .env("GIT_ALLOW_PROTOCOL", allow)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "Never")
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .env("GIT_ASKPASS", "false");
+        self
+    }
+}
+
+/// The ssh options every source fetch's ssh call gets: no prompt, and a
+/// bounded connect.
+const SOURCE_SSH_OPTIONS: &str = "-o BatchMode=yes -o ConnectTimeout=15";
+
+/// The `GIT_SSH_COMMAND` a source fetch runs, from the user's
+/// `GIT_SSH_COMMAND`, `GIT_SSH` and `GIT_SSH_VARIANT` (each when set and
+/// not empty): BatchMode on every call. The user's command with
+/// [`SOURCE_SSH_OPTIONS`] after its own words (ssh takes the first value
+/// of an option, so one the user set stays theirs); else `GIT_SSH`'s
+/// program, quoted, with them; else `ssh` with them. A PuTTY variant
+/// (`plink`, `putty`, `tortoiseplink`, by `GIT_SSH_VARIANT` or the
+/// program's name) gets `-batch`, its BatchMode. `None` leaves the user's
+/// setting as it is: the `simple` variant, which takes no option, and a
+/// `GIT_SSH` path that isn't UTF-8.
+pub fn source_ssh_command(
+    ssh_command: Option<&std::ffi::OsStr>,
+    ssh: Option<&std::ffi::OsStr>,
+    variant: Option<&std::ffi::OsStr>,
+) -> Option<String> {
+    let base = match (ssh_command, ssh) {
+        (Some(cmd), _) => cmd.to_str()?.to_string(),
+        (None, Some(program)) => {
+            let program = program.to_str()?;
+            mdkg_format::shell::quote_posix(program)
+        }
+        (None, None) => return Some(format!("ssh {SOURCE_SSH_OPTIONS}")),
+    };
+    let named = |name: &str| -> String {
+        let first = name.trim_start().trim_start_matches('\'');
+        let first = first.split([' ', '\'']).next().unwrap_or_default();
+        let file = first.rsplit('/').next().unwrap_or_default();
+        file.strip_suffix(".exe")
+            .unwrap_or(file)
+            .to_ascii_lowercase()
+    };
+    let kind = match variant.and_then(|v| v.to_str()) {
+        Some(v) if v != "auto" => v.to_ascii_lowercase(),
+        _ => named(&base),
+    };
+    match kind.as_str() {
+        "simple" => None,
+        "plink" | "putty" | "tortoiseplink" => Some(format!("{base} -batch")),
+        _ => Some(format!("{base} {SOURCE_SSH_OPTIONS}")),
     }
 }
 
@@ -997,17 +1260,24 @@ impl Git {
     }
 }
 
-fn read_output(pipe: Option<Box<dyn Read + Send>>) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    if let Some(mut pipe) = pipe {
-        pipe.read_to_end(&mut out)?;
-    }
-    Ok(out)
-}
-
 thread_local! {
     /// Git commands this thread started through [`run`].
     static RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The git blob id of `bytes` as `git hash-object --no-filters` gives
+/// it, computed in process: in SHA-1 when `like` (an id of the same
+/// repository) is 40 hex digits, in SHA-256 when it's 64. `None` for any
+/// other length.
+pub fn blob_id(bytes: &[u8], like: &str) -> Option<String> {
+    let kind = match like.len() {
+        40 => gix::hash::Kind::Sha1,
+        64 => gix::hash::Kind::Sha256,
+        _ => return None,
+    };
+    gix::objs::compute_hash(kind, gix::objs::Kind::Blob, bytes)
+        .ok()
+        .map(|id| id.to_string())
 }
 
 /// How many git commands this thread has started, for tests that check a
@@ -1020,6 +1290,10 @@ pub fn git_runs() -> u64 {
 /// Runs `cmd` as [`Git::run`] describes.
 fn run(mut cmd: Command, input: Option<&[u8]>) -> io::Result<std::process::Output> {
     RUNS.with(|n| n.set(n.get() + 1));
+    #[cfg(test)]
+    if let Some(output) = children::git_fixture_output(&cmd, input) {
+        return output;
+    }
     if input.is_some() {
         cmd.stdin(Stdio::piped());
     }
@@ -1039,7 +1313,7 @@ fn run(mut cmd: Command, input: Option<&[u8]>) -> io::Result<std::process::Outpu
     let collect = |pipe: Option<Box<dyn Read + Send>>| {
         let (send, recv) = mpsc::channel();
         std::thread::spawn(move || {
-            send.send(read_output(pipe)).ok();
+            send.send(children::read_output(pipe)).ok();
         });
         recv
     };
@@ -1156,7 +1430,6 @@ fn read_ref_names(path: &Path, cap: u64) -> io::Result<String> {
 
 /// Up to `cap` bytes of a regular file, without blocking on a FIFO.
 pub fn read_capped(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
-    use std::os::unix::fs::OpenOptionsExt;
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(O_NONBLOCK)
@@ -1173,6 +1446,11 @@ pub fn read_capped(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
 /// (canonical), and the object format. Also refuses git older than 2.41,
 /// which has no `--attr-source`.
 fn locate(dir: &Path) -> io::Result<(PathBuf, PathBuf, PathBuf, String)> {
+    // The common layouts in-process, `core.worktree` too; git answers the
+    // rest.
+    if let Some(found) = discover::locate(dir) {
+        return found.map_err(|why| failure(format!("{}: {why}", dir.display())));
+    }
     let mut c = hardened(dir);
     // Read lazily, so the SHA-1 tree passes in a SHA-256 repository here.
     c.arg(format!("--attr-source={EMPTY_TREE_SHA1}")).args([
@@ -1264,18 +1542,25 @@ pub fn check_worktree_with_trust(dir: &Path, trust: &WorktreeTrust) -> io::Resul
 }
 
 fn check_fresh(dir: &Path, trust: &WorktreeTrust) -> io::Result<Checkout> {
-    let refuse = |why: String| failure(format!("{}: {why}", dir.display()));
-    let (git_dir, common, top, format) = locate(dir)?;
-    if fs::canonicalize(dir).ok().as_ref() != Some(&top) {
-        let (again, _, again_top, _) = locate(&top)?;
-        if again != git_dir || again_top != top {
-            return Err(refuse(format!(
-                "git reads it as part of {} through {}, which that folder's own .git doesn't name",
-                top.display(),
-                git_dir.display()
-            )));
-        }
+    let (real, checkout) = discover::check_checkout(dir, trust, locate, worktree_setting)?;
+    // Under the folder and the top, replacing what an earlier check left.
+    if let Ok(mut list) = CHECKOUTS.lock() {
+        list.retain(|(d, _, _)| *d != real && *d != checkout.top);
+        list.push((real, trust.clone(), checkout.clone()));
+        list.push((checkout.top.clone(), trust.clone(), checkout.clone()));
     }
+    Ok(checkout)
+}
+
+/// Validate the layout and launcher pins for a located checkout. The caller
+/// supplies its config reader so strict reads never take a Git fallback.
+fn validate_checkout(
+    dir: &Path,
+    trust: &WorktreeTrust,
+    (git_dir, common, top, format): (PathBuf, PathBuf, PathBuf, String),
+    common_worktree: impl FnOnce(&Path) -> Option<PathBuf>,
+) -> io::Result<Checkout> {
+    let refuse = |why: String| failure(format!("{}: {why}", dir.display()));
     let common_pinned = match &trust.common {
         None => false,
         Some(pin) => {
@@ -1331,7 +1616,7 @@ fn check_fresh(dir: &Path, trust: &WorktreeTrust) -> io::Result<Checkout> {
         if kind.is_dir() || kind.is_symlink() {
             (kind.is_dir() || !pinned) && fs::canonicalize(&entry).ok() == Some(common.clone())
         } else if kind.is_file() {
-            !pinned || worktree_setting(&common).as_ref() == Some(&top)
+            !pinned || common_worktree(&common).as_ref() == Some(&top)
         } else {
             false
         }
@@ -1379,32 +1664,25 @@ fn check_fresh(dir: &Path, trust: &WorktreeTrust) -> io::Result<Checkout> {
     // `.git` was removed) would act on the worktree git found above it.
     // Read from the worktrees' own records, which an agent can rewrite:
     // `$MDKG_TRUSTED_WORKTREE` is what makes this certain.
-    let real = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    for (_, other) in linked_worktrees(&common) {
-        let Some(other) = other else { continue };
-        if other != top && other.starts_with(&top) && real.starts_with(&other) {
-            return Err(refuse(format!(
-                "it's inside the worktree {}, whose .git is missing or unusable",
-                other.display()
-            )));
+    if dir != top {
+        for (_, other) in linked_worktrees(&common) {
+            let Some(other) = other else { continue };
+            if other != top && other.starts_with(&top) && dir.starts_with(&other) {
+                return Err(refuse(format!(
+                    "it's inside the worktree {}, whose .git is missing or unusable",
+                    other.display()
+                )));
+            }
         }
     }
-    let config_hooks = config_hooks(&git_dir, &common).map_err(|e| refuse(e.to_string()))?;
-    let checkout = Checkout {
+    Ok(Checkout {
+        top_id: status::top_identity(&top)?,
         top,
         git_dir,
         common,
         empty_tree,
-        config_hooks,
         pinned,
-    };
-    // Under the folder and the top, replacing what an earlier check left.
-    if let Ok(mut list) = CHECKOUTS.lock() {
-        list.retain(|(d, _, _)| *d != real && *d != checkout.top);
-        list.push((real, trust.clone(), checkout.clone()));
-        list.push((checkout.top.clone(), trust.clone(), checkout.clone()));
-    }
-    Ok(checkout)
+    })
 }
 
 /// An object's identity, as `cat-file` reports it.
@@ -1426,98 +1704,51 @@ pub struct TreeEntry {
     pub oid: String,
 }
 
-/// One long-lived `git cat-file --batch-command` for a worktree's
-/// objects, so a command's object and tree reads share one process
-/// instead of starting one each (decided 2026-10-31). An object can't
-/// change, so nothing it reads goes stale; its worktree is found through
-/// [`command`], the read cache, so a caller that writes checks again
-/// before writing ([`ready_to_write`]).
+/// A worktree's object reads, for a command or a turn: in-process
+/// through gix, starting no `git` (the architecture boundary rule,
+/// 2026-11-12). A SHA-256 repository, which this build's gix doesn't read,
+/// gets one long-lived `git cat-file --batch-command` instead ([`CatFile`]).
+/// An object can't change, so nothing it reads goes stale; its worktree is
+/// found through [`checkout_for`], the read cache, so a caller that writes
+/// checks again before writing ([`ready_to_write`]).
 ///
-/// Each request is bounded by the same time limit as any git command:
-/// past it, git's whole group is killed, and the reader refuses every
-/// later request, as it does after any error that could leave its stream
-/// out of step. An object is named with no newline or NUL, so a name read
-/// from a tree can be refused: walk trees by each entry's OID. Writing a
-/// request isn't under the limit, but a request is one short line, sent
-/// only once the last one is answered, to a git whose output is always
-/// drained. Dropping the reader kills its git; a long-running loop must
-/// drop its readers each turn or request, when it calls [`fresh_reads`].
+/// An object is named by its full id, or as `git rev-parse` reads a name
+/// (`<commit>:<path>`); a name with a newline or NUL is refused, so walk
+/// trees by each entry's id.
 #[derive(Debug)]
 pub struct ObjectReader {
-    child: children::Tracked,
-    stdin: Option<std::process::ChildStdin>,
-    chunks: mpsc::Receiver<io::Result<Vec<u8>>>,
-    buf: Vec<u8>,
-    limit: Duration,
-    deadline: Instant,
-    oid_bytes: usize,
-    broken: bool,
+    backend: Backend,
+}
+
+#[derive(Debug)]
+enum Backend {
+    InProcess(Box<objects::Objects>),
+    Process(CatFile),
 }
 
 impl ObjectReader {
     /// Starts the reader for the worktree `dir` is in.
     pub fn open(dir: &Path) -> io::Result<Self> {
-        let oid_bytes = match checkout_for(dir)?.empty_tree {
-            EMPTY_TREE_SHA256 => 32,
-            _ => 20,
+        let checkout = checkout_for(dir)?;
+        let backend = match objects::Objects::open(&checkout)? {
+            Some(objects) => Backend::InProcess(Box::new(objects)),
+            None => Backend::Process(CatFile::open(dir)?),
         };
-        let git = command(dir).args(["cat-file", "--batch-command"]);
-        if let Some(refused) = git.refused {
-            return Err(refused);
-        }
-        Self::spawned(git.command, oid_bytes, time_limit())
+        Ok(Self { backend })
     }
 
-    fn spawned(mut command: Command, oid_bytes: usize, limit: Duration) -> io::Result<Self> {
-        let child = children::spawn(
-            command
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null()),
-        )?;
-        let (stdin, stdout) = {
-            let mut child = child.child();
-            (child.stdin.take(), child.stdout.take())
-        };
-        let Some(mut stdout) = stdout else {
-            return Err(failure("cat-file has no output"));
-        };
-        // Bounded, so an object refused for its size buffers at most a
-        // few chunks before git is killed; git waits while it's full.
-        let (send, chunks) = mpsc::sync_channel(4);
-        std::thread::spawn(move || {
-            let mut chunk = vec![0; 64 * 1024];
-            loop {
-                match stdout.read(&mut chunk) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if send.send(Ok(chunk[..n].to_vec())).is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(e) => {
-                        send.send(Err(e)).ok();
-                        break;
-                    }
-                }
-            }
-        });
-        Ok(Self {
-            child,
-            stdin,
-            chunks,
-            buf: Vec::new(),
-            limit,
-            deadline: Instant::now(),
-            oid_bytes,
-            broken: false,
-        })
+    /// Whether it reads in-process, starting no `git`.
+    pub fn in_process(&self) -> bool {
+        matches!(self.backend, Backend::InProcess(_))
     }
 
     /// An object's identity, or `None` if there's no such object.
     pub fn info(&mut self, object: &str) -> io::Result<Option<ObjectInfo>> {
-        self.request("info", object, |_, info| Ok(info))
+        checked_name(object)?;
+        match &mut self.backend {
+            Backend::InProcess(objects) => objects.info(object),
+            Backend::Process(cat) => cat.info(object),
+        }
     }
 
     /// An object's identity and contents, or `None` if there's no such
@@ -1527,20 +1758,11 @@ impl ObjectReader {
         object: &str,
         cap: u64,
     ) -> io::Result<Option<(ObjectInfo, Vec<u8>)>> {
-        self.request("contents", object, |reader, info| {
-            if info.size > cap {
-                return Err(failure(format!(
-                    "object {} is {} bytes, over the {cap} allowed",
-                    info.oid, info.size
-                )));
-            }
-            let size = usize::try_from(info.size).map_err(|_| failure("object too large"))?;
-            let data = reader.take(size)?;
-            if reader.take(1)? != b"\n" {
-                return Err(failure("cat-file's output is out of step"));
-            }
-            Ok((info, data))
-        })
+        checked_name(object)?;
+        match &mut self.backend {
+            Backend::InProcess(objects) => objects.contents(object, cap),
+            Backend::Process(cat) => cat.contents(object, cap),
+        }
     }
 
     /// A tree's identity and entries, or `None` if there's no such object.
@@ -1550,6 +1772,10 @@ impl ObjectReader {
         object: &str,
         cap: u64,
     ) -> io::Result<Option<(ObjectInfo, Vec<TreeEntry>)>> {
+        let oid_bytes = match &self.backend {
+            Backend::InProcess(objects) => objects.oid_bytes(),
+            Backend::Process(cat) => cat.oid_bytes,
+        };
         let Some((info, data)) = self.contents(object, cap)? else {
             return Ok(None);
         };
@@ -1559,10 +1785,22 @@ impl ObjectReader {
                 info.oid, info.kind
             )));
         }
-        let entries = parse_tree(&data, self.oid_bytes)?;
+        let entries = parse_tree(&data, oid_bytes)?;
         Ok(Some((info, entries)))
     }
+}
 
+fn checked_name(object: &str) -> io::Result<()> {
+    if object.is_empty() || object.contains(['\n', '\0']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an object name can't be empty or hold a newline or NUL",
+        ));
+    }
+    Ok(())
+}
+
+impl CatFile {
     fn request<T>(
         &mut self,
         verb: &str,
@@ -1586,37 +1824,6 @@ impl ObjectReader {
         answer
     }
 
-    fn answer<T>(
-        &mut self,
-        verb: &str,
-        object: &str,
-        body: impl FnOnce(&mut Self, ObjectInfo) -> io::Result<T>,
-    ) -> io::Result<Option<T>> {
-        let Some(stdin) = self.stdin.as_mut() else {
-            return Err(failure("cat-file has no input"));
-        };
-        stdin.write_all(format!("{verb} {object}\n").as_bytes())?;
-        stdin.flush()?;
-        let header = self.line()?;
-        let header =
-            String::from_utf8(header).map_err(|_| failure("unreadable cat-file header"))?;
-        if header.ends_with(" missing") || header.ends_with(" ambiguous") {
-            return Ok(None);
-        }
-        let fields: Vec<&str> = header.split(' ').collect();
-        let [oid, kind, size] = fields[..] else {
-            return Err(failure("unexpected cat-file header"));
-        };
-        let info = ObjectInfo {
-            oid: oid.to_string(),
-            kind: kind.to_string(),
-            size: size
-                .parse()
-                .map_err(|_| failure("unreadable object size"))?,
-        };
-        body(self, info).map(Some)
-    }
-
     /// Waits, until the request's deadline, for more of git's output.
     fn fill(&mut self) -> io::Result<()> {
         let left = self.deadline.saturating_duration_since(Instant::now());
@@ -1630,43 +1837,6 @@ impl ObjectReader {
                 format!("git didn't answer within {} ms", self.limit.as_millis()),
             )),
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(failure("cat-file stopped")),
-        }
-    }
-
-    /// The next line, without its newline.
-    fn line(&mut self) -> io::Result<Vec<u8>> {
-        loop {
-            if let Some(at) = self.buf.iter().position(|&b| b == b'\n') {
-                let line = self.buf[..at].to_vec();
-                self.buf.drain(..=at);
-                return Ok(line);
-            }
-            self.fill()?;
-        }
-    }
-
-    /// The next `n` bytes.
-    fn take(&mut self, n: usize) -> io::Result<Vec<u8>> {
-        while self.buf.len() < n {
-            self.fill()?;
-        }
-        Ok(self.buf.drain(..n).collect())
-    }
-
-    fn stop(&mut self) {
-        self.broken = true;
-        self.stdin = None;
-        signal_group(self.child.id(), "-KILL");
-        let mut child = self.child.child();
-        child.kill().ok();
-        child.wait().ok();
-    }
-}
-
-impl Drop for ObjectReader {
-    fn drop(&mut self) {
-        if !self.broken {
-            self.stop();
         }
     }
 }
@@ -1743,16 +1913,48 @@ fn links_back(top: &Path, admin: &Path) -> bool {
     named.is_some() && named == fs::canonicalize(admin).ok()
 }
 
-/// The branch work settles on: `$MDKG_MAIN_REF`, then `mdkg.mainRef` in
+/// The branch work settles on: the request's explicit override (or the
+/// invoking CLI's `$MDKG_MAIN_REF` outside a request), then `mdkg.mainRef` in
 /// the repository's own config (never a worktree's `config.worktree`,
 /// which an agent can write), then `main`; as a branch name, without
 /// `refs/heads/`.
 pub fn main_ref(dir: &Path) -> String {
-    let name = std::env::var("MDKG_MAIN_REF").ok().or_else(|| {
-        checkout_for(dir)
-            .ok()
-            .and_then(|c| common_config(&c.common, "mdkg.mainRef"))
-    });
+    main_ref_named(dir, main_ref_override())
+}
+
+/// [`main_ref`] with the caller's `MDKG_MAIN_REF` passed in rather than
+/// read from this process: for an in-process caller whose environment
+/// isn't the host's.
+pub fn main_ref_named(dir: &Path, named: Option<String>) -> String {
+    branch_name(named.or_else(|| configured_main(dir)))
+}
+
+/// The branch work settles on as the repository's own config names it:
+/// `mdkg.mainRef`, then `main`, never `$MDKG_MAIN_REF`. For checks that
+/// guard a protected branch, which the environment mustn't redirect.
+pub fn configured_main_ref(dir: &Path) -> String {
+    branch_name(configured_main(dir))
+}
+
+/// The code base's ref, as a full ref name, from the repository's own
+/// config (never a worktree's, never the environment): `mdkg.mainRef`,
+/// else `main`, in graph-ref mode (`mdkg.graph.ref` set) too. A full name
+/// is taken as it is; a bare name is the local branch, or the
+/// remote-tracking ref of that name when only it exists.
+pub fn code_main_ref(dir: &Path) -> io::Result<String> {
+    let checkout = checkout_for(dir)?;
+    refs::main_ref_name(common_config(&checkout.common, "mdkg.mainRef"), |name| {
+        refs::ref_exists(dir, name)
+    })
+}
+
+fn configured_main(dir: &Path) -> Option<String> {
+    checkout_for(dir)
+        .ok()
+        .and_then(|c| common_config(&c.common, "mdkg.mainRef"))
+}
+
+fn branch_name(name: Option<String>) -> String {
     let name = name
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "main".into());
@@ -1775,18 +1977,13 @@ pub fn lease_scope(dir: &Path) -> Option<String> {
 const KEPT_CONFIG_LIMIT: u64 = 1 << 20;
 
 /// A value from the repository's own config file only, kept while that
-/// file is unchanged, unless it includes another file (which its stamp
-/// can't see).
+/// file is unchanged. Includes aren't followed (`git config --file` doesn't
+/// follow them either), so that file's stamp is all a value depends on.
 fn common_config(common: &Path, key: &str) -> Option<String> {
     let file = common.join("config");
     let paths = read_capped(&file, KEPT_CONFIG_LIMIT + 1)
         .ok()
-        .filter(|text| {
-            text.len() as u64 <= KEPT_CONFIG_LIMIT
-                && !String::from_utf8_lossy(text)
-                    .to_ascii_lowercase()
-                    .contains("include")
-        })
+        .filter(|text| text.len() as u64 <= KEPT_CONFIG_LIMIT)
         .map(|_| vec![file]);
     let key_ = ValueKey::Config {
         common: common.to_path_buf(),
@@ -1795,15 +1992,12 @@ fn common_config(common: &Path, key: &str) -> Option<String> {
     cached_value(key_, common, paths, || read_common_config(common, key))
 }
 
-/// The value, and whether git answered (`config --get` exits 0, or 1 for
-/// a key that isn't set): a git that couldn't run or failed otherwise
-/// answers nothing to keep.
+/// The value, and whether it was read (parsed in-process; for a config
+/// over the size limit, `git config --file --get` exits 0, or 1 for a key
+/// that isn't set): one that couldn't be read answers nothing to keep.
 fn read_common_config(common: &Path, key: &str) -> (Option<String>, bool) {
     if let Ok(bytes) = read_capped(&common.join("config"), KEPT_CONFIG_LIMIT + 1)
         && bytes.len() as u64 <= KEPT_CONFIG_LIMIT
-        && !String::from_utf8_lossy(&bytes)
-            .to_ascii_lowercase()
-            .contains("include")
     {
         let Ok(list) = parse_config_snapshot(common, &bytes) else {
             return (None, false);
@@ -1841,25 +2035,89 @@ pub fn own_config_value(common: &Path, key: &str) -> io::Result<Option<String>> 
     snapshot_value(&list, key)
 }
 
+/// Every value of one key in the common config alone, in the order the
+/// file sets them (`git config --file <common>/config --get-all`), read
+/// in-process like [`own_config_value`]: none when it's unset. Includes
+/// are never followed.
+pub fn own_config_values(common: &Path, key: &str) -> io::Result<Vec<String>> {
+    let bytes = read_ref_config(&common.join("config"))?;
+    if bytes.len() as u64 > REF_CONFIG_LIMIT {
+        return Err(failure("repository config exceeds its size limit"));
+    }
+    let list = parse_config_snapshot(common, &bytes)?;
+    snapshot_values(&list, key)
+}
+
+/// One key in a worktree's own `config.worktree` (in `git_dir`, that
+/// worktree's git folder), read in-process like [`own_config_value`];
+/// `None` when there's no such file. Includes are never followed.
+pub fn worktree_config_value(git_dir: &Path, key: &str) -> io::Result<Option<String>> {
+    let bytes = match read_ref_config(&git_dir.join("config.worktree")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if bytes.len() as u64 > REF_CONFIG_LIMIT {
+        return Err(failure("worktree config exceeds its size limit"));
+    }
+    let list = parse_config_snapshot(git_dir, &bytes)?;
+    snapshot_value(&list, key)
+}
+
+/// The keys the common config file alone sets, as `git config --file
+/// <common>/config --no-includes --name-only --list` names them (section
+/// and key names lowercased, a quoted subsection as written), read
+/// in-process.
+pub fn own_config_keys(common: &Path) -> io::Result<Vec<String>> {
+    Ok(config::own_entries(common)?
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect())
+}
+
 fn snapshot_value(list: &[u8], key: &str) -> io::Result<Option<String>> {
-    let key = key.to_ascii_lowercase();
-    let value = list
-        .split(|b| *b == 0)
-        .filter_map(|entry| {
-            let at = entry
-                .iter()
-                .position(|b| *b == b'\n')
-                .unwrap_or(entry.len());
-            (entry[..at] == *key.as_bytes()).then(|| entry.get(at + 1..).unwrap_or_default())
-        })
-        .next_back();
-    value
-        .map(|value| {
-            String::from_utf8(value.to_vec())
-                .map(|v| v.trim_end_matches(['\n', '\r']).to_string())
-                .map_err(|_| failure("repository config value is not UTF-8"))
-        })
+    snapshot_raw(list, key)
+        .next_back()
+        .map(value_text)
         .transpose()
+}
+
+/// Every value `key` has in a parsed snapshot, in order: the last is the
+/// one `--get` gives.
+fn snapshot_values(list: &[u8], key: &str) -> io::Result<Vec<String>> {
+    snapshot_raw(list, key).map(value_text).collect()
+}
+
+/// The raw values of `key` in a parsed snapshot, in order.
+fn snapshot_raw<'a>(list: &'a [u8], key: &str) -> impl DoubleEndedIterator<Item = &'a [u8]> {
+    // Canonical as git's `git_config_parse_key` makes it: the section and
+    // the name lowercased, a subsection between them kept as written.
+    let (first, last) = (key.find('.').unwrap_or(0), key.rfind('.').unwrap_or(0));
+    let key = if first < last {
+        let (section, name) = (&key[..first], &key[last..]);
+        [
+            &section.to_ascii_lowercase(),
+            &key[first..last],
+            &name.to_ascii_lowercase(),
+        ]
+        .concat()
+    } else {
+        key.to_ascii_lowercase()
+    }
+    .into_bytes();
+    list.split(|b| *b == 0).filter_map(move |entry| {
+        let at = entry
+            .iter()
+            .position(|b| *b == b'\n')
+            .unwrap_or(entry.len());
+        (entry[..at] == *key).then(|| entry.get(at + 1..).unwrap_or_default())
+    })
+}
+
+fn value_text(value: &[u8]) -> io::Result<String> {
+    String::from_utf8(value.to_vec())
+        .map(|v| v.trim_end_matches(['\n', '\r']).to_string())
+        .map_err(|_| failure("repository config value is not UTF-8"))
 }
 
 /// Ref guards need file-backed refs. `common` must already be the caller's
@@ -1871,7 +2129,7 @@ fn snapshot_value(list: &[u8], key: &str) -> io::Result<Option<String>> {
 /// Every explicit value must be exactly `files`, even in duplicate entries.
 /// The config itself must be a regular file, never a symlink.
 pub fn require_files_ref_storage(common: &Path) -> io::Result<()> {
-    ref_storage_config_with(common, hardened(common), true)
+    ref_storage_config_with(common, true)
 }
 
 /// Config snapshots git has parsed in this process, with its listing: the
@@ -1904,56 +2162,30 @@ fn keep_listing(bytes: &[u8], listing: &[u8]) {
 const REF_CONFIG_LIMIT: u64 = 1 << 20;
 
 fn read_ref_config(path: &Path) -> io::Result<Vec<u8>> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits() as i32)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(failure(format!("{} isn't a regular file", path.display())));
-    }
-    // Check and read the same descriptor: a path replacement cannot redirect
-    // the snapshot. Ancestors remain covered by the caller's common-dir trust.
-    let mut bytes = Vec::new();
-    file.take(REF_CONFIG_LIMIT + 1).read_to_end(&mut bytes)?;
-    Ok(bytes)
+    config::read_regular(path, REF_CONFIG_LIMIT + 1)
 }
 
 /// Parses a config file's snapshot, as `git config --list --null` gives
-/// it, in an isolated Git that reads no repository, global, system or
-/// included config (the same setup the ref-storage check uses). `dir` is
-/// only the working folder; nothing in it is read. Fails closed on any
-/// parse error.
-pub fn parse_config_snapshot(dir: &Path, bytes: &[u8]) -> io::Result<Vec<u8>> {
+/// it, in-process ([`config::listing`]): no repository, global, system or
+/// included config is read, and no git starts. `dir` is unused, kept for
+/// callers that name the folder the snapshot belongs to. Fails closed on
+/// any parse error.
+pub fn parse_config_snapshot(_dir: &Path, bytes: &[u8]) -> io::Result<Vec<u8>> {
     if let Some(listing) = parsed_listing(bytes) {
         return Ok(listing);
     }
-    let mut cmd = hardened(dir);
-    cmd.env("GIT_DIR", "/dev/null")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["config", "--file", "-", "--no-includes", "--null", "--list"]);
-    let out = run(cmd, Some(bytes))?;
-    if !out.status.success() {
-        // Config values and Git's error text may be sensitive; never echo them.
-        return Err(failure(format!(
-            "git couldn't parse a config snapshot (exit {:?})",
-            out.status.code()
-        )));
-    }
-    keep_listing(bytes, &out.stdout);
-    Ok(out.stdout)
+    let listing = config::listing(bytes)?;
+    keep_listing(bytes, &listing);
+    Ok(listing)
 }
 
 #[cfg(test)]
-fn ref_storage_config(common: &Path, cmd: Command) -> io::Result<()> {
-    ref_storage_config_with(common, cmd, false)
+fn ref_storage_config(common: &Path) -> io::Result<()> {
+    ref_storage_config_with(common, false)
 }
 
 /// [`ref_storage_config`], reusing a listing of the same bytes when `keep`.
-fn ref_storage_config_with(common: &Path, mut cmd: Command, keep: bool) -> io::Result<()> {
+fn ref_storage_config_with(common: &Path, keep: bool) -> io::Result<()> {
     if !common.is_absolute() {
         return Err(failure(
             "ref storage needs an absolute trusted common directory",
@@ -1972,34 +2204,21 @@ fn ref_storage_config_with(common: &Path, mut cmd: Command, keep: bool) -> io::R
             config.display()
         )));
     }
-    // --get in Git 2.41 can turn read failures into 'key absent'. --list
-    // checks the entire parse. Feeding the snapshot avoids a reopen race and
-    // bounds normal Git output by the capped input (includes are disabled).
-    // Git discovers and reads repository config before parsing --no-includes.
-    // An explicit non-repository GIT_DIR prevents discovery while --file -
-    // still permits this config-only command (including on Git 2.41).
-    cmd.env("GIT_DIR", "/dev/null")
-        // Git may consult these during startup even with an explicit --file.
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["config", "--file", "-", "--no-includes", "--null", "--list"]);
+    // The whole snapshot is parsed (in-process, includes never followed),
+    // from the bytes already read, so nothing reopens the file.
     if keep && let Some(listing) = parsed_listing(&bytes) {
         return files_ref_storage(&listing);
     }
-    let out = run(cmd, Some(&bytes))?;
-    if !out.status.success() {
-        // Config values and Git's error text may be sensitive; never echo them.
-        return Err(failure(format!(
-            "git couldn't parse {} for ref storage (exit {:?})",
-            config.display(),
-            out.status.code()
-        )));
-    }
+    let listing = config::listing(&bytes).map_err(|_| {
+        failure(format!(
+            "{} couldn't be parsed; ref storage can't be verified",
+            config.display()
+        ))
+    })?;
     if keep {
-        keep_listing(&bytes, &out.stdout);
+        keep_listing(&bytes, &listing);
     }
-    files_ref_storage(&out.stdout)
+    files_ref_storage(&listing)
 }
 
 fn files_ref_storage(list: &[u8]) -> io::Result<()> {
@@ -2246,50 +2465,6 @@ pub fn ready_to_write(worktree: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The names of the hooks config defines for this git folder, in any scope.
-fn config_hooks(git_dir: &Path, common: &Path) -> io::Result<Vec<std::ffi::OsString>> {
-    let mut c = hardened(git_dir);
-    c.env("GIT_COMMON_DIR", common)
-        .arg("--git-dir")
-        .arg(git_dir)
-        .args(["config", "--name-only", "-z", "--get-regexp", HOOK_KEYS]);
-    let out = run(c, None)?;
-    // 1 is "none set"; anything else unread fails closed.
-    match out.status.code() {
-        Some(0) => {}
-        Some(1) => return Ok(Vec::new()),
-        _ => {
-            return Err(failure(format!(
-                "can't read which hooks config defines: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-        }
-    }
-    Ok(hook_names(&out.stdout))
-}
-
-/// The config keys that define a hook, for `git config --name-only -z
-/// --get-regexp`.
-pub const HOOK_KEYS: &str = r"^hook\..*\.(command|event|enabled)$";
-
-/// The hook names in `git config --name-only -z --get-regexp` output for
-/// [`HOOK_KEYS`], sorted and without repeats.
-pub fn hook_names(listed: &[u8]) -> Vec<std::ffi::OsString> {
-    // Names as bytes: one that isn't UTF-8 is switched off all the same.
-    use std::os::unix::ffi::OsStringExt;
-    let mut names: Vec<std::ffi::OsString> = listed
-        .split(|b| *b == 0 || *b == b'\n')
-        .filter_map(|key| key.strip_prefix(b"hook."))
-        .filter_map(|rest| {
-            let dot = rest.iter().rposition(|b| *b == b'.')?;
-            Some(std::ffi::OsString::from_vec(rest[..dot].to_vec()))
-        })
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
 /// The common dir's `core.worktree` (a submodule's), resolved against it.
 fn worktree_setting(common: &Path) -> Option<PathBuf> {
     let value = common_config(common, "core.worktree")?;
@@ -2324,6 +2499,11 @@ pub fn common_dir(repo: &Path) -> io::Result<PathBuf> {
 /// The top folder of the worktree `dir` is in, as git finds it, unchecked
 /// ([`check_worktree`] checks it).
 pub fn toplevel(dir: &Path) -> io::Result<PathBuf> {
+    if let Some(found) = discover::locate(dir) {
+        return found
+            .map(|(_, _, top, _)| top)
+            .map_err(|why| failure(format!("{}: {why}", dir.display())));
+    }
     let mut c = hardened(dir);
     c.args(["rev-parse", "--show-toplevel"]);
     let out = run(c, None)?;
@@ -2538,23 +2718,14 @@ fn symbolic_target(path: &Path) -> Option<Option<String>> {
 }
 
 /// Whether `refname` names a commit, as git answers (`rev-parse --verify
-/// --quiet` exits 0 or 1); `None` when git didn't answer (it couldn't run,
-/// timed out, or failed otherwise).
+/// --quiet` exits 0 or 1), read in-process ([`rev_verify`]); `None` when
+/// it can't be told (a ref that can't be read, or git failing otherwise).
 fn read_has_ref(repo: &Path, refname: &str) -> Option<bool> {
-    let out = command(repo)
-        .args([
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{refname}^{{commit}}"),
-        ])
-        .run(None)
-        .ok()?;
-    match out.status.code() {
-        Some(0) => Some(true),
-        Some(1) => Some(false),
-        _ => None,
-    }
+    #[cfg(test)]
+    read_cache_tests::HAS_REF_READS.with(|n| n.set(n.get() + 1));
+    rev_verify(repo, &format!("{refname}^{{commit}}"))
+        .ok()
+        .map(|found| found.is_some())
 }
 
 #[cfg(test)]
@@ -2653,11 +2824,7 @@ mod ref_storage_tests {
         config
             .push_str("[include]\npath = other.cfg\n[includeIf \"gitdir:**\"]\npath = other.cfg\n");
         fs::write(common.join("config"), config).unwrap();
-        let mut command = hardened(&common);
-        command
-            .env("GIT_CONFIG_GLOBAL", &other)
-            .env("GIT_CONFIG_SYSTEM", &other);
-        ref_storage_config(&common, command).unwrap();
+        ref_storage_config(&common).unwrap();
     }
 
     #[test]
@@ -2684,7 +2851,7 @@ mod ref_storage_tests {
                     "{name} must be removed from the inherited environment"
                 );
             }
-            ref_storage_config(&dir.0, command).unwrap();
+            ref_storage_config(&dir.0).unwrap();
             return;
         }
         for (count, parameters) in [
@@ -2731,9 +2898,7 @@ mod ref_storage_tests {
                     require_files_ref_storage(&common.0).is_err(),
                     "followed {link_target:?}"
                 );
-                // A missing Git would report a spawn error if the read passed.
-                let error = ref_storage_config(&common.0, Command::new(common.0.join("no-git")))
-                    .unwrap_err();
+                let error = ref_storage_config(&common.0).unwrap_err();
                 assert!(error.to_string().starts_with("can't read "), "{error}");
                 assert_eq!(fs::read_to_string(&target).unwrap(), body);
             }
@@ -2773,13 +2938,7 @@ mod ref_storage_tests {
     }
 
     #[test]
-    fn ref_storage_refuses_spawn_and_command_failures() {
-        let dir = Scratch::new();
-        dir.config("");
-        assert!(ref_storage_config(&dir.0, Command::new(dir.0.join("no-git"))).is_err());
-        let mut command = Command::new("/usr/bin/false");
-        command.process_group(0);
-        assert!(ref_storage_config(&dir.0, command).is_err());
+    fn ref_storage_refuses_a_malformed_listing() {
         for output in [
             b"extensions.refstorage\nfiles".as_slice(),
             b"\0",
@@ -2803,33 +2962,6 @@ mod ref_storage_tests {
     }
 
     #[test]
-    fn ref_storage_uses_the_bounded_runner() {
-        const PROBE: &str = "MDKG_REF_STORAGE_TIMEOUT_TEST";
-        if std::env::var_os(PROBE).is_some() {
-            let dir = Scratch::new();
-            dir.config("");
-            let mut command = Command::new("/bin/sh");
-            command.args(["-c", "while :; do :; done"]).process_group(0);
-            let error = ref_storage_config(&dir.0, command).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-            return;
-        }
-        // Set the timeout in a child; never mutate process-global env while
-        // other tests are running on their four test threads.
-        let out = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "ref_storage_tests::ref_storage_uses_the_bounded_runner",
-                "--test-threads=1",
-            ])
-            .env(PROBE, "1")
-            .env("MDKG_GIT_TIMEOUT_MS", "20")
-            .output()
-            .unwrap();
-        child_passed_once(out);
-    }
-
-    #[test]
     fn ref_storage_does_not_accept_partial_pipe_reads() {
         struct FailedRead;
         impl Read for FailedRead {
@@ -2840,13 +2972,43 @@ mod ref_storage_tests {
         // A valid partial record without refStorage must not become success
         // when reading the rest of the listing fails.
         let pipe = io::Cursor::new(b"core.bare\0").chain(FailedRead);
-        assert!(read_output(Some(Box::new(pipe))).is_err());
+        assert!(children::read_output(Some(Box::new(pipe))).is_err());
     }
 }
 
 #[cfg(test)]
 mod trust_tests {
     use super::*;
+
+    #[test]
+    fn nested_main_ref_inputs_restore_on_return_and_unwind() {
+        with_main_ref(Some("outer"), || {
+            assert_eq!(main_ref_override().as_deref(), Some("outer"));
+            with_main_ref(None, || assert_eq!(main_ref_override(), None));
+            assert_eq!(main_ref_override().as_deref(), Some("outer"));
+            let _ = std::panic::catch_unwind(|| {
+                with_main_ref(Some("inner"), || panic!("test unwind"));
+            });
+            assert_eq!(main_ref_override().as_deref(), Some("outer"));
+        });
+    }
+
+    #[test]
+    fn main_ref_inputs_are_isolated_between_threads() {
+        let threads: Vec<_> = ["one", "two"]
+            .into_iter()
+            .map(|name| {
+                std::thread::spawn(move || {
+                    with_main_ref(Some(name), || {
+                        assert_eq!(main_ref_override().as_deref(), Some(name));
+                    });
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+    }
 
     #[test]
     fn nested_request_trust_restores_on_return_and_unwind() {
@@ -2890,10 +3052,10 @@ mod trust_tests {
     #[test]
     fn a_delegated_child_receives_only_the_request_pins() {
         let mut child = Command::new("unused");
-        child.env("MDKG_TRUSTED_COMMON_DIR", "/stale");
-        child.env("MDKG_TRUSTED_WORKTREE", "/stale");
+        child.env(TRUSTED_COMMON_DIR_ENV, "/stale");
+        child.env(TRUSTED_WORKTREE_ENV, "/stale");
         WorktreeTrust::default().apply_to(&mut child);
-        for name in ["MDKG_TRUSTED_COMMON_DIR", "MDKG_TRUSTED_WORKTREE"] {
+        for name in [TRUSTED_COMMON_DIR_ENV, TRUSTED_WORKTREE_ENV] {
             assert_eq!(child.get_envs().find(|(k, _)| *k == name).unwrap().1, None);
         }
         let trust = WorktreeTrust {
@@ -2904,7 +3066,7 @@ mod trust_tests {
         assert_eq!(
             child
                 .get_envs()
-                .find(|(k, _)| *k == "MDKG_TRUSTED_COMMON_DIR")
+                .find(|(k, _)| *k == TRUSTED_COMMON_DIR_ENV)
                 .unwrap()
                 .1,
             Some(std::ffi::OsStr::new("/explicit"))
@@ -3118,6 +3280,128 @@ mod bare_tests {
     }
 
     #[test]
+    fn a_source_fetch_runs_ssh_in_batch_mode_whatever_the_user_set() {
+        use std::ffi::OsStr;
+        let o = |s: &'static str| Some(OsStr::new(s));
+        let batch = "-o BatchMode=yes -o ConnectTimeout=15";
+        assert_eq!(
+            source_ssh_command(None, None, None).as_deref(),
+            Some(format!("ssh {batch}").as_str())
+        );
+        assert_eq!(
+            source_ssh_command(o("ssh -i ~/.ssh/deploy"), o("/usr/bin/other"), None).as_deref(),
+            Some(format!("ssh -i ~/.ssh/deploy {batch}").as_str())
+        );
+        assert_eq!(
+            source_ssh_command(None, o("/opt/my ssh/ssh"), None).as_deref(),
+            Some(format!("'/opt/my ssh/ssh' {batch}").as_str())
+        );
+        assert_eq!(
+            source_ssh_command(None, o("/opt/it's/ssh"), None).as_deref(),
+            Some(format!("'/opt/it'\\''s/ssh' {batch}").as_str())
+        );
+        assert_eq!(
+            source_ssh_command(None, o("C:/PuTTY/plink.exe"), None).as_deref(),
+            Some("'C:/PuTTY/plink.exe' -batch")
+        );
+        assert_eq!(
+            source_ssh_command(o("wrapper"), None, o("putty")).as_deref(),
+            Some("wrapper -batch")
+        );
+        assert_eq!(source_ssh_command(o("wrapper"), None, o("simple")), None);
+        assert_eq!(
+            source_ssh_command(o("wrapper"), None, o("auto")).as_deref(),
+            Some(format!("wrapper {batch}").as_str())
+        );
+    }
+
+    #[test]
+    fn a_source_fetch_allows_https_ssh_and_file_alone_with_its_checks() {
+        let s = Scratch::new();
+        let repo = bare_repo(&s, "r.git");
+        let git = bare_command(&repo).source_fetch(source::Transports::ALL);
+        let c = &git.command;
+        assert_eq!(
+            env_of(c, "GIT_ALLOW_PROTOCOL"),
+            Some(Some("https:ssh:file".as_ref()))
+        );
+        assert_eq!(env_of(c, "GIT_CONFIG_NOSYSTEM"), Some(Some("1".as_ref())));
+        assert_eq!(
+            env_of(c, "GIT_CONFIG_GLOBAL"),
+            Some(Some("/dev/null".as_ref()))
+        );
+        assert_eq!(env_of(c, "GIT_TERMINAL_PROMPT"), Some(Some("0".as_ref())));
+        let ssh = env_of(c, "GIT_SSH_COMMAND")
+            .flatten()
+            .map(|v| v.to_string_lossy().into_owned());
+        let simple = std::env::var_os("GIT_SSH_VARIANT").is_some_and(|v| v == "simple");
+        if !simple {
+            let ssh = ssh.expect("an ssh command is set");
+            assert!(
+                ssh.ends_with("-o BatchMode=yes -o ConnectTimeout=15") || ssh.ends_with(" -batch"),
+                "{ssh}"
+            );
+        }
+        let config = config_env(c);
+        for (k, v) in SOURCE_FETCH_CONFIG {
+            assert!(config.contains(&(k.to_owned(), v.to_owned())), "{k}");
+        }
+        assert!(config.contains(&("transfer.fsckObjects".into(), "true".into())));
+        assert!(config.contains(&("fetch.recurseSubmodules".into(), "no".into())));
+        assert!(config.contains(&("fetch.unpackLimit".into(), "1".into())));
+        for name in ["https", "ssh", "file"] {
+            assert!(config.contains(&(format!("protocol.{name}.allow"), "always".into())));
+        }
+        // The hooks stay off, and the hooks folder is nowhere.
+        assert!(config.contains(&("hook.reference-transaction.enabled".into(), "false".into())));
+        assert!(
+            c.get_args()
+                .any(|a| a == std::ffi::OsStr::new("core.hooksPath=/dev/null"))
+        );
+        // A local repository fetches; ext:: is refused before it runs.
+        let refspec = commit_refspec(&repo);
+        let dest = bare_repo(&s, "dest.git");
+        let fetch = |allowed: source::Transports| {
+            bare_command(&dest)
+                .source_fetch(allowed)
+                .args(["fetch", "--quiet", "--end-of-options"])
+                .arg(&repo)
+                .arg(&refspec)
+                .run(None)
+                .unwrap()
+        };
+        // A narrowed set refuses a local path; none at all allows nothing.
+        let https_only = source::Transports::of_names(["https"]);
+        let narrowed = bare_command(&dest).source_fetch(https_only);
+        assert_eq!(
+            env_of(&narrowed.command, "GIT_ALLOW_PROTOCOL"),
+            Some(Some("https".as_ref()))
+        );
+        assert!(
+            !config_env(&narrowed.command)
+                .contains(&("protocol.file.allow".into(), "always".into()))
+        );
+        assert!(!fetch(https_only).status.success());
+        let none = bare_command(&dest).source_fetch(source::Transports::of_names([]));
+        assert_eq!(
+            env_of(&none.command, "GIT_ALLOW_PROTOCOL"),
+            Some(Some("none".as_ref()))
+        );
+        let out = fetch(source::Transports::ALL);
+        assert!(out.status.success(), "{out:?}");
+        let ran = s.0.join("ext-ran");
+        let out = bare_command(&dest)
+            .source_fetch(source::Transports::ALL)
+            .args(["fetch", "--quiet", "--end-of-options"])
+            .arg(format!("ext::sh -c touch% {}", ran.display()))
+            .arg(&refspec)
+            .run(None)
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(!ran.exists(), "ext:: ran");
+    }
+
+    #[test]
     fn an_ssh_push_drops_inherited_git_and_ssh_variables_but_not_its_own() {
         let c = bare_command(Path::new("/r.git")).command;
         let inherited = [
@@ -3231,6 +3515,18 @@ mod bare_tests {
 mod read_cache_tests {
     use super::*;
 
+    thread_local! {
+        // Count ref reads alone. Another test's fresh_reads can make a
+        // revision expression's Git command read the hooks config again.
+        pub(super) static HAS_REF_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Reads that reached git or the repository: git commands and name
+    /// lookups, so a kept answer shows as neither.
+    fn reads() -> u64 {
+        git_runs() + refs::lookups()
+    }
+
     /// The cache is process-wide: these tests take turns with it.
     static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -3289,6 +3585,292 @@ mod read_cache_tests {
         WorktreeTrust::default()
     }
 
+    /// The hooks `git` switches off by name beyond every event's, sorted.
+    fn hooks_off(git: &Git) -> Vec<String> {
+        let env = |key: &str| {
+            git.command
+                .get_envs()
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| v?.to_str())
+                .map(str::to_owned)
+        };
+        let count: usize = env("GIT_CONFIG_COUNT").unwrap().parse().unwrap();
+        let mut names: Vec<String> = (0..count)
+            .filter_map(|i| env(&format!("GIT_CONFIG_KEY_{i}")))
+            .filter_map(|k| {
+                Some(
+                    k.strip_prefix("hook.")?
+                        .strip_suffix(".enabled")?
+                        .to_owned(),
+                )
+            })
+            .filter(|name| !HOOK_EVENTS.contains(&name.as_str()))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The git runs building one command took, and the command.
+    fn built(build: &dyn Fn() -> Git) -> (u64, Git) {
+        let before = git_runs();
+        let git = build();
+        (git_runs() - before, git)
+    }
+
+    /// Builds commands until one reads nothing, for up to 5 s: the hooks
+    /// answer is kept once the files it depends on are older than the
+    /// racy-clean margin ([`racy`]). Another test's `fresh_reads` only
+    /// costs another read here, so this holds whatever else runs.
+    fn settled(build: &dyn Fn() -> Git) -> Git {
+        for _ in 0..200 {
+            if let (0, git) = built(build) {
+                return git;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the hooks config was read on every build");
+    }
+
+    /// The first build after a change reads the config again and switches
+    /// off `hooks`; then the answer is kept.
+    fn reread(build: &dyn Fn() -> Git, hooks: &[&str]) {
+        let (runs, git) = built(build);
+        assert!(runs >= 1, "a changed config was kept");
+        assert_eq!(hooks_off(&git), hooks);
+        assert_eq!(hooks_off(&settled(build)), hooks);
+    }
+
+    /// HOOKCACHE R1: the hooks config is read again only when a file it
+    /// depends on changes, for a common dir's commands and a worktree's
+    /// alike: the repository's config, an include's target (missing at
+    /// first), and the HEAD an `includeIf "onbranch:"` tests. A changed
+    /// hook is switched off on the next command; a config git can't read
+    /// is refused each time, never kept.
+    #[test]
+    fn the_hooks_config_is_read_again_only_when_a_file_it_depends_on_changes() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (_s, wt) = linked();
+        with_worktree_trust(&none(), || {
+            let common = common_dir(&wt).unwrap();
+            let repo = common.parent().unwrap().to_path_buf();
+            if hooks::system_config(
+                &common,
+                &config_env(false, &Default::default()),
+                &Default::default(),
+            )
+            .is_none()
+            {
+                eprintln!("git doesn't name its system config (before 2.42): nothing is kept");
+                return;
+            }
+            let shared = || common_command(&common);
+            let own = || command(&wt);
+            assert!(hooks_off(&settled(&shared)).is_empty());
+            assert!(hooks_off(&settled(&own)).is_empty());
+
+            sh(&wt, &["config", "hook.mine.command", "true"]);
+            reread(&shared, &["mine"]);
+            reread(&own, &["mine"]);
+
+            // An include whose target doesn't exist yet.
+            sh(&wt, &["config", "include.path", "extra.cfg"]);
+            reread(&shared, &["mine"]);
+            fs::write(
+                common.join("extra.cfg"),
+                "[hook \"included\"]\n\tcommand = true\n",
+            )
+            .unwrap();
+            reread(&shared, &["included", "mine"]);
+
+            // A branch-conditional include: read again when HEAD moves.
+            fs::write(
+                common.join("branchy.cfg"),
+                "[hook \"branchy\"]\n\tevent = pre-commit\n",
+            )
+            .unwrap();
+            sh(
+                &wt,
+                &["config", "includeIf.onbranch:other.path", "branchy.cfg"],
+            );
+            reread(&shared, &["included", "mine"]);
+            sh(&repo, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+            reread(&shared, &["branchy", "included", "mine"]);
+
+            // A config git can't read is refused, and read again each time.
+            let config = fs::read(common.join("config")).unwrap();
+            fs::write(common.join("config"), "[broken\n").unwrap();
+            for _ in 0..2 {
+                let (runs, git) = built(&shared);
+                assert_eq!(runs, 1);
+                assert!(git.refused.is_some(), "an unreadable config ran");
+            }
+            fs::write(common.join("config"), config).unwrap();
+            reread(&shared, &["branchy", "included", "mine"]);
+        });
+    }
+
+    /// HOOKCACHE F4: an answer read from a file whose times aren't older
+    /// than the read by the racy-clean margin isn't kept, so a same-size
+    /// rewrite within one timestamp tick can't go unseen: here the
+    /// rewrite keeps the size and the mtime, as a coarse clock would.
+    #[test]
+    fn a_hooks_answer_read_from_a_racy_file_is_read_again() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (_s, wt) = linked();
+        with_worktree_trust(&none(), || {
+            let common = common_dir(&wt).unwrap();
+            if hooks::system_config(
+                &common,
+                &config_env(false, &Default::default()),
+                &Default::default(),
+            )
+            .is_none()
+            {
+                return;
+            }
+            let shared = || common_command(&common);
+            let extra = common.join("extra.cfg");
+            fs::write(&extra, "[hook \"one1\"]\n\tcommand = true\n").unwrap();
+            sh(&wt, &["config", "include.path", "extra.cfg"]);
+            assert_eq!(hooks_off(&settled(&shared)), ["one1"]);
+            // A same-size rewrite in place, its mtime set ahead of every
+            // read: racy, so no read of it is kept.
+            let ahead = std::time::SystemTime::now() + Duration::from_secs(3_600);
+            let rewrite = |text: &str| {
+                use std::io::Write as _;
+                let mut f = fs::File::options().write(true).open(&extra).unwrap();
+                f.write_all(text.as_bytes()).unwrap();
+                f.set_modified(ahead).unwrap();
+            };
+            rewrite("[hook \"two2\"]\n\tcommand = true\n");
+            for _ in 0..2 {
+                let (runs, git) = built(&shared);
+                assert!(runs >= 1, "a racy answer was kept");
+                assert_eq!(hooks_off(&git), ["two2"]);
+            }
+            // Same size and mtime again: still seen.
+            rewrite("[hook \"thr3\"]\n\tcommand = true\n");
+            assert_eq!(hooks_off(&built(&shared).1), ["thr3"]);
+        });
+    }
+
+    /// HOOKCACHE F1: an include that's a link (here to `/dev/null`) can't
+    /// be stamped, so nothing read through it is kept, and replacing the
+    /// link with a config file is seen on the next command.
+    #[test]
+    fn an_include_through_a_link_is_never_kept() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (_s, wt) = linked();
+        with_worktree_trust(&none(), || {
+            let common = common_dir(&wt).unwrap();
+            let shared = || common_command(&common);
+            let extra = common.join("extra.cfg");
+            std::os::unix::fs::symlink("/dev/null", &extra).unwrap();
+            sh(&wt, &["config", "include.path", "extra.cfg"]);
+            std::thread::sleep(Duration::from_millis(100));
+            for _ in 0..2 {
+                let (runs, git) = built(&shared);
+                assert!(runs >= 1, "an answer read through a link was kept");
+                assert!(hooks_off(&git).is_empty());
+            }
+            fs::remove_file(&extra).unwrap();
+            fs::write(&extra, "[hook \"real\"]\n\tcommand = true\n").unwrap();
+            reread(&shared, &["real"]);
+        });
+    }
+
+    /// HOOKCACHE F3: reading which hooks config defines never brings a
+    /// config value into mdkg: no credential in a header or a remote's
+    /// URL, whatever includes the config has.
+    #[test]
+    fn reading_the_hooks_config_reads_no_config_value() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (_s, wt) = linked();
+        with_worktree_trust(&none(), || {
+            let common = common_dir(&wt).unwrap();
+            // Fake credentials, assembled so none is whole in the source.
+            let secret = concat!("s3", "cr3t");
+            let user = concat!("fake", "user");
+            let header = format!("Authorization: Bearer {secret}-token");
+            sh(&wt, &["config", "http.extraHeader", &header]);
+            let url = format!("https://{user}:{secret}-pass@example.invalid/r");
+            sh(&wt, &["config", "remote.o.url", &url]);
+            let hook = format!("echo {secret}-hook");
+            sh(&wt, &["config", "hook.mine.command", &hook]);
+            // HOOKCACHE F9: a subsection's name can hold a URL's
+            // credential too.
+            let instead = format!("url.https://{user}:{secret}-0@example.invalid/.insteadOf");
+            sh(&wt, &["config", &instead, "https://example.invalid/"]);
+            sh(&wt, &["config", "branch.side.remote", "o"]);
+            sh(&wt, &["config", "include.path", "extra.cfg"]);
+            fs::write(
+                common.join("extra.cfg"),
+                format!(
+                    "[credential]\n\thelper = {secret}-helper\n\
+                     [credential \"https://{user}:{secret}-1@example.invalid\"]\n\
+                     \tusername = {user}\n"
+                ),
+            )
+            .unwrap();
+            hooks::tests::READ.with(|r| r.borrow_mut().clear());
+            assert_eq!(hooks_off(&built(&|| common_command(&common)).1), ["mine"]);
+            // branch_tracked's read of the same config, a tracked branch and
+            // an untracked one.
+            assert!(branch_tracked(&wt, "side").unwrap());
+            assert!(!branch_tracked(&wt, "main").unwrap());
+            let reads = hooks::tests::READ.with(|r| r.borrow().clone());
+            assert!(reads.len() >= 3, "every read was recorded: {}", reads.len());
+            let text = String::from_utf8_lossy(&reads.concat()).into_owned();
+            assert!(!text.contains(secret), "{text}");
+            assert!(!text.contains(user), "{text}");
+            assert!(text.contains("extra.cfg"), "the include's path is read");
+            assert!(
+                text.contains("branch.side.remote"),
+                "the branch's key is read"
+            );
+        });
+    }
+
+    /// HOOKCACHE F8: with refs in reftable, HEAD is a stub a branch switch
+    /// leaves as it is, so an `includeIf` keeps nothing, and a hook the
+    /// new branch's include defines is switched off on the next command.
+    #[test]
+    fn a_branch_include_in_a_reftable_repository_is_never_kept() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (s, _wt) = linked();
+        let made = Command::new("git")
+            .current_dir(&s.0)
+            .args(["init", "-q", "--bare", "--ref-format=reftable", "rt.git"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        if !made.status.success() {
+            eprintln!("this git has no reftable: {made:?}");
+            return;
+        }
+        let common = s.0.join("rt.git");
+        assert!(common.join("reftable").is_dir());
+        fs::write(
+            common.join("branchy.cfg"),
+            "[hook \"branchy\"]\n\tevent = pre-commit\n",
+        )
+        .unwrap();
+        sh(
+            &common,
+            &["config", "includeIf.onbranch:other.path", "branchy.cfg"],
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        let shared = || common_command(&common);
+        for _ in 0..2 {
+            let (runs, git) = built(&shared);
+            assert!(runs >= 1, "a reftable branch include was kept");
+            assert!(hooks_off(&git).is_empty());
+        }
+        sh(&common, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+        assert_eq!(hooks_off(&built(&shared).1), ["branchy"]);
+    }
+
     /// e-gitcache: a kept ref read never outlives a change to the ref,
     /// whoever makes it.
     #[test]
@@ -3298,11 +3880,11 @@ mod read_cache_tests {
         with_worktree_trust(&none(), || {
             fresh_reads();
             assert!(has_ref(&wt, "main"));
-            let before = git_runs();
+            let before = reads();
             assert!(has_ref(&wt, "main"));
             assert!(!has_ref(&wt, "topic"));
             assert!(!has_ref(&wt, "topic"));
-            assert_eq!(git_runs(), before + 2, "main kept; a no asked again");
+            assert_eq!(reads(), before + 2, "main kept; a no asked again");
             // Made by another git: seen at once.
             sh(&wt, &["branch", "topic"]);
             assert!(has_ref(&wt, "topic"));
@@ -3363,6 +3945,9 @@ mod read_cache_tests {
             sh(&wt, &["pack-refs", "--all"]);
             assert_eq!(tip("refs/heads/side").unwrap(), first);
             assert!(tip("refs/heads/gone").is_err());
+            // The hooks answer kept first (a new repository's config is
+            // racy for a moment), so the count is the ref read's alone.
+            settled(&|| command(&wt));
             let before = git_runs();
             assert!(tip("refs/heads/gone").is_err());
             assert_eq!(git_runs(), before + 1, "an error is read again");
@@ -3448,21 +4033,20 @@ mod read_cache_tests {
     fn an_object_name_is_never_kept() {
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let (_s, wt) = linked();
+        sh(&wt, &["commit", "-q", "--allow-empty", "-m", "second"]);
         with_worktree_trust(&none(), || {
-            fresh_reads();
-            let out = command(&wt).args(["rev-parse", "HEAD"]).run(None).unwrap();
-            let oid = String::from_utf8(out.stdout).unwrap().trim().to_string();
+            let oid = rev_verify(&wt, "HEAD").unwrap().unwrap();
             for name in [oid.as_str(), &oid[..12], "HEAD~0", "main@{0}", "side^"] {
-                let before = git_runs();
-                has_ref(&wt, name);
-                has_ref(&wt, name);
-                assert_eq!(git_runs(), before + 2, "{name} was kept");
+                let before = HAS_REF_READS.get();
+                assert!(has_ref(&wt, name), "{name} did not resolve");
+                assert!(has_ref(&wt, name), "{name} did not resolve again");
+                assert_eq!(HAS_REF_READS.get() - before, 2, "{name} was kept");
             }
         });
     }
 
-    /// A config value is kept while the config file is unchanged, and
-    /// never when it includes another file.
+    /// A config value is kept while the config file is unchanged, includes
+    /// or not.
     #[test]
     fn a_kept_config_read_follows_the_config_file() {
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -3484,11 +4068,18 @@ mod read_cache_tests {
                 common_config(&common, "mdkg.mainRef").as_deref(),
                 Some("trunk2")
             );
-            sh(&wt, &["config", "include.path", "/dev/null"]);
+            // An include isn't followed, as `git config --file` doesn't
+            // follow it: the value is read in-process and kept.
+            let other = common.join("other.cfg");
+            fs::write(&other, "[mdkg]\n\tmainRef = included\n").unwrap();
+            sh(&wt, &["config", "include.path", other.to_str().unwrap()]);
             let before = git_runs();
+            assert_eq!(
+                common_config(&common, "mdkg.mainRef").as_deref(),
+                Some("trunk2")
+            );
             common_config(&common, "mdkg.mainRef");
-            common_config(&common, "mdkg.mainRef");
-            assert_eq!(git_runs(), before + 2, "an include is never kept");
+            assert_eq!(git_runs(), before, "an include starts no git");
         });
     }
 
@@ -3543,6 +4134,33 @@ mod read_cache_tests {
         });
     }
 
+    /// A key is matched as `git config --get` matches it: the section and
+    /// name in any case, a subsection only as written.
+    #[test]
+    fn own_config_value_keeps_a_subsection_s_case() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (_s, wt) = linked();
+        with_worktree_trust(&none(), || {
+            let common = common_dir(&wt).unwrap();
+            sh(&wt, &["config", "mdkg.graph.A.ref", "x"]);
+            for (key, value) in [
+                ("mdkg.graph.A.ref", Some("x")),
+                ("MDKG.graph.A.REF", Some("x")),
+                ("mdkg.graph.a.ref", None),
+            ] {
+                let got = own_config_value(&common, key).unwrap();
+                assert_eq!(got.as_deref(), value, "{key}");
+                let out = Command::new("git")
+                    .args(["config", "--file"])
+                    .arg(common.join("config"))
+                    .args(["--get", key])
+                    .output()
+                    .unwrap();
+                assert_eq!(out.status.success(), value.is_some(), "git agrees on {key}");
+            }
+        });
+    }
+
     /// mdkg's own writer, and the start of a turn or request, read every
     /// value again.
     #[test]
@@ -3557,19 +4175,20 @@ mod read_cache_tests {
             assert!(has_ref(&wt, "main"));
             common_config(&common, "mdkg.unread");
             ready_to_write(&wt).unwrap();
-            let before = git_runs();
+            let before = reads();
             assert!(has_ref(&wt, "main"));
             common_config(&common, "mdkg.unread");
             assert_eq!(
-                git_runs(),
+                reads(),
                 before + 1,
                 "ref read again; unchanged config bytes reuse their parse"
             );
             fresh_reads();
             checked_worktree(&wt).unwrap();
-            let before = git_runs();
+            let before = reads();
             assert!(has_ref(&wt, "main"));
-            assert_eq!(git_runs(), before + 1, "read again after fresh_reads");
+            // Its first git command reads the config's hooks too.
+            assert!(reads() > before, "read again after fresh_reads");
         });
     }
 
@@ -3583,17 +4202,17 @@ mod read_cache_tests {
         fresh_reads();
         let one = b"[core]\n\tbare = false\n";
         let first = parse_config_snapshot(&wt, one).unwrap();
-        let before = git_runs();
+        let before = config::parses();
         assert_eq!(parse_config_snapshot(&wt, one).unwrap(), first);
-        assert_eq!(git_runs(), before, "same bytes, kept");
+        assert_eq!(config::parses(), before, "same bytes, kept");
         let two = b"[core]\n\tbare = true\n";
         assert_ne!(parse_config_snapshot(&wt, two).unwrap(), first);
-        assert_eq!(git_runs(), before + 1);
+        assert_eq!(config::parses(), before + 1);
         let common = common_dir(&wt).unwrap();
         require_files_ref_storage(&common).unwrap();
-        let before = git_runs();
+        let before = config::parses();
         require_files_ref_storage(&common).unwrap();
-        assert_eq!(git_runs(), before, "unchanged config, kept");
+        assert_eq!(config::parses(), before, "unchanged config, kept");
         sh(&wt, &["config", "extensions.refStorage", "reftable"]);
         assert!(
             require_files_ref_storage(&common).is_err(),
@@ -3984,7 +4603,7 @@ mod object_reader_tests {
     }
 
     #[test]
-    fn reads_objects_and_trees_through_one_git_in_either_object_format() {
+    fn reads_objects_and_trees_in_either_object_format() {
         for format in ["sha1", "sha256"] {
             let s = repo(format);
             trusted(|| {
@@ -4048,10 +4667,15 @@ mod object_reader_tests {
     }
 
     #[test]
-    fn an_object_over_the_cap_stops_the_reader_and_a_wrong_kind_doesnt() {
-        let s = repo("sha1");
+    fn an_object_over_the_cap_stops_git_s_reader_and_a_wrong_kind_doesnt() {
+        // Read through `cat-file` (as a reftable repository is), whose
+        // stream can't stay in step past an object it refused.
+        let s = repo("sha256");
+        let through_git = || ObjectReader {
+            backend: Backend::Process(CatFile::open(&s.0).unwrap()),
+        };
         trusted(|| {
-            let mut reader = ObjectReader::open(&s.0).unwrap();
+            let mut reader = through_git();
             assert!(reader.contents("HEAD:a.md", 3).is_err());
             let stopped = reader.info("HEAD").unwrap_err();
             assert!(
@@ -4060,7 +4684,7 @@ mod object_reader_tests {
             );
             // A blob read whole where a tree was wanted leaves the stream
             // in step, so the reader goes on.
-            let mut reader = ObjectReader::open(&s.0).unwrap();
+            let mut reader = through_git();
             let refused = reader.tree("HEAD:a.md", 1024).unwrap_err();
             assert!(refused.to_string().contains("not a tree"), "{refused}");
             assert!(reader.info("HEAD").unwrap().is_some());
@@ -4068,17 +4692,114 @@ mod object_reader_tests {
     }
 
     #[test]
+    fn an_object_over_the_cap_is_refused_in_process_and_the_reader_goes_on() {
+        let s = repo("sha1");
+        trusted(|| {
+            let mut reader = ObjectReader::open(&s.0).unwrap();
+            let refused = reader.contents("HEAD:a.md", 3).unwrap_err();
+            assert!(
+                refused.to_string().contains("over the 3 allowed"),
+                "{refused}"
+            );
+            let refused = reader.tree("HEAD:a.md", 1024).unwrap_err();
+            assert!(refused.to_string().contains("not a tree"), "{refused}");
+            assert!(reader.info("HEAD").unwrap().is_some());
+        });
+    }
+
+    #[test]
+    fn deltas_in_a_pack_read_the_same_with_any_delta_base_cache() {
+        let shared: String = (0..400)
+            .map(|n| format!("line {n} of a body every version shares\n"))
+            .collect();
+        for (limit, bytes) in [
+            (None, 4 << 20),
+            (Some("0"), 0),
+            (Some("1"), 1),
+            (Some("64k"), 64 << 10),
+        ] {
+            let s = repo("sha1");
+            if let Some(limit) = limit {
+                git_out(&s.0, &["config", "core.deltaBaseCacheLimit", limit]);
+            }
+            // Thirty files a line apart, packed so that most are deltas.
+            let mut versions = Vec::new();
+            for i in 0..30 {
+                let text =
+                    shared.replace(&format!("line {i} of"), &format!("line {i}, changed, of"));
+                fs::write(s.0.join(format!("v{i}.md")), &text).unwrap();
+                versions.push(text);
+            }
+            git_out(&s.0, &["add", "."]);
+            git_out(&s.0, &["commit", "-q", "-m", "versions"]);
+            git_out(&s.0, &["repack", "-a", "-d", "-f", "-q"]);
+            let packs = fs::read_dir(s.0.join(".git/objects/pack")).unwrap();
+            let index = packs
+                .map(|e| e.unwrap().path())
+                .find(|p| p.extension().is_some_and(|x| x == "idx"))
+                .unwrap();
+            let listed = git_out(&s.0, &["verify-pack", "-v", index.to_str().unwrap()]);
+            assert!(
+                String::from_utf8_lossy(&listed).contains("chain length = "),
+                "the fixture packs no delta"
+            );
+            let repo = objects::open_repo(&s.0.join(".git")).unwrap();
+            assert_eq!(objects::delta_base_cache_bytes(&repo), bytes, "{limit:?}");
+            trusted(|| {
+                checked_worktree(&s.0).unwrap();
+                let mut reader = ObjectReader::open(&s.0).unwrap();
+                assert!(matches!(reader.backend, Backend::InProcess(_)));
+                // Twice, so the second pass reads bases the cache kept.
+                for _ in 0..2 {
+                    for (i, text) in versions.iter().enumerate() {
+                        let (_, body) = reader
+                            .contents(&format!("HEAD:v{i}.md"), 1 << 20)
+                            .unwrap()
+                            .unwrap();
+                        assert_eq!(body, text.as_bytes(), "{limit:?} v{i}");
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn objects_are_read_without_starting_git_in_either_object_format() {
+        for format in ["sha1", "sha256"] {
+            read_without_starting_git(format);
+        }
+    }
+
+    fn read_without_starting_git(format: &str) {
+        let s = repo(format);
+        trusted(|| {
+            // The worktree check is the caller's, once per process.
+            checked_worktree(&s.0).unwrap();
+            let before = (children::spawned_here(), git_runs());
+            let mut reader = ObjectReader::open(&s.0).unwrap();
+            assert!(matches!(reader.backend, Backend::InProcess(_)));
+            assert!(reader.info("HEAD").unwrap().is_some());
+            assert!(reader.contents("HEAD:sub/b.md", 64).unwrap().is_some());
+            assert!(reader.tree("HEAD^{tree}", 4096).unwrap().is_some());
+            let full = reader.info("HEAD:a.md").unwrap().unwrap().oid;
+            assert_eq!(reader.contents(&full, 64).unwrap().unwrap().1, b"alpha\n");
+            assert_eq!(reader.info(&"0".repeat(full.len())).unwrap(), None);
+            assert_eq!((children::spawned_here(), git_runs()), before);
+        });
+    }
+
+    #[test]
     fn a_git_that_doesnt_answer_is_killed_at_the_limit() {
         let mut silent = Command::new("/bin/sh");
         silent.args(["-c", "cat > /dev/null"]).process_group(0);
-        let mut reader = ObjectReader::spawned(silent, 20, Duration::from_millis(200)).unwrap();
-        let pid = reader.child.id();
+        let mut reader = CatFile::spawned(silent, 20, Duration::from_millis(200)).unwrap();
+        let pid = reader.child().id();
         let started = Instant::now();
         let error = reader.info("HEAD").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(
-            reader.child.child().try_wait().unwrap().is_some(),
+            reader.child().child().try_wait().unwrap().is_some(),
             "{pid} still runs"
         );
         let refused = reader.info("HEAD").unwrap_err();
@@ -4110,7 +4831,7 @@ mod object_reader_tests {
                 &format!("read line; printf '{answer}'; cat > /dev/null"),
             ])
             .process_group(0);
-            let mut reader = ObjectReader::spawned(fake, 20, limit).unwrap();
+            let mut reader = CatFile::spawned(fake, 20, limit).unwrap();
             let failed = reader.contents("HEAD", 64).unwrap_err();
             assert_eq!(
                 failed.kind() == io::ErrorKind::TimedOut,
@@ -4128,10 +4849,16 @@ mod object_reader_tests {
 
     #[test]
     fn dropping_the_reader_ends_its_git() {
-        let s = repo("sha1");
-        let mut reader = trusted(|| ObjectReader::open(&s.0).unwrap());
+        // Read through `cat-file`, as a reftable repository is.
+        let s = repo("sha256");
+        let mut reader = trusted(|| ObjectReader {
+            backend: Backend::Process(CatFile::open(&s.0).unwrap()),
+        });
         assert!(reader.info("HEAD").unwrap().is_some());
-        let pid = reader.child.id();
+        let Backend::Process(cat) = &reader.backend else {
+            unreachable!();
+        };
+        let pid = cat.child().id();
         drop(reader);
         let alive = Command::new("/bin/kill")
             .args(["-0", &pid.to_string()])

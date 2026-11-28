@@ -98,7 +98,7 @@ impl Fixture {
                 }
             }
         }
-        let dir = fs::canonicalize(common::temp::dir("mdkg-receipts"))
+        let dir = fs::canonicalize(common::temp::short("mdkg-receipts"))
             .expect("canonical fixture directory");
         let f = Self {
             repo: dir.join("repo"),
@@ -768,7 +768,7 @@ fn doctor_lists_pending_faults_per_agent() {
             .unwrap_or(Value::Null)
     };
     assert_eq!(check(&f)["status"], "ok");
-    let run = mdkg_run::state::run_dir(&f.root).expect("run directory");
+    let run = mdkg_session::state::run_dir(&f.root).expect("run directory");
     fs::create_dir_all(&run).expect("create run directory");
     let fault = mdkg_run::fault::Fault::new(
         "probe",

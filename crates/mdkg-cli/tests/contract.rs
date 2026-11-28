@@ -154,9 +154,8 @@ fn usage_errors_name_the_real_command_and_keep_the_message() {
     assert_eq!(out["schema"], "mdkg.list.v1");
     assert_eq!(codes(&out), vec!["usage.invalid_arguments"]);
 
-    // A 0.6.0 spelling maps to the new command's schema, and the missing
-    // argument is named.
-    let (code, out, _) = run(&dir.0, &["task", "start", "--json"]);
+    // A missing argument is named.
+    let (code, out, _) = run(&dir.0, &["claim", "--json"]);
     assert_eq!(code, 1);
     assert_eq!(out["schema"], "mdkg.claim.v1");
     let message = out["diagnostics"][0]["message"]
@@ -261,9 +260,6 @@ fn usage_errors_never_quote_typed_values() {
         .as_str()
         .unwrap_or_default();
     assert!(message.contains("more than once"), "{message}");
-    // A global flag between `task` and `start` still maps the old spelling.
-    let (_, out, _) = run(&dir.0, &["task", "--as", "bob", "start", "--json"]);
-    assert_eq!(out["schema"], "mdkg.claim.v1");
     // No command at all has its own published envelope.
     let (code, out, _) = run(&dir.0, &["bogus", "--json"]);
     assert_eq!((code, out["schema"].as_str()), (1, Some("mdkg.cli.v1")));

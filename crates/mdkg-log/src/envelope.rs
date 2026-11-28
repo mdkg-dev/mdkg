@@ -59,6 +59,36 @@ pub struct TraceContext {
     pub tracestate: Option<String>,
 }
 
+/// Whether `value` is a W3C Trace Context `traceparent` header value
+/// (`version-trace_id-parent_id-flags`, lowercase hex). Version `00` is
+/// exactly those four fields; a later version may append more after a
+/// `-`, and `ff` is never valid. An all-zero trace or parent id is
+/// invalid.
+pub fn valid_traceparent(value: &str) -> bool {
+    let hex = |s: &str, len: usize| {
+        s.len() == len
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let nonzero = |s: &str| s.bytes().any(|b| b != b'0');
+    let Some(head) = value.get(..55) else {
+        return false;
+    };
+    let rest = &value[55..];
+    let fields: Vec<&str> = head.split('-').collect();
+    let [version, trace_id, parent_id, flags] = fields.as_slice() else {
+        return false;
+    };
+    hex(version, 2)
+        && *version != "ff"
+        && hex(trace_id, 32)
+        && nonzero(trace_id)
+        && hex(parent_id, 16)
+        && nonzero(parent_id)
+        && hex(flags, 2)
+        && (rest.is_empty() || (*version != "00" && rest.starts_with('-')))
+}
+
 /// An event before its id is computed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
@@ -218,7 +248,7 @@ pub(crate) mod tests {
             schema: ENVELOPE_SCHEMA,
             shard: "0192f4c2-1b2a-7c3d-8e4f-0123456789ab".into(),
             parents,
-            actor: "human:nick".into(),
+            actor: "human:peer".into(),
             event_type: "mdkg.lease.claim".into(),
             subject: vec![
                 "mdkg://0192f4c2-1b2a-7c3d-8e4f-0123456789ab/0192f4c2-1b2a-7c3d-9e4f-0123456789ab"
@@ -263,6 +293,33 @@ pub(crate) mod tests {
         let mut d = draft("k1", vec![], 1);
         d.event_type = "Lease.Claim".into();
         assert!(matches!(d.seal(), Err(EnvelopeError::BadType(_))));
+    }
+
+    #[test]
+    fn traceparent_values_follow_the_w3c_format() {
+        let ok = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        assert!(valid_traceparent(ok));
+        assert!(valid_traceparent(
+            "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00-x"
+        ));
+        for bad in [
+            "",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-",
+            "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+            "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+            "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0g",
+            "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00x",
+            " 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\n",
+        ] {
+            assert!(!valid_traceparent(bad), "{bad:?}");
+        }
+        // Multibyte text never panics on the 55-byte split.
+        assert!(!valid_traceparent(&"é".repeat(40)));
     }
 
     #[test]

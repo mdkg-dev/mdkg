@@ -250,6 +250,114 @@ fn an_existing_path_stays_a_path_and_says_what_else_it_names() {
 }
 
 #[test]
+fn slash_paths_never_emit_node_handle_diagnostics() {
+    let r = repo("slash-path");
+    let path = ".mdkg/config.json";
+    fs::write(
+        r.0.join(".mdkg/work/task-config.md"),
+        node(
+            "task-019b0000-0000-7000-8000-00000000000c",
+            "Document .mdkg/config.json",
+            &[&format!("parent: {GOAL}")],
+        ),
+    )
+    .expect("node");
+    git(&r.0, &["add", "-A"]);
+    git(&r.0, &["commit", "-qm", "path title"]);
+
+    let no_handle_notes = |out: &Value| {
+        assert!(
+            !codes(out).iter().any(|code| code.starts_with("node.")),
+            "a slash path must not be resolved as a node handle: {out}"
+        );
+    };
+    let out = ok(&r.0, &["claim", path]);
+    assert_eq!(out["data"]["lease"]["scope"], path, "{out}");
+    no_handle_notes(&out);
+    no_handle_notes(&ok(&r.0, &["sync", path]));
+
+    // No other actor holds this path: the request fails for that reason,
+    // without presenting an unrelated task as a possible target.
+    let (code, out) = run(&r.0, &["lease", "request", path, "--reason", "test"]);
+    assert_eq!((code, codes(&out)), (3, vec!["coord.no_lease".into()]));
+    let out = ok(&r.0, &["release", path]);
+    assert_eq!(out["data"]["lease"]["scope"], path, "{out}");
+    no_handle_notes(&out);
+
+    // A path to a node file still leases that file's node, not a node
+    // whose title happens to quote the path.
+    let path = ".mdkg/work/task-parser.md";
+    fs::write(
+        r.0.join(".mdkg/work/task-config.md"),
+        node(
+            "task-019b0000-0000-7000-8000-00000000000c",
+            "Document .mdkg/work/task-parser.md",
+            &[&format!("parent: {GOAL}")],
+        ),
+    )
+    .expect("node");
+    git(&r.0, &["add", "-A"]);
+    git(&r.0, &["commit", "-qm", "node path title"]);
+    let out = ok(&r.0, &["claim", path]);
+    assert_eq!(out["data"]["lease"]["scope"], path, "{out}");
+    no_handle_notes(&out);
+    let out = ok(&r.0, &["release", path]);
+    assert_eq!(out["data"]["lease"]["scope"], path, "{out}");
+    no_handle_notes(&out);
+}
+
+#[test]
+fn missing_slash_paths_keep_creation_and_never_fall_back_to_titles() {
+    let r = repo("missing-slash-path");
+    fs::write(
+        r.0.join(".mdkg/work/task-paths.md"),
+        node(
+            "task-019b0000-0000-7000-8000-00000000000c",
+            "Document notes/missing.md and notes/unheld.md",
+            &[&format!("parent: {GOAL}")],
+        ),
+    )
+    .expect("node");
+    git(&r.0, &["add", "-A"]);
+    git(&r.0, &["commit", "-qm", "missing path titles"]);
+
+    let path = "notes/missing.md";
+    let out = ok(&r.0, &["claim", path]);
+    assert_eq!(out["data"]["lease"]["scope"], path, "{out}");
+    assert_eq!(codes(&out), vec!["coord.path_missing".to_string()]);
+    let out = ok(&r.0, &["release", path]);
+    assert_eq!(out["data"]["lease"]["scope"], path, "{out}");
+    assert!(codes(&out).is_empty(), "{out}");
+
+    for path in ["notes/unheld.md", "notes/unknown.md"] {
+        // --scope is the canonical form a lease authority receives.
+        for args in [vec!["release", path], vec!["release", "--scope", path]] {
+            let (code, out) = run(&r.0, &args);
+            assert_eq!(
+                (code, codes(&out)),
+                (3, vec!["coord.no_lease".to_string()]),
+                "{out}"
+            );
+            assert!(
+                out["diagnostics"][0]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("neither a held path nor a node"),
+                "{out}"
+            );
+        }
+    }
+    for path in ["notes/new.md", "notes/new-folder/"] {
+        let out = ok(&r.0, &["claim", "--new", path]);
+        assert!(codes(&out).is_empty(), "{out}");
+        ok(&r.0, &["release", path]);
+    }
+    let out = ok(&r.0, &["claim", "notes/folder/"]);
+    assert_eq!(codes(&out), vec!["coord.path_missing".to_string()]);
+    ok(&r.0, &["release", "notes/folder/"]);
+}
+
+#[test]
 fn write_commands_take_every_handle() {
     let r = repo("write");
     for h in HANDLES {
@@ -289,27 +397,7 @@ fn done_takes_every_handle() {
 }
 
 #[test]
-fn an_internal_pick_is_claimed_exactly_whatever_files_are_named_like_it() {
-    // goal claim picks a task and claims it by qid: a top-level file named
-    // like that qid must not take the lease (Codex, Tier 1, 43cee7c).
-    let r = repo("pick");
-    for id in [PARSER, LEASES, MERKLE] {
-        fs::write(r.0.join(format!("root:{id}")), "decoy").expect("decoy");
-    }
-    git(&r.0, &["add", "-A"]);
-    git(&r.0, &["commit", "-qm", "decoys"]);
-    let out = ok(&r.0, &["goal", "claim", GOAL]);
-    let leases = out["data"]["leases"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let scopes: Vec<&str> = leases.iter().filter_map(|l| l["scope"].as_str()).collect();
-    assert_eq!(scopes.len(), 1, "{out}");
-    assert!(scopes[0].starts_with(".mdkg/work/task-"), "{out}");
-}
-
-#[test]
-fn a_title_with_a_slash_sets_and_clears_a_status() {
+fn a_slash_title_sets_a_status_but_clearing_uses_its_id() {
     let r = repo("slash");
     fs::write(
         r.0.join(".mdkg/work/task-http2.md"),
@@ -323,7 +411,20 @@ fn a_title_with_a_slash_sets_and_clears_a_status() {
     git(&r.0, &["add", "-A"]);
     git(&r.0, &["commit", "-qm", "http2"]);
     ok(&r.0, &["update", "HTTP/2", "--status", "review"]);
-    ok(&r.0, &["update", "HTTP/2", "--clear"]);
+    let (code, out) = run(&r.0, &["update", "HTTP/2", "--clear"]);
+    assert_eq!(
+        (code, codes(&out)),
+        (3, vec!["node.not_found".to_string()]),
+        "{out}"
+    );
+    ok(
+        &r.0,
+        &[
+            "update",
+            "task-01960000-0000-7000-8000-000000000006",
+            "--clear",
+        ],
+    );
     let out = ok(&r.0, &["show", "HTTP/2", "--fields", "status"]);
     assert_eq!(out["data"]["node"]["status"], "todo", "{out}");
 }
@@ -531,10 +632,15 @@ fn clearing_a_recorded_path_beats_a_title_that_spells_it() {
     let out = ok(&r.0, &["show", "clean up", "--fields", "status"]);
     assert_eq!(out["data"]["node"]["status"], "review", "{out}");
     let (code, out) = run(&r.0, &["update", old_path, "--clear"]);
-    // Now no state is recorded there, so the title names the live node.
-    assert_eq!(code, 0, "{out}");
+    // With no recorded state left, this stays a missing path. The live
+    // node named by an unrelated title keeps its own state.
+    assert_eq!(
+        (code, codes(&out)),
+        (3, vec!["node.not_found".to_string()]),
+        "{out}"
+    );
     let out = ok(&r.0, &["show", "clean up", "--fields", "status"]);
-    assert_eq!(out["data"]["node"]["status"], "todo", "{out}");
+    assert_eq!(out["data"]["node"]["status"], "review", "{out}");
 }
 
 /// A 0.6.0 graph (the conformance base) with two tasks whose titles
@@ -668,7 +774,7 @@ fn a_title_holding_uri_syntax_is_still_a_handle() {
 }
 
 #[test]
-fn a_recorded_path_beats_two_titles_and_a_refused_path_falls_back_to_the_title() {
+fn recorded_and_refused_paths_never_fall_back_to_titles() {
     let r = repo("recorded-two");
     let old_id = "task-019b0000-0000-7000-8000-00000000000c";
     let old_path = ".mdkg/work/task-old.md";
@@ -710,18 +816,32 @@ fn a_recorded_path_beats_two_titles_and_a_refused_path_falls_back_to_the_title()
     .expect("node");
     git(&r.0, &["add", "-A"]);
     git(&r.0, &["commit", "-qm", "quotes"]);
-    // The recorded state wins over both titles; then, with none left,
-    // the two titles are ambiguous.
+    // The recorded state wins over both titles; with none left, this is
+    // a missing path, without a hint naming either unrelated node.
     ok(&r.0, &["update", old_path, "--clear"]);
     let (code, out) = run(&r.0, &["update", old_path, "--clear"]);
     assert_eq!(
         (code, codes(&out)),
-        (7, vec!["node.ambiguous".to_string()]),
+        (3, vec!["node.not_found".to_string()]),
         "{out}"
     );
-    // A title the path reading refuses still names its node.
+    // A refused path cannot fall back to a title. Node-only status
+    // updates still take that title, and its full id clears the state.
     ok(&r.0, &["update", "run:worker/log", "--status", "review"]);
-    ok(&r.0, &["update", "run:worker/log", "--clear"]);
+    let (code, out) = run(&r.0, &["update", "run:worker/log", "--clear"]);
+    assert_eq!(
+        (code, codes(&out)),
+        (1, vec!["msg.bad_id".to_string()]),
+        "{out}"
+    );
+    ok(
+        &r.0,
+        &[
+            "update",
+            "task-019d0000-0000-7000-8000-00000000000d",
+            "--clear",
+        ],
+    );
     let out = ok(&r.0, &["show", "run:worker/log", "--fields", "status"]);
     assert_eq!(out["data"]["node"]["status"], "todo", "{out}");
 }

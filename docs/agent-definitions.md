@@ -1,11 +1,14 @@
 # Agent definitions
 
 Each committed agent has a JSON file at `.mdkg/agents/<name>.json`.
-The filename names its actor and mailbox. Session ids, mail cursors and
-loop-guard state remain machine-local, outside the committed definition.
+The filename names its actor and mailbox: 1 to 120 of lowercase letters,
+digits, `-`, `_`, `.` and `:`, never starting with a reserved prefix
+(`human:`, `role:`, `run:`, `mdkg:` or `graph:`, which names an actor in
+another graph). Session ids, mail cursors and loop-guard state remain
+machine-local, outside the committed definition.
 
 ```sh
-mdkg agents add coder --harness codex --role worker --model gpt-6.1-sol
+mdkg agents add coder --harness codex --role worker --model your-model-id
 mdkg agents edit coder --instructions 'Work on the tasks assigned to you.'
 mdkg agents edit coder --policy '{"timeout":900}'
 mdkg agents edit coder --wake-kinds question,decision,handoff
@@ -25,7 +28,7 @@ any running supervisor separately.
   "schema": "mdkg.agent.v1",
   "harness": "codex",
   "role": "worker",
-  "model": "gpt-6.1-sol",
+  "model": "your-model-id",
   "instructions": "Use the project's tasks, leases and mail.",
   "reports_to": "orchestrator",
   "mode": "auto",
@@ -35,10 +38,54 @@ any running supervisor separately.
 
 The [JSON Schema](../schemas/mdkg.agent.v1.json) describes the fields.
 `harness` is `claude`, `codex` or `opencode`; `role` is `worker` or
-`reviewer`. A worker without `cwd` gets its own worktree. A relative
+`reviewer`. `your-model-id` stands for a model id the harness accepts. A worker without `cwd` gets its own worktree. A relative
 `cwd` is resolved from the launcher's checkout. `reports_to` defaults
 to `orchestrator` and names the actor receiving turn receipts and faults,
 including turn errors and refused replies.
+
+The schema has more fields than the example shows:
+
+- `effort` (`--effort`) is the reasoning effort passed to Claude and
+  Codex, beside `model`.
+- `worktree` (`--worktree`) gives a worker its own worktree, the default
+  without `cwd`. `base` (`--base`) names what a new worker branch starts
+  from, before `mainRef`; see [waking agents](agents.md#waking-agents-agents-up-and-the-turn-policy).
+- `allow` is an array of your own Claude permission rules, such as
+  `["Bash(npm test *)"]`, and the only way to add one: no `add`, `edit`
+  or `up` flag sets it. Write it in the file, or in a complete definition
+  passed with `--file`; `--unset allow` removes it. A rule that could
+  admit mdkg's `abandon` or `auth`, or that holds several rules, is never
+  passed on, and `agents status` names each one it drops; see [the
+  rules](agents.md#the-graph-checkout).
+- `protect` lists more branches the agent may never push to, on top of
+  those always protected (`main`, `master`, `mainRef`'s branch and the
+  graph ref's among them), as the `git.protect` hook rule reads them. No
+  flag sets it either; `--unset protect` removes it.
+- `follow` is `notes`, the default, or `merge`. In ref mode with a
+  `mainRef` this clone holds, a turn tells the worker how far its branch
+  is behind, when it is behind. `merge` is accepted but acts as `notes`
+  in 0.7.5: nothing is merged, and the note says to merge it yourself.
+
+`--delivery batch|digest` sets the policy's `shape`: `mdkg agents edit
+coder --delivery digest` writes `"policy": {"shape": "digest"}`.
+
+`goal` optionally names the goal node the agent pursues (`--goal`), by
+any handle `show` resolves. That agent's `goal next` without an id takes
+its own goal; with an id it takes any goal, as before. An actor without a
+`goal` gets the workspace's focus: the active goal that no definition
+names, or the first active goal if every one is named. `goal current
+--json` lists every goal being pursued in `goals`. A goal counts when it
+is `status: progress`, its `goal_state` is `active`, or a definition
+names it, unless it's done or achieved. Each entry has its next item and
+the agents naming it, and the next item is the one `goal next` would
+pick for the first of those agents that gets one, else for the caller.
+A goal a definition names is that lane's own: it never counts toward
+`goal.multiple_active`. Keep a lane's
+goal at `goal_state: paused` (it may be `status: progress`), so that
+format rule 5, one goal both `status: progress` and `active` per
+workspace, still holds. A build from before this field refuses a
+definition that names one, so add `goal` only once every launcher that
+reads the graph understands it.
 
 `wake_kinds` optionally lists the mail kinds that start an automatic turn,
 for Claude, Codex and OpenCode alike. Omit it to keep the default direct and
@@ -137,18 +184,31 @@ An index lock, an unexpected branch, or tracked files that differ from HEAD
 freeze sync, install and graph writers through that checkout, including agent
 startup. They leave the checkout untouched. Doctor and both status commands
 return its state, affected paths and repair guidance even when the config is
-unreadable. Frozen status returns no inventory and reads no coordinator store;
-it still reports independently readable build warnings. Start with
+unreadable. Both status commands still answer with their usual data and exit
+0, carrying the state as a `graph.needs_repair` warning whose related
+locations are the affected paths. Run in the graph checkout itself, when its
+config can't be trusted (an index lock, an unexpected branch, hidden or
+unreadable index flags, or a changed file other than a Markdown node), they
+read no graph config, and a second `graph.needs_repair` warning names what
+they left out: node names and the config's warnings for `status`; configured
+agents, their definitions, policies and receiver modes, and durable progress
+for `agents status`. Any other checkout reads its own config as usual. Start with
 `git -C .worktrees/graph status`. Preserve wanted edits outside the checkout
 before restoring any tracked paths. Remove a leftover `index.lock` only after
 confirming that no Git process is still using that worktree. Newly added,
 untracked and ignored files are preserved; move any collisions aside yourself.
-There is no automatic reset, journal replay or file deletion. Manual changes
+One case is repaired for you: a graph writer that crashed between writing a
+file in the graph checkout and committing it leaves a journal, and the next
+graph write, holding the graph writer's lock, puts the journaled files back
+to `HEAD` (removing any file that writer created) when they are the
+checkout's only changes and hold the bytes from before the write or the
+writer's own. Anything else keeps the freeze and its guidance; there is no
+other automatic reset, journal replay or file deletion. Manual changes
 to Git internals or worktree registration aliases need operator review beyond
 these checkout-state checks. A branch switch
 in the narrow interval between the final preflight and Git's merge may advance
 that other branch without losing commits; the postflight detects the switch
-and requires repair. The [sync tests](../crates/mdkg-run/src/install/worktree.rs)
+and requires repair. The [sync tests](../crates/mdkg-session/src/install/worktree.rs)
 exercise these boundaries, including a process exit during a partial checkout
 and repair using the printed commands. The [CLI freeze tests](../crates/mdkg-cli/tests/graph_repair.rs)
 cover writer refusal before config parsing, diagnostics while locks are held,

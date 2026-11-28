@@ -475,7 +475,7 @@ fn a_missing_graph_ref_is_created_by_create_cas() {
                 .as_bytes(),
         )],
         message: "init".into(),
-        trailers: vec![("Mdkg-Actor".into(), "nick".into())],
+        trailers: vec![("Mdkg-Actor".into(), "peer".into())],
     };
     let receipt = writer.write(&request).expect("create");
     graph.complete_creation(&repo.0).expect("records written");
@@ -490,7 +490,7 @@ fn a_missing_graph_ref_is_created_by_create_cas() {
     assert_eq!(repo.git(&["ls-tree", "--name-only", GRAPH]), ".mdkg");
     let message = repo.git(&["log", "-1", "--format=%B", GRAPH]);
     assert!(message.starts_with("mdkg: init [init-1 "), "{message}");
-    assert!(message.ends_with("Mdkg-Actor: nick"), "{message}");
+    assert!(message.ends_with("Mdkg-Actor: peer"), "{message}");
     // The pending ref is gone after the publish.
     assert!(writer.pending().expect("pending").is_empty());
     // A rerun returns the original receipt; another create can't publish.
@@ -1813,6 +1813,75 @@ fn a_poisoned_checkout_record_never_opens_a_file_outside_a_checkout() {
     assert_eq!(
         graphref::authority(&repo.0).expect_err("poisoned").code,
         "graph.ref_missing"
+    );
+}
+
+/// The identity records are written in-process under git's
+/// `config.lock` (GITCONFIGW): a lock another writer holds, or one a
+/// dead writer left, refuses the completion with the config and the
+/// creation intent unchanged, and it completes once the lock is gone.
+#[test]
+fn a_held_config_lock_refuses_the_records_and_keeps_the_intent() {
+    let repo = Repo::new();
+    repo.git(&["update-ref", "-d", GRAPH]);
+    repo.git(&["config", "--unset", &format!("mdkg.graph.{GRAPH_ID}.ref")]);
+    let graph = graphref::resolve(&repo.0)
+        .expect("resolve")
+        .expect("ref mode");
+    let request = Request {
+        id: "init".into(),
+        base: None,
+        changes: vec![put(
+            ".mdkg/config.json",
+            format!(r#"{{"schema_version":3,"format_version":"0.7","graph_id":"{GRAPH_ID}"}}"#)
+                .as_bytes(),
+        )],
+        message: "init".into(),
+        trailers: vec![],
+    };
+    graph
+        .creator(&repo.0, LockMode::Local, GRAPH_ID, "")
+        .expect("creator")
+        .write(&request)
+        .expect("create");
+    let config = repo.0.join(".git/config");
+    let lock = repo.0.join(".git/config.lock");
+    let intent = repo.0.join(".git/mdkg/graph/creating.json");
+    let before = std::fs::read(&config).expect("config");
+    std::fs::write(&lock, b"[core]\n\tbare = fa").expect("a dead writer's lock");
+    let err = graph
+        .complete_creation(&repo.0)
+        .expect_err("the lock is held");
+    assert_eq!(err.code, "graph.io");
+    assert!(
+        err.message.contains("config.lock exists"),
+        "{}",
+        err.message
+    );
+    assert_eq!(std::fs::read(&config).expect("config"), before);
+    assert!(lock.exists(), "never removed");
+    assert!(intent.exists(), "kept");
+    std::fs::remove_file(&lock).expect("the writer is gone");
+    graph.complete_creation(&repo.0).expect("completed");
+    assert!(!intent.exists());
+    assert_eq!(
+        repo.git(&["config", &format!("mdkg.graph.{GRAPH_ID}.ref")]),
+        GRAPH
+    );
+    // What git itself leaves.
+    let copy = repo.0.join("config-by-git");
+    std::fs::write(&copy, &before).expect("copy");
+    let copy_arg = copy.to_str().expect("utf-8");
+    repo.git(&[
+        "config",
+        "--file",
+        copy_arg,
+        &format!("mdkg.graph.{GRAPH_ID}.ref"),
+        GRAPH,
+    ]);
+    assert_eq!(
+        String::from_utf8_lossy(&std::fs::read(&config).expect("config")),
+        String::from_utf8_lossy(&std::fs::read(&copy).expect("git's")),
     );
 }
 

@@ -4,7 +4,7 @@
 //! repositories and homes only.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
@@ -55,8 +55,12 @@ impl Scratch {
     }
 
     fn git(&self, args: &[&str]) -> String {
+        self.git_in(&self.repo(), args)
+    }
+
+    fn git_in(&self, repo: &Path, args: &[&str]) -> String {
         let out = self
-            .isolated(Command::new("git").arg("-C").arg(self.repo()).args(args))
+            .isolated(Command::new("git").arg("-C").arg(repo).args(args))
             .output()
             .expect("git runs");
         assert!(
@@ -72,8 +76,12 @@ impl Scratch {
     }
 
     fn mdkg_with(&self, args: &[&str], vars: &[(&str, &str)]) -> (i32, Value) {
+        self.mdkg_in(&self.repo(), args, vars)
+    }
+
+    fn mdkg_in(&self, repo: &Path, args: &[&str], vars: &[(&str, &str)]) -> (i32, Value) {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
-        self.isolated(&mut cmd).current_dir(self.repo()).args(args);
+        self.isolated(&mut cmd).current_dir(repo).args(args);
         for (k, v) in vars {
             cmd.env(k, v);
         }
@@ -82,31 +90,47 @@ impl Scratch {
         (out.status.code().unwrap_or(-1), json)
     }
 
-    fn repository(&self) {
-        self.git(&["init", "-q", "-b", "trunk"]);
-        self.git(&["config", "user.name", "Config Test"]);
-        self.git(&["config", "user.email", "config@example.invalid"]);
-        fs::write(self.repo().join("code.rs"), "fn main() {}\n").expect("code");
-        self.git(&["add", "code.rs"]);
-        self.git(&["commit", "-q", "-m", "code"]);
+    fn copy_template(&self, name: &str, build: impl FnOnce(&Path)) {
+        common::template::copy(
+            &format!("config-set-{name}"),
+            &[],
+            |repo| {
+                build(repo);
+                common::template::names_none(repo, &self.0);
+            },
+            &self.repo(),
+        );
+    }
+
+    fn build_repository(&self, repo: &Path) {
+        self.git_in(repo, &["init", "-q", "-b", "trunk"]);
+        self.git_in(repo, &["config", "user.name", "Config Test"]);
+        self.git_in(repo, &["config", "user.email", "config@example.invalid"]);
+        fs::write(repo.join("code.rs"), "fn main() {}\n").expect("code");
+        self.git_in(repo, &["add", "code.rs"]);
+        self.git_in(repo, &["commit", "-q", "-m", "code"]);
     }
 
     /// A ref-mode graph on the graph ref.
     fn ref_mode(&self) {
-        self.repository();
-        self.git(&["config", "mdkg.graph.ref", GRAPH]);
-        let (code, out) = self.mdkg(&["init", "--work", "shared", "--json"]);
-        assert_eq!(code, 0, "{out}");
+        self.copy_template("ref", |repo| {
+            self.build_repository(repo);
+            self.git_in(repo, &["config", "mdkg.graph.ref", GRAPH]);
+            let (code, out) = self.mdkg_in(repo, &["init", "--work", "shared", "--json"], &[]);
+            assert_eq!(code, 0, "{out}");
+        });
     }
 
     /// A checkout-mode graph, committed on the checkout's branch.
     fn checkout_mode(&self) {
-        self.repository();
-        self.git(&["config", "mdkg.mainRef", "trunk"]);
-        let (code, out) = self.mdkg(&["init", "--json"]);
-        assert_eq!(code, 0, "{out}");
-        self.git(&["add", "-A"]);
-        self.git(&["commit", "-q", "-m", "graph"]);
+        self.copy_template("checkout", |repo| {
+            self.build_repository(repo);
+            self.git_in(repo, &["config", "mdkg.mainRef", "trunk"]);
+            let (code, out) = self.mdkg_in(repo, &["init", "--json"], &[]);
+            assert_eq!(code, 0, "{out}");
+            self.git_in(repo, &["add", "-A"]);
+            self.git_in(repo, &["commit", "-q", "-m", "graph"]);
+        });
     }
 
     fn committed(&self, rev: &str) -> Value {
@@ -542,7 +566,7 @@ fn a_reserved_actor_is_refused_and_changes_nothing() {
             s.ref_mode();
         }
         let refs = s.refs();
-        for actor in ["human:nick", "role:ops", "run:lane", "mdkg:launcher"] {
+        for actor in ["human:peer", "role:ops", "run:lane", "mdkg:launcher"] {
             let (code, out) = s.mdkg(&["config", "set", KEY, "2", "--as", actor, "--json"]);
             assert_ne!(code, 0, "{actor}: {out}");
             let code_name = out["diagnostics"][0]["code"].as_str().unwrap_or_default();
@@ -1256,14 +1280,14 @@ fn authority_fields_live_turn_is_refused_with_its_marker_cleared() {
     assert_eq!(code, 0, "{out}");
     let common = s.repo().join(".git");
     for harness in [
-        mdkg_run::profile::Harness::Claude,
-        mdkg_run::profile::Harness::Codex,
-        mdkg_run::profile::Harness::OpenCode,
+        mdkg_session::Harness::Claude,
+        mdkg_session::Harness::Codex,
+        mdkg_session::Harness::OpenCode,
     ] {
-        let held = mdkg_run::hooks::record_turn_context(
+        let held = mdkg_session::hooks::record_turn_context(
             &common,
             "authority-live",
-            &mdkg_run::hooks::TurnContext {
+            &mdkg_session::hooks::TurnContext {
                 actor: "worker".into(),
                 harness,
                 session: None,
@@ -1315,4 +1339,509 @@ fn authority_fields_live_turn_is_refused_with_its_marker_cleared() {
         "--json",
     ]);
     assert_eq!(code, 0, "{out}");
+}
+
+/// The committed config's text, as `git show` gives it (trimmed).
+fn committed_text(s: &Scratch, rev: &str) -> String {
+    s.git(&["show", &format!("{rev}:.mdkg/config.json")])
+}
+
+/// Commits `text` as the config, where each mode reads it.
+fn commit_config(s: &Scratch, checkout: bool, text: &str) {
+    if checkout {
+        fs::write(s.repo().join(".mdkg/config.json"), text).expect("config");
+        s.git(&["add", ".mdkg/config.json"]);
+        s.git(&["commit", "-q", "-m", "hand-written config"]);
+    } else {
+        s.put_on_graph(".mdkg/config.json", text);
+    }
+}
+
+/// A one-key change edits only that key's text: a hand-chosen layout and
+/// compact one-line objects stay byte for byte, and a new key takes its
+/// siblings' layout, nested or at the top level, in either mode.
+#[test]
+fn a_change_edits_only_its_keys_text_and_keeps_the_layout_in_either_mode() {
+    for checkout in [false, true] {
+        let s = Scratch::new();
+        let rev = if checkout {
+            s.checkout_mode();
+            "HEAD"
+        } else {
+            s.ref_mode();
+            GRAPH
+        };
+        // init's config, laid out by hand: a line per top-level key, each
+        // value on one line.
+        let mut config = s.committed(rev);
+        let map = config.as_object_mut().expect("object");
+        map.remove("agents");
+        let coordination = map
+            .entry("coordination")
+            .or_insert_with(|| serde_json::json!({}));
+        coordination["messages"] = serde_json::json!({"ack_grace_days": 7});
+        let lines: Vec<String> = map
+            .iter()
+            .map(|(k, v)| format!("    {}: {}", serde_json::to_string(k).unwrap(), v))
+            .collect();
+        let hand = format!("{{\n{}\n}}\n", lines.join(",\n"));
+        assert!(
+            hand.contains("{\"messages\":{\"ack_grace_days\":7}"),
+            "{hand}"
+        );
+        commit_config(&s, checkout, &hand);
+
+        let step = |args: &[&str], expected: &str| {
+            let (code, out) = s.mdkg(args);
+            assert_eq!(code, 0, "{args:?}: {out}");
+            assert_eq!(committed_text(&s, rev), expected.trim_end(), "{args:?}");
+            if checkout {
+                let working = fs::read_to_string(s.repo().join(".mdkg/config.json")).unwrap();
+                assert_eq!(working, expected, "{args:?}");
+            }
+        };
+        let set = hand.replace("\"ack_grace_days\":7", "\"ack_grace_days\":3");
+        step(&["config", "set", KEY, "3", "--json"], &set);
+        let nested = set.replace(
+            "\"ack_grace_days\":3}",
+            "\"ack_grace_days\":3, \"human_hold_days\":2}",
+        );
+        step(
+            &[
+                "config",
+                "set",
+                "coordination.messages.human_hold_days",
+                "2",
+                "--json",
+            ],
+            &nested,
+        );
+        let top = format!(
+            "{},\n    \"agents\": {{\n        \"defaults\": {{\n            \"timeout\": 600\n        }}\n    }}\n}}\n",
+            nested.strip_suffix("\n}\n").expect("closing brace")
+        );
+        step(
+            &["config", "set", "agents.defaults.timeout", "600", "--json"],
+            &top,
+        );
+        let unset = top.replace(", \"human_hold_days\":2", "");
+        step(
+            &[
+                "config",
+                "unset",
+                "coordination.messages.human_hold_days",
+                "--json",
+            ],
+            &unset,
+        );
+    }
+}
+
+/// A config that isn't JSON as written is refused, never rewritten.
+#[test]
+fn a_config_that_isnt_json_as_written_is_refused_and_kept_in_either_mode() {
+    for checkout in [false, true] {
+        let s = Scratch::new();
+        let rev = if checkout {
+            s.checkout_mode();
+            "HEAD"
+        } else {
+            s.ref_mode();
+            GRAPH
+        };
+        let broken = format!("{} trailing\n", committed_text(&s, rev));
+        commit_config(&s, checkout, &broken);
+        let before = s.git(&["rev-parse", rev]);
+        let (code, out) = s.mdkg(&["config", "set", KEY, "3", "--json"]);
+        assert_ne!(code, 0, "{out}");
+        let messages = out["diagnostics"].to_string();
+        assert!(messages.contains("JSON"), "{out}");
+        assert_eq!(s.git(&["rev-parse", rev]), before);
+        assert_eq!(committed_text(&s, rev), broken.trim_end());
+    }
+}
+
+/// The mailboxes key Omni's room setup writes (R1ROUTE2).
+const ROUTING: &str = "coordination.reviews.routing_mailboxes";
+
+/// Where `s`'s committed config is read: the graph ref, or the checkout's
+/// branch.
+fn tip(s: &Scratch, checkout: bool) -> String {
+    s.git(&["rev-parse", if checkout { "HEAD" } else { GRAPH }])
+}
+
+/// `config.set` run in this process, through the kernel's registry, as an
+/// in-process host (Omni) runs it: a folder call on the repository, as
+/// `actor`, with the scratch home as its environment.
+fn in_process(s: &Scratch, actor: &str, op: &str, body: Value) -> mdkg_api::Report {
+    in_process_with(s, mdkg_api::OpenOptions::default(), actor, op, body)
+}
+
+/// [`in_process`] with the host's own open options (its store upgrade
+/// switch).
+fn in_process_with(
+    s: &Scratch,
+    options: mdkg_api::OpenOptions,
+    actor: &str,
+    op: &str,
+    body: Value,
+) -> mdkg_api::Report {
+    let kernel = mdkg_api::Kernel::new(mdkg_api::Options::default());
+    let folder = kernel.at(&s.repo(), options).expect("folder");
+    let home = s.0.join("home");
+    let mut inputs = mdkg_api::CallInputs::default();
+    inputs.env = mdkg_api::config::CallerEnv {
+        home: Some(home.clone()),
+        xdg_config_home: Some(home.join(".config")),
+        cwd: Some(s.repo()),
+        ..Default::default()
+    };
+    let caller = mdkg_api::Caller {
+        pid: std::process::id(),
+        mark: None,
+        actor: None,
+        cwd: Some(s.repo()),
+    };
+    let call = folder
+        .call_via_with(
+            caller,
+            Some(actor.to_owned()),
+            mdkg_api::Transport::Library,
+            None,
+            inputs,
+        )
+        .expect("call");
+    let op = mdkg_api::find(op).expect("a registry row");
+    call.run(op.name, &mdkg_api::Request { op: op.name, body })
+}
+
+/// One `tools/call` of `tool` on an MCP server started in `s`'s
+/// repository as `actor`: the CLI envelope it answers, or what the server
+/// printed when it refused to start (an actor no MCP server runs as).
+fn over_mcp(s: &Scratch, actor: &str, tool: &str, arguments: Value) -> Result<Value, String> {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    let mut child = s
+        .isolated(&mut command)
+        .current_dir(s.repo())
+        .args(["--as", actor, "mcp"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("mcp starts");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let mut request = |id: u64, method: &str, params: Value| -> Option<Value> {
+        let message = serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": method, "params": params
+        });
+        // A server that refused to start has closed its input.
+        writeln!(stdin, "{message}").ok()?;
+        stdin.flush().ok()?;
+        let line = lines.next()?.expect("a line");
+        Some(serde_json::from_str(&line).expect("JSON"))
+    };
+    let reply = request(
+        1,
+        "initialize",
+        serde_json::json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "test", "version": "0" },
+        }),
+    )
+    .and_then(|_| {
+        request(
+            2,
+            "tools/call",
+            serde_json::json!({ "name": tool, "arguments": arguments }),
+        )
+    });
+    drop(stdin);
+    child.kill().ok();
+    let out = child.wait_with_output().expect("mcp ends");
+    let Some(reply) = reply else {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    };
+    let text = reply["result"]["content"]
+        .as_array()
+        .and_then(|c| c.last())
+        .and_then(|c| c["text"].as_str())
+        .unwrap_or_else(|| panic!("a tool result: {reply}"));
+    Ok(serde_json::from_str(text).expect("an envelope"))
+}
+
+/// CONFIGSETAPI: `config set` is one kernel operation (`config.set`)
+/// behind the CLI, an in-process host and MCP. Setting the review routing
+/// mailboxes to `["omni"]` writes the same committed config through each,
+/// in either mode, and answers the same data.
+#[test]
+fn routing_mailboxes_set_in_process_or_over_mcp_is_the_clis_change() {
+    for checkout in [false, true] {
+        let mode = |s: &Scratch| {
+            if checkout {
+                s.checkout_mode();
+            } else {
+                s.ref_mode();
+            }
+        };
+        let cli = Scratch::new();
+        mode(&cli);
+        let before = tip(&cli, checkout);
+        let (code, out) = cli.mdkg(&[
+            "--as",
+            "config-writer",
+            "config",
+            "set",
+            ROUTING,
+            r#"["omni"]"#,
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{out}");
+        let after = tip(&cli, checkout);
+        assert_ne!(after, before, "{out}");
+        let file = |s: &Scratch, rev: &str| s.git(&["show", &format!("{rev}:.mdkg/config.json")]);
+        let want = file(&cli, &after);
+        assert_eq!(
+            cli.committed(&after)["coordination"]["reviews"]["routing_mailboxes"],
+            serde_json::json!(["omni"])
+        );
+
+        let kernel = Scratch::new();
+        mode(&kernel);
+        assert_eq!(tip(&kernel, checkout), before, "the same template");
+        let report = in_process(
+            &kernel,
+            "config-writer",
+            "config.set",
+            serde_json::json!({ "key": ROUTING, "value": r#"["omni"]"# }),
+        );
+        assert_eq!(report.failure, None, "{:?}", report.diagnostics);
+        let data = report.data.expect("data");
+        let made = tip(&kernel, checkout);
+        assert_eq!(data["commit"], made.as_str(), "{data}");
+        assert_eq!(file(&kernel, &made), want, "checkout mode {checkout}");
+
+        let mcp = Scratch::new();
+        mode(&mcp);
+        let envelope = over_mcp(
+            &mcp,
+            "config-writer",
+            "config_set",
+            serde_json::json!({ "key": ROUTING, "value": r#"["omni"]"# }),
+        )
+        .expect("the server starts");
+        assert_eq!(envelope["ok"], true, "{envelope}");
+        assert_eq!(envelope["schema"], "mdkg.config.set.v1", "{envelope}");
+        let made = tip(&mcp, checkout);
+        assert_eq!(file(&mcp, &made), want, "checkout mode {checkout}");
+        // The settings' read (`config.get`) is MCP's `config_show`, the
+        // same operation as `config show`: it reads the change at once.
+        let shown = over_mcp(&mcp, "config-writer", "config_show", serde_json::json!({}))
+            .expect("the server starts");
+        assert_eq!(shown["ok"], true, "{shown}");
+        assert_eq!(shown["schema"], "mdkg.config.show.v1", "{shown}");
+        assert_eq!(
+            shown["data"]["values"]["coordination"]["reviews"]["routing_mailboxes"],
+            serde_json::json!(["omni"]),
+            "{shown}"
+        );
+        let (code, cli_show) = mcp.mdkg(&["config", "show", "--json"]);
+        assert_eq!(code, 0, "{cli_show}");
+        assert_eq!(shown["data"]["values"], cli_show["data"]["values"]);
+
+        // The same data, but for the commits and changesets each made.
+        let same = |v: &Value| {
+            let mut v = v.clone();
+            for k in ["commit", "changesets"] {
+                v.as_object_mut().expect("data").remove(k);
+            }
+            v
+        };
+        assert_eq!(same(&data), same(&out["data"]), "checkout mode {checkout}");
+        assert_eq!(same(&envelope["data"]), same(&out["data"]));
+        for s in [&cli, &kernel, &mcp] {
+            assert!(s.git(&["status", "--porcelain"]).is_empty());
+            assert_eq!(s.all_leases(), 0, "checkout mode {checkout}");
+        }
+    }
+}
+
+/// CONFIGSETAPI: a set the CLI refuses is refused the same way in process
+/// and over MCP, and none writes: a person or a reserved actor never sets
+/// the config, and the graph's identity isn't a setting.
+#[test]
+fn a_refused_set_is_refused_the_same_on_every_interface() {
+    for checkout in [false, true] {
+        let s = Scratch::new();
+        if checkout {
+            s.checkout_mode();
+        } else {
+            s.ref_mode();
+        }
+        let refs = s.refs();
+        for (actor, key, value, want) in [
+            ("human:peer", ROUTING, r#"["omni"]"#, "msg.human_actor"),
+            ("role:ops", ROUTING, r#"["omni"]"#, "msg.reserved_actor"),
+            (
+                "config-writer",
+                "graph_id",
+                r#""0192f3a0-0000-7000-8000-000000000001""#,
+                "config.invalid",
+            ),
+        ] {
+            let (code, cli) = s.mdkg(&["--as", actor, "config", "set", key, value, "--json"]);
+            assert_ne!(code, 0, "{cli}");
+            assert_eq!(cli["diagnostics"][0]["code"], want, "{actor} {key}: {cli}");
+            let report = in_process(
+                &s,
+                actor,
+                "config.set",
+                serde_json::json!({ "key": key, "value": value }),
+            );
+            assert!(report.failure.is_some(), "{actor} {key}");
+            assert_eq!(
+                report.diagnostics[0].code.as_str(),
+                want,
+                "{actor} {key}: {:?}",
+                report.diagnostics
+            );
+            assert_eq!(
+                report.diagnostics[0].message, cli["diagnostics"][0]["message"],
+                "{actor} {key}"
+            );
+            // An MCP server never runs as a person or a reserved actor: it
+            // refuses to start with the same code. One that runs answers
+            // the call's refusal.
+            match over_mcp(
+                &s,
+                actor,
+                "config_set",
+                serde_json::json!({ "key": key, "value": value }),
+            ) {
+                Ok(mcp) => {
+                    assert_eq!(mcp["ok"], false, "{mcp}");
+                    assert_eq!(mcp["diagnostics"][0]["code"], want, "{actor} {key}: {mcp}");
+                }
+                Err(refused) => assert!(
+                    refused.contains(&format!("error {want}:")),
+                    "{actor} {key}: {refused}"
+                ),
+            }
+            assert_eq!(s.refs(), refs, "{actor} {key} in checkout mode {checkout}");
+            assert!(s.git(&["status", "--porcelain"]).is_empty());
+            assert_eq!(s.all_leases(), 0, "{actor} {key}");
+        }
+    }
+}
+
+/// CONFIGSETAPI review 1 F3: a dry run takes no lease and records nothing,
+/// so a person may preview a change, as the CLI's `config set --dry-run`
+/// always allowed, in process as on the CLI; the change itself is still
+/// refused.
+#[test]
+fn a_person_may_dry_run_a_set_in_either_mode() {
+    for checkout in [false, true] {
+        let s = Scratch::new();
+        if checkout {
+            s.checkout_mode();
+        } else {
+            s.ref_mode();
+        }
+        let refs = s.refs();
+        let (code, cli) = s.mdkg(&[
+            "--as",
+            "human:peer",
+            "config",
+            "set",
+            ROUTING,
+            r#"["omni"]"#,
+            "--dry-run",
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{cli}");
+        assert_eq!(cli["data"]["dry_run"], true, "{cli}");
+        assert_eq!(cli["data"]["changed"], true, "{cli}");
+        let report = in_process(
+            &s,
+            "human:peer",
+            "config.set",
+            serde_json::json!({ "key": ROUTING, "value": r#"["omni"]"#, "dry_run": true }),
+        );
+        assert_eq!(report.failure, None, "{:?}", report.diagnostics);
+        assert_eq!(
+            report.data.expect("data"),
+            cli["data"],
+            "checkout mode {checkout}"
+        );
+        let report = in_process(
+            &s,
+            "human:peer",
+            "config.unset",
+            serde_json::json!({ "key": KEY, "dry_run": true }),
+        );
+        assert_eq!(report.failure, None, "{:?}", report.diagnostics);
+        assert_eq!(s.refs(), refs, "checkout mode {checkout}");
+        assert!(s.git(&["status", "--porcelain"]).is_empty());
+        assert_eq!(s.all_leases(), 0, "checkout mode {checkout}");
+        // The change itself is still refused for a person.
+        let report = in_process(
+            &s,
+            "human:peer",
+            "config.set",
+            serde_json::json!({ "key": ROUTING, "value": r#"["omni"]"# }),
+        );
+        assert_eq!(report.diagnostics[0].code.as_str(), "msg.human_actor");
+        assert_eq!(s.refs(), refs, "checkout mode {checkout}");
+    }
+}
+
+/// CONFIGSETAPI review 1 F2: the config writer opens the coordinator store
+/// under the calling host's own store policy, never this process's: a
+/// linked host that doesn't opt in leaves an older store alone (refused,
+/// nothing written), and one that opts in upgrades it and writes.
+#[test]
+fn the_config_writer_upgrades_the_store_only_when_its_host_allows() {
+    for checkout in [false, true] {
+        let s = Scratch::new();
+        if checkout {
+            s.checkout_mode();
+        } else {
+            s.ref_mode();
+        }
+        // A change through the CLI makes the store.
+        let (code, out) = s.mdkg(&["config", "set", KEY, "2", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let db = mdkg_coord_sqlite::git::store_path(&s.repo()).expect("the store's path");
+        rusqlite::Connection::open(&db)
+            .expect("store")
+            .execute("UPDATE meta SET value = '1' WHERE key = 'schema'", [])
+            .expect("an older store");
+        let before = fs::read(&db).expect("store bytes");
+        let refs = s.refs();
+        let body = serde_json::json!({ "key": ROUTING, "value": r#"["omni"]"# });
+        let refused = in_process(&s, "config-writer", "config.set", body.clone());
+        assert_eq!(
+            refused.diagnostics[0].code.as_str(),
+            "coord.store_upgrade_needed",
+            "checkout mode {checkout}: {:?}",
+            refused.diagnostics
+        );
+        assert_eq!(fs::read(&db).expect("store bytes"), before, "not upgraded");
+        assert_eq!(s.refs(), refs, "nothing written");
+        let allowed = in_process_with(
+            &s,
+            mdkg_api::OpenOptions::default().allow_store_upgrade(true),
+            "config-writer",
+            "config.set",
+            body,
+        );
+        assert_eq!(allowed.failure, None, "{:?}", allowed.diagnostics);
+        assert_ne!(s.refs(), refs, "checkout mode {checkout}");
+        assert_eq!(
+            s.committed(&tip(&s, checkout))["coordination"]["reviews"]["routing_mailboxes"],
+            serde_json::json!(["omni"])
+        );
+    }
 }

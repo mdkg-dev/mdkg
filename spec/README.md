@@ -53,5 +53,5 @@ npx @informalsystems/quint@0.33.0 verify spec/lease.qnt --main=mc --invariant=sa
 ```
 
 Regenerating traces uses `quint run --mbt --out-itf`; see the spike's
-`check.sh` for the exact commands. `scripts/check.sh` doesn't run the
+`check.sh` for the exact commands. `xtask check` doesn't run the
 checkers, because they need Java. The trace replay runs in `cargo test`.

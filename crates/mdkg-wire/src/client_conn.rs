@@ -334,8 +334,8 @@ impl EventStream for Events {
             let value: Value = serde_json::from_str(&ev.data)
                 .map_err(|_| broken("an event isn't JSON".to_owned()))?;
             match value.get("type").and_then(Value::as_str) {
-                Some("mdkg.stream.heartbeat") => continue,
-                Some("mdkg.stream.error") => return Err(stream_error(&value)),
+                Some(mdkg_format::event_type::STREAM_HEARTBEAT) => continue,
+                Some(mdkg_format::event_type::STREAM_ERROR) => return Err(stream_error(&value)),
                 Some(_) => {}
                 None => return Err(broken("an event has no type".to_owned())),
             }

@@ -21,10 +21,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use mdkg_api::serve::git::{Agents, PlacementState, Rows, check_approved};
 use mdkg_format::Code;
 
-use super::git_serve::{self, Agents, Book, Deps, GIT_VAR, MACHINE_VAR, PlacementState, Refusal};
-use crate::hook::printable;
+use super::git_serve::{self, Deps, GIT_VAR, MACHINE_VAR, Refusal};
+use mdkg_api::hook::mail::printable;
 
 /// The two hooks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,7 +154,7 @@ fn is_generation(k: &str) -> bool {
 /// Refuses unless the agent is not retired and is placed on `machine`.
 pub fn check_placed(
     agents: &Agents,
-    book: &dyn Book,
+    book: &dyn Rows,
     agent: &str,
     machine: &str,
     refname: &str,
@@ -197,15 +198,10 @@ impl Repo {
 
     /// Whether `old` is an ancestor of `new`.
     fn fast_forward(&self, old: &str, new: &str) -> Result<bool, Refusal> {
-        let out = self.git(&["merge-base", "--is-ancestor", old, new])?;
-        match out.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(Refusal::new(
-                Code::IoGitFailed,
-                "git couldn't compare the pushed commits",
-            )),
-        }
+        let out = self.git(&mdkg_git::history::ancestor_args(old, new))?;
+        mdkg_git::history::ancestor_status(out.status.code()).ok_or_else(|| {
+            Refusal::new(Code::IoGitFailed, "git couldn't compare the pushed commits")
+        })
     }
 
     /// The commits the updates add: reachable from a new value and from
@@ -437,7 +433,7 @@ pub fn check(
         ));
     }
     let book = (deps.book)(common)?;
-    git_serve::check_approved(book.as_ref(), machine)?;
+    check_approved(book.as_ref(), machine)?;
     let agents = deps.authority.agents(&repo.git_dir)?;
     for u in updates {
         let agent = owner(&agents, &u.refname)?;
@@ -606,7 +602,8 @@ mod tests {
 
     use super::*;
     use crate::serve_cli::git_serve::fakes::{Fixture, Tmp, commit, git, run_git, tempdir};
-    use crate::serve_cli::git_serve::{MachineRow, Placement, take_fence};
+    use crate::serve_cli::git_serve::take_fence;
+    use mdkg_api::serve::git::{MachineRow, Placement};
 
     const M: &str = "01a188d0-835c-77be-b7fc-5bd4eb5d46d7";
     const OTHER: &str = "01a188d0-835c-77be-b7fc-5bd4eb5d46d8";
@@ -1233,7 +1230,6 @@ mod tests {
 #[cfg(test)]
 mod sc56 {
     use std::collections::BTreeMap;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
@@ -1241,7 +1237,7 @@ mod sc56 {
 
     use super::*;
     use crate::serve_cli::git_serve::fakes::{Fixture, Tmp, commit, git, run_git, tempdir};
-    use crate::serve_cli::git_serve::{MachineRow, Placement};
+    use mdkg_api::serve::git::{MachineRow, Placement};
 
     const M: &str = "01a188d0-835c-77be-b7fc-5bd4eb5d46d7";
     const OTHER: &str = "01a188d0-835c-77be-b7fc-5bd4eb5d46d8";
@@ -1300,8 +1296,7 @@ mod sc56 {
     }
 
     fn script(path: &Path, body: &str) {
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("script");
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::ops_exec::test_script(path, body);
     }
 
     struct World {

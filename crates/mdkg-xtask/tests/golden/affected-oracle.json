@@ -1,0 +1,94 @@
+{
+  "base": {
+    "rev": "<base>",
+    "sha": "<base>"
+  },
+  "head": {
+    "rev": "HEAD",
+    "sha": "<head>"
+  },
+  "mode": "selective",
+  "reasons": [],
+  "selected": {
+    "go": [],
+    "rust": [
+      "cli-fx",
+      "core-fx"
+    ],
+    "rust_targets": [
+      {
+        "package": "cli-fx",
+        "kind": "test",
+        "name": "smoke",
+        "cargo_args": [
+          "test",
+          "-p",
+          "cli-fx",
+          "-p",
+          "core-fx",
+          "--lib",
+          "--test",
+          "smoke"
+        ]
+      },
+      {
+        "package": "core-fx",
+        "kind": "lib",
+        "cargo_args": [
+          "test",
+          "-p",
+          "cli-fx",
+          "-p",
+          "core-fx",
+          "--lib",
+          "--test",
+          "smoke"
+        ]
+      }
+    ],
+    "suites": [
+      "platform"
+    ]
+  },
+  "paths": [
+    {
+      "path": "crates/cli/tests/smoke.rs",
+      "status": "M",
+      "matched_by": [
+        "rust",
+        "rule"
+      ],
+      "selects": [
+        "rust:cli-fx"
+      ]
+    },
+    {
+      "path": "crates/core/src/lib.rs",
+      "status": "M",
+      "matched_by": [
+        "rust",
+        "rule"
+      ],
+      "selects": [
+        "rust:cli-fx",
+        "rust:core-fx"
+      ]
+    },
+    {
+      "path": "docs/guide.md",
+      "status": "M",
+      "matched_by": [
+        "rule"
+      ],
+      "selects": [
+        "suite:platform"
+      ]
+    }
+  ],
+  "from_main": [],
+  "warnings": [],
+  "snapshot": {
+    "place": "temp",
+    "skipped": []
+  }
+}

@@ -71,6 +71,56 @@ The accepted cost: until enforcement is on, any process you run outside an
 agent turn can send as you, including one an agent detaches from its turn, which
 the turn check can't see (as in the known limits below).
 
+## A person's ruling on the ledger
+
+A person often rules in chat, and the orchestrator is the one at a
+terminal. The node's coordinator (an agent that a worker on the node
+names as its `reports_to`, outside its own turn) records the ruling as the
+person's, with the person's words:
+
+```
+mdkg entry decide <node> --title "override round_cap: <why>" \
+  --for human:alice --ruling "<her words>"
+```
+
+`entry decide`, `entry req` (`--state waived`, `met` or `unmet`) and
+`entry residual` take `--for` and `--ruling`, on the CLI and MCP (an op
+object's `for` and `ruling`, as `entry update` and MCP's `entry_update`
+take them). serve takes no ruling over HTTP: a request to
+`entries:update` or `entries:req` that carries `for` is refused with 400
+`usage.invalid_arguments`, and `entry decide` and `entry residual` have no
+HTTP route at all (`POST …/entries:decide` answers 501 `api.unsupported`).
+The entry keeps both sides: its
+recorder in `opened.by` (or the event's `by`), and `delegated`, a list
+with one record per ruling recorded on it, oldest first (`op`, `for`,
+`ruling`, `recorded_by`, `at` and `opened`); a later ruling never
+replaces an earlier one. `entry list` prints the latest as `for
+human:alice (recorded by <actor>): <her words>`, and `entry show` prints
+each.
+
+- It counts wherever the person's own would: a decision or issue it
+  opens that names the round cap overrides it once, as the person's
+  would. One the coordinator records without `--for` is its own and
+  never counts as a person's; nor does an entry a ruling only moved (a
+  residual on an existing finding or issue, or a requirement's state).
+- Only the node's coordinator, outside any turn, records one. A worker, a
+  reviewer, an unknown actor, a person (who records their own with `--as
+  human:<name>`) and a turn's ledger block are refused with
+  `entry.not_allowed`. `--for` must name a person and `--ruling` must hold
+  their words (`entry.bad_op`, `entry.bad_text`).
+- Only a caller outside every agent's turn records one: its turn mark, a
+  live turn of the actor it names, or a launcher among its process's
+  ancestors refuses it, whoever `--as` names.
+- Recording the same ruling again (same node, kind, title and person)
+  opens nothing and names the entry it already opened, so a retried
+  command grants one override, not two. It matches exactly the entries
+  the round cap counts (a decision accepted or superseded, an issue in
+  any state), so a resolved override issue is matched too. The same
+  holds for a person's own repeat. Each extra round takes its own title.
+
+This is a ledger record, not the configured mail delegation above: no
+user setting grants it, and it authorizes nothing but the entry.
+
 ## Checking a decision
 
 The send gate checks the turn environment marker, locked records in discovered

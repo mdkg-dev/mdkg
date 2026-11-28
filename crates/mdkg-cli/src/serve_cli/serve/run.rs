@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use mdkg_graph::ErrorKind;
+use mdkg_api::ErrorKind;
 use mdkg_serve::listen::finish_drain;
 use mdkg_wire::codec::Http1;
 use serde_json::json;
@@ -108,7 +108,7 @@ impl Flags {
 /// runs. The drain's grace lasts while one does (S3 step 2). A folder
 /// that can't be read counts as yes, so a finishing turn keeps its grace.
 pub fn turns_running(common: &Path) -> bool {
-    let entries = match std::fs::read_dir(mdkg_run::hooks::dir(common).join("turns")) {
+    let entries = match std::fs::read_dir(mdkg_session::hooks::dir(common).join("turns")) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
         Err(_) => return true,
@@ -122,7 +122,8 @@ pub fn turns_running(common: &Path) -> bool {
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
-        match file.try_lock_shared() {
+        let acquired = file.try_lock_shared();
+        match acquired {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return true,
             Err(_) => return true,

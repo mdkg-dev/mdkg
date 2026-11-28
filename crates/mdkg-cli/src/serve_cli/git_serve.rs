@@ -15,12 +15,11 @@
 //! exclusively, wait for the process that moves the refs, even when
 //! `git-serve` itself died first (Terra 2 #6271).
 //!
-//! The store's machine and placement rows, the graph-ref authority and
-//! the secret scan belong to other lanes. They are behind [`Book`],
-//! [`AuthoritySource`] and [`Scanner`]; [`production`] gives the real
-//! ones.
+//! The store's machine and placement rows and the graph-ref authority are
+//! the kernel's (`mdkg_api::serve::git`), and the secret scan is the
+//! hook's. They are behind [`Rows`], [`AuthoritySource`] and [`Scanner`];
+//! [`production`] gives the real ones.
 
-use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -28,11 +27,11 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use mdkg_api::GraphError;
+use mdkg_api::serve::git::{Agents, MachineBook, Rows, check_approved};
 use mdkg_format::Code;
-use mdkg_graph::graphref;
-use mdkg_run::orchestration::Names;
 use serde_json::Value;
 
 /// The only variables `git-serve` keeps from the environment sshd and the
@@ -75,6 +74,13 @@ impl Refusal {
 
     fn io(what: &str, e: io::Error) -> Self {
         Self::new(Code::IoWriteFailed, format!("{what}: {e}"))
+    }
+}
+
+/// The kernel's refusal, as git-serve prints it: its code and message.
+impl From<GraphError> for Refusal {
+    fn from(e: GraphError) -> Self {
+        Self::new(e.diagnostic.code, e.diagnostic.message)
     }
 }
 
@@ -291,123 +297,7 @@ pub fn common_dir(repo: &Path) -> Result<PathBuf, Refusal> {
     ))
 }
 
-/// A machine's row in the graph's store (S6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MachineRow {
-    Approved,
-    Pending,
-    Revoking,
-    Revoked,
-    Unknown,
-}
-
-/// An agent's placement row (S12).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlacementState {
-    Placed,
-    Retiring,
-    Released,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Placement {
-    pub machine: String,
-    pub state: PlacementState,
-}
-
-/// The store's machine and placement rows, opened read-only (R125). Every
-/// call reads the store again: nothing is cached between calls.
-pub trait Book {
-    fn machine(&self, id: &str) -> Result<MachineRow, Refusal>;
-    fn placement(&self, agent: &str) -> Result<Option<Placement>, Refusal>;
-}
-
-/// Refuses unless the machine is approved (S38 step 5).
-pub fn check_approved(book: &dyn Book, machine: &str) -> Result<(), Refusal> {
-    match book.machine(machine)? {
-        MachineRow::Approved => Ok(()),
-        MachineRow::Revoking | MachineRow::Revoked => Err(Refusal::new(
-            Code::ApiMachineRevoked,
-            "this machine's key was revoked for this graph",
-        )),
-        MachineRow::Pending => Err(Refusal::new(
-            Code::ApiMachinePending,
-            "this machine's enrolment waits for a person to approve it",
-        )),
-        MachineRow::Unknown => Err(Refusal::new(
-            Code::ApiUnauthenticated,
-            "this machine isn't enrolled in this graph",
-        )),
-    }
-}
-
-/// The main ref when `mdkg.mainRef` is unset.
-pub const DEFAULT_MAIN_REF: &str = "refs/heads/main";
-
-/// Every ref the main ref stands for, all protected (Terra #11168): the
-/// resolved ref, and when it resolves to a remote-tracking
-/// `refs/remotes/<remote>/<name>`, the local branches it could mean,
-/// `refs/heads/<name>` and `refs/heads/<remote>/<name>`. Its protection
-/// doesn't depend on how it resolves.
-pub fn protected_main(main_ref: &str) -> Vec<String> {
-    let mut refs = vec![main_ref.to_owned()];
-    if let Some(remote) = main_ref.strip_prefix("refs/remotes/") {
-        refs.push(format!("refs/heads/{remote}"));
-        if let Some((_, name)) = remote.split_once('/') {
-            refs.push(format!("refs/heads/{name}"));
-        }
-    }
-    refs.dedup();
-    refs
-}
-
-/// The graph's agents at the graph ref's tip, as the hooks need them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Agents {
-    pub names: Names,
-    /// Each defined agent and whether it's retired.
-    pub defined: BTreeMap<String, bool>,
-    /// Refs no push may move whatever the pattern says: the main ref and
-    /// the graph ref.
-    pub protected: Vec<String>,
-    /// The main ref, full: a pushed branch's net change is taken against
-    /// it.
-    pub main_ref: String,
-    /// The graph-owned folders, repository-relative (`graphref::
-    /// graph_paths_dir`): no pushed commit may change a path in one. A
-    /// part named `.mdkg` anywhere is refused besides (S42).
-    pub graph_folders: Vec<String>,
-}
-
-impl Agents {
-    /// From the committed config and agent definitions, as
-    /// `mdkg_graph::graphref::Authority` holds them, with the root graph
-    /// folder `.mdkg` alone until the caller sets the folders.
-    pub fn from_authority<'a>(
-        config: &Value,
-        definitions: impl IntoIterator<Item = (&'a String, &'a Value)>,
-        protected: Vec<String>,
-    ) -> Result<Self, Refusal> {
-        let names = Names::from_config(config)
-            .map_err(|e| Refusal::new(Code::ConfigInvalid, e.to_string()))?;
-        let defined = definitions
-            .into_iter()
-            .map(|(name, def)| {
-                let retired = def.get("retired").and_then(Value::as_bool) == Some(true);
-                (name.clone(), retired)
-            })
-            .collect();
-        Ok(Self {
-            names,
-            defined,
-            protected,
-            main_ref: DEFAULT_MAIN_REF.to_owned(),
-            graph_folders: vec![mdkg_graph::committed::DEFAULT_DIR.to_owned()],
-        })
-    }
-}
-
-/// The graph's agents, read through `graphref::authority()` (S39).
+/// The graph's agents at the graph ref's tip (S39).
 pub trait AuthoritySource {
     fn agents(&self, git_dir: &Path) -> Result<Agents, Refusal>;
 }
@@ -430,7 +320,7 @@ pub trait Scanner {
 }
 
 /// Opens the store of the repository whose git folder it's given.
-pub type OpenBook = Box<dyn Fn(&Path) -> Result<Box<dyn Book>, Refusal>>;
+pub type OpenBook = Box<dyn Fn(&Path) -> Result<Box<dyn Rows>, Refusal>>;
 
 /// Where `git-serve` and its hooks get the store, the authority and the
 /// scan.
@@ -444,177 +334,23 @@ pub struct Deps {
 /// and `secret.scan`'s scan.
 pub fn production() -> Deps {
     Deps {
-        book: Box::new(|common| {
-            Ok(Box::new(StoreBook {
-                conn: check_store(common)?,
-            }) as Box<dyn Book>)
-        }),
+        book: Box::new(|common| Ok(Box::new(MachineBook::open(common)?) as Box<dyn Rows>)),
         authority: Box::new(GraphAuthority),
         scanner: Box::new(SecretScan),
     }
 }
 
-/// g-core's `graphref::authority()` at the graph ref's tip (S39: never a
-/// working tree's or main's), read in the repository's main checkout with
-/// the pins naming that checkout and its git folder outright. A bare
-/// repository has no checkout for it, and a clone with no graph ref no
-/// tip, so both are refused.
+/// The kernel's agents at the graph ref's tip (`mdkg_api::serve::git::
+/// agents`).
 struct GraphAuthority;
 
 impl AuthoritySource for GraphAuthority {
     fn agents(&self, git_dir: &Path) -> Result<Agents, Refusal> {
-        let top = git_dir
-            .parent()
-            .filter(|_| git_dir.file_name() == Some(OsStr::new(".git")))
-            .ok_or_else(|| {
-                Refusal::new(
-                    Code::ApiUnsupported,
-                    "a bare repository has no checkout to read the graph's agents in; list the repository's main checkout",
-                )
-            })?
-            .to_path_buf();
-        graphref::with_git_trust(Some(git_dir.to_path_buf()), Some(top.clone()), || {
-            let graph = graphref::resolve(&top)
-                .map_err(graph_refusal)?
-                .ok_or_else(|| {
-                    Refusal::new(
-                        Code::GraphRefMissing,
-                        "the repository has no graph ref; git-serve reads the agents only from its tip",
-                    )
-                })?;
-            let authority = graphref::authority(&top).map_err(graph_refusal)?;
-            let graph_folders = graph_folders(&top, &graph, &authority)?;
-            // `mdkg.mainRef` unset is `main`, as mdkg-git's main_ref has it,
-            // so an agent named `main` under an `{agent}` pattern still
-            // can't move it (#11064).
-            let main_ref = graph
-                .main_ref
-                .clone()
-                .unwrap_or_else(|| DEFAULT_MAIN_REF.to_owned());
-            let mut agents = Agents::from_authority(
-                &authority.config,
-                authority.definitions.iter().map(|(n, d)| (n, &d.value)),
-                [vec![graph.name], protected_main(&main_ref)].concat(),
-            )?;
-            agents.main_ref = main_ref;
-            agents.graph_folders = graph_folders;
-            Ok(agents)
-        })
+        Ok(mdkg_api::serve::git::agents(git_dir)?)
     }
 }
 
-/// Every folder a graph recorded on this graph ref owns, repository-
-/// relative (Terra #10862): for each graph root, its folder (the `.dir`
-/// record, else `.mdkg`) and its committed workspaces' folders, as
-/// `graphref::graph_paths_dir` gives them. A nested graph's config is read
-/// at the same tip; one that can't be read refuses the push, since its
-/// folders would be unknown. Graphs recorded on another graph ref have no
-/// tip here: only a `.mdkg` part covers theirs.
-fn graph_folders(
-    top: &Path,
-    graph: &graphref::GraphRef,
-    authority: &graphref::Authority,
-) -> Result<Vec<String>, Refusal> {
-    let folder_of = |id: &str| {
-        graph
-            .graph_dirs
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| mdkg_graph::committed::DEFAULT_DIR.to_owned())
-    };
-    let mut roots: BTreeMap<String, String> = graph
-        .graph_ids
-        .iter()
-        .map(|id| {
-            let root =
-                graphref::normalize_root(graph.graph_roots.get(id).map_or("", String::as_str));
-            (root, folder_of(id))
-        })
-        .collect();
-    // The authority's own graph, at the repository root, recorded or not.
-    roots.insert(String::new(), folder_of(&authority.graph_id));
-    let mut folders = Vec::new();
-    for (root, dir) in roots {
-        let config = if root.is_empty() {
-            authority.config.clone()
-        } else {
-            graphref::authority_in(top, &root)
-                .map_err(graph_refusal)?
-                .config
-        };
-        let config = mdkg_graph::config::from_snapshot(config)
-            .map_err(|e| Refusal::new(Code::GraphAuthorityInvalid, e.to_string()))?;
-        for path in graphref::graph_paths_dir(&config, &dir).map_err(graph_refusal)? {
-            let path = if root.is_empty() {
-                path
-            } else {
-                format!("{root}/{path}")
-            };
-            if !folders.contains(&path) {
-                folders.push(path);
-            }
-        }
-    }
-    folders.sort();
-    Ok(folders)
-}
-
-fn graph_refusal(e: graphref::Error) -> Refusal {
-    Refusal::new(
-        Code::parse(e.code).unwrap_or(Code::GraphAuthorityInvalid),
-        e.message,
-    )
-}
-
-/// serve-store's machine and placement rows, through one read-only
-/// connection to the store `check_store` opened. Each call is its own
-/// query, so the reads before and after the fence see what's committed
-/// then (S38 steps 5 and 6).
-struct StoreBook {
-    conn: rusqlite::Connection,
-}
-
-fn store_refusal(e: mdkg_coord_sqlite::serve::ServeError) -> Refusal {
-    Refusal::new(Code::CoordStoreFailed, format!("can't read the store: {e}"))
-}
-
-impl Book for StoreBook {
-    fn machine(&self, id: &str) -> Result<MachineRow, Refusal> {
-        use mdkg_coord_sqlite::serve::{self, MachineState};
-        if let Some(m) = serve::machine(&self.conn, id).map_err(store_refusal)? {
-            return Ok(match m.state {
-                MachineState::Approved => MachineRow::Approved,
-                MachineState::Revoking => MachineRow::Revoking,
-                MachineState::Revoked => MachineRow::Revoked,
-            });
-        }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        let pending = serve::pending(&self.conn, now).map_err(store_refusal)?;
-        Ok(if pending.iter().any(|p| p.machine_id == id) {
-            MachineRow::Pending
-        } else {
-            MachineRow::Unknown
-        })
-    }
-
-    fn placement(&self, agent: &str) -> Result<Option<Placement>, Refusal> {
-        use mdkg_coord_sqlite::serve::{self, PlacementState as Stored};
-        Ok(serve::placement(&self.conn, agent)
-            .map_err(store_refusal)?
-            .map(|p| Placement {
-                machine: p.machine_id,
-                state: match p.state {
-                    Stored::Placed => PlacementState::Placed,
-                    Stored::Retiring => PlacementState::Retiring,
-                    Stored::Retired => PlacementState::Released,
-                },
-            }))
-    }
-}
-
-/// `secret.scan`'s scan (`crate::hook::secret::scan`), the same one git's
+/// `secret.scan`'s scan (`mdkg_api::credentials::scan::scan`), the same one git's
 /// own hooks run, with `credentials::looks_secret` its only detector. A
 /// scan that can't run refuses the push (orchestrator, 2026-10-30), and a
 /// finding never carries what matched. A blob over the scan's 16 MiB cap
@@ -628,14 +364,14 @@ impl Scanner for SecretScan {
         git_dir: &Path,
         commits: &[String],
     ) -> Result<Option<Finding>, Refusal> {
-        crate::hook::secret::scan(git, git_dir, commits)
+        mdkg_api::credentials::scan::scan(git, git_dir, commits)
             .map(|scanned| {
                 // Blobs too large to read pass with a warning, which the
                 // hook's stderr carries to the pusher (orchestrator #11600).
                 if !scanned.skipped.is_empty() {
                     eprintln!(
                         "mdkg git-hook: {}",
-                        crate::hook::git::unscanned_line(&scanned.skipped)
+                        mdkg_api::hook::git::unscanned_line(&scanned.skipped)
                     );
                 }
                 scanned.finding.map(|f| Finding {
@@ -653,44 +389,6 @@ impl Scanner for SecretScan {
                 )
             })
     }
-}
-
-/// Opens the graph's store read-only and refuses one whose versions
-/// aren't this build's (R125): `git-serve` never upgrades a store, and
-/// can't read a newer one.
-pub fn check_store(common: &Path) -> Result<rusqlite::Connection, Refusal> {
-    use rusqlite::OptionalExtension;
-    let path = common.join("mdkg").join("coord.sqlite");
-    let failed = |e: rusqlite::Error| {
-        Refusal::new(Code::CoordStoreFailed, format!("can't read the store: {e}"))
-    };
-    let conn = mdkg_coord_sqlite::Store::open_raw_read_only(&path)
-        .map_err(|e| Refusal::new(Code::CoordStoreFailed, format!("can't read the store: {e}")))?
-        .ok_or_else(|| {
-            Refusal::new(
-                Code::ApiUnauthenticated,
-                "this graph has no store, so no machine is enrolled",
-            )
-        })?;
-    let read = |key: &str| -> Result<Option<String>, rusqlite::Error> {
-        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-            .optional()
-    };
-    let schema = read("schema").map_err(failed)?.unwrap_or_default();
-    let label = match read("msg_schema").map_err(failed)? {
-        Some(m) => format!("{schema}+msg{m}"),
-        None => schema,
-    };
-    let build = mdkg_coord_sqlite::build_label();
-    if label != build {
-        return Err(Refusal::new(
-            Code::CoordStoreFailed,
-            format!(
-                "the store is at {label} and this build reads {build}; git-serve never upgrades it"
-            ),
-        ));
-    }
-    Ok(conn)
 }
 
 /// The machine's fence lock (S38 step 6).
@@ -722,7 +420,8 @@ pub fn take_fence(path: &Path, timeout: Duration) -> Result<File, Refusal> {
         .map_err(fail)?;
     let deadline = Instant::now() + timeout;
     loop {
-        match file.try_lock_shared() {
+        let acquired = file.try_lock_shared();
+        match acquired {
             Ok(()) => return Ok(file),
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
@@ -747,7 +446,9 @@ pub fn fence_held(path: &Path) -> Result<bool, Refusal> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(Refusal::io("can't read the git fence", e)),
     };
-    match file.try_lock() {
+    #[expect(clippy::disallowed_methods, reason = "probes the Git endpoint fence")]
+    let acquired = file.try_lock();
+    match acquired {
         Ok(()) => Ok(false),
         Err(fs::TryLockError::WouldBlock) => Ok(true),
         Err(fs::TryLockError::Error(e)) => Err(Refusal::io("can't read the git fence", e)),
@@ -777,16 +478,11 @@ pub fn hook_dir(home: &Path, exe: &Path) -> PathBuf {
         .join(format!("{}-{hash:016x}", env!("CARGO_PKG_VERSION")))
 }
 
-/// A path as one single-quoted shell word.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 /// The hook scripts this build generates, naming `exe` by absolute path.
 /// A hook whose `mdkg` is gone fails `exec`, so sh exits non-zero and git
 /// refuses the push.
 pub fn hook_scripts(exe: &Path) -> Vec<(&'static str, String)> {
-    let exe = sh_quote(&exe.to_string_lossy());
+    let exe = mdkg_format::shell::quote_posix(&exe.to_string_lossy());
     HOOKS
         .iter()
         .map(|name| {
@@ -836,7 +532,12 @@ pub fn install_hooks(dir: &Path, exe: &Path, deadline: Instant) -> Result<(), Re
         .open(&lock_path)
         .map_err(|e| refuse(e.to_string()))?;
     loop {
-        match lock.try_lock() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "serializes Git hook installation"
+        )]
+        let acquired = lock.try_lock();
+        match acquired {
             Ok(()) => break,
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(20));
@@ -974,7 +675,7 @@ pub fn serve_to(
         Err(r) => {
             eprintln!(
                 "mdkg git-serve: {} ({})",
-                crate::hook::printable(&r.message),
+                mdkg_api::hook::mail::printable(&r.message),
                 r.code.as_str()
             );
             (1, r.code.as_str().to_owned())
@@ -1126,11 +827,9 @@ pub fn log(
     result: &str,
 ) {
     let dir = home.join(".local").join("state").join("mdkg").join("serve");
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+    let ms = mdkg_format::time::now_ms();
     let line = serde_json::json!({
-        "time": crate::output::rfc3339(ms),
+        "time": mdkg_format::time::rfc3339(ms),
         "machine": machine,
         "service": service,
         "repository": repository.map(|r| r.display().to_string()),
@@ -1160,6 +859,7 @@ pub(crate) mod fakes {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    use mdkg_api::serve::git::{MachineRow, Placement, PlacementState};
     use serde_json::{Value, json};
 
     use super::*;
@@ -1299,7 +999,7 @@ pub(crate) mod fakes {
                     Ok(Box::new(FakeBook {
                         fixture: book.clone(),
                         reads: RefCell::new(0),
-                    }) as Box<dyn Book>)
+                    }) as Box<dyn Rows>)
                 }),
                 authority: Box::new(authority),
                 scanner: Box::new(scanner),
@@ -1312,8 +1012,8 @@ pub(crate) mod fakes {
         reads: RefCell<usize>,
     }
 
-    impl Book for FakeBook {
-        fn machine(&self, id: &str) -> Result<MachineRow, Refusal> {
+    impl Rows for FakeBook {
+        fn machine(&self, id: &str) -> Result<MachineRow, GraphError> {
             let mut reads = self.reads.borrow_mut();
             *reads += 1;
             let later = (*reads > 1)
@@ -1325,7 +1025,7 @@ pub(crate) mod fakes {
                 .unwrap_or(MachineRow::Unknown))
         }
 
-        fn placement(&self, agent: &str) -> Result<Option<Placement>, Refusal> {
+        fn placement(&self, agent: &str) -> Result<Option<Placement>, GraphError> {
             Ok(self.fixture.placements.get(agent).cloned())
         }
     }
@@ -1443,6 +1143,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
+    use mdkg_api::serve::git::MachineRow;
     use serde_json::json;
 
     use super::fakes::{Fixture, Tmp, commit, git, run_git, tempdir};
@@ -1620,59 +1321,64 @@ mod tests {
         }
     }
 
+    /// The production book at the CLI's boundary (R125, S38 steps 5 and
+    /// 6): no store is `api.unauthenticated` and a newer one
+    /// `coord.store_failed`, as git-serve prints them; on this build's
+    /// store, a revoke committed between two reads refuses the second with
+    /// `api.machine_revoked`.
     #[test]
-    fn approval_maps_each_row_to_its_code() {
-        for (row, code) in [
-            (MachineRow::Revoking, Some(Code::ApiMachineRevoked)),
-            (MachineRow::Revoked, Some(Code::ApiMachineRevoked)),
-            (MachineRow::Pending, Some(Code::ApiMachinePending)),
-            (MachineRow::Unknown, Some(Code::ApiUnauthenticated)),
-            (MachineRow::Approved, None),
-        ] {
-            let f = Fixture {
-                machines: BTreeMap::from([(M.to_owned(), row)]),
-                ..Fixture::default()
-            };
-            let book = (f.deps().book)(Path::new("/")).expect("book");
-            assert_eq!(
-                check_approved(book.as_ref(), M).err().map(|r| r.code),
-                code,
-                "{row:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_store_is_read_only_and_must_be_this_builds() {
+    fn the_production_book_refuses_and_sees_a_revoke() {
+        use mdkg_coord_sqlite::serve;
+        let open = production().book;
+        let refusal = |dir: &Path| match open(dir) {
+            Ok(_) => panic!("opened"),
+            Err(r) => r,
+        };
         let dir = tempdir();
-        assert_eq!(
-            check_store(dir.path()).expect_err("none").code,
-            Code::ApiUnauthenticated
-        );
+        assert_eq!(refusal(dir.path()).code, Code::ApiUnauthenticated);
         std::fs::create_dir_all(dir.path().join("mdkg")).expect("mkdir");
         let db = dir.path().join("mdkg").join("coord.sqlite");
         let build = mdkg_coord_sqlite::build_label();
         let (schema, mail) = build.split_once("+msg").expect("label");
-        let conn = rusqlite::Connection::open(&db).expect("db");
+        let mut conn = rusqlite::Connection::open(&db).expect("db");
         conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             .expect("meta");
         conn.execute(
-            "INSERT INTO meta VALUES ('schema', ?1), ('msg_schema', ?2)",
-            [schema, mail],
+            "INSERT INTO meta VALUES ('schema', '999'), ('msg_schema', ?1)",
+            [mail],
         )
         .expect("rows");
-        check_store(dir.path()).expect("this build's store");
-        conn.execute("UPDATE meta SET value = '999' WHERE key = 'schema'", [])
-            .expect("newer");
-        let r = check_store(dir.path()).expect_err("newer");
-        assert_eq!(r.code, Code::CoordStoreFailed);
-        assert!(r.message.contains("never upgrades"), "{}", r.message);
-        let v: String = conn
-            .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
-                r.get(0)
-            })
-            .expect("read");
-        assert_eq!(v, "999", "git-serve left the store as it was");
+        let newer = refusal(dir.path());
+        assert_eq!(newer.code, Code::CoordStoreFailed);
+        assert!(
+            newer.message.contains("never upgrades"),
+            "{}",
+            newer.message
+        );
+        conn.execute("UPDATE meta SET value = ?1 WHERE key = 'schema'", [schema])
+            .expect("this build");
+        let tx = conn.transaction().expect("tx");
+        serve::create(&tx).expect("serve tables");
+        tx.commit().expect("commit");
+        conn.execute(
+            "INSERT INTO machines (machine_id, name, public_key, fingerprint, state, groups, launcher)
+             VALUES (?1, 'm', 'k', 'f', 'approved', '[]', 'm')",
+            [M],
+        )
+        .expect("machine");
+        let book = open(dir.path()).expect("book");
+        check_approved(book.as_ref(), M).expect("approved");
+        conn.execute(
+            "UPDATE machines SET state = 'revoking' WHERE machine_id = ?1",
+            [M],
+        )
+        .expect("revoke");
+        let revoked = Refusal::from(check_approved(book.as_ref(), M).expect_err("revoking"));
+        assert_eq!(revoked.code, Code::ApiMachineRevoked);
+        assert_eq!(
+            revoked.message,
+            "this machine's key was revoked for this graph"
+        );
     }
 
     #[test]
@@ -1817,6 +1523,10 @@ mod tests {
         }
         assert!(!fence_held(&path).expect("free"));
         let revoke = File::open(&path).expect("open");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "simulates exclusive revocation of the Git fence"
+        )]
         revoke.lock().expect("exclusive");
         let r = take_fence(&path, Duration::from_millis(200)).expect_err("held exclusively");
         assert_eq!(r.code, Code::ApiDraining);
@@ -1836,8 +1546,10 @@ mod tests {
         rustix::io::fcntl_setfd(&fence, rustix::io::FdFlags::CLOEXEC).expect("cloexec");
         drop(fence);
         let revoke = File::open(&path).expect("open");
+        #[expect(clippy::disallowed_methods, reason = "probes the child's Git fence")]
+        let acquired = revoke.try_lock();
         assert!(
-            matches!(revoke.try_lock(), Err(fs::TryLockError::WouldBlock)),
+            matches!(acquired, Err(fs::TryLockError::WouldBlock)),
             "the child still holds the fence"
         );
         assert!(fence_held(&path).expect("held"));
@@ -1846,19 +1558,26 @@ mod tests {
         // Another thread's fork holds a copy of every open file until its
         // exec, so "free" may take a moment to show.
         let deadline = Instant::now() + Duration::from_secs(5);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "waits for the child's Git fence to become free"
+        )]
         while matches!(revoke.try_lock(), Err(fs::TryLockError::WouldBlock))
             && Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(10));
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "verifies the child released the Git fence"
+        )]
         revoke.try_lock().expect("free once git is gone");
     }
 
     /// A stand-in git that records its arguments and environment.
     fn stand_in_git(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("git");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::ops_exec::test_script(&path, body);
         path
     }
 
@@ -2188,6 +1907,10 @@ mod tests {
         let dir = hook_dir(home.path(), exe);
         install_hooks(&dir, exe, soon()).expect("fresh");
         let held = File::open(install_lock_path(&dir).expect("lock")).expect("open");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "simulates a concurrent Git hook installation"
+        )]
         held.lock().expect("another install");
         let start = Instant::now();
         let r = install_hooks(&dir, exe, Instant::now() + Duration::from_millis(200))
@@ -2208,6 +1931,10 @@ mod tests {
         let fence = fence_path(&h.repo.join(".git"), M);
         std::fs::create_dir_all(fence.parent().expect("dir")).expect("mkdir");
         let revoke = File::create(&fence).expect("fence");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "simulates exclusive revocation of the Git fence"
+        )]
         revoke.lock().expect("exclusive");
         let release = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(3));
@@ -2230,85 +1957,6 @@ mod tests {
         assert!(
             took >= Duration::from_secs(3) && took < Duration::from_millis(5500),
             "{took:?}"
-        );
-    }
-
-    /// The production book reads serve-store's rows read-only: each
-    /// machine state, a pending enrolment, an unknown id, and each
-    /// placement state; a row that changes between reads is seen (S38
-    /// steps 5 and 6).
-    #[test]
-    fn the_book_reads_serve_stores_rows() {
-        use mdkg_coord_sqlite::serve;
-        let dir = tempdir();
-        std::fs::create_dir_all(dir.path().join("mdkg")).expect("mkdir");
-        let db = dir.path().join("mdkg").join("coord.sqlite");
-        let build = mdkg_coord_sqlite::build_label();
-        let (schema, mail) = build.split_once("+msg").expect("label");
-        let mut conn = rusqlite::Connection::open(&db).expect("db");
-        conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-            .expect("meta");
-        conn.execute(
-            "INSERT INTO meta VALUES ('schema', ?1), ('msg_schema', ?2)",
-            [schema, mail],
-        )
-        .expect("rows");
-        let tx = conn.transaction().expect("tx");
-        serve::create(&tx).expect("serve tables");
-        tx.commit().expect("commit");
-        let machine = |id: &str, name: &str, state: &str| {
-            conn.execute(
-                "INSERT INTO machines (machine_id, name, public_key, fingerprint, state, groups, launcher)
-                 VALUES (?1, ?2, 'k', 'f', ?3, '[]', ?2)",
-                [id, name, state],
-            )
-            .expect("machine");
-        };
-        const R: &str = "01a18a09-0804-7e91-b5a9-7c454dd43cc1";
-        const P: &str = "01a18a09-0804-7e91-b5a9-7c454dd43cc2";
-        machine(M, "m", "approved");
-        machine(R, "r", "revoked");
-        conn.execute(
-            "INSERT INTO pending (pending_id, machine_id, public_key, fingerprint, name, commitment, ns, requested_ms, expires_ms)
-             VALUES ('p1', ?1, 'k', 'f', 'p', 'c', 'n', 0, 9999999999999)",
-            [P],
-        )
-        .expect("pending");
-        for (agent, state) in [("a", "placed"), ("b", "retiring"), ("c", "retired")] {
-            conn.execute(
-                "INSERT INTO placements (agent, machine_id, source, state, since_ms)
-                 VALUES (?1, ?2, 'claimed', ?3, 0)",
-                [agent, M, state],
-            )
-            .expect("placement");
-        }
-
-        let book = (production().book)(dir.path()).expect("book");
-        assert_eq!(book.machine(M).expect("m"), MachineRow::Approved);
-        assert_eq!(book.machine(R).expect("r"), MachineRow::Revoked);
-        assert_eq!(book.machine(P).expect("p"), MachineRow::Pending);
-        assert_eq!(
-            book.machine("01a18a09-0804-7e91-b5a9-7c454dd43cc3")
-                .expect("u"),
-            MachineRow::Unknown
-        );
-        let state = |agent: &str| book.placement(agent).expect("placement").map(|p| p.state);
-        assert_eq!(state("a"), Some(PlacementState::Placed));
-        assert_eq!(state("b"), Some(PlacementState::Retiring));
-        assert_eq!(state("c"), Some(PlacementState::Released));
-        assert_eq!(state("d"), None);
-        assert_eq!(book.placement("a").expect("a").expect("row").machine, M);
-
-        // Revocation's first phase commits between two reads: the second sees it.
-        conn.execute(
-            "UPDATE machines SET state = 'revoking' WHERE machine_id = ?1",
-            [M],
-        )
-        .expect("revoke");
-        assert_eq!(book.machine(M).expect("m"), MachineRow::Revoking);
-        assert_eq!(
-            check_approved(book.as_ref(), M).expect_err("revoking").code,
-            Code::ApiMachineRevoked
         );
     }
 

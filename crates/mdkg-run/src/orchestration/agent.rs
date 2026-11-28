@@ -1,109 +1,12 @@
 //! Committed agent definitions, separate from machine-local session state.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use mdkg_format::settings::{self, Effective, Input, Layer, Origin};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Harness, Role, RunError, policy::Policy, state};
-
-pub const SCHEMA: &str = "mdkg.agent.v1";
-const CAP: u64 = 1 << 20;
-
-fn reports_to_default() -> String {
-    "orchestrator".into()
-}
-
-/// One `.mdkg/agents/<name>.json` file. The filename names the actor.
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = definition_schema)]
-pub struct Definition {
-    #[schemars(schema_with = "schema_field")]
-    pub schema: String,
-    /// Reserved for remote definitions. Accepted and preserved, but not
-    /// resolved by this release; a launcher refuses it explicitly.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "extends_field")]
-    pub extends: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness: Option<Harness>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<Role>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allow: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub protect: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base: Option<String>,
-    /// How a worker follows the code base (mainRef). `notes`, the default:
-    /// in ref mode (`mdkg.graph.ref` set) with a mainRef this clone holds,
-    /// each turn `agents up` runs tells the worker how far its branch is
-    /// behind, when it is; checkout mode, a level branch or a mainRef not
-    /// here give no note. `merge` is accepted but acts as `notes` in this
-    /// release: nothing is merged, and the note says to merge it yourself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "follow_field")]
-    pub follow: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instructions: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy: Option<serde_json::Map<String, Value>>,
-    /// The actor receiving deterministic turn receipts.
-    #[serde(default = "reports_to_default")]
-    pub reports_to: String,
-    /// Mail kinds that may start a turn. Omitted preserves the default wake
-    /// rules; an empty list leaves mail for a manually started turn.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wake_kinds: Option<Vec<String>>,
-    /// Cross-harness preset. This release supports auto only.
-    #[serde(default = "mode_default")]
-    #[schemars(schema_with = "mode_field")]
-    pub mode: String,
-    /// Override the preset with the harness's native sandbox value.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox: Option<String>,
-    /// Override the preset with the harness's native approval value.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approvals: Option<String>,
-}
-
-fn mode_default() -> String {
-    "auto".into()
-}
-
-fn mode_field(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "type": "string", "const": "auto" })
-}
-
-fn extends_field(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "type": ["string", "null"], "minLength": 1 })
-}
-
-fn follow_field(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "type": "string", "enum": ["notes", "merge"] })
-}
-
-fn valid_follow(value: &Value) -> bool {
-    matches!(value.as_str(), Some("notes" | "merge"))
-}
-
-fn definition_schema(schema: &mut schemars::Schema) {
-    schema.insert("anyOf".into(), json!([
-        {"required": ["harness", "role"], "properties": {"harness": {"type":"string"}, "role": {"type":"string"}}},
-        {"required": ["extends"], "properties": {"extends": {"type":"string", "minLength":1}}}
-    ]));
-}
+use crate::{policy::Policy, state};
+use mdkg_session::RunError;
+use mdkg_session::orchestration::agent::{Definition, SCHEMA, bad, check_name, valid_follow};
 
 /// Validation shared by every execution path, including saved agents.
 pub fn check_execution(config: &Value, name: &str) -> Result<(), RunError> {
@@ -160,332 +63,74 @@ pub fn wake_kinds(config: &Value, name: &str) -> Result<Option<Vec<String>>, Run
 
 fn check_wake_kinds(name: &str, kinds: Option<&[String]>) -> Result<(), RunError> {
     for kind in kinds.into_iter().flatten() {
-        if !mdkg_coord_sqlite::mail::KINDS.contains(&kind.as_str()) {
+        if !mdkg_session::mail::KINDS.contains(&kind.as_str()) {
             return Err(bad(format!("agent {name}: unknown wake kind {kind:?}")));
         }
     }
     Ok(())
 }
 
-fn schema_field(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({ "type": "string", "const": SCHEMA })
-}
-
-fn bad(message: impl Into<String>) -> RunError {
-    RunError::usage("usage.invalid_arguments", message)
-}
-
-pub fn check_name(name: &str) -> Result<(), RunError> {
-    state::check_name(name)?;
-    if name == "defaults" {
-        return Err(bad("defaults is reserved for the shared turn policy"));
-    }
-    Ok(())
-}
-
-impl Definition {
-    pub fn parse(name: &str, value: Value) -> Result<Self, RunError> {
-        check_name(name)?;
-        if value.get("follow").is_some_and(|v| !valid_follow(v)) {
-            return Err(bad(format!("agent {name}: follow must be notes or merge")));
-        }
-        let definition: Self =
-            serde_json::from_value(value).map_err(|e| bad(format!("agent {name}: {e}")))?;
-        if definition.schema != SCHEMA {
-            return Err(bad(format!("agent {name}: schema must be {SCHEMA}")));
-        }
-        if definition.mode != "auto" {
-            return Err(bad(format!(
-                "agent {name}: mode must be auto; other presets are reserved for a later release"
-            )));
-        }
-        if definition.extends.as_ref().is_some_and(|s| s.is_empty()) {
-            return Err(bad(format!("agent {name}: extends must not be empty")));
-        }
-        if definition.extends.is_none()
-            && (definition.harness.is_none() || definition.role.is_none())
-        {
-            return Err(bad(format!("agent {name}: harness and role are required")));
-        }
-        if definition.cwd.is_some() && definition.worktree == Some(true) {
-            return Err(bad(format!("agent {name}: use cwd or worktree, not both")));
-        }
-        state::check_configured_effort(definition.harness, definition.effort.as_deref()).map_err(
-            |mut error| {
-                error.message = format!("agent {name}: {}", error.message);
-                error
-            },
-        )?;
-        state::check_reports_to(name, &definition.reports_to)?;
-        check_wake_kinds(name, definition.wake_kinds.as_deref())?;
-        if let (Some(harness), Some(role)) = (definition.harness, definition.role) {
-            state::check_native(
-                harness,
-                role,
-                &definition.mode,
-                definition.sandbox.as_deref(),
-                definition.approvals.as_deref(),
-            )?;
-        }
-        Policy::for_agent(&json!({"agents": {name: &definition}}), name)?;
-        Ok(definition)
-    }
-}
-
-fn regular_dir(path: &Path) -> Result<bool, RunError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => Ok(true),
-        Ok(_) => Err(bad(format!(
-            "{} must be a directory, not a link or file",
-            path.display()
-        ))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(RunError::io("can't inspect agent definitions", e)),
-    }
-}
-
-pub fn directory(root: &Path) -> Result<PathBuf, RunError> {
-    let mdkg = root.join(".mdkg");
-    regular_dir(&mdkg)?;
-    let dir = mdkg.join("agents");
-    regular_dir(&dir)?;
-    Ok(dir)
-}
-
-/// Locate an explicit filesystem candidate for definition editing. Active
-/// definitions are read from a pinned graph authority, never from this path.
-pub fn path(root: &Path, name: &str) -> Result<PathBuf, RunError> {
+/// An agent definition parsed as this launcher runs it: the record's
+/// fields ([`Definition`], mdkg-session's) and every execution rule.
+pub fn parse(name: &str, value: Value) -> Result<Definition, RunError> {
     check_name(name)?;
-    Ok(directory(root)?.join(format!("{name}.json")))
+    if value.get("follow").is_some_and(|v| !valid_follow(v)) {
+        return Err(bad(format!("agent {name}: follow must be notes or merge")));
+    }
+    let definition: Definition =
+        serde_json::from_value(value).map_err(|e| bad(format!("agent {name}: {e}")))?;
+    if definition.schema != SCHEMA {
+        return Err(bad(format!("agent {name}: schema must be {SCHEMA}")));
+    }
+    if definition.mode != "auto" {
+        return Err(bad(format!(
+            "agent {name}: mode must be auto; other presets are reserved for a later release"
+        )));
+    }
+    if definition.extends.as_ref().is_some_and(|s| s.is_empty()) {
+        return Err(bad(format!("agent {name}: extends must not be empty")));
+    }
+    if definition
+        .goal
+        .as_ref()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return Err(bad(format!("agent {name}: goal must name a goal node")));
+    }
+    if definition.extends.is_none() && (definition.harness.is_none() || definition.role.is_none()) {
+        return Err(bad(format!("agent {name}: harness and role are required")));
+    }
+    if definition.cwd.is_some() && definition.worktree == Some(true) {
+        return Err(bad(format!("agent {name}: use cwd or worktree, not both")));
+    }
+    state::check_configured_effort(definition.harness, definition.effort.as_deref()).map_err(
+        |mut error| {
+            error.message = format!("agent {name}: {}", error.message);
+            error
+        },
+    )?;
+    mdkg_session::state::check_reports_to(name, &definition.reports_to)?;
+    check_wake_kinds(name, definition.wake_kinds.as_deref())?;
+    if let (Some(harness), Some(role)) = (definition.harness, definition.role) {
+        state::check_native(
+            harness,
+            role,
+            &definition.mode,
+            definition.sandbox.as_deref(),
+            definition.approvals.as_deref(),
+        )?;
+    }
+    Policy::for_agent(&json!({"agents": {name: &definition}}), name)?;
+    Ok(definition)
 }
 
-/// Validate a filesystem edit candidate; this is not an authority read.
-pub fn read(path: &Path, name: &str) -> Result<Definition, RunError> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| RunError::io("can't inspect agent definition", e))?;
-    if !meta.is_file() {
-        return Err(bad(format!("{} must be a regular file", path.display())));
-    }
-    let bytes = mdkg_coord_sqlite::git::read_capped(path, CAP + 1)
-        .map_err(|e| RunError::io("can't read agent definition", e))?;
-    if bytes.len() as u64 > CAP {
-        return Err(bad("agent definition exceeds 1 MiB"));
-    }
-    let value = serde_json::from_slice(&bytes)
-        .map_err(|e| bad(format!("{} isn't JSON: {e}", path.display())))?;
-    Definition::parse(name, value)
-}
-
-/// Definition patches at project priority. Operations that also need the
-/// config should pin one authority and use [`authority_layer_inputs`].
-pub fn layer_inputs(root: &Path) -> Result<Vec<Input>, RunError> {
-    authority_layer_inputs(&super::authority(root)?)
-}
-
-/// File-backed definition patches from the same pinned authority as the
-/// project configuration. Keep raw authored fields and their shared graph
-/// origin; typed execution validation is performed by runtime consumers.
-pub fn authority_layer_inputs(
-    authority: &mdkg_graph::graphref::Authority,
-) -> Result<Vec<Input>, RunError> {
-    authority
-        .definitions
-        .iter()
-        .filter(|(_, definition)| !definition.inline)
-        .map(|(name, definition)| {
-            check_name(name)?;
-            Input::new(
-                Origin::file(Layer::Project, &authority.source),
-                json!({"agents": {name: definition.value}}),
-            )
-            .map_err(|e| bad(e.to_string()))
-        })
-        .collect()
-}
-
-/// Refuse changes to graph-owned authority in one optional layer or flags,
-/// even if a later layer would mask them. Compare after applying each patch
-/// to the authored snapshot so replacing an enclosing object cannot bypass
-/// the check. Flags may still create an ad hoc agent absent from the graph.
-pub fn check_authority_override(authored: &Value, optional: &Input) -> Result<(), RunError> {
-    if !matches!(
-        optional.origin.layer,
-        Layer::User | Layer::Local | Layer::Flags
-    ) {
-        return Err(bad(
-            "authority override check expects an optional layer or flags",
-        ));
-    }
-    let defaults = settings::defaults().map_err(|e| bad(e.to_string()))?;
-    let project = Input::new(Origin::value(Layer::Project), authored.clone())
-        .map_err(|e| bad(e.to_string()))?;
-    let mut effective = Effective::new(&defaults).map_err(|e| bad(e.to_string()))?;
-    effective.apply(&project).map_err(|e| bad(e.to_string()))?;
-    let before = effective.values.clone();
-    effective.apply(optional).map_err(|e| bad(e.to_string()))?;
-    let after = &effective.values;
-    let refused = |field: &str| {
-        RunError::usage(
-            "run.authority_override",
-            format!(
-                "the {:?} layer changes committed {field}",
-                optional.origin.layer
-            ),
-        )
-    };
-    for field in ["branch", "worktree"] {
-        if before.get("orchestration").and_then(|v| v.get(field))
-            != after.get("orchestration").and_then(|v| v.get(field))
-        {
-            return Err(refused(field));
-        }
-    }
-    // Optional-only entries are never admitted as agents. They are not
-    // authority overrides of a graph-defined actor.
-    let names = authored
-        .get("agents")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(|agents| agents.keys())
-        .filter(|name| name.as_str() != "defaults");
-    for name in names {
-        for field in [
-            "role",
-            "reports_to",
-            "wake_kinds",
-            "protect",
-            "placement",
-            "follow",
-            "cwd",
-            "worktree",
-            "base",
-        ] {
-            let get = |value: &Value| {
-                value
-                    .get("agents")
-                    .and_then(|agents| agents.get(name))
-                    .and_then(|agent| agent.get(field))
-                    .cloned()
-            };
-            if get(&before) != get(after) {
-                return Err(refused(field));
-            }
-        }
-        // The environment its turns get: a worker can write the
-        // machine-local layer, so it must not widen what its next
-        // supervisor passes (#17692, orchestrator #17730).
-        if env_of(&before, &[name.as_str(), "policy"]) != env_of(after, &[name.as_str(), "policy"])
-        {
-            return Err(refused("policy.env"));
-        }
-    }
-    if env_of(&before, &["defaults"]) != env_of(after, &["defaults"]) {
-        return Err(refused("defaults.env"));
-    }
-    Ok(())
-}
-
-/// `agents.<path…>.env` in `config`, if set.
-fn env_of<'a>(config: &'a Value, path: &[&str]) -> Option<&'a Value> {
-    path.iter()
-        .try_fold(config.get("agents")?, |v, k| v.get(*k))?
-        .get("env")
-}
-
-/// Resolve raw file definitions using the same whole-entry replacement as
-/// authored management reads, within the project layer only. Lower user values
-/// and higher machine-local/flag values retain their ordinary precedence.
-/// `definitions` must be the captured result of [`layer_inputs`]; none of the
-/// captured project or definition files are reread or changed here.
-///
-/// A scoped edit candidate is resolved at its actual layer. A project candidate
-/// is transformed before merging, while a user/local candidate is passed beside
-/// the transformed captured project. The graph resolver checks all identities
-/// and source paths; typed execution validation belongs to the consumer.
-pub fn resolve_layers(
-    project: &mdkg_graph::config::layers::Project,
-    definitions: &[Input],
-    replacement: Option<&Input>,
-    flags: Option<&Value>,
-) -> Result<mdkg_graph::config::layers::Resolved, mdkg_graph::GraphError> {
-    use mdkg_format::Code;
-    use mdkg_graph::GraphError;
-
-    let settings_error = |error: settings::Error| {
-        let code = match error.kind {
-            settings::ErrorKind::Invalid => Code::ConfigInvalid,
-            settings::ErrorKind::Read | settings::ErrorKind::TooLarge => Code::ConfigUnreadable,
-        };
-        let mut result = GraphError::failure(code, error.to_string());
-        result.diagnostic.path = error.origin.path.map(|p| p.to_string_lossy().into_owned());
-        result
-    };
-    let mut input = replacement
-        .filter(|candidate| candidate.origin.layer == Layer::Project)
-        .unwrap_or_else(|| project.project_input())
-        .clone();
-    if let Some(agents) = input.value.get_mut("agents").and_then(Value::as_object_mut) {
-        for definition in definitions {
-            if let Some(entries) = definition.value.get("agents").and_then(Value::as_object) {
-                for name in entries.keys() {
-                    agents.remove(name);
-                }
-            }
-        }
-    }
-    let defaults = settings::defaults().map_err(&settings_error)?;
-    let authored = settings::Layers {
-        user: None,
-        project: Some(input.clone()),
-        local: None,
-    }
-    .resolve(&defaults, definitions, None)
-    .map_err(&settings_error)?;
-    let mut replacements = vec![input];
-    for (layer, path) in [
-        (Layer::User, project.paths().user.as_deref()),
-        (Layer::Local, project.paths().local.as_deref()),
-    ] {
-        let Some(path) = path else { continue };
-        // Capture each optional source once. A missing source is represented
-        // by an empty patch so the resolver cannot reread it later.
-        let candidate = match replacement.filter(|r| r.origin.layer == layer) {
-            Some(candidate) => candidate.clone(),
-            None => match Input::read(layer, path).map_err(&settings_error)? {
-                Some(candidate) => candidate,
-                None => {
-                    Input::new(Origin::file(layer, path), json!({})).map_err(&settings_error)?
-                }
-            },
-        };
-        check_authority_override(&authored.values, &candidate).map_err(|error| {
-            GraphError::usage(
-                Code::parse(&error.code).unwrap_or(Code::ConfigInvalid),
-                error.message,
-            )
-        })?;
-        replacements.push(candidate);
-    }
-    if let Some(flags) = flags {
-        let flags =
-            Input::new(Origin::value(Layer::Flags), flags.clone()).map_err(&settings_error)?;
-        check_authority_override(&authored.values, &flags).map_err(|error| {
-            GraphError::usage(
-                Code::parse(&error.code).unwrap_or(Code::ConfigInvalid),
-                error.message,
-            )
-        })?;
-    }
-    if let Some(replacement) = replacement.filter(|r| {
-        !matches!(r.origin.layer, Layer::Project | Layer::User | Layer::Local)
-            || (r.origin.layer == Layer::User && project.paths().user.is_none())
-            || (r.origin.layer == Layer::Local && project.paths().local.is_none())
-    }) {
-        // Preserve the resolver's invalid-source refusal for other layers or
-        // optional sources that discovery did not select.
-        replacements.push(replacement.clone());
-    }
-    project.resolve_replacements(&replacements, definitions, flags)
+/// The launcher's check of an agent definition, as the kernel's
+/// `agents add` and `edit` take it (`mdkg_api::Options::launcher_definition`):
+/// the whole definition parsed as this launcher runs it, and given back as
+/// it writes it, its defaults filled in.
+pub fn launcher_check(name: &str, value: Value) -> Result<Value, mdkg_graph::GraphError> {
+    let definition = parse(name, value).map_err(RunError::into_graph_error)?;
+    serde_json::to_value(definition).map_err(|e| bad(e.to_string()).into_graph_error())
 }
 
 /// Replace the value with one committed authority, including file-backed
@@ -499,31 +144,62 @@ pub fn merge(root: &Path, config: &mut Value) -> Result<(), RunError> {
 /// hide an invalid entry. File definitions replace inline entries whole.
 pub fn validate_authority(authority: &mdkg_graph::graphref::Authority) -> Result<(), RunError> {
     for (name, entry) in &authority.definitions {
-        if !entry.inline {
-            Definition::parse(name, entry.value.clone())?;
-            continue;
+        if entry.inline {
+            check_inline(name, &entry.value)?;
+        } else {
+            parse(name, entry.value.clone())?;
         }
-        check_name(name)?;
-        let fields = entry
-            .value
-            .as_object()
-            .ok_or_else(|| bad(format!("agent {name}: definition must be an object")))?;
-        let cwd = match fields.get("cwd") {
-            None | Some(Value::Null) => false,
-            Some(Value::String(_)) => true,
-            Some(_) => return Err(bad(format!("agent {name}: cwd must be a string"))),
-        };
-        let worktree = match fields.get("worktree") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(value)) => *value,
-            Some(_) => return Err(bad(format!("agent {name}: worktree must be a boolean"))),
-        };
-        if cwd && worktree {
-            return Err(bad(format!("agent {name}: use cwd or worktree, not both")));
-        }
-        check_execution(&authority.config, name)?;
     }
     Ok(())
+}
+
+/// A legacy inline `agents.<name>` entry of the committed config, checked
+/// as this launcher runs one: its name, `cwd` or `worktree`, and its
+/// execution rules ([`check_execution`]).
+fn check_inline(name: &str, entry: &Value) -> Result<(), RunError> {
+    check_name(name)?;
+    let fields = entry
+        .as_object()
+        .ok_or_else(|| bad(format!("agent {name}: definition must be an object")))?;
+    let cwd = match fields.get("cwd") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(_)) => true,
+        Some(_) => return Err(bad(format!("agent {name}: cwd must be a string"))),
+    };
+    let worktree = match fields.get("worktree") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err(bad(format!("agent {name}: worktree must be a boolean"))),
+    };
+    if cwd && worktree {
+        return Err(bad(format!("agent {name}: use cwd or worktree, not both")));
+    }
+    check_execution(&json!({"agents": {name: entry}}), name)
+}
+
+/// The launcher's read of one committed definition, as the kernel's
+/// fail-closed readers take it (`mdkg_api::Options::launcher_read`): a
+/// definition file's whole definition ([`parse`]), or a legacy
+/// inline entry (`inline`) by its execution rules, refused when this
+/// launcher can't run it; and the goal node it names, if any.
+pub fn launcher_read(
+    name: &str,
+    value: &Value,
+    inline: bool,
+) -> Result<Option<String>, mdkg_graph::GraphError> {
+    committed_read(name, value, inline).map_err(RunError::into_graph_error)
+}
+
+fn committed_read(name: &str, value: &Value, inline: bool) -> Result<Option<String>, RunError> {
+    if !inline {
+        return Ok(parse(name, value.clone())?.goal);
+    }
+    check_inline(name, value)?;
+    match value.get("goal") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(goal)) if !goal.trim().is_empty() => Ok(Some(goal.clone())),
+        Some(_) => Err(bad(format!("agent {name}: goal must name a goal node"))),
+    }
 }
 
 /// Materialize the authored agent map from one pinned graph snapshot.
@@ -539,7 +215,7 @@ pub fn authority_config(authority: &mdkg_graph::graphref::Authority) -> Result<V
         if entry.inline {
             continue;
         }
-        let definition = Definition::parse(name, entry.value.clone())?;
+        let definition = parse(name, entry.value.clone())?;
         let object = config
             .as_object_mut()
             .ok_or_else(|| bad("agent configuration must be an object"))?;
@@ -563,7 +239,7 @@ pub fn authority_config(authority: &mdkg_graph::graphref::Authority) -> Result<V
 /// A positively absent checkout graph defines nobody, so it protects
 /// nothing extra; any other failure is an error, which a caller refuses on.
 pub fn committed_protect(root: &Path, actor: &str) -> Result<Vec<String>, RunError> {
-    let Some(authority) = crate::orchestration::authority_or_absent(root)? else {
+    let Some(authority) = mdkg_session::orchestration::authority_or_absent(root)? else {
         return Ok(Vec::new());
     };
     let config = authority_config(&authority)?;
@@ -588,62 +264,16 @@ pub fn committed_protect(root: &Path, actor: &str) -> Result<Vec<String>, RunErr
 /// The actor's wake kinds from the pinned graph authority. An absent graph
 /// has no filter; unreadable or invalid authority is an error.
 pub fn committed_wake_kinds(root: &Path, actor: &str) -> Result<Option<Vec<String>>, RunError> {
-    let Some(authority) = crate::orchestration::authority_or_absent(root)? else {
+    let Some(authority) = mdkg_session::orchestration::authority_or_absent(root)? else {
         return Ok(None);
     };
     wake_kinds(&authority_config(&authority)?, actor)
 }
 
-/// Publish complete JSON atomically. Adding never overwrites a definition;
-/// editing first checks that the existing destination is a regular file.
-pub fn write(
-    root: &Path,
-    name: &str,
-    definition: &Definition,
-    replace: bool,
-) -> Result<PathBuf, RunError> {
-    let path = path(root, name)?;
-    let dir = path.parent().expect("definition has a parent");
-    fs::create_dir_all(dir)
-        .map_err(|e| RunError::io("can't create agent definitions folder", e))?;
-    if replace {
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|e| RunError::io("can't inspect agent definition", e))?;
-        if !meta.is_file() {
-            return Err(bad(format!("{} must be a regular file", path.display())));
-        }
-    }
-    let mut bytes = serde_json::to_vec_pretty(definition).map_err(|e| bad(e.to_string()))?;
-    bytes.push(b'\n');
-    if bytes.len() as u64 > CAP {
-        return Err(bad("agent definition exceeds 1 MiB"));
-    }
-    let temp = dir.join(format!(".{}.tmp", uuid::Uuid::now_v7()));
-    let result = (|| {
-        use std::io::Write;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|e| RunError::io("can't create agent definition", e))?;
-        file.write_all(&bytes)
-            .and_then(|_| file.sync_all())
-            .map_err(|e| RunError::io("can't write agent definition", e))?;
-        if replace {
-            fs::rename(&temp, &path)
-        } else {
-            fs::hard_link(&temp, &path)
-        }
-        .map_err(|e| RunError::io("can't publish agent definition", e))?;
-        Ok(path)
-    })();
-    let _ = fs::remove_file(temp);
-    result
-}
-
 #[cfg(test)]
 mod receipt_target_tests {
     use super::*;
+    use mdkg_session::{Harness, Role};
 
     #[test]
     fn committed_inline_definitions_are_validated_before_use() {
@@ -665,6 +295,7 @@ mod receipt_target_tests {
                         inline: true,
                     },
                 )]),
+                agents: Box::default(),
             };
             validate_authority(&authority).unwrap();
             for (field, invalid) in [
@@ -710,7 +341,7 @@ mod receipt_target_tests {
     fn wake_kinds_preserve_omitted_empty_and_explicit_filters_for_every_harness() {
         for harness in ["claude", "codex", "opencode"] {
             let base = json!({"schema":SCHEMA,"harness":harness,"role":"worker"});
-            let definition = Definition::parse("worker", base.clone()).unwrap();
+            let definition = parse("worker", base.clone()).unwrap();
             assert!(definition.wake_kinds.is_none());
             assert!(
                 serde_json::to_value(definition)
@@ -721,7 +352,7 @@ mod receipt_target_tests {
             for kinds in [json!([]), json!(["question", "decision", "handoff"])] {
                 let mut value = base.clone();
                 value["wake_kinds"] = kinds.clone();
-                let definition = Definition::parse("worker", value.clone()).unwrap();
+                let definition = parse("worker", value.clone()).unwrap();
                 assert_eq!(
                     serde_json::to_value(&definition).unwrap()["wake_kinds"],
                     kinds
@@ -741,7 +372,7 @@ mod receipt_target_tests {
             ] {
                 let mut value = base.clone();
                 value["wake_kinds"] = invalid;
-                assert!(Definition::parse("worker", value.clone()).is_err());
+                assert!(parse("worker", value.clone()).is_err());
                 assert!(check_execution(&json!({"agents":{"worker":value}}), "worker").is_err());
             }
             assert_eq!(
@@ -752,130 +383,62 @@ mod receipt_target_tests {
     }
 
     #[test]
-    fn optional_layers_cannot_change_or_remove_authority_fields() {
+    fn a_goal_names_one_lanes_goal_for_each_harness() {
         for harness in ["claude", "codex", "opencode"] {
-            let authored = json!({
-                "agents":{"worker":{
-                    "harness":harness,"role":"worker","reports_to":"lead",
-                    "protect":["main"],"placement":{"host":"one"},"follow":"notes",
-                    "cwd":"/original","worktree":false,"base":"main","model":"old",
-                    "wake_kinds":["question"]
-                }},
-                "orchestration":{"branch":"agent/{agent}","worktree":".worktrees/{agent}"}
-            });
-            for layer in [Layer::User, Layer::Local] {
-                for (field, changed) in [
-                    ("role", json!("reviewer")),
-                    ("reports_to", json!("other")),
-                    ("wake_kinds", json!(["note"])),
-                    ("protect", json!([])),
-                    ("placement", json!({"host":"two"})),
-                    ("follow", json!("merge")),
-                    ("cwd", json!("/other")),
-                    ("worktree", json!(true)),
-                    ("base", json!("other")),
-                ] {
-                    let patch = Input::new(
-                        Origin::value(layer),
-                        json!({"agents":{"worker":{(field):changed}}}),
-                    )
-                    .unwrap();
-                    assert_eq!(
-                        check_authority_override(&authored, &patch)
-                            .unwrap_err()
-                            .code,
-                        "run.authority_override",
-                        "{harness} {layer:?} {field}"
-                    );
-                }
-                for field in ["branch", "worktree"] {
-                    let patch = Input::new(
-                        Origin::value(layer),
-                        json!({"orchestration":{(field):"other/{agent}"}}),
-                    )
-                    .unwrap();
-                    assert_eq!(
-                        check_authority_override(&authored, &patch)
-                            .unwrap_err()
-                            .code,
-                        "run.authority_override"
-                    );
-                }
-                for patch in [json!({"agents":null}), json!({"orchestration":null})] {
-                    let patch = Input::new(Origin::value(layer), patch).unwrap();
-                    assert_eq!(
-                        check_authority_override(&authored, &patch)
-                            .unwrap_err()
-                            .code,
-                        "run.authority_override"
-                    );
-                }
-                let allowed = Input::new(
-                    Origin::value(layer),
-                    json!({"agents":{"worker":{"role":"worker","model":"new"}}}),
-                )
-                .unwrap();
-                check_authority_override(&authored, &allowed).unwrap();
-                let inactive = Input::new(
-                    Origin::value(layer),
-                    json!({"agents":{"other":{"role":"reviewer","cwd":"/other"}}}),
-                )
-                .unwrap();
-                check_authority_override(&authored, &inactive).unwrap();
+            let value = json!({"schema": SCHEMA, "harness": harness, "role": "worker"});
+            assert!(parse("worker", value.clone()).unwrap().goal.is_none());
+            let mut named = value.clone();
+            named["goal"] = "goal-2".into();
+            let parsed = parse("worker", named).unwrap();
+            assert_eq!(parsed.goal.as_deref(), Some("goal-2"));
+            assert_eq!(serde_json::to_value(&parsed).unwrap()["goal"], "goal-2");
+            for bad in [json!(""), json!("  "), json!(7)] {
+                let mut invalid = value.clone();
+                invalid["goal"] = bad;
+                assert!(parse("worker", invalid).is_err());
             }
         }
-    }
-
-    #[test]
-    fn flags_cannot_change_a_committed_agent_but_can_create_an_ad_hoc_one() {
-        let authored = json!({"agents":{"worker":{"role":"worker","cwd":"/work"}}});
-        for patch in [
-            json!({"agents":{"worker":{"role":"reviewer"}}}),
-            json!({"agents":{"worker":{"cwd":"/other"}}}),
-            json!({"agents":null}),
-            json!({"orchestration":{"branch":"other/{agent}"}}),
-        ] {
-            let patch = Input::new(Origin::value(Layer::Flags), patch).unwrap();
-            assert_eq!(
-                check_authority_override(&authored, &patch)
-                    .unwrap_err()
-                    .code,
-                "run.authority_override"
-            );
+        // The launcher's read gives the goal a definition names: a file's,
+        // or a legacy inline entry's, which must name a goal node too.
+        let file =
+            json!({"schema": SCHEMA, "harness": "codex", "role": "worker", "goal": "goal-2"});
+        assert_eq!(
+            launcher_read("a", &file, false).unwrap().as_deref(),
+            Some("goal-2")
+        );
+        assert_eq!(
+            launcher_read("a", &file, true).unwrap().as_deref(),
+            Some("goal-2")
+        );
+        for none in [json!({"role": "worker"}), json!({"goal": null})] {
+            assert_eq!(launcher_read("b", &none, true).unwrap(), None, "{none}");
         }
-        for patch in [
-            json!({"agents":{"worker":{"role":"worker","model":"new"}}}),
-            json!({"agents":{"adhoc":{"role":"worker","cwd":"/adhoc"}}}),
-        ] {
-            let patch = Input::new(Origin::value(Layer::Flags), patch).unwrap();
-            check_authority_override(&authored, &patch).unwrap();
+        for bad in [json!({"goal": ""}), json!({"goal": ["goal-2"]})] {
+            assert!(launcher_read("c", &bad, true).is_err(), "{bad}");
         }
+        // A file must be a whole definition; an inline entry the launcher
+        // can't run is refused like one in `validate_authority`.
+        assert!(launcher_read("d", &json!({"goal": "goal-2"}), false).is_err());
+        assert!(launcher_read("d", &json!({"mode": "fast"}), true).is_err());
+        assert!(launcher_read("defaults", &json!({}), true).is_err());
     }
 
     #[test]
     fn follow_is_validated_for_each_harness() {
         for harness in ["claude", "codex", "opencode"] {
             let mut value = json!({"schema": SCHEMA, "harness": harness, "role": "worker"});
-            assert!(
-                Definition::parse("worker", value.clone())
-                    .unwrap()
-                    .follow
-                    .is_none()
-            );
+            assert!(parse("worker", value.clone()).unwrap().follow.is_none());
             for follow in ["notes", "merge"] {
                 value["follow"] = json!(follow);
                 assert_eq!(
-                    Definition::parse("worker", value.clone())
-                        .unwrap()
-                        .follow
-                        .as_deref(),
+                    parse("worker", value.clone()).unwrap().follow.as_deref(),
                     Some(follow)
                 );
                 assert!(check_execution(&json!({"agents":{"worker":value}}), "worker").is_ok());
             }
             for invalid in [json!("always"), Value::Null, json!(true)] {
                 value["follow"] = invalid;
-                assert!(Definition::parse("worker", value.clone()).is_err());
+                assert!(parse("worker", value.clone()).is_err());
                 assert!(check_execution(&json!({"agents":{"worker":value}}), "worker").is_err());
             }
         }
@@ -885,29 +448,24 @@ mod receipt_target_tests {
     fn definitions_refuse_self_and_reserved_receipt_targets() {
         let value = json!({"schema": SCHEMA, "harness": "codex", "role": "worker"});
         assert_eq!(
-            Definition::parse("worker", value.clone())
-                .unwrap()
-                .reports_to,
+            parse("worker", value.clone()).unwrap().reports_to,
             "orchestrator"
         );
         assert!(
-            Definition::parse("orchestrator", value.clone()).is_err(),
+            parse("orchestrator", value.clone()).is_err(),
             "the omitted default must not report to itself"
         );
         for target in ["worker", "mdkg:receipts", "mdkg:other", "MDKG:receipts"] {
             let mut invalid = value.clone();
             invalid["reports_to"] = target.into();
-            assert!(Definition::parse("worker", invalid).is_err(), "{target}");
+            assert!(parse("worker", invalid).is_err(), "{target}");
         }
         for name in ["mdkg:receipts", "MDKG:other"] {
-            assert!(Definition::parse(name, value.clone()).is_err());
+            assert!(parse(name, value.clone()).is_err());
         }
         let mut fixed = value;
         fixed["reports_to"] = "lead".into();
-        assert_eq!(
-            Definition::parse("orchestrator", fixed).unwrap().reports_to,
-            "lead"
-        );
+        assert_eq!(parse("orchestrator", fixed).unwrap().reports_to, "lead");
     }
 
     #[test]
@@ -944,8 +502,11 @@ mod receipt_target_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mdkg_format::settings::{Environment, Origin};
+    use mdkg_format::settings::{Environment, Input, Layer, Origin};
     use mdkg_graph::config::layers::Project;
+    use mdkg_session::orchestration::agent::{authority_layer_inputs, resolve_layers};
+    use std::fs;
+    use std::path::PathBuf;
 
     struct Fixture(PathBuf);
 
@@ -959,7 +520,7 @@ mod tests {
             fixture.git(&["init", "-q", "-b", "main"]);
             fixture
         }
-        fn git(&self, args: &[&str]) {
+        fn git(&self, args: &[&str]) -> Vec<u8> {
             let output = std::process::Command::new("git")
                 .current_dir(self.0.join("project"))
                 .env_clear()
@@ -986,6 +547,7 @@ mod tests {
                 "git {args:?}: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
+            output.stdout
         }
         fn commit_graph(&self) {
             self.git(&["add", "--", ".mdkg"]);
@@ -1001,6 +563,89 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    /// Nothing one process keeps between authority reads (its repositories,
+    /// their delta-base cache) serves an older graph commit: each read sees
+    /// the newest, in either mode, when the definitions are packed as
+    /// deltas, when a repack replaces the pack the last read used, and when
+    /// the new commit is loose on top of a pack.
+    #[test]
+    fn one_process_reads_each_new_graph_commit_from_packed_deltas() {
+        let graph_id = "0192f3a0-0000-7000-8000-000000000000";
+        let shared: String = (0..300)
+            .map(|n| format!("Step {n}: the body every definition shares.\n"))
+            .collect();
+        for ref_mode in [false, true] {
+            let f = Fixture::new();
+            f.write(
+                "project/.mdkg/config.json",
+                &json!({"schema_version":3,"format_version":"0.7","graph_id":graph_id}).to_string(),
+            );
+            let root = f.0.join("project");
+            let commit = |model: &str, repack: bool| {
+                for i in 0..20 {
+                    let instructions =
+                        shared.replace(&format!("Step {i}:"), &format!("Step {i} ({model}):"));
+                    f.write(
+                        &format!("project/.mdkg/agents/lane-{i}.json"),
+                        &json!({
+                            "schema":SCHEMA, "harness":"codex", "role":"worker",
+                            "model":model, "instructions":instructions
+                        })
+                        .to_string(),
+                    );
+                }
+                f.commit_graph();
+                if ref_mode {
+                    f.git(&["update-ref", "refs/heads/mdkg-graph", "HEAD"]);
+                }
+                if repack {
+                    f.git(&["repack", "-a", "-d", "-f", "-q"]);
+                    let pack = fs::read_dir(root.join(".git/objects/pack"))
+                        .unwrap()
+                        .map(|e| e.unwrap().path())
+                        .find(|p| p.extension().is_some_and(|x| x == "idx"))
+                        .unwrap();
+                    let listed = f.git(&["verify-pack", "-v", pack.to_str().unwrap()]);
+                    assert!(
+                        String::from_utf8_lossy(&listed).contains("chain length = "),
+                        "the fixture packs no delta"
+                    );
+                }
+            };
+            commit("first", true);
+            if ref_mode {
+                f.git(&["config", "mdkg.graph.ref", "refs/heads/mdkg-graph"]);
+                f.git(&[
+                    "config",
+                    &format!("mdkg.graph.{graph_id}.ref"),
+                    "refs/heads/mdkg-graph",
+                ]);
+            }
+            let read = |model: &str| {
+                let authority = mdkg_session::orchestration::authority(&root).unwrap();
+                for i in 0..20 {
+                    let value = &authority.definitions[&format!("lane-{i}")].value;
+                    assert_eq!(value["model"], model, "ref mode {ref_mode}, lane-{i}");
+                    assert!(
+                        value["instructions"]
+                            .as_str()
+                            .unwrap()
+                            .contains(&format!("Step {i} ({model}):")),
+                        "ref mode {ref_mode}, lane-{i}"
+                    );
+                }
+                authority.commit
+            };
+            let first = read("first");
+            // The repack writes a new pack and deletes the one just read.
+            commit("second", true);
+            let second = read("second");
+            commit("third", false);
+            let third = read("third");
+            assert!(first != second && second != third, "ref mode {ref_mode}");
         }
     }
 
@@ -1060,7 +705,7 @@ mod tests {
         let root = fixture.0.join("project");
         let home = fixture.0.join("home");
         fixture.commit_graph();
-        let authority = crate::orchestration::authority(&root).unwrap();
+        let authority = mdkg_session::orchestration::authority(&root).unwrap();
         let project = Project::from_authority(
             &authority,
             &root,
@@ -1135,7 +780,7 @@ mod tests {
         let root = fixture.0.join("project");
         let home = fixture.0.join("home");
         fixture.commit_graph();
-        let authority = crate::orchestration::authority(&root).unwrap();
+        let authority = mdkg_session::orchestration::authority(&root).unwrap();
         let project = Project::from_authority(
             &authority,
             &root,
@@ -1216,7 +861,7 @@ mod tests {
         let root = fixture.0.join("project");
         let home = fixture.0.join("home");
         fixture.commit_graph();
-        let authority = crate::orchestration::authority(&root).unwrap();
+        let authority = mdkg_session::orchestration::authority(&root).unwrap();
         let source = PathBuf::from(&authority.source);
         let project = Project::from_authority(
             &authority,
@@ -1314,16 +959,13 @@ mod tests {
             let definition = json!({
                 "schema": SCHEMA, "harness": harness, "role": "worker", "effort": "ultra"
             });
-            assert_eq!(
-                Definition::parse("astra", definition).is_ok(),
-                harness == "codex"
-            );
+            assert_eq!(parse("astra", definition).is_ok(), harness == "codex");
         }
         let remote = json!({"schema": SCHEMA, "extends": "reserved", "effort": "ultra"});
-        assert!(Definition::parse("astra", remote.clone()).is_ok());
+        assert!(parse("astra", remote.clone()).is_ok());
         assert!(check_execution(&json!({"agents": {"astra": remote}}), "astra").is_err());
         assert!(
-            Definition::parse(
+            parse(
                 "astra",
                 json!({
                     "schema": SCHEMA, "extends": "reserved", "effort": "unknown"
@@ -1332,7 +974,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            Definition::parse(
+            parse(
                 "astra",
                 json!({
                     "schema": SCHEMA, "role": "worker", "effort": "ultra"

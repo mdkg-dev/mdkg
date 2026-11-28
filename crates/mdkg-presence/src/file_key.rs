@@ -139,7 +139,7 @@ mod tests {
         let tmp = TempDir::new("file-optin");
         let state = tmp.path().join("state");
         let err =
-            FileKey::create(&state, "nick", FileKeyOptIn::NotAllowed, &lock).expect_err("refused");
+            FileKey::create(&state, "peer", FileKeyOptIn::NotAllowed, &lock).expect_err("refused");
         assert!(err.message.contains("machine-grade"));
         assert!(!state.exists(), "nothing is written without the opt-in");
     }
@@ -149,12 +149,12 @@ mod tests {
         let (_l, lock) = lock();
         let tmp = TempDir::new("file-sign");
         let key =
-            FileKey::create(tmp.path(), "nick", FileKeyOptIn::Allowed, &lock).expect("create");
+            FileKey::create(tmp.path(), "peer", FileKeyOptIn::Allowed, &lock).expect("create");
         assert!(
-            FileKey::create(tmp.path(), "nick", FileKeyOptIn::Allowed, &lock).is_err(),
+            FileKey::create(tmp.path(), "peer", FileKeyOptIn::Allowed, &lock).is_err(),
             "never replaced"
         );
-        let again = FileKey::load(tmp.path(), "nick", &lock).expect("load");
+        let again = FileKey::load(tmp.path(), "peer", &lock).expect("load");
         assert_eq!(again.key_id(), key.key_id());
         assert_eq!(key.alg(), "ed25519");
         let sig = key.sign(b"base").expect("sign");

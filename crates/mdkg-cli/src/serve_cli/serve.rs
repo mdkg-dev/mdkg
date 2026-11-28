@@ -39,8 +39,9 @@ mod token;
 use std::path::Path;
 
 use clap::{Args, Subcommand};
+use mdkg_api::GraphError;
+use mdkg_api::graph_ref::Authority;
 use mdkg_format::Code;
-use mdkg_graph::GraphError;
 use mdkg_serve::state::{Found, ServeState};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -147,14 +148,14 @@ impl From<ServeState> for StateOut {
 
 /// Runs `mdkg serve` or `mdkg serve status` for the graph at `root`.
 /// `gate` is the ref-mode graph's committed authority.
-pub fn run(root: &Path, gate: Option<&mdkg_graph::graphref::Authority>, args: &ServeArgs) -> u8 {
+pub fn run(root: &Path, gate: Option<&Authority>, args: &ServeArgs) -> u8 {
     match &args.action {
         Some(ServeAction::Status { json }) => status(root, *json),
         None => serve(root, gate, args),
     }
 }
 
-fn serve(root: &Path, gate: Option<&mdkg_graph::graphref::Authority>, args: &ServeArgs) -> u8 {
+fn serve(root: &Path, gate: Option<&Authority>, args: &ServeArgs) -> u8 {
     // Every stderr line is JSON from here, panics included.
     log::json_panics();
     let opts = start::Options {
@@ -224,7 +225,7 @@ fn status(root: &Path, json: bool) -> u8 {
 }
 
 fn status_data(root: &Path) -> Result<ServeStatusData, GraphError> {
-    let common = common_dir(root)?;
+    let common = mdkg_api::serve::common_dir(root)?;
     let found = ServeState::find(&common).map_err(|e| {
         GraphError::failure(Code::IoReadFailed, format!("can't read serve.json: {e}"))
     })?;
@@ -248,7 +249,7 @@ pub mod log {
     /// Writes `{"time","level","event",...fields}` as one line.
     pub fn line(level: &str, event: &str, fields: Value) {
         let mut v = json!({
-            "time": super::rfc3339_ms(now_ms()),
+            "time": mdkg_format::time::rfc3339_ms(mdkg_format::time::now_ms()),
             "level": level,
             "event": event,
         });
@@ -288,13 +289,6 @@ pub mod log {
         }));
     }
 
-    fn now_ms() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
-    }
-
     #[cfg(test)]
     mod tests {
         #[test]
@@ -311,45 +305,4 @@ pub mod log {
             );
         }
     }
-}
-
-/// The repository's git common dir, as the store finds it.
-fn common_dir(root: &Path) -> Result<std::path::PathBuf, GraphError> {
-    let common = mdkg_coord_sqlite::git::common_dir(root).map_err(|e| {
-        GraphError::failure(
-            Code::IoReadFailed,
-            format!("can't find the git common dir: {e}"),
-        )
-    })?;
-    Ok(std::fs::canonicalize(&common).unwrap_or(common))
-}
-
-/// RFC 3339 UTC with milliseconds.
-pub fn rfc3339_ms(ms: u64) -> String {
-    let secs = i64::try_from(ms / 1000).unwrap_or(i64::MAX);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let (y, m, d) = civil(days);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60,
-        ms % 1000
-    )
-}
-
-/// Days since 1970-01-01 as a proleptic Gregorian date (Hinnant's
-/// `civil_from_days`).
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
 }

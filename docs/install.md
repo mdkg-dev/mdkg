@@ -1,0 +1,72 @@
+# Installing mdkg
+
+mdkg is one Rust binary, `mdkg`. Install it with any of these:
+
+| | |
+|---|---|
+| Homebrew | `brew install mdkg-dev/tap/mdkg` |
+| npm | `npm install --global mdkg` |
+| Shell (macOS, Linux) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/mdkg-dev/mdkg/releases/latest/download/mdkg-installer.sh \| sh` |
+| Cargo | `cargo install mdkg --locked` |
+| PyPI | `pipx install mdkg`, or `uv tool install mdkg` (on Linux, without FIDO2 person keys) |
+
+Each channel needs its own tool first: Homebrew, Node's npm, pipx or uv,
+or a Rust toolchain for Cargo. Then check what runs:
+
+```sh
+mdkg --version
+```
+
+## Platforms
+
+There are prebuilt binaries for macOS (Apple silicon and Intel) and Linux
+(x86_64 and arm64, glibc and musl). Each release lists their SHA-256
+checksums in `sha256.sum`. Windows isn't supported yet; use WSL. mdkg
+requires Git 2.41 or later.
+
+`mdkg doctor`, run in a repository, checks the binary, `PATH`, Git, the
+graph, the code base, the config and the store. If `mdkg --version`
+prints a 0.6 version, the old TypeScript CLI comes first on `PATH`: see
+[migrating from 0.6](migrating-from-0.6.md#before-you-start).
+
+## FIDO2 security keys on Linux
+
+The Linux PyPI wheels leave out FIDO2 security keys, so they bundle no
+system libraries; their `mdkg --version` says so. The musl builds have no
+FIDO2 either. Person keys aren't usable from the CLI yet in this release
+(`mdkg person` is still to come), so nothing needs FIDO2 today; once they
+are, use a gnu release archive, the shell installer, Homebrew or
+`cargo install mdkg` on Linux for a FIDO2 person key.
+
+### Building from source on Linux
+
+Building from source on Linux (`cargo install`) also needs `pkg-config`
+and the libudev headers, for FIDO2 person keys:
+`sudo apt-get install pkg-config libudev-dev` on Debian and Ubuntu,
+`sudo dnf install pkgconf systemd-devel` on Fedora, or your
+distribution's equivalent.
+
+### Access to the key
+
+To use a FIDO2 security key on Linux, your user needs access to the key's
+FIDO interface, and nothing else. systemd 244 and later already grant it:
+their `60-fido-id.rules` tag only the hidraw interfaces whose HID
+descriptor says FIDO (`ID_FIDO_TOKEN`). On an older system, add the same
+two rules in a file under `/etc/udev/rules.d/`, then replug the key:
+
+```
+SUBSYSTEM=="hidraw", IMPORT{builtin}="fido_id"
+SUBSYSTEM=="hidraw", ENV{ID_FIDO_TOKEN}=="1", TAG+="uaccess"
+```
+
+Don't match every `hidraw` device, or a key's USB vendor and product
+ids: a security key's keyboard interface shares those ids, and other HID
+devices would open too.
+
+## Next
+
+- [The quick start](../README.md#quick-start) finishes one task.
+- [Connecting an agent](connect.md) sets up Claude Code, Codex or
+  OpenCode.
+- [Security and limits](security.md) says what mdkg keeps where, and
+  what it doesn't protect.

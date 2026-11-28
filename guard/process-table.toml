@@ -1,0 +1,27 @@
+# Where product code may read the process table: run ps, pgrep or pkill,
+# read /proc (other than /proc/self/ and /proc/sys/), call libproc's
+# process functions, or read sysctl's process list, in each file under
+# crates/*/src, outside test code, counted by the function each site sits
+# in. The kernel learns about sessions from events and the pids it
+# recorded, never by crawling processes. This list only shrinks: a new
+# site fails `mdkg guard`.
+# See README.md for owner task descriptions.
+
+[[site]]
+file = "crates/mdkg-api/src/guard/scan.rs"
+functions = { process_literal = 6 }
+reason = "the guard's own patterns for this check: literals it compares, not reads"
+permanent = "These literals are the guard's search patterns and never read the process table."
+
+[[site]]
+file = "crates/mdkg-session/src/seam/procs.rs"
+functions = { boot_time = 1, environment_value = 2, folder = 2, group_members = 1, identity = 2, info = 1, query = 2, stat = 1, table = 3 }
+reason = "the kernel owns process identity, caller directory and ancestry reads, plus the seam's process snapshot"
+permanent = "A maintainer approved one exact permanent row for the kernel process-identity module (process-table decision D4)."
+
+[[site]]
+file = "crates/mdkg-run/src/turn.rs"
+functions = { marked = 3 }
+reason = "finds a turn's processes by the mark in their environment"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17

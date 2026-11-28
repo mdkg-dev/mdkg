@@ -69,6 +69,70 @@ pub(crate) fn forward_to_git(which: Forwarded) {
     });
 }
 
+/// Makes SIGINT and SIGTERM stop a stream operation's subscription as its
+/// stopper does: set its flag, then send a byte to its waiter's socket
+/// (signal-hook runs a signal's actions in the order they were
+/// registered), so its wait wakes at once and an idle stream takes no
+/// timed wake to ask the flag. A second signal takes the default action,
+/// for a stream blocked writing to a reader that stopped reading: its
+/// conditional default is registered first, so it sees the flag only a
+/// previous signal set. A signal whose byte can't be registered keeps its
+/// default action, since the waiter would see the flag only at its next
+/// wake. With no socket (a waiter that polls), the flag alone stops it
+/// within 200 ms.
+pub(crate) fn stop_subscription(stop: &mdkg_api::sub::SignalStop) {
+    use std::os::unix::net::UnixDatagram;
+    for signal in [SIGINT, SIGTERM] {
+        let registered = (|| -> std::io::Result<()> {
+            let ring = match &stop.socket {
+                None => None,
+                Some(path) => {
+                    let sender = UnixDatagram::unbound()?;
+                    sender.connect(path)?;
+                    sender.set_nonblocking(true)?;
+                    Some(sender)
+                }
+            };
+            let second =
+                signal_hook::flag::register_conditional_default(signal, stop.flag.clone())?;
+            let id = match signal_hook::flag::register(signal, stop.flag.clone()) {
+                Ok(id) => id,
+                Err(e) => {
+                    // Without the flag, the conditional default would
+                    // swallow every such signal: take the default on the
+                    // first one instead.
+                    signal_hook::low_level::unregister(second);
+                    signal_hook::flag::register_conditional_default(
+                        signal,
+                        Arc::new(AtomicBool::new(true)),
+                    )
+                    .ok();
+                    return Err(e);
+                }
+            };
+            if let Some(ring) = ring
+                && let Err(e) = signal_hook::low_level::pipe::register(signal, ring)
+            {
+                // signal-hook never restores the default, so an
+                // unregistered signal would be ignored: take the default
+                // on the first one.
+                signal_hook::low_level::unregister(second);
+                signal_hook::low_level::unregister(id);
+                signal_hook::flag::register_conditional_default(
+                    signal,
+                    Arc::new(AtomicBool::new(true)),
+                )
+                .ok();
+                return Err(e);
+            }
+            Ok(())
+        })();
+        if let Err(e) = registered {
+            eprintln!("warning: signal {signal} will end the stream without a clean close: {e}");
+        }
+    }
+}
+
 /// Registers `signal` to set its flag, then to write a wake-up byte (the
 /// order signal-hook runs them in). Nothing is left registered on failure:
 /// the pipe is cloned before either handler is installed, and if the

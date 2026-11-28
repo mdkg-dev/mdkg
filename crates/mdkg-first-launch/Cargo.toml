@@ -1,0 +1,30 @@
+[package]
+name = "mdkg-first-launch"
+version = "0.7.5"
+description = "The macOS cargo target runner for this repository: each new test program's first launch runs alone, machine-wide. Development tooling, never published or shipped"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+readme = "README.md"
+# Development tooling only: never on crates.io, never in a release archive.
+publish = false
+
+[package.metadata.dist]
+dist = false
+
+# std only, so `cargo install --locked --path crates/mdkg-first-launch`
+# takes seconds on a fresh machine.
+[dependencies]
+mdkg-lock = { path = "../mdkg-lock" }
+
+# The runner cases launch copies of this test program as the fake test
+# program, so it has its own main (no libtest) and answers nextest's
+# list and run calls itself.
+[[test]]
+name = "runner"
+harness = false
+
+[lints]
+workspace = true

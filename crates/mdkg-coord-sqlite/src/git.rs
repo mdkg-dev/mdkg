@@ -5,10 +5,9 @@
 //! one to one. Content hashes are `sha256:` over the file's bytes, the same
 //! in a blob and in a worktree file when no git filters rewrite content.
 //!
-//! The hardened Git runner, trusted worktrees and the worktree-check cache
-//! are mdkg-git's, re-exported here (orchestrator, 2026-10-30, on g-authority
-//! #10952): one cache and one request trust per process, so a command that
-//! probes ref mode and then opens the coordinator checks its worktree once.
+//! The hardened Git runner, request trust and worktree-check cache live in
+//! mdkg-git. A command that probes ref mode and then opens the coordinator
+//! shares the same trust scope and cached worktree check.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -21,11 +20,10 @@ use mdkg_format::Digest;
 use crate::digest_cache::DigestCache;
 
 pub use mdkg_git::{
-    Checkout, Git, HOOK_EVENTS, HOOK_KEYS, MIN_VERSION, WorktreeTrust, check_worktree,
-    check_worktree_with_trust, command, common_command, common_dir, find_git, git_program, has_ref,
-    hook_names, local_offset_minutes, main_ref, minimum_version, read_capped, read_small,
-    ready_to_write, require_files_ref_storage, switch_off_hooks, toplevel, upgrade_hint,
-    with_worktree_trust, worktrees,
+    Checkout, Git, HOOK_EVENTS, HOOK_KEYS, MIN_VERSION, check_worktree, command, common_command,
+    common_dir, find_git, git_program, has_ref, hook_names, local_offset_minutes, main_ref,
+    main_ref_named, minimum_version, read_capped, read_small, ready_to_write,
+    require_files_ref_storage, switch_off_hooks, toplevel, upgrade_hint, worktrees,
 };
 
 fn failure(message: impl Into<String>) -> io::Error {
@@ -52,15 +50,20 @@ fn line(bytes: Vec<u8>) -> io::Result<String> {
 
 /// Where the coordinator database lives for a repository.
 pub fn store_path(repo: &Path) -> io::Result<PathBuf> {
-    Ok(common_dir(repo)?.join("mdkg").join("coord.sqlite"))
+    Ok(store_in(&common_dir(repo)?))
+}
+
+/// Where the coordinator database lives under a git common directory, with
+/// no git run and nothing opened: for a caller that already knows the
+/// common directory, such as one arming a doorbell (`wake`).
+pub fn store_in(common_dir: &Path) -> PathBuf {
+    common_dir.join("mdkg").join("coord.sqlite")
 }
 
 /// The worktree's current commit and branch.
 pub fn head(worktree: &Path) -> io::Result<Source> {
-    Ok(Source {
-        commit: line(git(worktree, &["rev-parse", "HEAD"])?)?,
-        branch: line(git(worktree, &["rev-parse", "--abbrev-ref", "HEAD"])?)?,
-    })
+    let (commit, branch) = mdkg_git::head(worktree)?;
+    Ok(Source { commit, branch })
 }
 
 /// The file's spelling on disk, matching `path` in any case: the first
@@ -151,29 +154,6 @@ pub fn touched_between(repo: &Path, base: &str, tip: &str, path: &str) -> io::Re
         }
     }
     Ok(false)
-}
-
-/// Whether the repository has no commit at all yet: no branch, tag or
-/// other ref names anything, and HEAD names no commit (a fresh `git
-/// init`; a detached HEAD whose branches were deleted still has commits).
-pub fn no_commits(repo: &Path) -> io::Result<bool> {
-    if !git(repo, &["for-each-ref", "--count=1", "--format=%(refname)"])?.is_empty() {
-        return Ok(false);
-    }
-    let head = command(repo)
-        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-        .run(None)?;
-    Ok(!head.status.success())
-}
-
-/// The commit `refname` names.
-pub fn commit_of(repo: &Path, refname: &str) -> io::Result<String> {
-    mdkg_git::cached_ref(repo, refname, "coord_commit", || {
-        line(git(
-            repo,
-            &["rev-parse", "--verify", &format!("{refname}^{{commit}}")],
-        )?)
-    })
 }
 
 /// The content hash of a worktree file, or `None` if it doesn't exist.
@@ -473,7 +453,7 @@ pub fn stack_on(worktree: &Path, commit: &str) -> io::Result<()> {
     if out.status.success() {
         // A shallow history can make git report "Already up to date"
         // without merging: only a merge that took counts.
-        if !is_ancestor(worktree, commit)? {
+        if !mdkg_git::history::is_ancestor_of(worktree, commit, "HEAD")? {
             return Err(failure(format!(
                 "git merge {commit} reported success, but HEAD doesn't contain it (a shallow \
                  clone? `git fetch --unshallow`)"
@@ -491,42 +471,17 @@ pub fn stack_on(worktree: &Path, commit: &str) -> io::Result<()> {
     Err(failure(format!("git merge {commit}: {said}")))
 }
 
-/// Whether `commit` is already in the history of the worktree's HEAD.
-pub fn is_ancestor(worktree: &Path, commit: &str) -> io::Result<bool> {
-    is_ancestor_of(worktree, commit, "HEAD")
-}
-
-/// Whether `commit` is in the history of `refname` (itself included).
-pub fn is_ancestor_of(repo: &Path, commit: &str, refname: &str) -> io::Result<bool> {
-    let status = command(repo)
-        .args(["merge-base", "--is-ancestor", commit, refname])
-        .run(None)?
-        .status;
-    match status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(failure(format!(
-            "can't tell whether {commit} is in {refname}"
-        ))),
-    }
-}
-
-/// [`is_ancestor_of`], read from a common directory ([`common_command`]).
-pub fn is_ancestor_in_common(common: &Path, commit: &str, head: &str) -> io::Result<bool> {
-    let status = common_command(common)
-        .args(["merge-base", "--is-ancestor", commit, head])
-        .run(None)?
-        .status;
-    match status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(failure(format!("can't tell whether {commit} is in {head}"))),
-    }
-}
-
 /// The commits in `commit`'s history that `base` doesn't have.
 pub fn commits_not_on(repo: &Path, commit: &str, base: &str) -> io::Result<BTreeSet<String>> {
-    let out = git(repo, &["rev-list", commit, "--not", base, "--"])?;
+    let head = mdkg_git::commit_of(repo, commit)?;
+    let base = mdkg_git::commit_of(repo, base)?;
+    let range = format!("{base}..{head}");
+    let args = ["rev-list", "--end-of-options", &range];
+    let out = match mdkg_git::history::read(&common_dir(repo)?, &args)? {
+        Some(out) if out.success() => out.stdout,
+        Some(out) => return Err(failure(format!("git rev-list exited {}", out.code))),
+        None => git(repo, &args)?,
+    };
     Ok(String::from_utf8_lossy(&out)
         .lines()
         .map(str::to_string)
@@ -614,26 +569,38 @@ fn leaves_with_cache(
 ) -> io::Result<BTreeMap<Scope, String>> {
     // A prefix is a path, never a pathspec: `:(top)team` or `a*` is the
     // folder so named (orchestrator #14475).
+    let mut paths: Vec<(String, String)> = Vec::new();
+    let mut sizes: BTreeMap<String, u64> = BTreeMap::new();
+    // Listed in-process where it can be (no `git` started), as `ls-tree`
+    // lists it.
+    let listed = mdkg_git::history::blobs_under(repo, refname, prefix)?;
+    for blob in listed.iter().flatten() {
+        let path = String::from_utf8(blob.path.clone()).map_err(|e| failure(e.to_string()))?;
+        sizes.insert(blob.oid.clone(), blob.size);
+        paths.push((path, blob.oid.clone()));
+    }
     let literal = if prefix.is_empty() {
         String::new()
     } else {
         format!(":(literal){prefix}")
     };
-    let listing = git(
-        repo,
-        &[
-            "ls-tree",
-            "-r",
-            "-l",
-            "-z",
-            "--full-tree",
-            refname,
-            "--",
-            &literal,
-        ],
-    )?;
-    let mut paths: Vec<(String, String)> = Vec::new();
-    let mut sizes: BTreeMap<String, u64> = BTreeMap::new();
+    let listing = if listed.is_some() {
+        Vec::new()
+    } else {
+        git(
+            repo,
+            &[
+                "ls-tree",
+                "-r",
+                "-l",
+                "-z",
+                "--full-tree",
+                refname,
+                "--",
+                &literal,
+            ],
+        )?
+    };
     for record in listing.split(|b| *b == 0).filter(|r| !r.is_empty()) {
         let record = String::from_utf8(record.to_vec()).map_err(|e| failure(e.to_string()))?;
         let (meta, path) = record
@@ -682,7 +649,7 @@ fn leaves_with_cache(
         .copied()
         .filter(|oid| !known.contains_key(*oid))
         .collect();
-    let mut digests = blob_digests(repo, &missing)?;
+    let mut digests = blob_digests(repo, &missing, &wanted)?;
     digests.extend(known);
     // Rewritten only when main brought new blobs or dropped some.
     if !read_only
@@ -707,10 +674,30 @@ fn leaves_with_cache(
         .collect()
 }
 
-/// Hashes blobs through one `git cat-file --batch`.
-fn blob_digests(repo: &Path, oids: &BTreeSet<&str>) -> io::Result<HashMap<String, String>> {
+/// Hashes blobs, each of `sizes`'s size: read in-process where the
+/// worktree's objects are, otherwise through one `git cat-file --batch`.
+fn blob_digests(
+    repo: &Path,
+    oids: &BTreeSet<&str>,
+    sizes: &BTreeMap<&str, u64>,
+) -> io::Result<HashMap<String, String>> {
     if oids.is_empty() {
         return Ok(HashMap::new());
+    }
+    let mut reader = mdkg_git::ObjectReader::open(repo)?;
+    if reader.in_process() {
+        let mut digests = HashMap::new();
+        for oid in oids {
+            let size = sizes.get(oid).copied().unwrap_or(0);
+            let (info, body) = reader
+                .contents(oid, size)?
+                .ok_or_else(|| failure(format!("missing blob {oid}")))?;
+            if info.kind != "blob" {
+                return Err(failure(format!("{oid} is a {}, not a blob", info.kind)));
+            }
+            digests.insert((*oid).to_string(), Digest::of_bytes(&body).to_string());
+        }
+        return Ok(digests);
     }
     let input: String = oids.iter().map(|oid| format!("{oid}\n")).collect();
     let out = command(repo)

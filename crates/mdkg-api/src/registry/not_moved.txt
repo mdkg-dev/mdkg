@@ -1,0 +1,7 @@
+# The operations whose family has not moved into the library yet: each
+# still runs as its CLI command, with no handler. This list only shrinks:
+# a family that moves takes its names out in the same commit.
+# Each name is followed, on its line, by the task that moves it and the
+# date it must move by: `{ owner = "<task id>", expires = YYYY-MM-DD }`.
+# `mdkg guard`'s not-moved check fails an unowned or expired row. Remove
+# a moved name's whole line, and reorder none.

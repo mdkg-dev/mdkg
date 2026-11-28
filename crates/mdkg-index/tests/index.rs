@@ -12,7 +12,7 @@ use mdkg_graph::resolve::Resolution;
 use mdkg_graph::{Index, IndexNode, config, index};
 use mdkg_index::graph as walk;
 use mdkg_index::provider::{self, DerivedProvider, Document, ProviderError, Stored};
-use mdkg_index::{Db, pack, resolve, search};
+use mdkg_index::{Db, SourceTexts, pack, resolve, search};
 
 struct Scratch(PathBuf);
 
@@ -70,6 +70,11 @@ fn node(id: &str, title: &str, extra: &[&str], body: &str) -> String {
     format!("{}\n{body}", lines.join("\n"))
 }
 
+/// No pointer node's text.
+fn none() -> SourceTexts {
+    SourceTexts::new()
+}
+
 fn read(root: &Path) -> Index {
     let config = config::load(root).expect("config");
     index::build(root, &config).expect("graph builds")
@@ -91,7 +96,7 @@ fn three() -> Vec<(&'static str, String)> {
             node(
                 "task-2",
                 "Coordinator leases",
-                &["owners: [nick]"],
+                &["owners: [peer]"],
                 "# Overview\n\nThe word frontmatter appears only in this body.\n",
             ),
         ),
@@ -117,10 +122,10 @@ fn syncs_by_file_hash() {
     let g = write_graph("sync", &three());
     let db_path = g.0.join("index.v1.sqlite");
     let graph = read(&g.0);
-    let (mut db, stats) = Db::open_synced(&db_path, &g.0, &graph).expect("cold");
+    let (mut db, stats) = Db::open_synced(&db_path, &g.0, &graph, &none()).expect("cold");
     assert_eq!((stats.nodes, stats.added, stats.rebuilt), (3, 3, false));
 
-    let stats = db.sync(&g.0, &graph).expect("warm");
+    let stats = db.sync(&g.0, &graph, &none()).expect("warm");
     assert_eq!((stats.unchanged, stats.added, stats.updated), (3, 0, 0));
     let hash = db.file_hash("root:task-2").expect("hash").expect("some");
     assert!(hash.starts_with("sha256:"), "{hash}");
@@ -139,7 +144,7 @@ fn syncs_by_file_hash() {
     )
     .expect("add");
     let graph = read(&g.0);
-    let stats = db.sync(&g.0, &graph).expect("sync");
+    let stats = db.sync(&g.0, &graph, &none()).expect("sync");
     assert_eq!(
         (
             stats.nodes,
@@ -168,13 +173,113 @@ fn syncs_by_file_hash() {
     // A file moved to another name keeps its node, under its new path.
     fs::rename(&f2, g.0.join(".mdkg/work/task-2-renamed.md")).expect("mv");
     let graph = read(&g.0);
-    let stats = db.sync(&g.0, &graph).expect("sync");
+    let stats = db.sync(&g.0, &graph, &none()).expect("sync");
     assert_eq!((stats.nodes, stats.added, stats.removed), (3, 1, 1));
 
     // Reopened, nothing changed.
     drop(db);
-    let (_, stats) = Db::open_synced(&db_path, &g.0, &graph).expect("reopen");
+    let (_, stats) = Db::open_synced(&db_path, &g.0, &graph, &none()).expect("reopen");
     assert_eq!(stats.unchanged, 3);
+}
+
+/// A read-only open reads the kept file as it stands and writes nothing:
+/// it says what a sync would change, answers from the rows the file
+/// holds, and leaves the file's bytes, its folder and its side files as
+/// they were. A file it can't read that way (none, another schema's, one
+/// a process has open) gives `None`; one written while it was open isn't
+/// `unchanged` (READONLYREADS).
+#[test]
+fn a_read_only_open_reads_as_it_stands_and_writes_nothing() {
+    let g = write_graph("readonly", &three());
+    let dir = g.0.join("index");
+    fs::create_dir_all(&dir).expect("index folder");
+    let db_path = dir.join("index.v2.sqlite");
+    assert!(
+        Db::open_read_only(&db_path).expect("open").is_none(),
+        "no file"
+    );
+    let graph = read(&g.0);
+    drop(Db::open_synced(&db_path, &g.0, &graph, &none()).expect("cold"));
+    let listing = |dir: &Path| {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .expect("read dir")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let names = listing(&dir);
+    let bytes = fs::read(&db_path).expect("bytes");
+    // One node changes, one goes and one comes.
+    fs::write(
+        g.0.join(".mdkg/work/task-1-a.md"),
+        node(
+            "task-1",
+            "Parser for frontmatter",
+            &[],
+            "# Overview\n\nChanged.\n",
+        ),
+    )
+    .expect("change");
+    fs::remove_file(g.0.join(".mdkg/work/task-3-c.md")).expect("remove");
+    fs::write(
+        g.0.join(".mdkg/work/task-4-d.md"),
+        node("task-4", "Fresh frontmatter", &[], "New.\n"),
+    )
+    .expect("add");
+    let now = read(&g.0);
+    let db = Db::open_read_only(&db_path).expect("open").expect("a file");
+    let (stats, hits) = db
+        .read_as_is(&g.0, &now, &none(), |db| search::search(db, "frontmatter"))
+        .expect("read");
+    assert_eq!(
+        (
+            stats.nodes,
+            stats.added,
+            stats.updated,
+            stats.removed,
+            stats.unchanged
+        ),
+        (3, 1, 1, 1, 1),
+        "{stats:?}"
+    );
+    let qids: Vec<_> = hits.iter().map(|h| h.qid.as_str()).collect();
+    assert!(!qids.contains(&"task-4"), "the kept rows only: {qids:?}");
+    assert!(db.unchanged(), "nothing wrote it");
+    drop(db);
+    assert!(
+        fs::read(&db_path).expect("bytes") == bytes,
+        "the file changed"
+    );
+    assert_eq!(listing(&dir), names, "a side file was made");
+    // A sync while it's open: no longer the file it read.
+    let db = Db::open_read_only(&db_path).expect("open").expect("a file");
+    drop(Db::open_synced(&db_path, &g.0, &now, &none()).expect("sync"));
+    assert!(!db.unchanged(), "a sync wrote it");
+    drop(db);
+    // A process holding it open (its side files there): not read.
+    let held = rusqlite::Connection::open(&db_path).expect("hold");
+    held.query_row("PRAGMA schema_version", [], |_| Ok(()))
+        .expect("side files");
+    assert!(
+        Db::open_read_only(&db_path).expect("open").is_none(),
+        "held"
+    );
+    drop(held);
+    // Another schema's file: not read, and left as it is.
+    let conn = rusqlite::Connection::open(&db_path).expect("open");
+    conn.pragma_update(None, "user_version", 99)
+        .expect("version");
+    drop(conn);
+    let bytes = fs::read(&db_path).expect("bytes");
+    assert!(
+        Db::open_read_only(&db_path).expect("open").is_none(),
+        "schema"
+    );
+    assert!(
+        fs::read(&db_path).expect("bytes") == bytes,
+        "the file changed"
+    );
 }
 
 #[test]
@@ -182,12 +287,12 @@ fn a_touched_file_is_hashed_once_and_kept() {
     let g = write_graph("touch", &three());
     let db_path = g.0.join("index.v1.sqlite");
     let graph = read(&g.0);
-    let (mut db, _) = Db::open_synced(&db_path, &g.0, &graph).expect("cold");
+    let (mut db, _) = Db::open_synced(&db_path, &g.0, &graph, &none()).expect("cold");
     let f1 = g.0.join(".mdkg/work/task-1-a.md");
     let text = fs::read(&f1).expect("read");
     std::thread::sleep(std::time::Duration::from_millis(5));
     fs::write(&f1, &text).expect("touch");
-    let stats = db.sync(&g.0, &graph).expect("sync");
+    let stats = db.sync(&g.0, &graph, &none()).expect("sync");
     assert_eq!(stats.unchanged, 3, "same content, same row");
 }
 
@@ -201,7 +306,7 @@ fn a_damaged_or_foreign_file_is_rebuilt() {
         b"this is not a database, just text that fills a page....",
     )
     .expect("junk");
-    let (db, stats) = Db::open_synced(&db_path, &g.0, &graph).expect("rebuilt");
+    let (db, stats) = Db::open_synced(&db_path, &g.0, &graph, &none()).expect("rebuilt");
     assert!(stats.rebuilt);
     assert_eq!(stats.added, 3);
     drop(db);
@@ -211,7 +316,7 @@ fn a_damaged_or_foreign_file_is_rebuilt() {
     conn.pragma_update(None, "user_version", 99)
         .expect("version");
     drop(conn);
-    let (_, stats) = Db::open_synced(&db_path, &g.0, &graph).expect("rebuilt");
+    let (_, stats) = Db::open_synced(&db_path, &g.0, &graph, &none()).expect("rebuilt");
     assert!(stats.rebuilt);
     assert_eq!(stats.added, 3);
 
@@ -227,10 +332,61 @@ fn a_damaged_or_foreign_file_is_rebuilt() {
     )
     .expect("other fingerprint");
     drop(conn);
-    let (db, stats) = Db::open_synced(&db_path, &g.0, &graph).expect("rebuilt");
+    let (db, stats) = Db::open_synced(&db_path, &g.0, &graph, &none()).expect("rebuilt");
     assert!(stats.rebuilt);
     assert_eq!(stats.added, 3);
     assert_eq!(db.info().expect("info").nodes, 3);
+}
+
+/// A pointer node's source text is its own column: a word only there
+/// finds the node, below a node whose body has it, and a changed text
+/// replaces the row. A snippet never shows it.
+#[test]
+fn source_text_is_searched_below_the_body() {
+    let g = write_graph("source", &three());
+    let graph = read(&g.0);
+    let mut db = Db::in_memory().expect("memory");
+    // task-3's source names the word task-2's body has, with the same
+    // number of words around it.
+    let mut texts = none();
+    texts.insert(
+        "root:task-3".to_string(),
+        "The word frontmatter appears only in this text.\n".to_string(),
+    );
+    let stats = db.sync(&g.0, &graph, &texts).expect("sync");
+    assert_eq!(stats.added, 3);
+    texts.insert(
+        "root:task-1".to_string(),
+        "zygomorphic petals\n".to_string(),
+    );
+    let hits = search::search(&db, "zygomorphic").expect("search");
+    assert!(hits.is_empty(), "not synced yet: {hits:?}");
+    let stats = db.sync(&g.0, &graph, &texts).expect("sync");
+    assert_eq!((stats.updated, stats.unchanged), (1, 2), "{stats:?}");
+    let hits = search::search(&db, "zygomorphic").expect("search");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].qid, "root:task-1", "a word only in the target");
+
+    let hits = search::search(&db, "appears only").expect("search");
+    let qids: Vec<&str> = hits.iter().map(|h| h.qid.as_str()).collect();
+    assert_eq!(qids, ["root:task-2", "root:task-3"], "body over source");
+    assert!(hits[0].score > hits[1].score, "{hits:?}");
+    assert_eq!(
+        search::snippet(&db, "appears", "root:task-3").expect("snippet"),
+        None,
+        "no snippet from source text"
+    );
+
+    // Its text gone (no longer cached): the row is replaced, and the word
+    // finds nothing.
+    texts.remove("root:task-1");
+    let stats = db.sync(&g.0, &graph, &texts).expect("sync");
+    assert_eq!(stats.updated, 1);
+    assert!(
+        search::search(&db, "zygomorphic")
+            .expect("search")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -238,7 +394,7 @@ fn search_ranks_titles_over_bodies_and_quotes_input() {
     let g = write_graph("search", &three());
     let graph = read(&g.0);
     let mut db = Db::in_memory().expect("memory");
-    db.sync(&g.0, &graph).expect("sync");
+    db.sync(&g.0, &graph, &none()).expect("sync");
     let hits = search::search(&db, "FRONTMATTER").expect("search");
     let qids: Vec<&str> = hits.iter().map(|h| h.qid.as_str()).collect();
     assert_eq!(
@@ -258,7 +414,7 @@ fn search_ranks_titles_over_bodies_and_quotes_input() {
         "root:task-3"
     );
     assert_eq!(
-        search::search(&db, "nick").expect("search")[0].qid,
+        search::search(&db, "peer").expect("search")[0].qid,
         "root:task-2"
     );
     assert!(
@@ -319,6 +475,7 @@ fn mem(id: &str, node_type: &str, title: &str) -> IndexNode {
         skills: vec![],
         scope: vec![],
         attributes: Default::default(),
+        extensions: Default::default(),
         path: format!(".mdkg/work/{id}.md"),
         edges: Default::default(),
         body: String::new(),
@@ -663,11 +820,11 @@ fn providers_see_only_changed_nodes() {
     let g = write_graph("provider", &three());
     let graph = read(&g.0);
     let mut db = Db::in_memory().expect("memory");
-    db.sync(&g.0, &graph).expect("sync");
+    db.sync(&g.0, &graph, &none()).expect("sync");
     let mut p = Lengths::default();
-    let stats = provider::refresh(&mut db, &g.0, &graph, &mut p).expect("refresh");
+    let stats = provider::refresh(&mut db, &g.0, &graph, &none(), &mut p).expect("refresh");
     assert_eq!(stats.derived, 3);
-    let stats = provider::refresh(&mut db, &g.0, &graph, &mut p).expect("refresh");
+    let stats = provider::refresh(&mut db, &g.0, &graph, &none(), &mut p).expect("refresh");
     assert_eq!(stats.derived, 0, "nothing changed");
 
     fs::write(
@@ -677,9 +834,9 @@ fn providers_see_only_changed_nodes() {
     .expect("edit");
     fs::remove_file(g.0.join(".mdkg/work/task-2-b.md")).expect("rm");
     let graph = read(&g.0);
-    db.sync(&g.0, &graph).expect("sync");
+    db.sync(&g.0, &graph, &none()).expect("sync");
     p.seen.clear();
-    let stats = provider::refresh(&mut db, &g.0, &graph, &mut p).expect("refresh");
+    let stats = provider::refresh(&mut db, &g.0, &graph, &none(), &mut p).expect("refresh");
     assert_eq!((stats.derived, stats.dropped), (1, 1));
     assert_eq!(p.seen, ["root:task-3"]);
     let found = provider::search(&db, &mut p, "Merkle roots v2", 10).expect("search");
@@ -716,8 +873,9 @@ impl DerivedProvider for Racing {
             )
             .expect("edit");
             let graph = read(&self.root);
-            let (mut other, _) = Db::open_synced(&self.db_path, &self.root, &graph).expect("other");
-            other.sync(&self.root, &graph).expect("sync");
+            let (mut other, _) =
+                Db::open_synced(&self.db_path, &self.root, &graph, &none()).expect("other");
+            other.sync(&self.root, &graph, &none()).expect("sync");
         }
         Ok(docs.iter().map(|d| (d.qid.to_string(), vec![1])).collect())
     }
@@ -728,17 +886,17 @@ fn an_output_is_kept_only_for_the_version_it_was_derived_from() {
     let g = write_graph("race", &three());
     let db_path = g.0.join("index.v1.sqlite");
     let graph = read(&g.0);
-    let (mut db, _) = Db::open_synced(&db_path, &g.0, &graph).expect("cold");
+    let (mut db, _) = Db::open_synced(&db_path, &g.0, &graph, &none()).expect("cold");
     let mut p = Racing {
         root: g.0.clone(),
         db_path: db_path.clone(),
         raced: false,
     };
-    let stats = provider::refresh(&mut db, &g.0, &graph, &mut p).expect("refresh");
+    let stats = provider::refresh(&mut db, &g.0, &graph, &none(), &mut p).expect("refresh");
     assert_eq!(stats.derived, 3);
     // task-1 changed under the provider: its output wasn't kept, so the
     // next refresh shows it the new version.
-    let stats = provider::refresh(&mut db, &g.0, &read(&g.0), &mut p).expect("refresh");
+    let stats = provider::refresh(&mut db, &g.0, &read(&g.0), &none(), &mut p).expect("refresh");
     assert_eq!(stats.derived, 1);
 }
 
@@ -746,10 +904,10 @@ fn an_output_is_kept_only_for_the_version_it_was_derived_from() {
 fn a_failed_read_rolls_the_sync_back() {
     let g = write_graph("rollback", &three());
     let db_path = g.0.join("index.v1.sqlite");
-    let (mut db, _) = Db::open_synced(&db_path, &g.0, &read(&g.0)).expect("cold");
+    let (mut db, _) = Db::open_synced(&db_path, &g.0, &read(&g.0), &none()).expect("cold");
     fs::remove_file(g.0.join(".mdkg/work/task-3-c.md")).expect("rm");
     let graph = read(&g.0);
-    let failed = db.sync_then(&g.0, &graph, |_| {
+    let failed = db.sync_then(&g.0, &graph, &none(), |_| {
         Err::<(), _>(mdkg_index::IndexError::Io(std::io::Error::other("stop")))
     });
     assert!(failed.is_err());
@@ -763,7 +921,7 @@ fn a_failed_read_rolls_the_sync_back() {
             .expect("count")
     };
     assert_eq!(count(&reader), 3);
-    let stats = db.rebuild(&g.0, &graph).expect("rebuild");
+    let stats = db.rebuild(&g.0, &graph, &none()).expect("rebuild");
     assert_eq!((stats.added, stats.rebuilt), (2, true));
     assert_eq!(count(&reader), 3, "the reader's snapshot");
     reader.execute_batch("COMMIT").expect("commit");
@@ -846,7 +1004,7 @@ fn a_sync_before_the_refresh_doesnt_pair_old_documents_with_new_hashes() {
     let g = write_graph("race-before", &three());
     let db_path = g.0.join("index.v1.sqlite");
     let old = read(&g.0);
-    let (mut db, _) = Db::open_synced(&db_path, &g.0, &old).expect("cold");
+    let (mut db, _) = Db::open_synced(&db_path, &g.0, &old, &none()).expect("cold");
     // Another process reads the edited graph and syncs it first.
     fs::write(
         g.0.join(".mdkg/work/task-1-a.md"),
@@ -854,14 +1012,14 @@ fn a_sync_before_the_refresh_doesnt_pair_old_documents_with_new_hashes() {
     )
     .expect("edit");
     let new = read(&g.0);
-    let (mut other, _) = Db::open_synced(&db_path, &g.0, &new).expect("other");
-    other.sync(&g.0, &new).expect("sync");
+    let (mut other, _) = Db::open_synced(&db_path, &g.0, &new, &none()).expect("other");
+    other.sync(&g.0, &new, &none()).expect("sync");
     // This one still holds the old graph: it derives the old task-1, so
     // the new one must be asked about on the next refresh.
     let mut p = Lengths::default();
-    provider::refresh(&mut db, &g.0, &old, &mut p).expect("refresh");
+    provider::refresh(&mut db, &g.0, &old, &none(), &mut p).expect("refresh");
     p.seen.clear();
-    let stats = provider::refresh(&mut db, &g.0, &new, &mut p).expect("refresh");
+    let stats = provider::refresh(&mut db, &g.0, &new, &none(), &mut p).expect("refresh");
     assert_eq!(p.seen, ["root:task-1"], "{stats:?}");
 }
 

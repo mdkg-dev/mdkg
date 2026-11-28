@@ -477,6 +477,7 @@ mod tests {
             skills: vec![],
             scope: vec![],
             attributes: Default::default(),
+            extensions: Default::default(),
             path: format!("{id}.md"),
             edges: Default::default(),
             body: body.into(),

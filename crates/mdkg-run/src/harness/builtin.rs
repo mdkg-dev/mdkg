@@ -1,8 +1,8 @@
 //! The built-in implementations delegate to the existing native mechanics.
 
 use super::*;
-use hook::event::EventName;
-use hook::{Event, Input, Outcome, Rendered};
+use mdkg_api::hook::event::EventName;
+use mdkg_api::hook::native::{self, Event, Input, Outcome, Rendered, Unsupported};
 
 pub(super) struct Claude;
 pub(super) struct Codex;
@@ -16,9 +16,6 @@ fn opencode_launch(t: &TurnInput<'_>, _: Option<&Path>) -> AgentCommand {
 }
 fn no_preflight(_: &AgentCommand) -> Result<(), RunError> {
     Ok(())
-}
-fn no_binding(_: &Path, _: &Input) -> Result<Option<String>, String> {
-    Ok(None)
 }
 fn claude_output(
     _: Role,
@@ -52,28 +49,30 @@ fn opencode_output(
 /// a long-lived subscription token on Anthropic's own API, is the
 /// subscription; Claude's own `apiKeyHelper` or console key isn't (review
 /// of 2f2320e).
-fn claude_login(program: &Path, cwd: &Path, env: &crate::env::Environment) -> Login {
-    let Some(out) = crate::auth::login_probe(program, cwd, &["auth", "status", "--json"], env)
-    else {
-        return Login::Out;
-    };
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    if v["loggedIn"] != true {
-        return Login::Out;
-    }
-    let method = v["authMethod"].as_str().unwrap_or("unknown").to_string();
-    Login::In {
-        subscription: matches!(method.as_str(), "claude.ai" | "oauth_token")
-            && v["apiProvider"].as_str().is_none_or(|p| p == "firstParty"),
-        method,
+///
+/// `None` when it can't tell: the check didn't run or finish, or didn't
+/// answer with a `loggedIn` true or false.
+fn claude_login(program: &Path, cwd: &Path, env: &crate::env::Environment) -> Option<Login> {
+    let out = crate::auth::login_probe(program, cwd, &["auth", "status", "--json"], env)?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    match v["loggedIn"].as_bool()? {
+        false => Some(Login::Out),
+        true => {
+            let method = v["authMethod"].as_str().unwrap_or("unknown").to_string();
+            Some(Login::In {
+                subscription: matches!(method.as_str(), "claude.ai" | "oauth_token")
+                    && v["apiProvider"].as_str().is_none_or(|p| p == "firstParty"),
+                method,
+            })
+        }
     }
 }
 /// `codex login status`: "Logged in using ChatGPT" is the subscription; a
-/// key Codex keeps itself (`codex login --with-api-key`) isn't.
-fn codex_login(program: &Path, cwd: &Path, env: &crate::env::Environment) -> Login {
-    let Some(out) = crate::auth::login_probe(program, cwd, &["login", "status"], env) else {
-        return Login::Out;
-    };
+/// key Codex keeps itself (`codex login --with-api-key`) isn't. "Not
+/// logged in" is out; `None` when it can't tell: the check didn't run or
+/// finish, or answered with neither.
+fn codex_login(program: &Path, cwd: &Path, env: &crate::env::Environment) -> Option<Login> {
+    let out = crate::auth::login_probe(program, cwd, &["login", "status"], env)?;
     let text =
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     match text
@@ -83,17 +82,18 @@ fn codex_login(program: &Path, cwd: &Path, env: &crate::env::Environment) -> Log
         Some(rest) if out.status.success() => {
             // `an API key - sk-…`: only the words before any dash.
             let method = rest.split(" - ").next().unwrap_or(rest).trim().to_string();
-            Login::In {
+            Some(Login::In {
                 subscription: method == "ChatGPT",
                 method,
-            }
+            })
         }
-        _ => Login::Out,
+        _ if text.lines().any(|l| l.trim() == "Not logged in") => Some(Login::Out),
+        _ => None,
     }
 }
 /// No check: OpenCode's own config names its providers and their keys.
-fn opencode_login(_: &Path, _: &Path, _: &crate::env::Environment) -> Login {
-    Login::Own
+fn opencode_login(_: &Path, _: &Path, _: &crate::env::Environment) -> Option<Login> {
+    Some(Login::Own)
 }
 
 fn json_field(v: &serde_json::Value, key: &str) -> Option<String> {
@@ -335,7 +335,7 @@ fn opencode_turn_check(model: Option<&str>, opts: &TurnOptions) -> Result<(), Ru
         && !opts.allow_zen
     {
         return Err(RunError::usage(
-            crate::error::CODE_UNSUPPORTED,
+            mdkg_session::error::CODE_UNSUPPORTED,
             format!("{m} is an OpenCode Zen model, which sends prompts to OpenCode's servers"),
         )
         .with_hint("use your own provider, or pass --allow-zen"));
@@ -482,7 +482,7 @@ macro_rules! adapter {
     ($type:ident, $display:literal, $override:literal, $idle:literal,
      $launch:path, $environment:path, $preflight:path, $output:path,
      $mcp:expr, $project:path, $layout:expr, $hooks:path,
-     $native:path, $parse:path, $render:path, $binding:path,
+     $native:path,
      $efforts:expr, $overrides:path,
      $login:path, $login_command:literal, $keychain:expr, $limit:path, $limit_in:path, $throttled_in:path, $reset:path,
      $check_turn:path, $prompt_max:expr, $resumable:path, $chooses_session:expr,
@@ -540,7 +540,12 @@ macro_rules! adapter {
             ) -> Result<Parsed, RunError> {
                 $output(role, stdout, stderr, output_file, settings)
             }
-            fn login(&self, program: &Path, cwd: &Path, env: &crate::env::Environment) -> Login {
+            fn login(
+                &self,
+                program: &Path,
+                cwd: &Path,
+                env: &crate::env::Environment,
+            ) -> Option<Login> {
                 $login(program, cwd, env)
             }
             fn inherited_env(&self) -> &'static [&'static str] {
@@ -590,17 +595,23 @@ macro_rules! adapter {
                 $native(native)
             }
             fn hook_parse(&self, event: Event, input: &serde_json::Value) -> Result<Input, String> {
-                $parse(event, input)
+                native::parse_value_as_before(Harness::$type, event, input)
             }
-            fn hook_render(&self, event: Event, outcome: &Outcome) -> Rendered {
-                $render(event, outcome)
+            fn hook_render(
+                &self,
+                event: Event,
+                outcome: &Outcome,
+            ) -> Result<Rendered, Unsupported> {
+                native::render(Harness::$type, event, outcome)
             }
             fn hook_bound_actor(
                 &self,
                 root: &Path,
                 input: &Input,
             ) -> Result<Option<String>, String> {
-                $binding(root, input)
+                native::bound_actor(Harness::$type, input, |cwd| {
+                    crate::identity::actor_for_cwd(root, cwd)
+                })
             }
             fn hook_supports(&self, event: EventName) -> bool {
                 matches!(
@@ -689,9 +700,6 @@ adapter!(
     },
     crate::hooks::claude_canonical,
     claude_native,
-    hook::claude::parse,
-    hook::claude::render,
-    no_binding,
     Some(crate::state::CLAUDE_EFFORTS),
     claude_overrides,
     claude_login,
@@ -737,9 +745,6 @@ adapter!(
     },
     crate::codex_hooks::codex_fragment,
     standard_native,
-    hook::codex::parse,
-    hook::codex::render,
-    hook::codex::bound_actor,
     Some(crate::state::CODEX_EFFORTS),
     codex_overrides,
     codex_login,
@@ -788,9 +793,6 @@ adapter!(
     },
     crate::hooks::opencode_plugin,
     opencode_native,
-    hook::opencode::parse,
-    hook::opencode::render,
-    no_binding,
     None,
     opencode_overrides,
     opencode_login,

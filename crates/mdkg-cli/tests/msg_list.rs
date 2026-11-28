@@ -179,7 +179,7 @@ fn a_person_lists_mail_across_mailboxes_by_kind() {
     send(&repo, "lane-b", "orchestrator", "note", "n1");
     let out = ok(
         &repo,
-        "human:nick",
+        "human:peer",
         &["msg", "list", "--kind", "question,findings"],
     );
     assert_eq!(out["schema"], "mdkg.msg.list.v1");
@@ -191,37 +191,37 @@ fn a_person_lists_mail_across_mailboxes_by_kind() {
     // Scope and sender.
     let out = ok(
         &repo,
-        "human:nick",
+        "human:peer",
         &["msg", "list", "--to", "rev-2", "--from", "lane-a"],
     );
     assert_eq!(ids(&out), ["q1"]);
     assert_eq!(out["data"]["mailboxes"], serde_json::json!(["rev-2"]));
     // Paging.
-    let one = ok(&repo, "human:nick", &["msg", "list", "--limit", "2"]);
+    let one = ok(&repo, "human:peer", &["msg", "list", "--limit", "2"]);
     assert_eq!(ids(&one), ["q1", "f1"]);
     assert_eq!(one["data"]["more"], true);
     let cursor = one["data"]["cursor"].to_string();
     let two = ok(
         &repo,
-        "human:nick",
+        "human:peer",
         &["msg", "list", "--limit", "2", "--after", &cursor],
     );
     assert_eq!(ids(&two), ["n1"]);
     // Bounds and arguments.
-    let (code, out) = run(&repo, "human:nick", &["msg", "list", "--limit", "201"]);
+    let (code, out) = run(&repo, "human:peer", &["msg", "list", "--limit", "201"]);
     assert_eq!((code, code_of(&out).as_str()), (1, "usage.bad_limit"));
-    let (code, out) = run(&repo, "human:nick", &["msg", "list", "--state", "open"]);
+    let (code, out) = run(&repo, "human:peer", &["msg", "list", "--state", "open"]);
     assert_eq!(
         (code, code_of(&out).as_str()),
         (1, "usage.invalid_arguments")
     );
-    let (code, out) = run(&repo, "human:nick", &["msg", "list", "--channel", "nope"]);
+    let (code, out) = run(&repo, "human:peer", &["msg", "list", "--channel", "nope"]);
     assert_eq!((code, code_of(&out).as_str()), (3, "channel.unknown"));
     // A kind no build sends is refused as `msg inbox` refuses it, alone or
     // beside a known one, rather than reading as no open mail; so is a
     // sender that isn't a name.
     for kinds in ["fualt", "fault,fualt"] {
-        let (code, out) = run(&repo, "human:nick", &["msg", "list", "--kind", kinds]);
+        let (code, out) = run(&repo, "human:peer", &["msg", "list", "--kind", kinds]);
         assert_eq!(
             (code, code_of(&out).as_str()),
             (1, "msg.bad_kind"),
@@ -229,7 +229,7 @@ fn a_person_lists_mail_across_mailboxes_by_kind() {
         );
         assert!(out["data"].is_null(), "{out}");
     }
-    let (code, out) = run(&repo, "human:nick", &["msg", "list", "--from", "lane a"]);
+    let (code, out) = run(&repo, "human:peer", &["msg", "list", "--from", "lane a"]);
     assert_eq!((code, code_of(&out).as_str()), (1, "msg.bad_id"), "{out}");
 }
 
@@ -237,18 +237,23 @@ fn a_person_lists_mail_across_mailboxes_by_kind() {
 fn only_a_person_outside_an_agent_turn_lists() {
     let (_dir, repo) = repo();
     send(&repo, "lane-a", "orchestrator", "question", "q1");
-    // A well-formed actor that isn't a person: msg list's own refusal.
+    // A well-formed actor that isn't a person reads only as the holder of
+    // `role:orchestrator` (the role reads design, R10), which neither is.
     // Names no command takes are refused first, with the codes every
     // command gives them: a role or a turn is never an actor, and a
     // human name must be a valid mailbox.
-    for (actor, code) in [
-        ("lane-a", "api.actor_not_allowed"),
-        ("orchestrator", "api.actor_not_allowed"),
-        ("HUMAN:nick", "msg.bad_id"),
-        ("role:reviewer", "msg.reserved_actor"),
+    for (actor, exit_code, code) in [
+        ("lane-a", 5, "msg.not_holder"),
+        ("orchestrator", 5, "msg.not_holder"),
+        ("HUMAN:peer", 1, "msg.bad_id"),
+        ("role:reviewer", 1, "msg.reserved_actor"),
     ] {
         let (exit, out) = run(&repo, actor, &["msg", "list"]);
-        assert_eq!((exit, code_of(&out).as_str()), (1, code), "{actor}: {out}");
+        assert_eq!(
+            (exit, code_of(&out).as_str()),
+            (exit_code, code),
+            "{actor}: {out}"
+        );
         assert!(out["data"].is_null(), "{actor} read nothing: {out}");
     }
     // A person inside an agent's turn (the launcher's turn mark; the same
@@ -257,7 +262,7 @@ fn only_a_person_outside_an_agent_turn_lists() {
     let before = store_files(&repo);
     let (code, out) = run_env(
         &repo,
-        "human:nick",
+        "human:peer",
         &[("MDKG_RUN_TURN", "1")],
         &["msg", "list"],
     );
@@ -268,7 +273,7 @@ fn only_a_person_outside_an_agent_turn_lists() {
     // item 9): the rule a person's `msg send` uses, the turn's actor and
     // the launcher ancestry, never the checkout the turn works in.
     let refused = |cwd: &Path, why: &str| {
-        let (code, out) = run_in(cwd, &repo, "human:nick", &[], &["msg", "list"]);
+        let (code, out) = run_in(cwd, &repo, "human:peer", &[], &["msg", "list"]);
         assert_eq!(
             (code, code_of(&out).as_str()),
             (1, "run.turn_active"),
@@ -278,7 +283,7 @@ fn only_a_person_outside_an_agent_turn_lists() {
         assert_eq!(store_files(&repo), before, "{why}");
     };
     let lists = |cwd: &Path, why: &str| {
-        let (code, out) = run_in(cwd, &repo, "human:nick", &[], &["msg", "list"]);
+        let (code, out) = run_in(cwd, &repo, "human:peer", &[], &["msg", "list"]);
         assert_eq!(code, 0, "{why}: {out}");
         assert_eq!(ids(&out), ["q1"], "{why}: {out}");
     };
@@ -316,7 +321,7 @@ fn only_a_person_outside_an_agent_turn_lists() {
     lists(&repo, "a turn elsewhere that didn't launch this process");
     drop(turn);
     // 3. The person's own live turn refuses, wherever it works.
-    let turn = live_turn(&repo, &wt, "human:nick", unrelated.id());
+    let turn = live_turn(&repo, &wt, "human:peer", unrelated.id());
     refused(&repo, "a live turn whose actor is the person");
     drop(turn);
     // 4. The working folder's repository is read too: run from another
@@ -368,7 +373,7 @@ fn live_turn(repo: &Path, cwd: &Path, actor: &str, launcher: u32) -> fs::File {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let dir = mdkg_run::hooks::dir(&repo.join(".git")).join("turns");
+    let dir = mdkg_session::hooks::dir(&repo.join(".git")).join("turns");
     fs::create_dir_all(&dir).expect("turns dir");
     let path = dir.join(format!("{actor}.json"));
     let record = serde_json::json!({
@@ -379,12 +384,134 @@ fn live_turn(repo: &Path, cwd: &Path, actor: &str, launcher: u32) -> fs::File {
     });
     fs::write(&path, record.to_string()).expect("record");
     let file = fs::OpenOptions::new().read(true).open(&path).expect("open");
+    #[expect(clippy::disallowed_methods, reason = "simulates a live turn")]
     file.lock().expect("lock");
     file
 }
 
 /// The actor comes from `$MDKG_ACTOR` when there's no `--as`, as for
 /// every command.
+/// An agent lists the mail it sent, bodies and all, newest first, with no
+/// role and inside its own turn; another agent's sent mail stays closed to
+/// it.
+#[test]
+fn an_agent_lists_its_own_sent_mail_and_no_one_elses() {
+    let (_dir, repo) = repo();
+    send(&repo, "lane-a", "orchestrator", "handoff", "a1");
+    send(&repo, "lane-a", "lane-b", "question", "a2");
+    send(&repo, "lane-b", "lane-a", "note", "b1");
+    send(&repo, "lane-a", "orchestrator", "handoff", "a3");
+    ok(&repo, "orchestrator", &["msg", "inbox"]);
+    ok(&repo, "orchestrator", &["msg", "ack", "a1"]);
+
+    // `--from <itself>` and `--mine` read the same: its own sends, newest
+    // first, acked ones too (the default state is `any`), with bodies.
+    for args in [
+        &["msg", "list", "--from", "lane-a"][..],
+        &["msg", "list", "--mine"][..],
+    ] {
+        let out = ok(&repo, "lane-a", args);
+        assert_eq!(ids(&out), ["a3", "a2", "a1"], "{args:?}: {out}");
+        assert_eq!(message(&out, "a1")["parts"][0]["text"], "body", "{out}");
+    }
+    let out = ok(
+        &repo,
+        "lane-a",
+        &["msg", "list", "--mine", "--state", "unacked"],
+    );
+    assert_eq!(ids(&out), ["a3", "a2"], "{out}");
+    let out = ok(
+        &repo,
+        "lane-a",
+        &["msg", "list", "--mine", "--to", "lane-b"],
+    );
+    assert_eq!(ids(&out), ["a2"], "{out}");
+
+    // Pages go down from the newest: the cursor is the next `--before`.
+    let one = ok(&repo, "lane-a", &["msg", "list", "--mine", "--limit", "2"]);
+    assert_eq!(ids(&one), ["a3", "a2"], "{one}");
+    assert_eq!(one["data"]["more"], true, "{one}");
+    let cursor = one["data"]["cursor"].as_u64().expect("cursor").to_string();
+    let two = ok(
+        &repo,
+        "lane-a",
+        &["msg", "list", "--mine", "--limit", "2", "--before", &cursor],
+    );
+    assert_eq!(ids(&two), ["a1"], "{two}");
+    assert_eq!(two["data"]["more"], false, "{two}");
+    // The text names the same direction: `--before`, not `--after`.
+    let text = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        let out = isolated(&mut cmd)
+            .current_dir(&repo)
+            .arg("--root")
+            .arg(&repo)
+            .args(["--as", "lane-a"])
+            .args(args)
+            .output()
+            .expect("run mdkg");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).expect("utf-8")
+    };
+    let page = text(&["msg", "list", "--mine", "--limit", "2"]);
+    assert!(
+        page.contains(&format!("cursor {cursor} (more: pass --before)")),
+        "{page}"
+    );
+    let last = text(&["msg", "list", "--mine", "--limit", "2", "--before", &cursor]);
+    assert!(!last.contains("more:"), "{last}");
+
+    // Inside its own turn (the launcher's turn mark), as a lane looks up
+    // its own handoff.
+    let (code, out) = run_env(
+        &repo,
+        "lane-a",
+        &[("MDKG_RUN_TURN", "1"), ("MDKG_ACTOR", "lane-a")],
+        &["msg", "list", "--mine"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(ids(&out), ["a3", "a2", "a1"], "{out}");
+
+    // Another agent's sends, or its own with another's, are the role
+    // holder's read, which lane-a isn't.
+    for from in ["lane-b", "lane-a,lane-b"] {
+        let (code, out) = run(&repo, "lane-a", &["msg", "list", "--from", from]);
+        assert_eq!(
+            (code, code_of(&out).as_str()),
+            (5, "msg.not_holder"),
+            "{from}: {out}"
+        );
+        assert!(out["data"].is_null(), "{from}: {out}");
+    }
+    // A turn whose actor is lane-a can't read lane-b's as lane-b.
+    let (code, out) = run_env(
+        &repo,
+        "lane-b",
+        &[("MDKG_ACTOR", "lane-a")],
+        &["msg", "list", "--mine"],
+    );
+    assert_eq!(
+        (code, code_of(&out).as_str()),
+        (1, "api.actor_not_allowed"),
+        "{out}"
+    );
+    assert!(out["data"].is_null(), "{out}");
+    // `--before` pages only one's own sent mail; `--mine` isn't a
+    // person's.
+    let (code, out) = run(&repo, "human:peer", &["msg", "list", "--mine"]);
+    assert_eq!(
+        (code, code_of(&out).as_str()),
+        (1, "usage.invalid_arguments"),
+        "{out}"
+    );
+    let (code, out) = run(&repo, "lane-a", &["msg", "list", "--before", "9"]);
+    assert_eq!(
+        (code, code_of(&out).as_str()),
+        (1, "usage.invalid_arguments"),
+        "{out}"
+    );
+}
+
 #[test]
 fn a_person_named_by_mdkg_actor_lists() {
     let (_dir, repo) = repo();
@@ -401,11 +528,11 @@ fn a_person_named_by_mdkg_actor_lists() {
         let envelope: Value = serde_json::from_slice(&out.stdout).expect("JSON");
         (out.status.code().unwrap_or(-1), envelope)
     };
-    let (code, out) = run_as_env("human:nick");
+    let (code, out) = run_as_env("human:peer");
     assert_eq!(code, 0, "{out}");
     assert_eq!(ids(&out), ["q1"]);
     let (code, out) = run_as_env("lane-a");
-    assert_eq!((code, code_of(&out).as_str()), (1, "api.actor_not_allowed"));
+    assert_eq!((code, code_of(&out).as_str()), (5, "msg.not_holder"));
 }
 
 #[test]
@@ -420,7 +547,7 @@ fn a_list_leaves_the_store_bytes_unchanged() {
         &["msg", "list", "--state", "any", "--kind", "question"][..],
         &["msg", "list", "--to", "orchestrator"][..],
     ] {
-        ok(&repo, "human:nick", args);
+        ok(&repo, "human:peer", args);
         assert_eq!(store_files(&repo), before, "{args:?}");
     }
     // Nothing was marked shown: the recipient can't ack what it never saw.
@@ -496,14 +623,14 @@ fn a_lead_read_marks_only_what_it_delivers() {
 #[test]
 fn a_person_marks_what_their_client_showed_then_acks_by_id() {
     let (_dir, repo) = repo();
-    send(&repo, "lane-a", "human:nick", "question", "p1");
-    let listed = ok(&repo, "human:nick", &["msg", "list", "--to", "human:nick"]);
+    send(&repo, "lane-a", "human:peer", "question", "p1");
+    let listed = ok(&repo, "human:peer", &["msg", "list", "--to", "human:peer"]);
     assert_eq!(ids(&listed), ["p1"]);
     let m = &listed["data"]["messages"][0];
     let seq = m["seq"].as_u64().expect("seq");
     let digest = m["digest"].as_str().expect("digest");
     // Read without a mark: the ack is refused.
-    let (code, out) = run(&repo, "human:nick", &["msg", "ack", "p1"]);
+    let (code, out) = run(&repo, "human:peer", &["msg", "ack", "p1"]);
     assert_eq!(
         (code, code_of(&out).as_str()),
         (5, "msg.not_shown"),
@@ -519,11 +646,11 @@ fn a_person_marks_what_their_client_showed_then_acks_by_id() {
     let wrong = format!("{seq}/sha256:{}/p1", "0".repeat(64));
     let marked = ok(
         &repo,
-        "human:nick",
+        "human:peer",
         &["msg", "inbox", "--mark-shown", &wrong],
     );
     assert!(ids(&marked).is_empty(), "{marked}");
-    let (code, out) = run(&repo, "human:nick", &["msg", "ack", "p1"]);
+    let (code, out) = run(&repo, "human:peer", &["msg", "ack", "p1"]);
     assert_eq!(
         (code, code_of(&out).as_str()),
         (5, "msg.not_shown"),
@@ -533,9 +660,620 @@ fn a_person_marks_what_their_client_showed_then_acks_by_id() {
     let shown = format!("{seq}/{digest}/p1");
     ok(
         &repo,
-        "human:nick",
+        "human:peer",
         &["msg", "inbox", "--mark-shown", &shown],
     );
-    let acked = ok(&repo, "human:nick", &["msg", "ack", "p1"]);
+    let acked = ok(&repo, "human:peer", &["msg", "ack", "p1"]);
     assert_eq!(acked["data"]["acked"][0]["messageId"], "p1", "{acked}");
+}
+
+/// A graph whose committed config defines `agents`.
+fn repo_with_agents(agents: Value) -> (Scratch, PathBuf) {
+    let (dir, repo) = repo();
+    let path = repo.join(".mdkg/config.json");
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(&path).expect("config")).expect("json");
+    config["agents"] = agents;
+    fs::write(&path, serde_json::to_vec_pretty(&config).expect("json")).expect("write");
+    sh(&repo, &["commit", "-q", "-am", "agents"]);
+    (dir, repo)
+}
+
+fn health_agents(out: &Value) -> Vec<String> {
+    out["data"]["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a["agent"].as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn mail_health_counts_each_agents_unacked_mail_for_its_reports_to_and_coordinators() {
+    let (_dir, repo) = repo_with_agents(serde_json::json!({
+        "lane-a": {"harness": "claude", "role": "worker", "reports_to": "lead"},
+        "lane-b": {"harness": "codex", "role": "worker", "reports_to": "lead"},
+        "lane-c": {"harness": "opencode", "role": "worker"}
+    }));
+    for (from, to, kind, id) in [
+        ("orchestrator", "lane-a", "question", "health-q1"),
+        ("lead", "lane-a", "note", "health-n1"),
+        ("lane-c", "lane-a", "question", "health-q2"),
+        ("lane-a", "lane-b", "handoff", "health-h1"),
+    ] {
+        ok(
+            &repo,
+            from,
+            &[
+                "msg",
+                "send",
+                "--to",
+                to,
+                "--kind",
+                kind,
+                "--id",
+                id,
+                "--text",
+                "SYNTHETIC_BODY",
+            ],
+        );
+    }
+    // The holder of role:orchestrator; its claim is the last write.
+    ok(&repo, "boss", &["claim", "role:orchestrator"]);
+    let before = store_files(&repo);
+
+    // Its reports_to sees its two agents, by kind, with no message in it.
+    let out = ok(&repo, "lead", &["msg", "health"]);
+    assert_eq!(out["schema"], "mdkg.msg.health.v1");
+    assert_eq!(out["data"]["reader"], "lead");
+    assert_eq!(out["data"]["access"], "reports_to");
+    assert_eq!(health_agents(&out), ["lane-a", "lane-b"]);
+    let a = &out["data"]["agents"][0];
+    assert_eq!(a["reports_to"], "lead");
+    assert_eq!(a["unacked"], 3);
+    assert!(a["oldest_age_ms"].is_u64(), "{a}");
+    assert!(
+        a["oldest_sent_at"]
+            .as_str()
+            .is_some_and(|t| t.ends_with('Z')),
+        "{a}"
+    );
+    let kinds: Vec<(&str, u64)> = a["kinds"]
+        .as_array()
+        .expect("kinds")
+        .iter()
+        .map(|k| (k["kind"].as_str().unwrap(), k["unacked"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(kinds, [("note", 1), ("question", 2)]);
+    assert_eq!(out["data"]["agents"][1]["unacked"], 1);
+    let text = out.to_string();
+    for hidden in ["SYNTHETIC_BODY", "health-q1", "health-h1", "boss", "parts"] {
+        assert!(!text.contains(hidden), "{hidden} shown: {text}");
+    }
+    // Narrowed to one of its agents.
+    let out = ok(&repo, "lead", &["msg", "health", "--agent", "lane-b"]);
+    assert_eq!(health_agents(&out), ["lane-b"]);
+    assert_eq!(out["data"]["agents"][0]["kinds"][0]["kind"], "handoff");
+
+    // No reports_to means orchestrator's, even without the role's lease.
+    let out = ok(&repo, "orchestrator", &["msg", "health"]);
+    assert_eq!(out["data"]["access"], "reports_to");
+    assert_eq!(health_agents(&out), ["lane-c"]);
+    assert_eq!(out["data"]["agents"][0]["unacked"], 0);
+    assert_eq!(out["data"]["agents"][0]["oldest_age_ms"], Value::Null);
+    assert_eq!(out["data"]["agents"][0]["kinds"], serde_json::json!([]));
+
+    // The holder of role:orchestrator, and a person, see every agent.
+    let out = ok(&repo, "boss", &["msg", "health"]);
+    assert_eq!(out["data"]["access"], "coordinator");
+    assert_eq!(health_agents(&out), ["lane-a", "lane-b", "lane-c"]);
+    let out = ok(&repo, "human:peer", &["msg", "health"]);
+    assert_eq!(out["data"]["access"], "person");
+    assert_eq!(health_agents(&out), ["lane-a", "lane-b", "lane-c"]);
+
+    // Refused: an agent nobody reports to, an agent its reader doesn't
+    // see, and a person inside an agent's turn.
+    for (actor, args, code) in [
+        ("lane-a", &["msg", "health"][..], "api.actor_not_allowed"),
+        (
+            "lead",
+            &["msg", "health", "--agent", "lane-c"][..],
+            "api.actor_not_allowed",
+        ),
+        (
+            "lead",
+            &["msg", "health", "--agent", "nobody"][..],
+            "api.actor_not_allowed",
+        ),
+    ] {
+        let (exit, out) = run(&repo, actor, args);
+        assert_eq!((exit, code_of(&out).as_str()), (1, code), "{actor}: {out}");
+        assert!(out["data"].is_null(), "{out}");
+    }
+    let (exit, out) = run_env(
+        &repo,
+        "human:peer",
+        &[("MDKG_RUN_TURN", "1")],
+        &["msg", "health"],
+    );
+    assert_eq!((exit, code_of(&out).as_str()), (1, "run.turn_active"));
+
+    // Only the committed definitions count: an uncommitted edit that makes
+    // lane-c report to `stranger` grants it nothing.
+    let path = repo.join(".mdkg/config.json");
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(&path).expect("config")).expect("json");
+    config["agents"]["lane-c"]["reports_to"] = "stranger".into();
+    fs::write(&path, serde_json::to_vec_pretty(&config).expect("json")).expect("write");
+    let (exit, out) = run(&repo, "stranger", &["msg", "health"]);
+    assert_eq!(
+        (exit, code_of(&out).as_str()),
+        (1, "api.actor_not_allowed"),
+        "{out}"
+    );
+
+    // Nothing was acked, marked shown or purged: the store is as it was,
+    // and lane-a's mail is all still there.
+    assert_eq!(store_files(&repo), before);
+    let inbox = ok(&repo, "lane-a", &["msg", "inbox", "--no-mark"]);
+    assert_eq!(ids(&inbox), ["health-q1", "health-n1", "health-q2"]);
+}
+
+#[test]
+fn mail_health_reads_the_selected_graphs_agents_not_the_top_levels() {
+    // Two graphs in one repository: the top-level one, and one in `sub/`
+    // with its own agents. Both report to `lead`.
+    let (_dir, repo) = repo_with_agents(serde_json::json!({
+        "top-lane": {"harness": "claude", "role": "worker", "reports_to": "lead"}
+    }));
+    let sub = repo.join("sub");
+    let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
+    fs::create_dir_all(&sub).expect("sub");
+    copy_tree(&conformance.join("base"), &sub);
+    copy_tree(&conformance.join("cases/g01-valid-basic"), &sub);
+    fs::remove_file(sub.join("commands")).ok();
+    fs::remove_file(sub.join("README.md")).ok();
+    let path = sub.join(".mdkg/config.json");
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(&path).expect("config")).expect("json");
+    config["agents"] = serde_json::json!({
+        "sub-lane": {"harness": "codex", "role": "worker", "reports_to": "lead"},
+        "sub-other": {"harness": "opencode", "role": "worker", "reports_to": "sub-lead"}
+    });
+    fs::write(&path, serde_json::to_vec_pretty(&config).expect("json")).expect("write");
+    sh(&repo, &["add", "sub"]);
+    sh(&repo, &["commit", "-q", "-m", "nested graph"]);
+    send(&sub, "lead", "sub-lane", "question", "health-sub-q1");
+
+    // From the nested graph, its own agents, with the mail sent there.
+    let out = ok(&sub, "lead", &["msg", "health"]);
+    assert_eq!(health_agents(&out), ["sub-lane"], "{out}");
+    assert_eq!(out["data"]["agents"][0]["unacked"], 1, "{out}");
+    let out = ok(&sub, "sub-lead", &["msg", "health"]);
+    assert_eq!(health_agents(&out), ["sub-other"], "{out}");
+    let out = ok(&sub, "human:peer", &["msg", "health"]);
+    assert_eq!(health_agents(&out), ["sub-lane", "sub-other"], "{out}");
+    let (exit, out) = run(&sub, "lead", &["msg", "health", "--agent", "top-lane"]);
+    assert_eq!(
+        (exit, code_of(&out).as_str()),
+        (1, "api.actor_not_allowed"),
+        "{out}"
+    );
+    // From the top-level graph, only its own.
+    let out = ok(&repo, "lead", &["msg", "health"]);
+    assert_eq!(health_agents(&out), ["top-lane"], "{out}");
+    let (exit, out) = run(&repo, "sub-lead", &["msg", "health"]);
+    assert_eq!(
+        (exit, code_of(&out).as_str()),
+        (1, "api.actor_not_allowed"),
+        "{out}"
+    );
+}
+
+#[test]
+fn msg_stats_adds_unanswered_questions_to_each_agents_health() {
+    let (_dir, repo) = repo_with_agents(serde_json::json!({
+        "lane-a": {"harness": "claude", "role": "worker", "reports_to": "lead"},
+        "lane-b": {"harness": "codex", "role": "worker", "reports_to": "lead"},
+        "lane-c": {"harness": "opencode", "role": "worker", "reports_to": "lead"}
+    }));
+    for (to, kind, id) in [
+        ("lane-a", "question", "stats-q1"),
+        ("lane-a", "question", "stats-q2"),
+        ("lane-a", "note", "stats-n1"),
+        ("lane-b", "question", "stats-q3"),
+    ] {
+        ok(
+            &repo,
+            "lead",
+            &[
+                "msg",
+                "send",
+                "--to",
+                to,
+                "--kind",
+                kind,
+                "--id",
+                id,
+                "--text",
+                "SYNTHETIC_BODY",
+            ],
+        );
+    }
+    // lane-a answers q1; lane-b acks q3 without answering it.
+    ok(&repo, "lane-a", &["msg", "inbox"]);
+    ok(
+        &repo,
+        "lane-a",
+        &[
+            "msg",
+            "send",
+            "--to",
+            "lead",
+            "--kind",
+            "note",
+            "--id",
+            "stats-r1",
+            "--reply-to",
+            "stats-q1",
+            "--text",
+            "SYNTHETIC_BODY",
+        ],
+    );
+    ok(&repo, "lane-b", &["msg", "inbox"]);
+    ok(&repo, "lane-b", &["msg", "ack", "stats-q3"]);
+    let before = store_files(&repo);
+
+    let out = ok(&repo, "lead", &["msg", "stats"]);
+    assert_eq!(out["schema"], "mdkg.msg.stats.v1");
+    assert_eq!(out["data"]["access"], "reports_to");
+    assert_eq!(health_agents(&out), ["lane-a", "lane-b", "lane-c"]);
+    let unanswered = |i: usize| -> Vec<(String, u64, bool)> {
+        out["data"]["agents"][i]["unanswered"]
+            .as_array()
+            .expect("unanswered")
+            .iter()
+            .map(|k| {
+                (
+                    k["kind"].as_str().unwrap().to_string(),
+                    k["unanswered"].as_u64().unwrap(),
+                    k["oldest_age_ms"].is_u64() && k["oldest_sent_at"].is_string(),
+                )
+            })
+            .collect()
+    };
+    let row = |kind: &str, n: u64, aged: bool| (kind.to_string(), n, aged);
+    // lane-a: q2 still open (q1 answered), with three unacked as health says.
+    assert_eq!(
+        unanswered(0),
+        [row("decision", 0, false), row("question", 1, true)]
+    );
+    assert_eq!(out["data"]["agents"][0]["unacked"], 3);
+    assert!(out["data"]["agents"][0]["kinds"].is_array());
+    // lane-b: acked is not answered.
+    assert_eq!(
+        unanswered(1),
+        [row("decision", 0, false), row("question", 1, true)]
+    );
+    assert_eq!(out["data"]["agents"][1]["unacked"], 0);
+    // lane-c: nothing.
+    assert_eq!(
+        unanswered(2),
+        [row("decision", 0, false), row("question", 0, false)]
+    );
+    assert_eq!(
+        out["data"]["agents"][2]["unanswered"][1]["oldest_age_ms"],
+        Value::Null
+    );
+    let text = out.to_string();
+    for hidden in ["SYNTHETIC_BODY", "stats-q", "stats-r1"] {
+        assert!(!text.contains(hidden), "{hidden} shown: {text}");
+    }
+    // The same readers as health: an agent nobody reports to is refused.
+    let (exit, refused) = run(&repo, "lane-a", &["msg", "stats"]);
+    assert_eq!(
+        (exit, code_of(&refused).as_str()),
+        (1, "api.actor_not_allowed"),
+        "{refused}"
+    );
+    let person = ok(&repo, "human:peer", &["msg", "stats", "--agent", "lane-b"]);
+    assert_eq!(health_agents(&person), ["lane-b"]);
+    // Read-only.
+    assert_eq!(store_files(&repo), before);
+
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(&repo)
+        .args(["--as", "lead", "msg", "stats", "--agent", "lane-a"])
+        .output()
+        .expect("run mdkg");
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.starts_with("lane-a: 3 unacked, oldest "), "{text}");
+    assert!(
+        text.contains("  unanswered: decision 0, question 1 (oldest "),
+        "{text}"
+    );
+}
+
+#[test]
+fn mail_health_text_names_counts_only() {
+    let (_dir, repo) = repo_with_agents(serde_json::json!({
+        "lane-a": {"harness": "claude", "role": "worker", "reports_to": "lead"}
+    }));
+    send(&repo, "lead", "lane-a", "question", "health-q1");
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(&repo)
+        .args(["--as", "lead", "msg", "health"])
+        .output()
+        .expect("run mdkg");
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.starts_with("lane-a: 1 unacked, oldest "), "{text}");
+    assert!(text.contains("(question 1)"), "{text}");
+    assert!(
+        !text.contains("body") && !text.contains("health-q1"),
+        "{text}"
+    );
+}
+
+/// Mail held here for another graph's actor.
+const ELSEWHERE: &str = "graph:01a1c000-0000-7000-8000-0000000000ab/lane";
+
+fn message<'a>(envelope: &'a Value, id: &str) -> &'a Value {
+    envelope["data"]["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|m| m["messageId"] == id)
+        .unwrap_or_else(|| panic!("{id} listed: {envelope}"))
+}
+
+/// The role reads design (2026-11-12) R4-R7 and R10: the holder of
+/// `role:orchestrator`, outside an agent's turn, lists every mailbox of
+/// this graph read-only, as metadata, and one body at a time by id; mail
+/// held for another graph stays out. Without the role, inside a turn or
+/// after releasing it, refused.
+#[test]
+fn the_orchestrator_role_holder_lists_this_graphs_mail_as_metadata() {
+    let (_dir, repo) = repo();
+    send(&repo, "lane-a", "lane-b", "question", "q1");
+    send(&repo, "lane-b", ELSEWHERE, "note", "away");
+    ok(&repo, "lane-b", &["msg", "inbox"]);
+    ok(
+        &repo,
+        "lane-b",
+        &["msg", "ack", "q1", "--outcome", "shipped in the morning"],
+    );
+    send(&repo, "lane-a", "lane-c", "note", "n1");
+    // Without the role.
+    let (code, out) = run(&repo, "boss", &["msg", "list"]);
+    assert_eq!(
+        (code, code_of(&out).as_str()),
+        (5, "msg.not_holder"),
+        "{out}"
+    );
+    assert!(out["data"].is_null());
+
+    ok(&repo, "boss", &["claim", "role:orchestrator"]);
+    let before = store_files(&repo);
+    let out = ok(&repo, "boss", &["msg", "list", "--state", "any"]);
+    assert_eq!(ids(&out), ["q1", "n1"], "another graph's mail stays out");
+    let q1 = message(&out, "q1");
+    assert_eq!(q1["sender"], "lane-a");
+    assert_eq!(q1["kind"], "question");
+    assert_eq!(q1["body"], "withheld");
+    for absent in ["parts", "digest", "size", "text"] {
+        assert!(q1.get(absent).is_none(), "{absent}: {q1}");
+    }
+    assert_eq!(q1["deliveries"][0]["state"], "acked");
+    assert_eq!(q1["deliveries"][0]["ackedBy"], "lane-b");
+    assert_eq!(q1["deliveries"][0]["outcome"], "present");
+    // One message whole, by id.
+    let whole = ok(
+        &repo,
+        "boss",
+        &["msg", "list", "--state", "any", "--body", "q1"],
+    );
+    assert_eq!(ids(&whole), ["q1"]);
+    let q1 = message(&whole, "q1");
+    assert_eq!(q1["parts"][0]["text"], "body");
+    assert_eq!(q1["body"], "present");
+    assert_eq!(q1["deliveries"][0]["outcome"], "shipped in the morning");
+    // Another graph's mail, by id or by scope.
+    let away = ok(
+        &repo,
+        "boss",
+        &["msg", "list", "--state", "any", "--body", "away"],
+    );
+    assert!(ids(&away).is_empty(), "{away}");
+    let (code, out) = run(&repo, "boss", &["msg", "list", "--to", ELSEWHERE]);
+    assert_eq!(
+        (code, code_of(&out).as_str()),
+        (5, "msg.not_holder"),
+        "{out}"
+    );
+    // Read-only (R5): the store's bytes are unchanged, so nothing was
+    // marked, acked or rung; lane-c still can't ack what it never saw.
+    assert_eq!(store_files(&repo), before);
+    let out = ok(&repo, "lane-c", &["msg", "ack", "--through", "1000"]);
+    assert_eq!(out["data"]["acked"], serde_json::json!([]));
+    assert_eq!(out["data"]["skipped"][0]["reason"], "not_shown");
+    // A person's list is as before: every body, every graph's mail, and
+    // --body isn't theirs.
+    let person = ok(&repo, "human:peer", &["msg", "list", "--state", "any"]);
+    assert_eq!(ids(&person), ["q1", "away", "n1"]);
+    assert_eq!(message(&person, "q1")["parts"][0]["text"], "body");
+    let (code, out) = run(&repo, "human:peer", &["msg", "list", "--body", "q1"]);
+    assert_eq!(
+        (code, code_of(&out).as_str()),
+        (1, "usage.invalid_arguments"),
+        "{out}"
+    );
+    // Inside an agent's turn (its mark, as Claude, Codex and OpenCode
+    // turns all carry it), refused before the store is read.
+    let (code, out) = run_env(&repo, "boss", &[("MDKG_RUN_TURN", "1")], &["msg", "list"]);
+    assert_eq!(
+        (code, code_of(&out).as_str()),
+        (1, "run.turn_active"),
+        "{out}"
+    );
+    // Once released, refused again.
+    ok(&repo, "boss", &["release", "role:orchestrator"]);
+    let (code, out) = run(&repo, "boss", &["msg", "list"]);
+    assert_eq!(
+        (code, code_of(&out).as_str()),
+        (5, "msg.not_holder"),
+        "{out}"
+    );
+}
+
+/// R6: the role is a lease in one graph's coordinator, so it reads only
+/// that graph's mail: holding it in one repository opens no other.
+#[test]
+fn the_role_reads_only_the_graph_whose_role_it_holds() {
+    let (_other_dir, other) = repo();
+    let (_dir, repo) = repo();
+    send(&other, "lane-a", "lane-b", "note", "o1");
+    ok(&repo, "boss", &["claim", "role:orchestrator"]);
+    ok(&repo, "boss", &["msg", "list"]);
+    let (code, out) = run(&other, "boss", &["msg", "list"]);
+    assert_eq!(
+        (code, code_of(&out).as_str()),
+        (5, "msg.not_holder"),
+        "{out}"
+    );
+}
+
+/// The role reads design (2026-11-12) R1-R3: the holder of
+/// `role:orchestrator` reads, waits on and acks mailbox `orchestrator` by
+/// naming it, as itself; its own inbox and its sends are unchanged; no
+/// other role opens a mailbox named like it.
+#[test]
+fn the_role_holder_reads_and_acks_the_orchestrator_mailbox_by_name() {
+    let (_dir, repo) = repo();
+    let q1 = send(&repo, "lane-a", "orchestrator", "question", "q1");
+    // R2: without the role, no read and no ack.
+    for args in [
+        &["msg", "inbox", "--mailbox", "orchestrator"][..],
+        &["msg", "ack", "q1", "--mailbox", "orchestrator"][..],
+        &[
+            "msg",
+            "forward",
+            "q1",
+            "--to",
+            "lane-a",
+            "--mailbox",
+            "orchestrator",
+        ][..],
+    ] {
+        let (code, out) = run(&repo, "omni", args);
+        assert_eq!(
+            (code, code_of(&out).as_str()),
+            (5, "msg.not_holder"),
+            "{args:?}: {out}"
+        );
+    }
+    ok(&repo, "omni", &["claim", "role:orchestrator"]);
+    // Inside an agent's turn, refused.
+    for args in [
+        &["msg", "inbox", "--mailbox", "orchestrator"][..],
+        &["msg", "ack", "q1", "--mailbox", "orchestrator"][..],
+        &[
+            "msg",
+            "forward",
+            "q1",
+            "--to",
+            "lane-a",
+            "--mailbox",
+            "orchestrator",
+        ][..],
+    ] {
+        let (code, out) = run_env(&repo, "omni", &[("MDKG_RUN_TURN", "1")], args);
+        assert_eq!(
+            (code, code_of(&out).as_str()),
+            (1, "run.turn_active"),
+            "{args:?}: {out}"
+        );
+    }
+    // Its own inbox doesn't take in the mailbox.
+    assert!(ids(&ok(&repo, "omni", &["msg", "inbox"])).is_empty());
+    // R1: read by name, then acked as itself.
+    let read = ok(
+        &repo,
+        "omni",
+        &["msg", "inbox", "--mailbox", "orchestrator"],
+    );
+    assert_eq!(ids(&read), ["q1"]);
+    let acked = ok(
+        &repo,
+        "omni",
+        &["msg", "ack", "q1", "--mailbox", "orchestrator"],
+    );
+    assert_eq!(
+        acked["data"]["acked"][0]["mailbox"], "orchestrator",
+        "{acked}"
+    );
+    let listed = ok(&repo, "human:peer", &["msg", "list", "--state", "any"]);
+    let delivery = &message(&listed, "q1")["deliveries"][0];
+    assert_eq!(delivery["mailbox"], "orchestrator");
+    assert_eq!(delivery["ackedBy"], "omni");
+    // A wait on it returns new mail.
+    send(&repo, "lane-a", "orchestrator", "question", "q2");
+    let after = q1["seq"].as_u64().expect("seq").to_string();
+    let waited = ok(
+        &repo,
+        "omni",
+        &[
+            "msg",
+            "wait",
+            "--mailbox",
+            "orchestrator",
+            "--after",
+            &after,
+            "--timeout",
+            "10",
+        ],
+    );
+    assert_eq!(ids(&waited), ["q2"]);
+    // A forward from it by role acks the source as the holder (review 1).
+    let forwarded = ok(
+        &repo,
+        "omni",
+        &[
+            "msg",
+            "forward",
+            "q2",
+            "--to",
+            "lane-a",
+            "--mailbox",
+            "orchestrator",
+        ],
+    );
+    assert_eq!(
+        forwarded["data"]["acked"][0]["mailbox"], "orchestrator",
+        "{forwarded}"
+    );
+    // R3: a send is from the holder's own actor.
+    let sent = send(&repo, "omni", "lane-a", "note", "n1");
+    assert_eq!(sent["sender"], "omni");
+    // Only mailbox `orchestrator` opens by role.
+    ok(&repo, "omni", &["claim", "role:lane-a"]);
+    let (code, out) = run(&repo, "omni", &["msg", "inbox", "--mailbox", "lane-a"]);
+    assert_eq!(
+        (code, code_of(&out).as_str()),
+        (5, "msg.not_holder"),
+        "{out}"
+    );
+    // Once released, refused again.
+    ok(&repo, "omni", &["release", "role:orchestrator"]);
+    let (code, out) = run(
+        &repo,
+        "omni",
+        &["msg", "inbox", "--mailbox", "orchestrator"],
+    );
+    assert_eq!(
+        (code, code_of(&out).as_str()),
+        (5, "msg.not_holder"),
+        "{out}"
+    );
 }

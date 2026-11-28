@@ -1,5 +1,5 @@
-//! Full-text search: FTS5 over ids, titles, fields and bodies, ranked by
-//! BM25.
+//! Full-text search: FTS5 over ids, titles, fields, bodies and the text a
+//! pointer node's source keys name, ranked by BM25.
 //!
 //! A query is words; every word must match, as the start of a word in the
 //! text (`pars` finds "parser"). Words are always quoted for FTS5, so no
@@ -9,9 +9,10 @@ use rusqlite::params;
 
 use crate::store::{Db, IndexError};
 
-/// BM25 column weights: id, title, fields, body. A word in a title counts
-/// for ten in a body.
-const WEIGHTS: (f64, f64, f64, f64) = (4.0, 10.0, 3.0, 1.0);
+/// BM25 column weights: id, title, fields, body, source. A word in a
+/// title counts for ten in a body, and one in a pointer node's source text
+/// for half: the node's own words describe it best.
+const WEIGHTS: [f64; 5] = [4.0, 10.0, 3.0, 1.0, 0.5];
 
 /// Words a snippet shows around the matches.
 const SNIPPET_TOKENS: i64 = 16;
@@ -55,14 +56,14 @@ pub fn search(db: &Db, text: &str) -> Result<Vec<Hit>, IndexError> {
     let Some(expr) = fts_query(text) else {
         return Ok(Vec::new());
     };
-    let (a, b, c, d) = WEIGHTS;
+    let [a, b, c, d, e] = WEIGHTS;
     let mut stmt = db.conn().prepare_cached(
-        "SELECT n.qid, bm25(fts, ?2, ?3, ?4, ?5) AS rank \
+        "SELECT n.qid, bm25(fts, ?2, ?3, ?4, ?5, ?6) AS rank \
          FROM fts JOIN nodes n ON n.rowid = fts.rowid \
          WHERE fts MATCH ?1 ORDER BY rank, n.qid",
     )?;
     let hits = stmt
-        .query_map(params![expr, a, b, c, d], |r| {
+        .query_map(params![expr, a, b, c, d, e], |r| {
             Ok(Hit {
                 qid: r.get(0)?,
                 score: -r.get::<_, f64>(1)?,
@@ -74,7 +75,8 @@ pub fn search(db: &Db, text: &str) -> Result<Vec<Hit>, IndexError> {
 
 /// The best passage of one matching node's body, matches marked with
 /// [`MARK`]. `None` when the body has no match (the words matched its id,
-/// title or fields).
+/// title, fields or source text: a snippet never shows source text, which
+/// would read as the node's own words).
 pub fn snippet(db: &Db, text: &str, qid: &str) -> Result<Option<String>, IndexError> {
     let Some(expr) = fts_query(text) else {
         return Ok(None);

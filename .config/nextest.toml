@@ -1,0 +1,89 @@
+# cargo-nextest configuration (decided 2026-10-30: nextest is the test runner for
+# `xtask check` and the lanes; doctests stay on `cargo test --doc`).
+#
+# nextest runs every test in its own process and every binary's tests in one
+# pool, so a slow binary no longer holds up the ones after it.
+
+[profile.default]
+# A test that runs 60s without finishing is reported as slow; after three such
+# periods (3 min) nextest kills it, and any process it leaked, and fails the
+# run. A hung test then costs minutes instead of the whole run.
+slow-timeout = { period = "60s", terminate-after = 3 }
+# Keep going after a failure, so one broken test doesn't hide the rest.
+fail-fast = false
+# Treat descendants retaining capture pipes after a test exits as a failed test.
+leak-timeout = { period = "100ms", result = "fail" }
+# No retries in the lanes' runs: a flaky test stays visible instead of
+# passing on a second try. The merge wave's full check retries instead
+# ([profile.wave-check] below).
+retries = 0
+# Per-test processes get their own machine-wide pool of 16 (ops slot.py),
+# apart from the 4 run slots a plain `cargo test` binary takes. One run takes
+# at most half that pool, so a second run on the machine (another lane's, or
+# the wave check) still gets processes; the slots cap the total.
+test-threads = 8
+
+# JUnit output, for profiling runs (`cargo nextest run --workspace`). It's
+# written to target/nextest/default/junit.xml in the checkout being run, which
+# git ignores. With nextest 0.9.150 it landed there even with CARGO_TARGET_DIR
+# pointing elsewhere (2026-10-31 profile run). Every run overwrites it, so take
+# it from a checkout no other run uses.
+[profile.default.junit]
+path = "junit.xml"
+
+# Six minutes before the kill for the targets whose healthy tests come near
+# three. In the 2026-10-31 profile run at load average 57-102, every target
+# here had a test that passed in 100-168s or was killed at 180s; the next
+# slowest target's longest test took 80s. The walk-budget tests left this list
+# (F140): they now trip a lowered entry limit in seconds. Everything else keeps
+# 3 minutes, so a hung test still shows up quickly.
+[[profile.default.overrides]]
+filter = '''
+binary_id(mdkg::agents) | binary_id(mdkg::agent_layers) | binary_id(mdkg::run)
+| binary_id(mdkg::receiver) | binary_id(mdkg::receipts) | binary_id(mdkg::hook)
+| binary_id(mdkg::effort_recovery) | binary_id(mdkg::migrate)
+| binary_id(mdkg::decisions) | binary_id(mdkg::init_guide)
+| (binary_id(mdkg-graph) & test(=refwrite::tests::process_crash_at_every_plumbing_boundary_plus_failed_write_is_exactly_once))
+| (binary_id(mdkg-run) & test(=orchestration::runtime::tests::projections_remain_authored_when_optional_layers_change_them))
+'''
+slow-timeout = { period = "60s", terminate-after = 6 }
+
+# Two slots each for the binaries whose tests run the CLI's own deadlines
+# against a busy machine: under a full-suite load they failed the check and
+# passed when rerun alone (friction F152, F158). The receiver's dispatcher
+# gives each lease renewal (an `mdkg renew` subprocess) 5 s and reports the
+# wake not_sent past it; the agents tests run whole supervisors and their
+# turns; init_guide runs the published setup recipe end to end. Counting them
+# double keeps fewer processes running beside them, so their deadlines are
+# measured on a less crowded machine. The deadlines are product behaviour, so
+# the tests get room rather than longer budgets. A test matched by both
+# overrides takes each setting from the one that sets it.
+[[profile.default.overrides]]
+filter = 'binary_id(mdkg::agents) | binary_id(mdkg::receiver) | binary_id(mdkg::init_guide)'
+threads-required = 2
+
+# The merge wave's full check: `xtask check`'s full run uses this profile
+# by default (NEXTEST_PROFILE=default turns it off, NEXTEST_PROFILE names
+# another). Full checks passed about half the
+# time, most failing on one or two timing tests. A failed test runs up to
+# twice more; one that passes on a retry passes the check and is still named:
+# a "TRY 2 PASS" line where it ran, a "FLAKY 2/3" line under the final summary
+# (final-status-level), and a <flakyFailure> under its testcase in junit.xml.
+# A test that fails all three tries fails the check as before. Everything
+# else is the default profile's: nextest profiles inherit its settings, and
+# the default profile's overrides apply to every profile. The lanes'
+# selective runs keep the default profile, with no retries.
+[profile.wave-check]
+retries = 2
+final-status-level = "flaky"
+
+# Where the default profile writes it (target/nextest/default/junit.xml), the
+# file the full check's record copies and its flake tooling reads.
+[profile.wave-check.junit]
+path = "../default/junit.xml"
+
+# No test groups: as of 2026-10-30 nothing in the workspace measurably conflicts
+# when its tests run in parallel, and each test already gets its own process.
+# Add `[[profile.default.overrides]]`/`[test-groups]` with `max-threads = 1`
+# only for a target whose tests share something a process boundary can't
+# separate (a fixed port, a machine-wide file), and name the evidence there.

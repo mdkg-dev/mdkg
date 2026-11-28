@@ -21,7 +21,7 @@
 //! the launcher the start line names is alive; interrupted, when the
 //! journal shows the harness was about to start; else not started.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -29,9 +29,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::journal;
-use crate::RunError;
-use crate::state;
+use mdkg_session::RunError;
+use mdkg_session::journal;
 
 pub const FILE: &str = "turns.jsonl";
 /// Past this many turns, the writer trims to [`KEEP`].
@@ -39,6 +38,8 @@ const TRIM_AT: usize = 2000;
 const KEEP: usize = 1000;
 /// The most the index file is read.
 const CAP: u64 = 64 << 20;
+/// Turns whose journals are kept, newest first, whatever their state.
+const RETAINED: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "line", rename_all = "snake_case")]
@@ -58,6 +59,16 @@ pub struct Start {
     pub host: String,
     pub pid: u32,
     pub pid_started_at: Option<String>,
+    /// Why a turn with no mail started on its own: `resumed_after_restart`
+    /// for a supervisor's resumed turn, `claimed_task` for one that starts
+    /// a task the last turn claimed. Absent for every other turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// Which session the turn started in, and why: `resumed`, or a fresh
+    /// one for `new_task`, `rotation`, `capacity` or `first_turn`
+    /// ([`super::session`]). Absent from an older build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_start: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,7 +97,7 @@ pub struct Index {
 }
 
 pub fn path(run_dir: &Path, agent: &str) -> PathBuf {
-    state::turns_dir(run_dir, agent).join(FILE)
+    mdkg_session::state::turns_dir(run_dir, agent).join(FILE)
 }
 
 fn parse(bytes: &[u8]) -> (Vec<Line>, bool) {
@@ -149,7 +160,7 @@ fn read_bytes(path: &Path) -> std::io::Result<Option<(Vec<u8>, u64)>> {
 
 /// The agent's committed index; empty when there's none.
 pub fn read(run_dir: &Path, agent: &str) -> Result<Index, RunError> {
-    state::check_name(agent)?;
+    mdkg_session::state::check_name(agent)?;
     let Some((bytes, inode)) = read_bytes(&path(run_dir, agent))
         .map_err(|e| RunError::io("can't read the turn index", e))?
     else {
@@ -193,9 +204,10 @@ impl Index {
 /// whole: a temp file, synced, renamed over the index, the folder synced.
 /// The appended line is synced before this returns.
 pub fn append(run_dir: &Path, agent: &str, line: &Line) -> Result<(), RunError> {
-    state::check_name(agent)?;
-    let dir = state::turns_dir(run_dir, agent);
-    create_folder(&dir).map_err(|e| RunError::io("can't create the turn folder", e))?;
+    mdkg_session::state::check_name(agent)?;
+    let dir = mdkg_session::state::turns_dir(run_dir, agent);
+    mdkg_session::state::create_folder(&dir)
+        .map_err(|e| RunError::io("can't create the turn folder", e))?;
     let path = dir.join(FILE);
     let io = |e| RunError::io("can't write the turn index", e);
     if let Some((bytes, _)) = read_bytes(&path).map_err(io)? {
@@ -225,13 +237,9 @@ pub fn append(run_dir: &Path, agent: &str, line: &Line) -> Result<(), RunError> 
         .and_then(|()| file.sync_all())
         .map_err(io)?;
     if created {
-        File::open(&dir).and_then(|d| d.sync_all()).map_err(io)?;
+        mdkg_format::fs::sync_dir(&dir).map_err(io)?;
     }
     Ok(())
-}
-
-pub(crate) fn create_folder(dir: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dir)
 }
 
 /// The newest [`KEEP`] turns whole, and every start without an end,
@@ -276,7 +284,7 @@ fn rewrite(path: &Path, lines: &[Line]) -> std::io::Result<()> {
         file.write_all(&bytes)?;
         file.sync_all()?;
         fs::rename(&tmp, path)?;
-        File::open(dir)?.sync_all()
+        mdkg_format::fs::sync_dir(dir)
     })();
     if write.is_err() {
         fs::remove_file(&tmp).ok();
@@ -289,8 +297,12 @@ fn rewrite(path: &Path, lines: &[Line]) -> std::io::Result<()> {
 pub fn launcher() -> (String, u32, Option<String>) {
     static STARTED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let pid = std::process::id();
-    let started = STARTED.get_or_init(|| super::started(pid).ok().flatten());
-    (super::this_host().unwrap_or_default(), pid, started.clone())
+    let started = STARTED.get_or_init(|| mdkg_session::host::started(pid).ok().flatten());
+    (
+        mdkg_session::host::this_host().unwrap_or_default(),
+        pid,
+        started.clone(),
+    )
 }
 
 /// A turn's state, derived from its evidence (A7 step 4).
@@ -308,7 +320,7 @@ pub struct Derived {
 pub fn receipt_path(run_dir: &Path, agent: &str, turn_id: &str) -> PathBuf {
     run_dir
         .join("receipts")
-        .join(state::file_name(agent))
+        .join(mdkg_session::state::file_name(agent))
         .join(format!("{turn_id}.txt"))
 }
 
@@ -357,7 +369,9 @@ pub fn turn_running(run_dir: &Path, agent: &str, start: &Start) -> bool {
 
 /// Whether the launcher the start line names is alive: its pid running
 /// here with the start time it recorded, or, with none recorded, its pid
-/// running. A `ps` that can't answer never proves it gone. The host isn't
+/// running. A process that can't be read in place (a sandbox, or
+/// another user's), or a pid that `kill(pid, 0)` still finds, never proves
+/// it gone. The host isn't
 /// compared (decision of 2026-11-04, Terra #18919): a host renamed during
 /// the turn keeps its launcher alive, and a launcher on another host is
 /// gone here unless a local process has its pid and start time.
@@ -368,9 +382,10 @@ pub fn turn_running(run_dir: &Path, agent: &str, start: &Start) -> bool {
 /// record that doesn't show the agent running doesn't end a turn whose
 /// launcher lives, since a failed write leaves the record behind.
 pub fn launcher_alive(start: &Start) -> bool {
-    match super::started(start.pid) {
+    match mdkg_session::host::started(start.pid) {
         Ok(Some(now)) => start.pid_started_at.as_deref().is_none_or(|s| s == now),
-        Ok(None) => false,
+        // No process read: gone only when `kill(pid, 0)` agrees.
+        Ok(None) => !mdkg_session::host::pid_absent(start.pid),
         Err(_) => true,
     }
 }
@@ -474,12 +489,41 @@ pub fn finalize_orphans(run_dir: &Path, agent: &str) -> Result<(), RunError> {
                 turn_id: entry.start.turn_id.clone(),
                 ended_at: derived
                     .ended_at
-                    .unwrap_or_else(|| crate::supervise::timestamp(state::now_ms())),
+                    .unwrap_or_else(|| mdkg_format::time::rfc3339_ms(mdkg_format::time::now_ms())),
                 outcome: derived.outcome.unwrap_or_else(|| "interrupted".into()),
             }),
         )?;
     }
     Ok(())
+}
+
+/// Deletes the journals beyond the agent's last [`RETAINED`] turns whose
+/// turns have a terminal record (an end line or a receipt), and those of
+/// turns the index no longer holds. Best effort: a journal left behind is
+/// removed next time.
+pub fn retain(run_dir: &Path, agent: &str, index: &Index) {
+    let Ok(entries) = fs::read_dir(journal::folder(run_dir, agent)) else {
+        return;
+    };
+    let mut numbers: Vec<u64> = index.entries.iter().map(|e| e.start.number).collect();
+    numbers.sort_unstable_by(|a, b| b.cmp(a));
+    let newest: Vec<u64> = numbers.into_iter().take(RETAINED).collect();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".events.jsonl")) else {
+            continue;
+        };
+        let keep = match index.find(id) {
+            Some(turn) => {
+                newest.contains(&turn.start.number)
+                    || (turn.end.is_none() && !receipt_path(run_dir, agent, id).exists())
+            }
+            None => false,
+        };
+        if !keep {
+            fs::remove_file(entry.path()).ok();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -494,9 +538,13 @@ pub(crate) mod tests {
             started_at: "2026-10-30T12:00:00.000Z".into(),
             supervisor_id: None,
             host: "h".into(),
-            // pid 1 runs, but never with this start time: a gone launcher.
-            pid: 1,
+            // This test runs, but never with this start time: a gone
+            // launcher. Not pid 1: another user's process can't be read in
+            // place, which never proves its launcher gone.
+            pid: std::process::id(),
             pid_started_at: Some("never".into()),
+            cause: None,
+            session_start: None,
         })
     }
 
@@ -620,7 +668,7 @@ pub(crate) mod tests {
     #[test]
     fn appending_past_the_limit_rewrites_the_file_and_numbering_continues() {
         let (_s, run) = scratch();
-        let dir = state::turns_dir(&run, "a");
+        let dir = mdkg_session::state::turns_dir(&run, "a");
         fs::create_dir_all(&dir).unwrap();
         let mut text = String::new();
         for n in 1..=(TRIM_AT as u64) {
@@ -656,6 +704,8 @@ pub(crate) mod tests {
             host,
             pid,
             pid_started_at,
+            cause: None,
+            session_start: None,
         };
         // This process is alive, but the agent is idle in its record: a turn
         // whose end was never written isn't running.
@@ -712,6 +762,8 @@ pub(crate) mod tests {
             host: host.clone(),
             pid,
             pid_started_at,
+            cause: None,
+            session_start: None,
         };
         let entry = |s: &Start| Entry {
             start: s.clone(),
@@ -760,7 +812,10 @@ pub(crate) mod tests {
             .output()
             .unwrap();
         let want = String::from_utf8(out.stdout).unwrap().trim().to_string();
-        assert_eq!(crate::turn::this_host().as_deref(), Some(want.as_str()));
+        assert_eq!(
+            mdkg_session::host::this_host().as_deref(),
+            Some(want.as_str())
+        );
         assert_eq!(launcher().0, want);
     }
 
@@ -778,9 +833,11 @@ pub(crate) mod tests {
             files: "turn-1".into(),
             started_at: String::new(),
             supervisor_id: None,
-            host: crate::turn::this_host().expect("this host"),
+            host: mdkg_session::host::this_host().expect("this host"),
             pid,
-            pid_started_at: crate::turn::started(pid).unwrap(),
+            pid_started_at: mdkg_session::host::started(pid).unwrap(),
+            cause: None,
+            session_start: None,
         };
         append(&run, "a", &Line::Start(s.clone())).unwrap();
         // Its lease lapsed and another launcher took it: the turn still runs.
@@ -879,5 +936,31 @@ pub(crate) mod tests {
         .unwrap();
         let d = derive(&run, "a", &closed, None, live);
         assert_eq!(d.outcome.as_deref(), Some("failed"));
+    }
+
+    #[test]
+    fn retention_keeps_the_last_three_and_any_turn_without_a_terminal_record() {
+        let scratch = crate::supervise::Scratch::new("turn-journal-retain");
+        let run = scratch.run_dir();
+        let ids: Vec<String> = (0..6).map(|_| uuid::Uuid::now_v7().to_string()).collect();
+        for (n, id) in ids.iter().enumerate() {
+            journal::Writer::create(&run, "a", id, n as u64 + 1).unwrap();
+            append(
+                &run,
+                "a",
+                &crate::turn::index::tests::start(id, n as u64 + 1),
+            )
+            .unwrap();
+            // The second turn is an orphan: no end line, no receipt.
+            if n != 1 {
+                append(&run, "a", &crate::turn::index::tests::end(id, "replied")).unwrap();
+            }
+        }
+        retain(&run, "a", &read(&run, "a").unwrap());
+        let kept: Vec<bool> = ids
+            .iter()
+            .map(|id| journal::path(&run, "a", id).exists())
+            .collect();
+        assert_eq!(kept, [false, true, false, true, true, true]);
     }
 }

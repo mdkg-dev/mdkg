@@ -2,14 +2,17 @@
 
 mdkg reads its authority — the committed `.mdkg/config.json`, agent
 definitions, designs and shared work — from git objects at one commit. In
-0.7.0 that commit was the head of a checkout: the graph was committed on a
-branch, usually `main`. Since 0.7.1 the graph can live on a **graph ref** of
-its own, so a repository doesn't need a code branch, or `main`, to carry it.
+checkout mode that commit is the head of a checkout: the graph is committed
+on a branch, usually `main`. In ref mode the graph lives on a **graph ref**
+of its own, so a repository doesn't need a code branch, or `main`, to carry
+it.
 
-This page describes what 0.7.1 does, plus graph sync (`mdkg graph remote
-approve`, `graph sync`, `graph conflicts`, `graph resolve`), new in 0.7.2.
-Other commands that arrive later are marked where they'd change the
-picture; they aren't available yet.
+This page describes what 0.7.5 does: both modes, the checkout-mode graph
+commands (`mdkg graph commit`, `graph sync-checkout`), `node edit` and
+`node save` in either mode, graph sync (`mdkg graph remote approve`,
+`graph sync`, `graph conflicts`, `graph resolve`) and the git hooks. What
+isn't built yet (import, split, recover and `publish-design`) is listed
+under [Limits](#limits-at-075).
 
 ## The two modes
 
@@ -23,7 +26,8 @@ picture; they aren't available yet.
 | Where a write goes | the checkout's files and a commit on its branch | a commit on the graph ref |
 
 A repository picks its mode with that one key: present, and every command
-reads the graph ref; absent, and mdkg behaves as 0.7.0 did. mdkg reads the
+reads the graph ref; absent, and the graph is read from a checkout
+([checkout mode](#checkout-mode)). mdkg reads the
 key from the clone's common git config file only — never a worktree's own
 config, the global or system files, or the environment. A short name is a
 branch (`mdkg-graph` is `refs/heads/mdkg-graph`); `refs/mdkg/` is refused.
@@ -42,6 +46,33 @@ checkout: `graph.checkout_missing`, or `graph.identity_mismatch` when a
 `.root` record is left at the lookup root. Definitions and design come from that
 commit, so an uncommitted edit never becomes authority.
 
+`mdkg install` makes that graph checkout at `.worktrees/graph`, on the
+`mdkg-graph` branch, and records it as `mdkg.graph.<graph_id>.worktree`.
+Graph writes made there (`mdkg node save`, `mdkg graph commit`, `done`)
+commit on its branch. `mdkg graph commit <path>... -m <message>` commits
+exactly the named graph files of the graph checkout, under the graph
+writer's lock; the checkout may hold tracked changes only to those files.
+
+`mdkg graph sync-checkout`, run in the graph checkout or on main, keeps
+main and the graph branch on one line of history: it fast-forwards
+whichever is behind. When they've diverged and no file changed on both
+sides, it merges main into the graph branch and fast-forwards main to the
+merge (`merged main <sha> into mdkg-graph as <sha>; main fast-forwarded to
+it`). It never forces: a file changed on both sides refuses and changes
+nothing, and with `--only-mdkg` it also refuses, naming them, when main
+would gain any file outside `.mdkg/`.
+
+While the graph branch holds commits main lacks, `mdkg done` run on main
+outside the graph checkout refuses (`graph.unmerged`): its commit on main
+would leave the two diverged. Run it in the graph checkout, or bring the
+two together first with `mdkg graph sync-checkout` (or a merge of the
+graph branch into main). When the
+graph checkout just follows main, `done` commits on main and then
+fast-forwards the graph checkout to that commit, as a supervisor's refresh
+would; a busy or dirty checkout is left for the next refresh. On any other
+branch, `done` commits as before. Main here is `mdkg.mainRef` (or `main`),
+never `$MDKG_MAIN_REF`.
+
 The graph identity in `.mdkg/config.json` must match the clone's records, and
 a graph id bound to another root is refused. A configuration that can't be
 read, or an id that's present but malformed, refuses the lookup instead of
@@ -49,6 +80,38 @@ falling through to another checkout.
 
 Work settles on the main branch and merges are branches into it. The
 [concepts](concepts.md) page has the layout.
+
+#### Merging node files
+
+Agents append their progress to the end of a node file, so two branches
+often add a section at the same place, which git's own merge calls a
+conflict. `mdkg init` and `mdkg install` register a merge driver for node
+files that keeps both: when each side only appended lines after the common
+ancestor's last line, the merge holds ours, then theirs, each once. Every
+other change merges as a line merge does, and two different changes to the
+same or neighbouring lines, such as two `status:` values, are still a
+conflict with git's markers.
+
+The registration has two parts: the driver's command in the clone's git
+config, shared by every worktree, and a line in the graph's
+`.mdkg/.gitattributes`, which you commit with the graph:
+
+```sh
+$ git config --get merge.mdkg-node.driver
+mdkg merge-driver node %O %A %B %L %P
+$ cat .mdkg/.gitattributes
+# mdkg: node files keep both sides' appended sections in a merge
+/work/*.md merge=mdkg-node
+```
+
+Running either command again changes nothing. A clone whose config has no
+driver merges node files as git always has, since git uses its own merge
+for a driver it doesn't know. mdkg's own git commands read no committed
+attributes, so none of them runs the driver. The driver runs inside
+git's merge, on the three versions git gives it, and starts no other
+process. A pull request merged on the hosting service uses that service's
+merge, so a conflict there is resolved in a local merge, where the driver
+runs.
 
 ### Installing a setup
 
@@ -70,8 +133,9 @@ The professional remote must share no effective destination with another
 remote; install creates no remote. Professional projections leave tracked
 files and paths through links alone. `--publish-design` enables the design
 copy preference for professional or local setups. Fetching the code base
-and publishing design are preferences for later functionality, not network
-operations performed by install in 0.7.1.
+and publishing design are recorded preferences only: install makes no
+network call, and 0.7.5 has no command that fetches the code base or
+publishes design for you.
 
 If `mdkg.mainRef` is unset, personal chooses a resolvable `origin/HEAD`,
 then local `main` or `master`; professional chooses only `origin/HEAD`;
@@ -124,7 +188,7 @@ commit any that should become graph authority before retrying.
 An existing graph branch is adopted when one of its first 500 first-parent
 commits, including the tip, holds that graph; otherwise install reports
 `graph.diverged`. Open changesets refuse with `graph.open_changesets`:
-settle or abandon them before retrying. 0.7.1 does not drain them. A
+settle or abandon them before retrying; the move doesn't drain them. A
 `--dry-run` skips the coordinator check and says so.
 
 The `.worktrees/graph` checkout that `mdkg install` makes in checkout mode,
@@ -269,6 +333,11 @@ Every command then runs against the graph ref's tip:
   Local work nodes (under `.git/mdkg/work`, ref-mode `init`'s default for
   tasks) aren't on the graph ref: both commands refuse them before taking a
   lease, and you edit their file in place, at the path `new` printed.
+  The same two commands work on a checkout-mode graph too: run in the graph
+  checkout, `mdkg node edit <node>` takes the node's lease and writes the
+  copy to `.mdkg-edit/<graph path>` there, and `mdkg node save <node>`
+  replaces the node's file and commits it on the graph branch (`saved
+  <id> in <sha>`).
 - `mdkg agents add`, `edit` and `rm` publish definition changes to the graph
   ref, without writing or committing the code checkout.
 - `mdkg agents up` accepts a checkout of `main` in ref mode. It replays
@@ -345,11 +414,15 @@ checks only validate the working copy; they never set behaviour: an
 uncommitted `ack_grace_days`, even out of range, is ignored; an
 uncommitted `coordination.leases` the parser rejects (such as
 `default: "advisory"`) refuses `claim`, while a valid one changes
-nothing, since claims use the committed policy; and `affected` doesn't
-read the working copy at all.) These are the mail
+nothing, since claims use the committed policy.) These are the mail
 settings under `coordination.messages` (`ack_grace_days`, `retention`,
-`human_hold_days`), the lease policy under `coordination.leases`, and
-`affected` rules. A change takes effect once it's committed where the
+`human_hold_days`), the routing mailboxes review requests may go to
+(`coordination.reviews.routing_mailboxes`, see
+[review-receipts.md](review-receipts.md)), and the lease policy under
+`coordination.leases`. The config's `affected` rules aren't among them:
+0.7.5 withdrew the `mdkg affected` command, so no mdkg command reads those
+rules; only mdkg's own repository check runner does (see
+[scoping test runs](affected.md)). A change takes effect once it's committed where the
 authority is read. `mdkg config show` names that commit in its project
 layer's source, and warns when a user or machine-local layer sets
 `coordination`, which changes nothing at run time.
@@ -510,8 +583,8 @@ setup itself can already have provisioned the ref and clone-local keys
 before projection planning; this is not a rollback of that setup.
 
 Install points the repository's `core.hooksPath` at
-`<git common dir>/mdkg/hooks/git/` and writes `pre-commit` and `pre-push`
-there, each running mdkg's rules first and then whatever folder
+`<git common dir>/mdkg/hooks/git/` and writes `pre-commit`, `pre-push` and
+`post-commit` there, each running mdkg's rules first and then whatever folder
 `core.hooksPath` named before, so the hooks you had keep running. It records
 what it replaced, and `mdkg install --undo` puts it back.
 
@@ -525,8 +598,10 @@ With them installed, mdkg applies, for people and agents alike:
   `$MDKG_MAIN_REF` (an agent's shell can set that).
 - **`secret.scan`** — a commit's staged changes and a push's outgoing commits
   are scanned for credentials. A finding refuses the commit or push; a scan
-  that can't run refuses too. (The installed wrapper warns and carries on if
-  it can't make its temporary file at all, so the scan never sees the input.)
+  that can't run refuses too, and so does the installed wrapper when it
+  can't make its temporary file, can't run the file at mdkg's path, or mdkg
+  fails or ends unexpectedly. Only an mdkg binary that's missing (moved or
+  uninstalled) warns and lets the commit through.
 - **`git.graph_path`** — in ref mode an agent's commit on a code branch that
   changes a graph-owned file is refused, and a person's is a warning. A merge
   that keeps main's graph files as they are is exempt: its result must equal
@@ -535,19 +610,29 @@ With them installed, mdkg applies, for people and agents alike:
   design copy reach `main` through a pull request. A `.mdkg-edit/` copy is
   never exempt, in either mode, and an agent's commit on the graph ref's own
   branch is refused.
+- **`lease.staged`** (`pre-commit`) — a commit's staged files must be ones
+  the committer holds a lease on. An agent's commit with a staged file it
+  holds no lease on is refused (`mdkg shows no lease of yours on 1 staged
+  file`, with the hint to claim each file or unstage it); a person's gets a
+  warning. The paths are never echoed.
+- **`lease.committed`** (`post-commit`) — after a commit, mdkg releases the
+  path leases that commit settled, as `mdkg release --committed` does, and
+  prints `mdkg released the leases this commit settled: <paths>`. It runs
+  after git has made the commit, so it never stops one.
 
-At 0.7.1 `hooks:git` routes mdkg's rules only for `pre-commit` and `pre-push`, so a merge is
+`hooks:git` routes mdkg's rules for `pre-commit`, `pre-push` and
+`post-commit` (`mdkg hooks run --harness git --native <hook>`). A merge is
 checked when it's concluded with `git commit` (after a conflict, or with
 `--no-commit`). A clean `git merge` that runs to completion is first checked
 at push, through `git.protect` and `secret.scan`. Other pre-existing hooks
-get forwarding wrappers, without mdkg's rules; install does not add a
+get forwarding wrappers, without mdkg's rules; install does not yet add a
 `pre-merge-commit` guard.
 
 An agent's direct update of the graph ref is refused by the
 reference-transaction guard (`git.graph_ref`), and is a warning for a person.
-mdkg's own writes run git with hooks off, so they never reach it. At 0.7.1
-install doesn't route mdkg's rules for that hook, so its graph-ref guard
-only applies where a hooks folder supplies it separately.
+mdkg's own writes run git with hooks off, so they never reach it. Install
+doesn't yet route mdkg's rules for the `reference-transaction` hook, so its
+graph-ref guard only applies where a hooks folder supplies it separately.
 
 In checkout mode, a positively identified absent graph — an unborn `HEAD`, or
 a clone whose main ref commits no graph — lets a commit through, with the
@@ -562,11 +647,10 @@ In ref mode, doctor's `code_base` check reports a missing code base without
 requiring main. `graph.ref` checks the ref and committed graph identity;
 `graph.shape` checks graph-only versus full-repository shape; `graph.remote`
 checks the configured remote, protected code refs, approval and the last
-sync (see **Doctor** under [Syncing with graph.remote](#syncing-with-graphremote)). In
-0.7.2 a never approved remote is a warning, so `doctor --strict` fails until a
+sync (see **Doctor** under [Syncing with graph.remote](#syncing-with-graphremote)). A
+never approved remote is a warning, so `doctor --strict` fails until a
 person runs `mdkg graph remote approve`. `graph.secret_scan` says whether
-the scanner graph pushes need can run. (In 0.7.1, with no approve
-command, an unapproved remote is `ok`.) The remaining checks are
+the scanner graph pushes need can run. The remaining checks are
 `graph.migrating`, when a migration marker exists; `graph.intents`,
 `graph.cache`, `graph.view`, `graph.hand_edits`, `graph.design_drift` and
 `graph.exclude`. The last checks for `/.mdkg-edit/` in common `info/exclude`.
@@ -709,8 +793,9 @@ destination is due a pull at once, after any backoff below), and pushes
 coalescing changes in that window into one push. Never per turn, and never
 inline after a write: writes publish locally and return. A due pull only pulls;
 one that leaves the graph ahead (after a merge) starts the push delay. The
-settings are read again every second, so a changed delay, interval or
-remote applies without a restart. The timers keep running until every turn
+settings are read again at each look, every 30 s (`MDKG_SYNC_LOOK_MS`), or
+sooner when a shorter delay or interval is set, so a changed delay, interval
+or remote applies within a look, without a restart. The timers keep running until every turn
 has finished; when `agents up` stops, a push still waiting for its delay is
 dropped: your `mdkg graph sync` sends it, or the next `agents up`, whose
 first pull finds the graph ahead and starts the push delay. Before
@@ -849,18 +934,19 @@ blob. Work nodes never go to main this way.
 Whether a clone may publish the copy is `mdkg.graph.publishDesign`: unset
 means off; explicit personal setup turns it on, and professional or local
 setup leaves it off unless given `--publish-design`. Doctor reports drift
-from the code base as information. `mdkg graph publish-design`, which prepares a
-branch based on `mdkg.mainRef` and never writes `main`, arrives in 0.7.2 with
-the sync commands.
+from the code base as information. The setting is only recorded: 0.7.5 has
+no `mdkg graph publish-design` command, so nothing publishes the copy for
+you yet.
 
-## Limits at 0.7.1
+<a id="limits-at-071"></a>
 
-- No sync, import, split, recover, `publish-design`, or remote approval.
-  `mdkg graph` is the query group it was in 0.7.0 (`refs`, `backrefs`,
-  `ready`, `critical-path`); `graph.remote` is configuration only. 0.7.2
-  adds `graph remote approve`, `graph sync`, `graph conflicts` and `graph
-  resolve`, and `agents up` uses `pushDelay` and `pullInterval`; import,
-  split, recover and `publish-design` are still to come.
+## Limits at 0.7.5
+
+- Not built yet: import (the importer for rescued edits), split, recover
+  and `publish-design`. `mdkg graph` at 0.7.5 holds the queries
+  (`refs`, `backrefs`, `ready`, `critical-path`, `changed-paths`), graph
+  sync (`remote approve`, `sync`, `conflicts`, `resolve`) and the
+  checkout-mode writes (`commit`, `sync-checkout`).
 - A graph ref checked out on a branch cannot be used for ref-mode writes;
   authority reads still use the pinned ref.
 - A `.worktrees/graph` view kept through the move isn't refreshed by graph

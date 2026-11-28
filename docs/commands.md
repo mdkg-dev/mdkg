@@ -2,14 +2,21 @@
 
 Every command's `--help`, generated from the CLI itself by
 `scripts/commands-doc.sh`; a test fails when this file is stale.
-[Concepts](concepts.md) explains the ideas behind them. Add `--json`
-to a command for one machine-readable envelope, and see its shape
-with `mdkg schema <command>`.
+[Concepts](concepts.md) explains the ideas behind them.
+
+Commands that support `--json` usually return one JSON envelope.
+`msg watch --json` streams one bare API event per line, and
+`agents up --json` streams one envelope per event line. `mcp`, the
+`hooks` subcommands, `auth key`, `git-serve`, and `schema` have their
+own output and take no `--json` flag.
+
+Run `mdkg schema` to list the available schema names. Subcommands
+use dotted names, for example `mdkg schema msg.send`.
 
 ## `mdkg`
 
 ```text
-Local-first project memory for humans and agents
+Shared memory and traffic control for coding agents
 
 Usage: mdkg [OPTIONS] <COMMAND>
 
@@ -20,13 +27,20 @@ Commands:
   index      Rebuild the derived index, or show its state
   graph      Query the graph: refs, backrefs, the ready set, a goal's critical path
   scratch    Locate local scratch shared by the repository's worktrees
+  main       Ask whether code main has commits or tasks, from its observation, and record the waves main took
+  session    The graph's agent sessions and their turns
+  queue      The graph's work queue: items the agent service's rules act on
+  events     The graph's event log: wait for the first event for an agent, mailbox or channel after a cursor
   work       Change where work definitions live
   node       Edit a node's body when the graph lives on the graph ref
   config     Inspect configuration layers and their sources
+  context    Show, pin and unpin the session context: the rulings and working practices in force
   pack       Build a markdown context pack around a node or a query, in a token budget
+  refs       List the graph's refs into other graphs and, given a map of graph ids to repositories, check that each names a node there
   validate   Validate the graph
   new        Create a node
   done       Finish a work item: record its version and write `status: done`
+  batch      Create and edit nodes from a batch (JSON), checked whole before anything is written, and recorded as one commit
   update     Set a temporary status (review or blocked), or clear it
   next       Show the next work item to pick up (the full record)
   goal       Show and change goals: current, next, activate, pause, done
@@ -43,6 +57,7 @@ Commands:
   mcp        Serve the graph and leases to coding agents over stdio MCP
   entry      The ledger: entries on a node (findings, questions, decisions, issues, reviews, requirements) and its gate
   req        The requirements in a node's body, with their ledger states
+  review     Review rounds: how many a node has, as the round cap counts them
   msg        Send and read messages: send, inbox, wait, ack, thread, import
   channel    Manage channels: create, join, leave, list
   agents     Manage definitions and run agents: add, edit, rm, up, status, resume
@@ -53,14 +68,16 @@ Commands:
   anchor     Write the record chain's head hash to an anchor file
   export     Export work state as a bundle anyone can verify
   verify     Verify a work bundle, or this repository's store, against an anchor
+  guard      Check the repository's architecture rules against its baselines
   migrate    Bring a 0.6 graph onto format 0.7
   version    Show which build this is: version, commit, dirty tree, build date
   init       Start a graph here: config, setup README and the mdkg-workflow skill
   doctor     Check this setup: build, PATH, git, config, graph, store, mirrors, MCP, agents, hooks
   skills     List, show, validate, add and sync skills in .mdkg/skills
-  affected   The tests a change needs: a selective run, or a full one when in doubt
+  source     Pin sources and check the nodes that point at them
   schema     Print the JSON Schema of a command's output
-  serve      Serve this graph's coordinator over its socket and, when asked, TLS; `serve status` tells whether it runs
+  serve      Serve this graph over a Unix socket and optional loopback TCP
+  machine    This machine: its harnesses and whether each is signed in (`machine show`). Enrolment commands aren't built yet
   git-serve  The receiving side of git between machines: the ssh forced command `authorized_keys` names for a machine's key, run by sshd as the repository owner
   help       Print this message or the help of the given subcommand(s)
 
@@ -76,17 +93,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg list`
@@ -137,17 +170,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg list --type task --status todo
@@ -186,17 +235,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg show <id>
@@ -252,17 +317,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg search lease renew
@@ -290,17 +371,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg index status
@@ -329,17 +426,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg index rebuild
@@ -368,17 +481,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg index status
@@ -400,7 +529,10 @@ Commands:
   sync           Pull the graph ref from graph.remote and, once the destination is approved, push it: one explicit refspec for remoteRef, never a code branch. Unapproved, it neither pulls nor pushes, and says how to approve (`graph remote approve`). A person runs it, outside any agent turn; `agents up` pulls and pushes on its own timers
   conflicts      List the paths a graph sync merge took the remote's version of
   resolve        Settle sync conflicts: publish the local or the remote version of each path on the graph ref, in one commit, and clear their entries
+  commit         Commit exactly the named graph files of the graph checkout, under the graph writer's lock (checkout mode). The checkout may hold tracked changes only to those files; untracked files are left alone. A file that's gone is committed as deleted
+  sync-checkout  Keep main and the graph checkout's branch on one line of history (checkout mode): fast-forward whichever is behind. When they've diverged and no file changed on both sides, merge main into the graph branch and fast-forward main to the merge. Never forces; a file changed on both sides refuses and changes nothing
   critical-path  Show the longest chain of unfinished work a goal waits on
+  changed-paths  List the paths a commit range changes, as `git diff --name-only --no-renames <base> <head>` does, sorted, read with no git process. Each commit is a full id or a full ref name (refs/...); anything else is refused. A repository with replace refs or grafts, or a shallow clone, is refused too
   help           Print this message or the help of the given subcommand(s)
 
 Options:
@@ -412,17 +544,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph ready --limit 5
@@ -456,17 +604,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph refs <id>
@@ -499,17 +663,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph backrefs <id>
@@ -537,17 +717,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph ready
@@ -574,17 +770,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg graph remote approve`
@@ -609,17 +821,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph remote approve
@@ -651,17 +879,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph sync
@@ -688,17 +932,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph conflicts
@@ -736,21 +996,151 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph resolve .mdkg/work/fix-login.md --take local
   mdkg graph resolve .mdkg/work/old.md .mdkg/work/new.md --take local
+```
+
+#### `mdkg graph commit`
+
+```text
+Commit exactly the named graph files of the graph checkout, under the graph writer's lock (checkout mode). The checkout may hold tracked changes only to those files; untracked files are left alone. A file that's gone is committed as deleted
+
+Usage: mdkg graph commit [OPTIONS] --message <MESSAGE> <PATHS>...
+
+Arguments:
+  <PATHS>...
+          The files, relative to the graph checkout, each under `.mdkg/`
+
+Options:
+  -m, --message <MESSAGE>
+          The commit message
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg graph commit .mdkg/work/fix-login.md -m "graph: fix-login notes"
+  mdkg graph commit .mdkg/agents/reviewer.json .mdkg/work/old.md -m "graph: tidy" --json
+```
+
+#### `mdkg graph sync-checkout`
+
+```text
+Keep main and the graph checkout's branch on one line of history (checkout mode): fast-forward whichever is behind. When they've diverged and no file changed on both sides, merge main into the graph branch and fast-forward main to the merge. Never forces; a file changed on both sides refuses and changes nothing
+
+Usage: mdkg graph sync-checkout [OPTIONS]
+
+Options:
+      --only-mdkg
+          Move main only by files under `.mdkg/`: when main would gain any other file, refuse, naming them, and change nothing
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg graph sync-checkout
+  mdkg graph sync-checkout --only-mdkg --json
 ```
 
 #### `mdkg graph critical-path`
@@ -776,21 +1166,99 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg graph critical-path
   mdkg graph critical-path <goal-id>
+```
+
+#### `mdkg graph changed-paths`
+
+```text
+List the paths a commit range changes, as `git diff --name-only --no-renames <base> <head>` does, sorted, read with no git process. Each commit is a full id or a full ref name (refs/...); anything else is refused. A repository with replace refs or grafts, or a shallow clone, is refused too
+
+Usage: mdkg graph changed-paths [OPTIONS] <BASE> <HEAD>
+
+Arguments:
+  <BASE>
+          The range's start: a full commit id or a full ref name
+
+  <HEAD>
+          The range's end: a full commit id or a full ref name
+
+Options:
+      --three-dot
+          Compare head with the merge base of the two (`base...head`)
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg graph changed-paths refs/heads/main refs/heads/topic --three-dot
+  mdkg graph changed-paths <full-commit-id> <full-commit-id> --json
 ```
 
 ### `mdkg scratch`
@@ -813,17 +1281,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg scratch path
@@ -852,21 +1336,1487 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg scratch path
   mdkg scratch path --shared --json
+```
+
+### `mdkg main`
+
+```text
+Ask whether code main has commits or tasks, from its observation, and record the waves main took
+
+Usage: mdkg main [OPTIONS] <COMMAND>
+
+Commands:
+  observe   Record where the code base ref is now: its new commits and the nodes their `Task:` trailers name
+  contains  Whether code main has these commits, or commits whose `Task:` trailers name these nodes, from its last observation
+  wave      Record a wave's receipt, as a coordinator: the main commit it started from and the head main took. The close gate covers a commit naming a wave only when its receipt holds it
+  receipt   Read a wave's receipt back by its name, writing nothing: its base, head, listed commits and record, or that none is recorded
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg main observe
+  mdkg main contains --commit <full-sha>
+  mdkg main wave <wave> --base <full-sha> --head <full-sha>
+```
+
+#### `mdkg main observe`
+
+```text
+Record where the code base ref is now: its new commits and the nodes their `Task:` trailers name
+
+Usage: mdkg main observe [OPTIONS]
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg main observe
+  mdkg main observe --json
+```
+
+#### `mdkg main contains`
+
+```text
+Whether code main has these commits, or commits whose `Task:` trailers name these nodes, from its last observation
+
+Usage: mdkg main contains [OPTIONS]
+
+Options:
+      --commit <SHA>
+          A full commit id (repeatable)
+
+      --task <ID>
+          A node id named by `Task:` trailers (repeatable)
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg main contains --commit <full-sha>
+  mdkg main contains --task task-<uuid> --json
+```
+
+#### `mdkg main wave`
+
+```text
+Record a wave's receipt, as a coordinator: the main commit it started from and the head main took. The close gate covers a commit naming a wave only when its receipt holds it
+
+Usage: mdkg main wave [OPTIONS] --base <SHA> --head <SHA> <WAVE>
+
+Arguments:
+  <WAVE>
+          The wave's name (`integrate/wave-<name>`, its `Wave:` lines)
+
+Options:
+      --base <SHA>
+          The main commit the wave started from
+
+      --head <SHA>
+          The head main took from the wave
+
+      --commit <SHA>
+          A commit the wave made off its head's first-parent line, such as a fix on a lane branch (repeatable)
+
+      --dry-run
+          Report the proposed receipt or refusal without writing
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg main wave 076b65 --base <full-sha> --head <full-sha> --as orchestrator
+  mdkg main wave 076b65 --base <full-sha> --head <full-sha> --commit <full-sha> --json
+```
+
+#### `mdkg main receipt`
+
+```text
+Read a wave's receipt back by its name, writing nothing: its base, head, listed commits and record, or that none is recorded
+
+Usage: mdkg main receipt [OPTIONS] <WAVE>
+
+Arguments:
+  <WAVE>
+          The wave's name, exactly as its receipt was recorded
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg main receipt 076b65
+  mdkg main receipt 076b65 --read-only --json
+```
+
+### `mdkg session`
+
+```text
+The graph's agent sessions and their turns
+
+Usage: mdkg session [OPTIONS] <COMMAND>
+
+Commands:
+  list        List the graph's agent sessions
+  show        Show one session and every turn it ran
+  boot        Start a new service incarnation: the agent service's first write. Managed sessions older incarnations left with a process are interrupted; external ones are left alone
+  open        Open a session in `planned` (the same key opens the same session)
+  transition  Move a session, as the transition table allows
+  touch       Note that a running turn gave output (written at most once a minute), and renew the leases of the queue claims its session holds. An external session that isn't running only renews, with no --turn
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg session list --live
+  mdkg session show <session-id>
+```
+
+#### `mdkg session list`
+
+```text
+List the graph's agent sessions
+
+Usage: mdkg session list [OPTIONS]
+
+Options:
+      --state <STATE>
+          Only sessions in these states (comma-separated)
+
+      --live
+          Only sessions not done or closed
+
+      --task <ID>
+          Only sessions assigned this node
+
+      --type <TYPE>
+          Only sessions of this type
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg session list
+  mdkg session list --live --json
+  mdkg session list --state running,starting --task task-<uuid>
+```
+
+#### `mdkg session show`
+
+```text
+Show one session and every turn it ran
+
+Usage: mdkg session show [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>
+          The session's id
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg session show <session-id> --json
+```
+
+#### `mdkg session boot`
+
+```text
+Start a new service incarnation: the agent service's first write. Managed sessions older incarnations left with a process are interrupted; external ones are left alone
+
+Usage: mdkg session boot [OPTIONS] --boot-id <ID>
+
+Options:
+      --boot-id <ID>
+          The machine's boot id
+
+      --pid <PID>
+          The service's process id
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg session boot --boot-id <id> --pid 4242 --json
+```
+
+#### `mdkg session open`
+
+```text
+Open a session in `planned` (the same key opens the same session)
+
+Usage: mdkg session open [OPTIONS] --key <KEY> --type <TYPE>
+
+Options:
+      --incarnation <N>
+          The incarnation `session boot` returned (managed sessions only)
+
+      --key <KEY>
+          The caller's idempotency key
+
+      --type <TYPE>
+          The session's type
+
+      --owner <OWNER>
+          Who runs its processes: managed (the default) or external (an attached session, left alone by `session boot`)
+
+      --flow <FLOW>
+
+
+      --task <ID>
+          The node the session is assigned
+
+      --reports-to <SESSION>
+          The session this one reports to
+
+      --harness <HARNESS>
+
+
+      --model <MODEL>
+
+
+      --effort <EFFORT>
+
+
+      --harness-session <ID>
+
+
+      --cwd <PATH>
+
+
+      --branch <BRANCH>
+
+
+      --head <SHA>
+
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg session open --incarnation 3 --key <key> --type worker --task task-<uuid> --json
+  mdkg session open --owner external --key <key> --type worker --harness claude --json
+```
+
+#### `mdkg session transition`
+
+```text
+Move a session, as the transition table allows
+
+Usage: mdkg session transition [OPTIONS] --to <STATE> <SESSION>
+
+Arguments:
+  <SESSION>
+          The session's id
+
+Options:
+      --to <STATE>
+          The state to move to
+
+      --incarnation <N>
+          The incarnation `session boot` returned (managed sessions only)
+
+      --reason <REASON>
+
+
+      --wait-on <TEXT>
+          What a waiting session waits on
+
+      --key <KEY>
+          The launch key, for `starting`
+
+      --turn <N>
+          The open turn, for `running`
+
+      --pid <PID>
+
+
+      --pid-start <TIME>
+
+
+      --boot-id <ID>
+
+
+      --exit <EXIT>
+          How the open turn ended, for a move that ends it
+
+      --harness-session <ID>
+
+
+      --harness-session-reason <REASON>
+          Why the harness session was replaced
+
+      --cwd <PATH>
+
+
+      --branch <BRANCH>
+
+
+      --head <SHA>
+
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg session transition <session-id> --to starting --key <launch-key> --incarnation 3
+  mdkg session transition <session-id> --to running --turn 1 --pid 4242 --pid-start <t> --boot-id <id> --incarnation 3
+  mdkg session transition <session-id> --to waiting --reason review --exit handoff --incarnation 3
+```
+
+#### `mdkg session touch`
+
+```text
+Note that a running turn gave output (written at most once a minute), and renew the leases of the queue claims its session holds. An external session that isn't running only renews, with no --turn
+
+Usage: mdkg session touch [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>
+          The session's id
+
+Options:
+      --turn <N>
+
+
+      --incarnation <N>
+
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg session touch <session-id> --turn 2 --incarnation 3
+  mdkg session touch <session-id>
+```
+
+### `mdkg queue`
+
+```text
+The graph's work queue: items the agent service's rules act on
+
+Usage: mdkg queue [OPTIONS] <COMMAND>
+
+Commands:
+  list      List the graph's queue items
+  show      Show one queue item
+  summary   Each agent's claimable and in-flight work
+  enqueue   Enqueue an item (the same key names the same item)
+  claim     Claim open items, highest first
+  complete  Complete a claimed item: only its holder may
+  cancel    Cancel an open or claimed item: a claimed one by its holder, a person or the service that booted the newest incarnation
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg queue summary
+  mdkg queue list --pending
+```
+
+#### `mdkg queue list`
+
+```text
+List the graph's queue items
+
+Usage: mdkg queue list [OPTIONS]
+
+Options:
+      --state <STATE>
+          Only items in these states (comma-separated): open, claimed, done, cancelled
+
+      --pending
+          Only open or claimed items
+
+      --agent <AGENT>
+          Only items for this agent
+
+      --class <CLASS>
+
+
+      --handler <HANDLER>
+
+
+      --kind <KIND>
+
+
+      --subject <SUBJECT>
+          Only items about this subject
+
+      --limit <N>
+          How many at most (1 to 1000; 100 by default)
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg queue list --pending
+  mdkg queue list --state open --agent <agent> --json
+  mdkg queue list --subject task-<uuid> --limit 20
+```
+
+#### `mdkg queue show`
+
+```text
+Show one queue item
+
+Usage: mdkg queue show [OPTIONS] <ITEM>
+
+Arguments:
+  <ITEM>
+          The item's id
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg queue show <item-id> --json
+```
+
+#### `mdkg queue summary`
+
+```text
+Each agent's claimable and in-flight work
+
+Usage: mdkg queue summary [OPTIONS]
+
+Options:
+      --agent <AGENT>
+          Only this agent
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg queue summary
+  mdkg queue summary --agent <agent> --json
+```
+
+#### `mdkg queue enqueue`
+
+```text
+Enqueue an item (the same key names the same item)
+
+Usage: mdkg queue enqueue [OPTIONS] --key <KEY> --kind <KIND> --class <CLASS> --subject <SUBJECT> --handler <HANDLER>
+
+Options:
+      --incarnation <N>
+          The incarnation `session boot` returned
+
+      --key <KEY>
+          The caller's idempotency key
+
+      --kind <KIND>
+          What happened, a token the caller's rules name
+
+      --class <CLASS>
+          The class the caller orders and coalesces by
+
+      --priority <N>
+          0 (highest) to 9; 2 by default
+
+      --subject <SUBJECT>
+          What the item is about: a node, session or message id
+
+      --handler <HANDLER>
+          What acts on it, a token the caller names
+
+      --agent <AGENT>
+          The agent whose pending work it is
+
+      --deadline-ms <MS>
+          When it is due, in milliseconds since the epoch
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg queue enqueue --incarnation 3 --key <key> --kind review_requested --class review --subject task-<uuid> --handler rule --agent <agent>
+```
+
+#### `mdkg queue claim`
+
+```text
+Claim open items, highest first
+
+Usage: mdkg queue claim [OPTIONS] --by <BY>
+
+Options:
+      --incarnation <N>
+          The incarnation `session boot` returned (not for an external session's claim)
+
+      --by <BY>
+          Who claims: the claim's holder when it names no session
+
+      --session <ID>
+          The session the claim is for, and so its holder
+
+      --lease-ms <MS>
+          An external session's lease, in milliseconds; the graph's lease time by default. `session touch` renews it
+
+      --item <ID>
+          One item by id
+
+      --agent <AGENT>
+
+
+      --class <CLASS>
+
+
+      --handler <HANDLER>
+
+
+      --kind <KIND>
+
+
+      --limit <N>
+          How many at most (1 to 100; 1 by default)
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg queue claim --incarnation 3 --by <holder> --limit 10 --json
+  mdkg queue claim --incarnation 3 --by <holder> --item <item-id>
+  mdkg queue claim --session <session-id> --by <agent> --lease-ms 600000 --json
+```
+
+#### `mdkg queue complete`
+
+```text
+Complete a claimed item: only its holder may
+
+Usage: mdkg queue complete [OPTIONS] <ITEM>
+
+Arguments:
+  <ITEM>
+          The item's id
+
+Options:
+      --incarnation <N>
+          The incarnation `session boot` returned (not for an external session)
+
+      --by <BY>
+          Who completes it: a claim made for no session is its `by`'s (the actor by default)
+
+      --session <ID>
+          The session completing it: a session's claim is its own
+
+      --reason <REASON>
+          A short lowercase token saying why
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg queue complete <item-id> --incarnation 3 --by <holder> --reason routed
+  mdkg queue complete <item-id> --session <session-id>
+```
+
+#### `mdkg queue cancel`
+
+```text
+Cancel an open or claimed item: a claimed one by its holder, a person or the service that booted the newest incarnation
+
+Usage: mdkg queue cancel [OPTIONS] <ITEM>
+
+Arguments:
+  <ITEM>
+          The item's id
+
+Options:
+      --incarnation <N>
+          The incarnation `session boot` returned (not for an external session)
+
+      --by <BY>
+          Who cancels it: a claim made for no session is its `by`'s (the actor by default)
+
+      --session <ID>
+          The session cancelling it: a session's claim is its own
+
+      --reason <REASON>
+          A short lowercase token saying why
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg queue cancel <item-id> --incarnation 3 --reason superseded
+  mdkg queue cancel <item-id> --session <session-id>
+```
+
+### `mdkg events`
+
+```text
+The graph's event log: wait for the first event for an agent, mailbox or channel after a cursor
+
+Usage: mdkg events [OPTIONS] <COMMAND>
+
+Commands:
+  wait  Wait for the first event after a cursor that the selection takes (queue items, mail, review rounds); none at the timeout
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg events wait --agent <agent> --after <cursor>
+```
+
+#### `mdkg events wait`
+
+```text
+Wait for the first event after a cursor that the selection takes (queue items, mail, review rounds); none at the timeout
+
+Usage: mdkg events wait [OPTIONS]
+
+Options:
+      --after <CURSOR>
+          Wait just after this opaque event cursor (an answer's `cursor`; `start` for the whole history). Without it, only events written after the wait opens count
+
+      --types <TYPES>
+          Event types, repeated or comma-separated; a trailing `*` matches a prefix
+
+      --channel <NAME>
+          Events of these channels, including messages posted to them (repeatable)
+
+      --mailbox <NAME>
+          Events for messages delivered to this mailbox
+
+      --agent <NAME>
+          Events for this agent: queue items for it or claimed by it, review rounds it reviews or requested, and its mail
+
+      --timeout <SECONDS>
+          Give up after this many seconds and answer no event (600 by default, and at most)
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg events wait --agent <agent> --after <cursor> --json
+  mdkg events wait --agent <agent> --types 'mdkg.queue.*' --timeout 60
+  mdkg events wait --mailbox <mailbox> --types mdkg.message.sent --json
 ```
 
 ### `mdkg work`
@@ -889,17 +2839,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg work localize`
@@ -927,17 +2893,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg work localize --dry-run
@@ -953,7 +2935,7 @@ Usage: mdkg node [OPTIONS] <COMMAND>
 
 Commands:
   edit  Take the node's lease and write an editable copy outside `.git`: `--dir`, else `<worktree>/.mdkg-edit/<graph path>`. An unsaved copy is kept, never overwritten
-  save  Publish the edited copy under the node's lease; refused as stale when the graph changed the node since `node edit`
+  save  Publish the edited copy under the node's lease (on a graph kept as the checkout's files, replace the node's file); refused as stale when the graph changed the node since `node edit`
   help  Print this message or the help of the given subcommand(s)
 
 Options:
@@ -965,17 +2947,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg node edit <id>
@@ -1011,23 +3009,39 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg node save`
 
 ```text
-Publish the edited copy under the node's lease; refused as stale when the graph changed the node since `node edit`
+Publish the edited copy under the node's lease (on a graph kept as the checkout's files, replace the node's file); refused as stale when the graph changed the node since `node edit`
 
 Usage: mdkg node save [OPTIONS] <ID>
 
@@ -1059,17 +3073,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg config`
@@ -1080,10 +3110,11 @@ Inspect configuration layers and their sources
 Usage: mdkg config [OPTIONS] <COMMAND>
 
 Commands:
-  show   Show merged settings and each value's source, without changing files
-  set    Change one key of the committed project config: in ref mode a commit on the graph ref, in checkout mode a commit of `.mdkg/config.json` where the committed config is read
-  unset  Remove one key from the committed project config, so its default applies; committed as `config set` commits
-  help   Print this message or the help of the given subcommand(s)
+  show      Show merged settings and each value's source, without changing files
+  metadata  Show what the settings describe, never their values: the graph id, format version, workspace and subgraph aliases, agent names with the layers that define them, and where each layer was read from
+  set       Change one key of the committed project config: in ref mode a commit on the graph ref, in checkout mode a commit of `.mdkg/config.json` where the committed config is read
+  unset     Remove one key from the committed project config, so its default applies; committed as `config set` commits
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -1094,17 +3125,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg config show`
@@ -1129,21 +3176,91 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg config show
   mdkg config show --effective --json
+```
+
+#### `mdkg config metadata`
+
+```text
+Show what the settings describe, never their values: the graph id, format version, workspace and subgraph aliases, agent names with the layers that define them, and where each layer was read from.
+
+Reads what `config show` reads, without changing files or opening the coordinator for writing. A name that looks like a credential is shown as `[redacted key <n>]`.
+
+Usage: mdkg config metadata [OPTIONS]
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg config metadata
+  mdkg config metadata --json
 ```
 
 #### `mdkg config set`
@@ -1177,17 +3294,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg config set coordination.messages.ack_grace_days 0
@@ -1221,21 +3354,277 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg config unset coordination.messages.ack_grace_days
   mdkg config unset coordination.messages.ack_grace_days --dry-run --json
+```
+
+### `mdkg context`
+
+```text
+Show, pin and unpin the session context: the rulings and working practices in force
+
+Usage: mdkg context [OPTIONS] <COMMAND>
+
+Commands:
+  show   Show the session context: the rulings and working practices in force, as AGENTS.md's session-context block holds them
+  pin    Pin a committed node of this graph into the session context, with exactly one lifetime
+  unpin  Remove a pin from the session context, and rewrite AGENTS.md's block
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg context show
+  mdkg context pin <id> --by human:alice --permanent
+```
+
+#### `mdkg context show`
+
+```text
+Show the session context: the rulings and working practices in force, as AGENTS.md's session-context block holds them.
+
+The pins are the project config's `context.session`, in order; a config without it shows nothing. Reads the graph's files only.
+
+Usage: mdkg context show [OPTIONS]
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg context show
+  mdkg context show --read-only --json
+```
+
+#### `mdkg context pin`
+
+```text
+Pin a committed node of this graph into the session context, with exactly one lifetime.
+
+Committed as `config set` commits the config; AGENTS.md's session-context block is rewritten. A pin by a person stands as their ruling: their coordinator records it, outside every agent's turn, with their words (--ruling). A pin with no lifetime, a past --until, a node of another graph or not committed, a stale node, or one that takes the render over its size limit is refused, and nothing is written.
+
+Usage: mdkg context pin [OPTIONS] --by <BY> <ID>
+
+Arguments:
+  <ID>
+          The node's id (or a unique id prefix)
+
+Options:
+      --by <BY>
+          Who pins it: a person (`human:<name>`) or an agent
+
+      --until <UNTIL>
+          The last day it's in force (YYYY-MM-DD, UTC)
+
+      --permanent
+          In force until it's unpinned
+
+      --ruling <RULING>
+          With --by human:<name>: their words, as they gave them
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg context pin <id> --by human:alice --permanent --ruling "<their words>"
+  mdkg context pin <id> --by orchestrator --until 2026-11-25
+```
+
+#### `mdkg context unpin`
+
+```text
+Remove a pin from the session context, and rewrite AGENTS.md's block.
+
+A pin by a person is their ruling: their coordinator removes it, outside every agent's turn, with their words (--ruling).
+
+Usage: mdkg context unpin [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          The pinned node's id (or a prefix only one pin's id has)
+
+Options:
+      --ruling <RULING>
+          For a pin by a person: their words, as they gave them
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg context unpin <id>
+  mdkg context unpin <id> --ruling "<their words>"
 ```
 
 ### `mdkg pack`
@@ -1285,20 +3674,94 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg pack <id>
+```
+
+### `mdkg refs`
+
+```text
+List the graph's refs into other graphs and, given a map of graph ids to repositories, check that each names a node there
+
+Usage: mdkg refs [OPTIONS] --foreign
+
+Options:
+      --foreign
+          List graph refs into other graphs (the only listing so far)
+
+      --map <FILE>
+          A JSON file mapping each graph id to an absolute repository path; each listed ref is checked against the graph there
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg refs --foreign
+  mdkg refs --foreign --map graphs.json --json
 ```
 
 ### `mdkg validate`
@@ -1329,17 +3792,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg validate
@@ -1408,6 +3887,12 @@ Options:
       --kind <KIND>
           Checkpoints: implementation, test-proof, goal-closeout, audit or handoff
 
+      --request-id <ID>
+          Your id for this create: a retry with the same id and the same request returns the node the first call made, and makes no other
+
+      --body-file <PATH>
+          The node's Markdown body, replacing its template's, from this file (`-` for stdin); the front matter is still the template's
+
       --json
           Print JSON
 
@@ -1419,21 +3904,38 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg new task Fix the login timeout --status todo
   mdkg new task "Add retries" --parent <goal-id> --priority 2 --json
+  mdkg new task "Add retries" --status todo --body-file task.md
 ```
 
 ### `mdkg done`
@@ -1454,6 +3956,12 @@ Options:
       --residual <REASON>
           Accept every gate failure a residual may record, for this reason, before finishing: a person's (outside turns), or a coordinator's on a node no live lease holds
 
+      --reason <TEXT>
+          Record why the work item is done in its ledger
+
+      --at <SHA>
+          Judge the gate at this commit, the task's merged head, instead of HEAD: later commits of other tasks on the same files don't count against it. HEAD must already hold it
+
       --json
           Print JSON
 
@@ -1465,21 +3973,95 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg done <id>
   mdkg done <id> --checkpoint
+```
+
+### `mdkg batch`
+
+```text
+Create and edit nodes from a batch (JSON), checked whole before anything is written, and recorded as one commit
+
+Usage: mdkg batch [OPTIONS] --data-file <FILE>
+
+Options:
+      --data-file <FILE>
+          The batch, a JSON file (`-` for stdin): `{"nodes": [...], "edits": [...], "known": {...}, "message": "..."}`
+
+      --dry
+          Check it and print the plan; write nothing
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg batch --data-file plan.json --dry
+  mdkg batch --data-file - --json < plan.json
 ```
 
 ### `mdkg update`
@@ -1511,17 +4093,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg update <id> --status review
@@ -1551,17 +4149,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg next
@@ -1592,17 +4206,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal current
@@ -1617,6 +4247,9 @@ Show the active goal and any leases inside it
 Usage: mdkg goal current [OPTIONS]
 
 Options:
+      --from-worktree
+          Read this checkout's own graph folder, not the graph the coordinator's authority reads (checkout mode only)
+
       --json
           Print JSON
 
@@ -1628,17 +4261,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal current
@@ -1656,6 +4305,9 @@ Arguments:
           The goal's id
 
 Options:
+      --from-worktree
+          Read this checkout's own graph folder, not the graph the coordinator's authority reads (checkout mode only)
+
       --json
           Print JSON
 
@@ -1667,17 +4319,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal next
@@ -1707,17 +4375,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal activate <goal-id>
@@ -1746,17 +4430,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal pause <goal-id>
@@ -1785,17 +4485,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg goal done <goal-id>
@@ -1827,17 +4543,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg format
@@ -1870,17 +4602,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg retype <id> bug
@@ -1919,17 +4667,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg claim <id>
@@ -1955,6 +4719,9 @@ Options:
       --node <NODE>
           The node the scope is (its qualified id): held only if nobody holds the node under another path
 
+      --actor <holder>
+          Ask whether this actor holds a named scope (a `run:`, a `role:` or a node), from the store as it is: no observation, no expiry, no lease taken and nothing written
+
       --json
           Print JSON
 
@@ -1966,17 +4733,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg holds src/lib.rs
@@ -1991,6 +4774,7 @@ Usage: mdkg lease [OPTIONS] <COMMAND>
 
 Commands:
   request  Ask the actor holding a node or path to give it up: direct mail of kind `question` to the holder, copied to whoever you report to
+  stats    Lease figures per path or node for a window: claims granted, claims refused because another lease held the scope, how long leases were held (claim to release, expiry or commit) and how long refused actors waited until a claim of the same scope was granted
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2002,17 +4786,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg lease request`
@@ -2020,7 +4820,7 @@ Global options:
 ```text
 Ask the actor holding a node or path to give it up: direct mail of kind `question` to the holder, copied to whoever you report to.
 
-The holder answers with a normal reply, and releasing stays its own act: nothing is released for it. The mail's context is `lease:<lease id>:<you>`, one conversation per lease and asker (asking again adds to it), and a data part names the path, you and the reason.
+A path lease whose holder has committed its work there since claiming it, and that no worktree has uncommitted, is released for the holder at once: you may claim it now, and the holder gets one `notice` saying so instead of the question. Otherwise the holder answers with a normal reply, and releasing stays its own act. The mail's context is `lease:<lease id>:<you>`, one conversation per lease and asker (asking again adds to it), and a data part names the path, you and the reason.
 
 Usage: mdkg lease request [OPTIONS] --reason <REASON> <TARGET>
 
@@ -2043,26 +4843,103 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg lease request src/parser.rs --reason "a security fix needs one commit here"
 ```
 
+#### `mdkg lease stats`
+
+```text
+Lease figures per path or node for a window: claims granted, claims refused because another lease held the scope, how long leases were held (claim to release, expiry or commit) and how long refused actors waited until a claim of the same scope was granted.
+
+Read from the coordinator's hash-chained log, so any window the log covers can be asked about. Times are the coordinator's own. Reads only; nothing is written.
+
+Usage: mdkg lease stats [OPTIONS]
+
+Options:
+      --since <SINCE>
+          How far back to look: a whole number of days, hours or minutes (`7d`, `24h`, `90m`)
+
+          [default: 7d]
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg lease stats
+  mdkg lease stats --since 24h --json
+```
+
 ### `mdkg renew`
 
 ```text
-Renew every active lease you hold
+Renew every active lease you hold.
+
+Run in a session (`MDKG_SESSION`), it leaves alone the leases another session of yours holds: such a lease has no term, and only its own session renews or releases it.
 
 Usage: mdkg renew [OPTIONS]
 
@@ -2078,17 +4955,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg renew
@@ -2100,6 +4993,8 @@ Examples:
 Give up your lease without finishing; a lease that already ended is fine.
 
 `--all` releases every active lease you hold: run it once your head has merged and you've committed everything. Each lease is released on its own, so running it again finishes a run that stopped part way. `--clean` releases only the path leases with nothing uncommitted in their paths (ignored files, hidden index entries and submodules count as open work) that weren't just claimed. The launcher runs it as each agent after every turn. `--committed` releases, right away, the path leases you've committed to since claiming them and left with nothing uncommitted, and lists the ones it kept and why: run it after a commit to let others in.
+
+A lease a session holds (one claimed with `MDKG_SESSION` set) is released, renewed or claimed again only in that session: another session of the same actor is refused with `coord.held_by_session`, and `--all`, `--clean` and `--committed` keep that lease, with a warning. A command run in no session keeps the actor's rule: so a person or a coordinator acting as the actor still releases it.
 
 Usage: mdkg release [OPTIONS] [TARGET]
 
@@ -2128,17 +5023,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg release <id>
@@ -2178,17 +5089,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg status
@@ -2219,17 +5146,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg sync
@@ -2249,7 +5192,7 @@ Arguments:
 
 Options:
       --branch <BRANCH>
-          Abandon every open changeset from this branch instead
+          Abandon every open changeset from this branch instead, and close the review rounds whose heads only it holds
 
       --json
           Print JSON
@@ -2262,17 +5205,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg abandon cs-3
@@ -2295,17 +5254,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg mcp --as <agent>
@@ -2319,9 +5294,11 @@ The ledger: entries on a node (findings, questions, decisions, issues, reviews, 
 Usage: mdkg entry [OPTIONS] <COMMAND>
 
 Commands:
-  list       List a node's entries
+  list       List a node's entries, several nodes' or every node's. Every requirement in a node's body is listed, `unverified` until its first verdict records it (`retired` if the body retires it). An unfiltered list includes the latest recorded completion reason
   show       Show one entry and its history
   gate       Check the node's gate: what `done` would refuse for (A29)
+  standing   Read an actor's roles and write classes from the committed graph
+  landing    Check the task's landing alone: the merges that brought its reviewed heads in and what no cover holds (condition 2's landing check), writing nothing
   update     Apply op objects, one JSON object per line, from a file or `-`
   add        Open a finding, an issue, a question or a decision
   ask        Ask a question on a node
@@ -2329,8 +5306,10 @@ Commands:
   decide     Record an accepted decision, or accept a proposed one (`<entry>`)
   propose    Propose a decision
   complete   Complete a review round you were asked for (`review.complete`)
+  finding    Open a finding in your own name on a node an open review round names you on (`review.finding`), as a reviewer
   fix        Mark a finding fixed at a SHA
   verify     Verify a finding's fix at a reviewed SHA
+  attest     Attest that a head (`--at`) holds every fix commit of a finding, or of a requirement a review left unmet (`--commits`): with each in a main tip, it settles `fixes_unverified` or `requirements_open`, never verifies the finding or meets the requirement
   reopen     Reopen a fixed finding (`--at` the reviewed SHA), or a disputed one
   reject     Reject a finding, or a proposed decision, with a reason
   dispute    Dispute a rejected finding
@@ -2339,6 +5318,7 @@ Commands:
   outdated   Mark a finding outdated
   withdraw   Withdraw your own open question
   close      Close an answered question you asked, or a rejected finding
+  confirm    Confirm that a review reported a finding its fixer recorded by attesting (a person or a coordinator, never its recorder): until then its attestation settles nothing and its fix covers nothing
   resolve    Resolve an issue
   move       Move an open question or issue to another node (`--to`)
   req        Set a requirement's state: met, unmet or waived (`--state`)
@@ -2353,17 +5333,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg entry list <node>
@@ -2374,15 +5370,18 @@ Examples:
 #### `mdkg entry list`
 
 ```text
-List a node's entries
+List a node's entries, several nodes' or every node's. Every requirement in a node's body is listed, `unverified` until its first verdict records it (`retired` if the body retires it). An unfiltered list includes the latest recorded completion reason
 
-Usage: mdkg entry list [OPTIONS] <NODE>
+Usage: mdkg entry list [OPTIONS] [NODE]...
 
 Arguments:
-  <NODE>
-          The node: an id, a qid or a unique prefix
+  [NODE]...
+          The nodes: ids, qids or unique prefixes. One prints that node's list as before; several, or none, print a list per node
 
 Options:
+      --all
+          Every node's entries, one list per node (the same as naming none)
+
       --kind <KIND>
 
 
@@ -2390,7 +5389,7 @@ Options:
 
 
       --severity <SEVERITY>
-
+          Only entries of this severity: `blocker`, `major`, `minor` or `info`
 
       --asked-of <ASKED_OF>
 
@@ -2409,17 +5408,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry show`
@@ -2448,17 +5463,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry gate`
@@ -2487,17 +5518,140 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+```
+
+#### `mdkg entry standing`
+
+```text
+Read an actor's roles and write classes from the committed graph
+
+Usage: mdkg entry standing [OPTIONS] <ACTOR>
+
+Arguments:
+  <ACTOR>
+
+
+Options:
+      --json
+
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+```
+
+#### `mdkg entry landing`
+
+```text
+Check the task's landing alone: the merges that brought its reviewed heads in and what no cover holds (condition 2's landing check), writing nothing
+
+Usage: mdkg entry landing [OPTIONS] <NODE>
+
+Arguments:
+  <NODE>
+
+
+Options:
+      --at <AT>
+          The head to check at (default: this checkout's HEAD)
+
+      --json
+
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry update`
@@ -2526,17 +5680,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry add`
@@ -2544,18 +5714,15 @@ Global options:
 ```text
 Open a finding, an issue, a question or a decision
 
-Usage: mdkg entry add [OPTIONS] <NODE> [ENTRY]
+Usage: mdkg entry add [OPTIONS] <NODE>
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
-
-  [ENTRY]
-          The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
 Options:
       --kind <KIND>
-
+          The entry's kind: question, decision, finding or issue
 
       --title <TITLE>
 
@@ -2564,7 +5731,7 @@ Options:
           The text: a reason, an answer, a note
 
       --severity <SEVERITY>
-
+          A finding's severity: `blocker`, `major` (the default), `minor` or `info`. Any other word blocks a close as `major` does
 
       --anchor <ANCHOR>
           `path` or `path:line`
@@ -2587,33 +5754,6 @@ Options:
       --supersedes <SUPERSEDES>
 
 
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
-
       --json
 
 
@@ -2625,17 +5765,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry ask`
@@ -2643,18 +5799,15 @@ Global options:
 ```text
 Ask a question on a node
 
-Usage: mdkg entry ask [OPTIONS] <NODE> [ENTRY]
+Usage: mdkg entry ask [OPTIONS] <NODE>
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
-
-  [ENTRY]
-          The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
 Options:
       --kind <KIND>
-
+          Only `question`, the default. A decision is proposed with `entry propose`, or recorded with `entry decide`
 
       --title <TITLE>
 
@@ -2663,7 +5816,7 @@ Options:
           The text: a reason, an answer, a note
 
       --severity <SEVERITY>
-
+          A finding's severity: `blocker`, `major` (the default), `minor` or `info`. Any other word blocks a close as `major` does
 
       --anchor <ANCHOR>
           `path` or `path:line`
@@ -2683,36 +5836,6 @@ Options:
       --ref <REFS>
 
 
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
-
       --json
 
 
@@ -2724,17 +5847,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry answer`
@@ -2746,71 +5885,14 @@ Usage: mdkg entry answer [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
       --text <TEXT>
           The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
 
       --json
 
@@ -2823,17 +5905,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry decide`
@@ -2845,71 +5943,32 @@ Usage: mdkg entry decide [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
       --title <TITLE>
 
 
       --text <TEXT>
           The text: a reason, an answer, a note
 
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
       --slot <SLOT>
-
-
-      --ref <REFS>
 
 
       --supersedes <SUPERSEDES>
 
 
-      --sha <SHA>
+      --for <human:<name>>
+          For `decide`, `req` and `residual`, as the node's coordinator outside your turn: record a person's ruling, given in chat, as theirs (with `--ruling`). It counts where their own would, a round cap override included; the entry keeps you as its recorder
 
+      --ruling <RULING>
+          With `--for`: the person's words, as they gave them
 
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
+      --override <round_cap>
+          For `decide`: the policy a person's decision overrides once. `round_cap` allows one more code review round on the node
 
       --json
 
@@ -2922,17 +5981,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry propose`
@@ -2940,75 +6015,24 @@ Global options:
 ```text
 Propose a decision
 
-Usage: mdkg entry propose [OPTIONS] <NODE> [ENTRY]
+Usage: mdkg entry propose [OPTIONS] <NODE>
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
-
-  [ENTRY]
-          The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
 Options:
-      --kind <KIND>
-
-
       --title <TITLE>
 
 
       --text <TEXT>
           The text: a reason, an answer, a note
 
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
       --slot <SLOT>
-
-
-      --ref <REFS>
 
 
       --supersedes <SUPERSEDES>
 
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
 
       --json
 
@@ -3021,17 +6045,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry complete`
@@ -3043,66 +6083,12 @@ Usage: mdkg entry complete [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
-      --text <TEXT>
-          The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
       --range <RANGE>
           For `complete`: `<base>..<sha>`
 
@@ -3120,17 +6106,97 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+```
+
+#### `mdkg entry finding`
+
+```text
+Open a finding in your own name on a node an open review round names you on (`review.finding`), as a reviewer
+
+Usage: mdkg entry finding [OPTIONS] <NODE>
+
+Arguments:
+  <NODE>
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
+
+Options:
+      --title <TITLE>
+
+
+      --text <TEXT>
+          The text: a reason, an answer, a note
+
+      --severity <SEVERITY>
+          A finding's severity: `blocker`, `major` (the default), `minor` or `info`. Any other word blocks a close as `major` does
+
+      --anchor <ANCHOR>
+          `path` or `path:line`
+
+      --json
+
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry fix`
@@ -3142,71 +6208,22 @@ Usage: mdkg entry fix [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
-      --text <TEXT>
-          The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
       --sha <SHA>
 
 
       --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
+          For `fix`: another commit of the fix, besides `--sha`. For `attest` on a requirement, or on the finding it records (`--title`): each of its fix commits. Repeat it, or give several comma-separated (`--commits a,b`)
+
+          [alias: --commits]
 
       --supersede
           For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
 
       --json
 
@@ -3219,17 +6236,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry verify`
@@ -3241,71 +6274,14 @@ Usage: mdkg entry verify [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
-      --text <TEXT>
-          The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
       --at <AT>
 
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
 
       --json
 
@@ -3318,17 +6294,110 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+```
+
+#### `mdkg entry attest`
+
+```text
+Attest that a head (`--at`) holds every fix commit of a finding, or of a requirement a review left unmet (`--commits`): with each in a main tip, it settles `fixes_unverified` or `requirements_open`, never verifies the finding or meets the requirement.
+
+With `--title` and no entry, it records a finding a review reported that no one recorded on the ledger, fixed by `--commits` made after the node's last closed review round, and attests it: the finding is opened by you, never by a reviewer, so it backs no reviewer's verdict.
+
+Usage: mdkg entry attest [OPTIONS] <NODE> [ENTRY]
+
+Arguments:
+  <NODE>
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
+
+  [ENTRY]
+          The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
+
+Options:
+      --title <TITLE>
+
+
+      --text <TEXT>
+          The text: a reason, an answer, a note
+
+      --severity <SEVERITY>
+          A finding's severity: `blocker`, `major` (the default), `minor` or `info`. Any other word blocks a close as `major` does
+
+      --anchor <ANCHOR>
+          `path` or `path:line`
+
+      --commit <COMMITS>
+          For `fix`: another commit of the fix, besides `--sha`. For `attest` on a requirement, or on the finding it records (`--title`): each of its fix commits. Repeat it, or give several comma-separated (`--commits a,b`)
+
+          [alias: --commits]
+
+      --at <AT>
+
+
+      --json
+
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry reopen`
@@ -3340,71 +6409,17 @@ Usage: mdkg entry reopen [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
       --text <TEXT>
           The text: a reason, an answer, a note
 
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
       --at <AT>
 
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
 
       --json
 
@@ -3417,17 +6432,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry reject`
@@ -3439,71 +6470,14 @@ Usage: mdkg entry reject [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
       --text <TEXT>
           The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
 
       --json
 
@@ -3516,17 +6490,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry dispute`
@@ -3538,71 +6528,14 @@ Usage: mdkg entry dispute [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
       --text <TEXT>
           The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
 
       --json
 
@@ -3615,17 +6548,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry residual`
@@ -3637,71 +6586,26 @@ Usage: mdkg entry residual [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
       --text <TEXT>
           The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
 
       --at <AT>
 
 
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
       --range <RANGE>
           For `complete`: `<base>..<sha>`
 
-      --verdict <VERDICT>
-          For `complete`: clean or findings
+      --for <human:<name>>
+          For `decide`, `req` and `residual`, as the node's coordinator outside your turn: record a person's ruling, given in chat, as theirs (with `--ruling`). It counts where their own would, a round cap override included; the entry keeps you as its recorder
+
+      --ruling <RULING>
+          With `--for`: the person's words, as they gave them
 
       --json
 
@@ -3714,17 +6618,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry duplicate`
@@ -3736,71 +6656,14 @@ Usage: mdkg entry duplicate [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
-      --text <TEXT>
-          The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
       --of <OF>
 
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
 
       --json
 
@@ -3813,17 +6676,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry outdated`
@@ -3835,71 +6714,14 @@ Usage: mdkg entry outdated [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
       --text <TEXT>
           The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
 
       --json
 
@@ -3912,17 +6734,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry withdraw`
@@ -3934,72 +6772,12 @@ Usage: mdkg entry withdraw [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
-      --text <TEXT>
-          The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
-
       --json
 
 
@@ -4011,17 +6789,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry close`
@@ -4033,72 +6827,12 @@ Usage: mdkg entry close [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
-      --text <TEXT>
-          The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
-
       --json
 
 
@@ -4110,17 +6844,88 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+```
+
+#### `mdkg entry confirm`
+
+```text
+Confirm that a review reported a finding its fixer recorded by attesting (a person or a coordinator, never its recorder): until then its attestation settles nothing and its fix covers nothing
+
+Usage: mdkg entry confirm [OPTIONS] <NODE> [ENTRY]
+
+Arguments:
+  <NODE>
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
+
+  [ENTRY]
+          The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
+
+Options:
+      --json
+
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry resolve`
@@ -4132,72 +6937,12 @@ Usage: mdkg entry resolve [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
-      --text <TEXT>
-          The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
-
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
-
       --json
 
 
@@ -4209,17 +6954,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry move`
@@ -4231,71 +6992,14 @@ Usage: mdkg entry move [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
-      --text <TEXT>
-          The text: a reason, an answer, a note
-
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
-      --at <AT>
-
-
-      --of <OF>
-
-
       --to <TO>
 
-
-      --state <STATE>
-          For `req`: met, unmet or waived
-
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
-
-      --verdict <VERDICT>
-          For `complete`: clean or findings
 
       --json
 
@@ -4308,17 +7012,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg entry req`
@@ -4330,71 +7050,26 @@ Usage: mdkg entry req [OPTIONS] <NODE> [ENTRY]
 
 Arguments:
   <NODE>
-          The node: an id, a qid or a unique prefix
+          The node: an id, a qid or a unique prefix. `verify` and `complete` take only its full id (`<type>-<uuid>`), as the review request gave it
 
   [ENTRY]
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
-      --kind <KIND>
-
-
-      --title <TITLE>
-
-
       --text <TEXT>
           The text: a reason, an answer, a note
 
-      --severity <SEVERITY>
-
-
-      --anchor <ANCHOR>
-          `path` or `path:line`
-
-      --requirement <REQUIREMENT>
-
-
-      --asked-of <ASKED_OF>
-
-
-      --blocking
-
-
-      --slot <SLOT>
-
-
-      --ref <REFS>
-
-
-      --supersedes <SUPERSEDES>
-
-
-      --sha <SHA>
-
-
-      --commit <COMMITS>
-          For `fix`: another commit of the fix, besides `--sha` (repeat it)
-
-      --supersede
-          For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
-
       --at <AT>
-
-
-      --of <OF>
-
-
-      --to <TO>
 
 
       --state <STATE>
           For `req`: met, unmet or waived
 
-      --range <RANGE>
-          For `complete`: `<base>..<sha>`
+      --for <human:<name>>
+          For `decide`, `req` and `residual`, as the node's coordinator outside your turn: record a person's ruling, given in chat, as theirs (with `--ruling`). It counts where their own would, a round cap override included; the entry keeps you as its recorder
 
-      --verdict <VERDICT>
-          For `complete`: clean or findings
+      --ruling <RULING>
+          With `--for`: the person's words, as they gave them
 
       --json
 
@@ -4407,17 +7082,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg req`
@@ -4428,7 +7119,7 @@ The requirements in a node's body, with their ledger states
 Usage: mdkg req [OPTIONS] <COMMAND>
 
 Commands:
-  list  List requirements in a node body, with their ledger states
+  list  List requirements in a node body, with their ledger states; for several nodes, or every node with `--all`, a list per node
   help  Print this message or the help of the given subcommand(s)
 
 Options:
@@ -4440,17 +7131,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg req list <node> --json
@@ -4459,13 +7166,120 @@ Examples:
 #### `mdkg req list`
 
 ```text
-List requirements in a node body, with their ledger states
+List requirements in a node body, with their ledger states; for several nodes, or every node with `--all`, a list per node
 
-Usage: mdkg req list [OPTIONS] <NODE>
+Usage: mdkg req list [OPTIONS] [NODE]...
+
+Arguments:
+  [NODE]...
+          Node ids, qualified ids, unique prefixes, or title fragments. One prints that node's list as before; several print a list per node
+
+Options:
+      --all
+          Every node whose body has requirements, one list per node
+
+      --json
+          Print one JSON envelope
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+```
+
+### `mdkg review`
+
+```text
+Review rounds: how many a node has, as the round cap counts them
+
+Usage: mdkg review [OPTIONS] <COMMAND>
+
+Commands:
+  rounds  A node's review rounds as the round cap counts them: its code rounds, its verify rounds (never counted), persons' overrides, the graph's cap (`coordination.reviews.round_cap`, default 2) and whether another code round opens now. The same rule a review request is refused by (`entry.round_cap`)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg review rounds <node> --json
+```
+
+#### `mdkg review rounds`
+
+```text
+A node's review rounds as the round cap counts them: its code rounds, its verify rounds (never counted), persons' overrides, the graph's cap (`coordination.reviews.round_cap`, default 2) and whether another code round opens now. The same rule a review request is refused by (`entry.round_cap`)
+
+Usage: mdkg review rounds [OPTIONS] <NODE>
 
 Arguments:
   <NODE>
-          A node id, qualified id, unique prefix, or title fragment
+          The node: an id, a qid or a unique prefix
 
 Options:
       --json
@@ -4479,17 +7293,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg msg`
@@ -4504,13 +7334,17 @@ Commands:
   send       Send a message to a channel or to mailboxes
   inbox      Show your unacked mail (your mailbox and the roles you hold)
   pending    List unanswered questions and decisions, oldest first, with age. Acknowledgement does not count as an answer; a --reply-to does
+  answered   Whether reviewers answered requests: many asks, one store read. A request is a message or conversation id; an answer is the reviewer's later message of an answering kind (default findings)
   digest     Compute the current mail digest without marking any message shown
   wait       Wait for mail; exits 6 if none arrives before the timeout
   ack        Ack messages delivered to you
   forward    Re-send messages delivered to you, verbatim with their senders, as one new message; then ack them
   thread     Show a conversation's messages, oldest first
   import     Record a read-only sender's output (a file) as its message
-  list       List mail across mailboxes by kind, read-only: no ack, no shown mark, no purge. Only a person (`--as human:<name>`) runs it, outside an agent's turn. A body whose retention is up reads as purged
+  relay-in   Store one message relayed in from another graph, with its sender as `graph:<graph_id>/<actor>`
+  list       List mail across mailboxes by kind, read-only: no ack, no shown mark, no purge. A person (`--as human:<name>`) or the holder of `role:orchestrator` runs it, outside an agent's turn. The role holder reads this graph's mail as metadata (`body: withheld`), and one body at a time with `--body`. A body whose retention is up reads as purged. An agent lists its own sent mail with `--mine` (or `--from <itself>`), newest first, with no role and inside its turn too
+  health     Each agent's unacked mail: counts by kind and the oldest one's age, with no body, sender or subject. Read-only: no ack, no shown mark, no purge. An agent's `reports_to` sees it, the holder of `role:orchestrator` and a person outside an agent's turn see every agent's
+  stats      `msg health`, with each agent's unanswered questions and decisions (acked or not) and the oldest one's age: counts for gauges, with no body, sender or subject. Read by whoever may read `msg health`. It changes nothing
   decisions  List send-time decision metadata without acknowledging mail. A row does not prove human approval or launcher promotion: the launcher revalidates against its own current configuration before using a decision
   help       Print this message or the help of the given subcommand(s)
 
@@ -4523,17 +7357,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg inbox
@@ -4563,6 +7413,15 @@ Options:
       --mailbox <NAME>
           Events for messages delivered to this mailbox
 
+      --agent <NAME>
+          Events for this agent: queue items for it or claimed by it, review rounds it reviews or requested, and its mail
+
+      --watch <NAME>
+          Keep this watch's position in the store under this name, for your actor and this selection: each event counts as handled once the next is written, and a watch opened again with the same name resumes after the last one handled, with the events that came while it was down. With --after, keeps that position first
+
+      --heartbeat-secs <SECONDS>
+          Send an `mdkg.stream.heartbeat` frame after this many seconds with nothing else sent. Absent or 0: no heartbeat, so an idle stream takes no timed wake; a reader of a local child sees its end by the child's exit or the pipe's close
+
       --json
           Required: print one bare API event per line
 
@@ -4574,17 +7433,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg watch --json
@@ -4638,10 +7513,25 @@ Options:
           A URL part
 
       --node <NODE>
-          A node this message is about (repeatable): an id, a qid or a unique prefix, bound by its UUID. A review_request names exactly one, and opens a review round on it with --range
+          A node this message is about (repeatable): an id, a qid or a unique prefix, bound by its UUID. A review_request names exactly one, and opens a review round on it with --range: the graph's `coordination.reviews.round_cap` code rounds a node (default two), then one more per person's decision with `--override round_cap` (their own, or their ruling recorded for them with `--for`); `review rounds <node>` shows the count
 
       --range <RANGE>
           With --node on a review_request: the range under review, `<base>..<sha>`, which the review round records
+
+      --verify
+          With --node and --range on a review_request: a verify round, which reviews only the commits after the node's newest closed round and doesn't count toward the round cap. Its range starts at a closed round's base and ends past the newest closed round's head, and the node's latest round must be closed (`entry.verify_refused` otherwise)
+
+      --withdraw-round <ROUND>
+          With --node, --range, --to and a stable --id on a review_request: withdraw this round (`V<n>`), a routing request's untaken round over the same range, as this request's round opens in its place, in one transaction. Only that request's sole recipient (a mailbox `coordination.reviews.routing_mailboxes` designates) or the node's coordinator may; a withdrawn round counts toward no cap and is no review evidence
+
+      --source-request <ID>
+          With --withdraw-round: the id of the request that opened that round
+
+      --withdraw-reason <TEXT>
+          With --withdraw-round: why, kept on the withdrawal's record
+
+      --pack-budget <TOKENS>
+          With --node: add, as the last part, the first node's context pack (as `mdkg pack <node> --budget <TOKENS>` builds it), from your graph as it is now, so the recipient reads the node as you sent it
 
       --supersedes <SUPERSEDES>
           A message of yours this one replaces (repeatable): its unacked deliveries to this message's recipients are acked by mdkg as superseded, so they leave inboxes and wake no one
@@ -4660,17 +7550,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg send --channel dev --kind note --text "Tests pass on main"
@@ -4715,6 +7621,9 @@ Options:
       --mark-shown <MARK_SHOWN>
           Record that exactly these messages reached you, each as `<seq>/<digest>/<id>` from a `--no-mark` listing, so you may ack them; list nothing. For a reader that delivers only some of what it read: the MCP server once its reply is out, or a turn's lead read (`--from <reports_to> --no-mark --limit 1`)
 
+      --lease-requests
+          Also list the lease requests still waiting on you: unanswered `lease request` questions about a lease you still hold, each named by the lease's own record (a launcher heads a turn's prompt with them)
+
       --json
           Print JSON
 
@@ -4726,17 +7635,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg inbox
@@ -4773,21 +7698,95 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg pending --as worker
   mdkg msg pending --after 42 --json
+```
+
+#### `mdkg msg answered`
+
+```text
+Whether reviewers answered requests: many asks, one store read. A request is a message or conversation id; an answer is the reviewer's later message of an answering kind (default findings)
+
+Usage: mdkg msg answered [OPTIONS] --ask <REQUEST,REVIEWER,AFTER_SEQ>
+
+Options:
+      --ask <REQUEST,REVIEWER,AFTER_SEQ>
+          One ask, `<request>,<reviewer>,<after_seq>`: did the reviewer answer the request (a message or conversation id) after that seq? Repeat it for more
+
+      --kind <KIND>
+          A message kind that answers (repeatable; default findings)
+
+      --json
+
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg msg answered --ask <message-id>,reviewer-1,42
+  mdkg msg answered --ask <message-id>,reviewer-1,42 --ask <context>,reviewer-2,0 --json
 ```
 
 #### `mdkg msg digest`
@@ -4817,17 +7816,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg msg wait`
@@ -4864,6 +7879,9 @@ Options:
 
           [default: 600]
 
+      --watch <NAME>
+          Keep this watch's position in the store under this name, so a watch armed again resumes where it was and gets the mail that arrived while it was down. With --after, keeps that position first (how far you got: the `cursor` of the page you handled); without, resumes after the position kept last, or from your first unacked message. A named watch reads one mailbox: yours, or the one --mailbox names (watch a role you hold with `--mailbox role:<name>`)
+
       --no-mark
           List without counting as shown (see `inbox --no-mark`)
 
@@ -4878,21 +7896,38 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg wait --timeout 300
   mdkg msg wait --after 42 --json
+  mdkg msg wait --watch mail --after 42 --json
 ```
 
 #### `mdkg msg ack`
@@ -4934,17 +7969,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg ack <message-id>
@@ -4995,17 +8046,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg forward 4410 4411 --to a-mail --kind findings --text "Reviews of 1a2b3c4"
@@ -5055,17 +8122,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg thread <message-id>
@@ -5116,26 +8199,119 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg msg import --from codex:run-7 --channel dev --kind findings review.json
 ```
 
+#### `mdkg msg relay-in`
+
+```text
+Store one message relayed in from another graph, with its sender as `graph:<graph_id>/<actor>`.
+
+For the operator, or another graph's orchestrator, that carries mail between graphs; refused inside a turn this graph's launcher started. Once per source message: a retry returns the first message.
+
+Usage: mdkg msg relay-in [OPTIONS] --source-graph <GRAPH_ID> --source-id <MESSAGE_ID> --from <ACTOR> --to <MAILBOX> --kind <KIND> --text-file <PATH>
+
+Options:
+      --source-graph <GRAPH_ID>
+          The graph the message comes from: its `graph_id`
+
+      --source-id <MESSAGE_ID>
+          The message's id in that graph. With the source graph, it names this message here, so relaying it again stores nothing new
+
+      --from <ACTOR>
+          The actor who sent it in that graph; stored as `graph:<graph_id>/<actor>`
+
+      --to <MAILBOX>
+          The local mailbox it goes to
+
+      --kind <KIND>
+          The kind it was sent as. `receipt` and `fault` arrive as `note`, with the original kind recorded; `decision` is refused
+
+      --text-file <PATH>
+          The body, as text (`-`: stdin)
+
+      --reply-to <MESSAGE_ID>
+          Local messages this answers (repeatable): `--to` must have taken part in each, and the message joins its conversation
+
+      --refs <REF>
+          What the message refers to in its own graph (repeatable): a node id or any other reference there. Kept as given in the `relayed` part, never resolved here, since it names the other graph's things
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg msg relay-in --source-graph <graph-id> --source-id <message-id> --from orchestrator --to orchestrator --kind question --text-file body.txt
+```
+
 #### `mdkg msg list`
 
 ```text
-List mail across mailboxes by kind, read-only: no ack, no shown mark, no purge. Only a person (`--as human:<name>`) runs it, outside an agent's turn. A body whose retention is up reads as purged
+List mail across mailboxes by kind, read-only: no ack, no shown mark, no purge. A person (`--as human:<name>`) or the holder of `role:orchestrator` runs it, outside an agent's turn. The role holder reads this graph's mail as metadata (`body: withheld`), and one body at a time with `--body`. A body whose retention is up reads as purged. An agent lists its own sent mail with `--mine` (or `--from <itself>`), newest first, with no role and inside its turn too
 
 Usage: mdkg msg list [OPTIONS]
 
@@ -5150,18 +8326,25 @@ Options:
           Mail delivered to these mailboxes: repeat the flag or separate them with commas
 
       --from <FROM>
-          Only mail from these senders: repeat the flag or separate them with commas
+          Only mail from these senders: repeat the flag or separate them with commas. An agent naming only itself lists its own sent mail, as `--mine` does
+
+      --mine
+          Your own sent mail, bodies included, newest first: an agent needs no role for it, and may read it inside its turn. Read the next page with `--before <cursor>`
 
       --state <STATE>
-          `unacked` (a delivery in scope is still unacked), `acked` (every delivery in scope is acked) or `any`
-
-          [default: unacked]
+          `unacked` (a delivery in scope is still unacked), `acked` (every delivery in scope is acked) or `any`. Default: `unacked`, or `any` for your own sent mail
 
       --after <AFTER>
           Only mail after this cursor (the `cursor` a previous call returned)
 
+      --before <BEFORE>
+          Only mail before this cursor: the next page of your own sent mail, newest first (the `cursor` a previous call returned)
+
       --limit <LIMIT>
           At most this many messages: 1 to 200 (default 50). A page also stops before bodies past 1 MiB
+
+      --body <MESSAGE_ID>
+          For the holder of `role:orchestrator`, whose list shows metadata only: this one message, whole, with its body (a message id). The state filter still applies: add `--state any` for an acked message
 
       --json
           Print JSON
@@ -5174,21 +8357,148 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
-  mdkg msg list --as human:nick --kind fault,review_request --json
-  mdkg msg list --as human:nick --channel dev --kind question --state any
+  mdkg msg list --as human:alice --kind fault,review_request --json
+  mdkg msg list --as human:alice --channel dev --kind question --state any
+  mdkg msg list --mine --kind handoff --limit 5
+```
+
+#### `mdkg msg health`
+
+```text
+Each agent's unacked mail: counts by kind and the oldest one's age, with no body, sender or subject. Read-only: no ack, no shown mark, no purge. An agent's `reports_to` sees it, the holder of `role:orchestrator` and a person outside an agent's turn see every agent's
+
+Usage: mdkg msg health [OPTIONS]
+
+Options:
+      --agent <AGENT>
+          Only these agents (repeat the flag or separate them with commas); each must be one you may see
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg msg health --json
+  mdkg msg health --agent worker-a
+```
+
+#### `mdkg msg stats`
+
+```text
+`msg health`, with each agent's unanswered questions and decisions (acked or not) and the oldest one's age: counts for gauges, with no body, sender or subject. Read by whoever may read `msg health`. It changes nothing
+
+Usage: mdkg msg stats [OPTIONS]
+
+Options:
+      --agent <AGENT>
+          Only these agents (repeat the flag or separate them with commas); each must be one you may see
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg msg stats --json
+  mdkg msg stats --agent worker-a
 ```
 
 #### `mdkg msg decisions`
@@ -5219,17 +8529,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg channel`
@@ -5255,17 +8581,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg channel list
@@ -5298,17 +8640,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg channel create dev
@@ -5340,17 +8698,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg channel join dev
@@ -5382,17 +8756,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg channel leave dev
@@ -5420,17 +8810,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg channel list
@@ -5450,9 +8856,10 @@ Commands:
   rm       Remove a committed definition, keeping local sessions and history
   up       Wake agents on their mail and run their turns under their policies, until stopped
   prepare  Create or verify a worker's worktree without running a turn. Only outside an agent turn; prints the canonical working directory
-  stop     Stop agents gracefully: a turn in flight finishes, then each agent's supervisor admits no more of its turns. Nothing is killed. Inside an agent's turn it may stop only that agent
+  stop     Stop agents: with --drain a turn in flight finishes, then each agent's supervisor admits no more of its turns, and nothing is killed; with --now the supervisor interrupts the turn in flight first. Inside an agent's turn it may drain only that agent
   logs     Show a turn's output, normalized across harnesses, or follow an agent's turns as they run
   turns    List an agent's turns, newest first: each one's id, number, times, outcome and receipt, a page at a time
+  events   Replay the supervisors' lifecycle events from a cursor: started, idle, turn started and ended, refused, faulted, draining, exited, stopped, and vanished (killed or crashed). Reads only. `--wait` long-polls for the next events, and `--follow` prints them as they land; both wake when an event is appended, without polling
   status   Show the agents, their policies, and the threads the loop guard paused
   list     List the agents the settings define, each with the layer that defines it and every layer with an entry for it. Reads settings only: nothing is probed and no saved state is read
   use-key  Bill an agent's next turn, one, on your API key, after its subscription hit its usage limit. Nothing charges the key on its own; the agent's policy must allow this (`auth.api_key_fallback`). Refused inside an agent's turn, and for an agent's own actor: a person runs it from their own terminal
@@ -5468,17 +8875,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents status
@@ -5535,6 +8958,9 @@ Options:
       --reports-to <REPORTS_TO>
           The actor receiving turn receipts and faults: turn errors and refused replies (default: orchestrator)
 
+      --goal <GOAL>
+          The goal node this agent pursues: its `goal next` without an id takes this goal
+
       --wake-kinds [<WAKE_KINDS>]
           Mail kinds that start a turn (comma-separated or repeated). With no values, disable mail-triggered wakes; --unset wake_kinds restores defaults
 
@@ -5553,7 +8979,7 @@ Options:
       --unset <UNSET>
           Remove an optional field; repeat for several fields
 
-          [possible values: extends, cwd, worktree, model, effort, base, instructions, policy, allow, protect, reports_to, wake_kinds, mode, sandbox, approvals, follow]
+          [possible values: extends, cwd, worktree, model, effort, base, instructions, policy, allow, protect, reports_to, goal, wake_kinds, mode, sandbox, approvals, follow]
 
       --json
 
@@ -5566,17 +8992,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg agents edit`
@@ -5629,6 +9071,9 @@ Options:
       --reports-to <REPORTS_TO>
           The actor receiving turn receipts and faults: turn errors and refused replies (default: orchestrator)
 
+      --goal <GOAL>
+          The goal node this agent pursues: its `goal next` without an id takes this goal
+
       --wake-kinds [<WAKE_KINDS>]
           Mail kinds that start a turn (comma-separated or repeated). With no values, disable mail-triggered wakes; --unset wake_kinds restores defaults
 
@@ -5647,7 +9092,7 @@ Options:
       --unset <UNSET>
           Remove an optional field; repeat for several fields
 
-          [possible values: extends, cwd, worktree, model, effort, base, instructions, policy, allow, protect, reports_to, wake_kinds, mode, sandbox, approvals, follow]
+          [possible values: extends, cwd, worktree, model, effort, base, instructions, policy, allow, protect, reports_to, goal, wake_kinds, mode, sandbox, approvals, follow]
 
       --json
 
@@ -5660,17 +9105,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg agents rm`
@@ -5696,17 +9157,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg agents up`
@@ -5728,9 +9205,7 @@ Options:
           Stop each agent after this many turns
 
       --wait <WAIT>
-          How long each wait lasts before starting again, in seconds
-
-          [default: 600]
+          End each idle wait after this many seconds and wait again (at least 30 under a supervisor). Without it an idle wait has no deadline: it ends for mail, a stop, or a retry or cooldown that comes due
 
       --fresh
           Each agent's first turn starts a new session
@@ -5770,17 +9245,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents up
@@ -5811,17 +9302,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents prepare worker-1
@@ -5831,7 +9338,7 @@ Examples:
 #### `mdkg agents stop`
 
 ```text
-Stop agents gracefully: a turn in flight finishes, then each agent's supervisor admits no more of its turns. Nothing is killed. Inside an agent's turn it may stop only that agent
+Stop agents: with --drain a turn in flight finishes, then each agent's supervisor admits no more of its turns, and nothing is killed; with --now the supervisor interrupts the turn in flight first. Inside an agent's turn it may drain only that agent
 
 Usage: mdkg agents stop [OPTIONS] [AGENTS]...
 
@@ -5844,7 +9351,10 @@ Options:
           Every agent a running supervisor runs
 
       --drain
-          Let a turn in flight finish, then admit no more (required: the only mode)
+          Let a turn in flight finish, then admit no more
+
+      --now
+          Interrupt the turn in flight: SIGINT to its harness, then SIGTERM to the harness's process group after 60 s. The turn is recorded as stopped, the agent's clean path leases are released and those with uncommitted changes kept and named, then the agent stops
 
       --wait <WAIT>
           Wait up to this many seconds for each agent to stop; exits 6 if a turn is still running then
@@ -5860,21 +9370,38 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents stop worker-1 --drain
   mdkg agents stop --all --drain --wait 600
+  mdkg agents stop worker-1 --now --wait 120
 ```
 
 #### `mdkg agents logs`
@@ -5912,17 +9439,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents logs worker-1
@@ -5962,22 +9505,104 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents turns worker-1 --json
   mdkg agents turns worker-1 --limit 20 --before 41 --json
   mdkg agents turns worker-1 --turn 7 --json
+```
+
+#### `mdkg agents events`
+
+```text
+Replay the supervisors' lifecycle events from a cursor: started, idle, turn started and ended, refused, faulted, draining, exited, stopped, and vanished (killed or crashed). Reads only. `--wait` long-polls for the next events, and `--follow` prints them as they land; both wake when an event is appended, without polling
+
+Usage: mdkg agents events [OPTIONS]
+
+Options:
+      --after <AFTER>
+          Only events after this cursor: pass the last page's `cursor`
+
+      --limit <LIMIT>
+          At most this many events, oldest first (default 200, at most 1000)
+
+      --wait <SECS>
+          When nothing follows the cursor, wait up to this many seconds (at most 600) for an event, then answer the page: a long poll. A reset, or an open supervisor found gone, also answers it
+
+      --follow
+          Keep reading: print a page each time events land, until stopped. With --json, each page is one envelope on one line
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg agents events --json
+  mdkg agents events --after <cursor> --json
+  mdkg agents events --after <cursor> --wait 60 --json
+  mdkg agents events --follow --json
 ```
 
 #### `mdkg agents status`
@@ -6002,17 +9627,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents status
@@ -6039,17 +9680,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents list
@@ -6079,17 +9736,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents use-key worker-1
@@ -6127,17 +9800,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg agents resume worker-1
@@ -6164,17 +9853,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg auth key anthropic
@@ -6200,17 +9905,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg auth key anthropic
@@ -6242,17 +9963,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg hooks run --harness claude --native PreToolUse
@@ -6293,17 +10030,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg hooks start`
@@ -6332,17 +10085,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg hooks stop`
@@ -6371,17 +10140,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg hooks wait`
@@ -6410,17 +10195,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg hooks edit`
@@ -6449,17 +10250,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg install`
@@ -6482,7 +10299,7 @@ Options:
           The mdkg binary the MCP configs run (default: this one, by its bare name when `PATH` finds this same file, else by its path as invoked)
 
       --enable <LIST>
-          Projections to add to the config's list, comma-separated: agents-md, mcp:claude, mcp:codex, mcp:opencode, skills:.agents/skills, skills:.claude/skills, hooks:claude, hooks:codex, hooks:opencode
+          Projections to add to the config's list, comma-separated: agents-md, mcp:claude, mcp:codex, mcp:opencode, skills:.agents/skills, skills:.claude/skills, hooks:claude, hooks:codex, hooks:opencode, hooks:git
 
       --disable <LIST>
           Projections to take off the list, comma-separated; mdkg's part of their files is removed, the rest kept
@@ -6521,17 +10338,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg install --enable agents-md,mcp:claude,skills:.claude/skills --dry-run
@@ -6563,17 +10396,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg store snapshots
@@ -6598,17 +10447,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg store snapshots
@@ -6640,17 +10505,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg store restore <copy>
@@ -6680,17 +10561,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg anchor
@@ -6726,17 +10623,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg export --work
@@ -6771,21 +10684,104 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg verify work.jsonl
   mdkg verify
+```
+
+### `mdkg guard`
+
+```text
+Check the repository's architecture rules against its baselines.
+
+guard.toml at the repository root names the checks and the folder of their baselines: spawn-allowlist, one-spawner, timer-allowlist, cli-op-modules, not-moved, process-table, git-spawn-budgets, layers, file-size, clippy-lints, negative-kill, test-hygiene, interim, clippy-expect and deny-exceptions. Exit codes: 0 no violations; 2 a violation (guard.violation); 3 no guard.toml (guard.config_missing); 1 invalid configuration or input; 4 the sources can't be read.
+
+Usage: mdkg guard [OPTIONS]
+
+Options:
+      --measured <MEASURED>
+          A measurement for git-spawn-budgets: a JSON object of each command's git process count. Without one, only that check's baseline is read
+
+      --cargo-metadata <FILE>
+          Current workspace JSON from cargo metadata --no-deps --format-version 1. Without this file, only the layer policy is checked
+
+      --base <REF>
+          Reject baseline growth since REF unless the branch's own commits (those neither REF nor the main ref reaches) have a DECISION: line naming its kind: owner, expiry, split or count. Growth main already has isn't the branch's. Use the branch's cut point or the main it last merged: over a range crossing other tasks' landings, approvals apply across the range
+
+      --clippy <FILE>
+          Output of cargo clippy --workspace --all-targets --message-format=json for clippy-lints, run with -W for each lint it lists, whose counts it reports. Without this file, only that check's baseline is read
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg guard
+  mdkg guard --base main
+  mdkg guard --measured spawns.json --json
 ```
 
 ### `mdkg migrate`
@@ -6835,17 +10831,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg migrate --dry-run
@@ -6872,17 +10884,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg version --json
@@ -6893,7 +10921,7 @@ Examples:
 ```text
 Start a graph here: config, setup README and the mdkg-workflow skill.
 
-Writes only inside .mdkg. Integrations are opt-in with `install --enable`; .mdkg/README.md explains the setup steps.
+Also registers the `mdkg-node` merge driver in the local Git config when run in a Git repository. Enable integrations with `install --enable`. See .mdkg/README.md for setup.
 
 Usage: mdkg init [OPTIONS]
 
@@ -6904,6 +10932,9 @@ Options:
           Possible values:
           - local:  Work stays on this machine, beside the coordinator store (default)
           - shared: Work definitions are shared through git
+
+      --prompt-for-work
+          Without --work, refuse with init.work_needed (after init's checks, before it writes) instead of starting local work, so the caller can ask where work lives and run again with --work. A terminal asks without it
 
       --branch-pattern <PATTERN>
           The branch each agent works on; must hold `{agent}` (default `agent/{agent}`)
@@ -6945,17 +10976,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg init
@@ -6995,17 +11042,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg doctor
@@ -7036,17 +11099,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills list
@@ -7080,17 +11159,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills list
@@ -7123,17 +11218,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills show mdkg-workflow
@@ -7163,17 +11274,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills validate
@@ -7206,17 +11333,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills add mdkg-workflow
@@ -7245,44 +11388,119 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg skills sync --dry-run
   mdkg skills sync
 ```
 
-### `mdkg affected`
+### `mdkg source`
 
 ```text
-The tests a change needs: a selective run, or a full one when in doubt
+Pin sources and check the nodes that point at them
 
-Usage: mdkg affected [OPTIONS] --base <BASE>
+Usage: mdkg source [OPTIONS] <COMMAND>
+
+Commands:
+  add       Pin a repository as a source in .mdkg/sources.json
+  status    List the sources and each node that points at one, with its state
+  diff      Show what changed in a node's source since it recorded its digest
+  fetch     Fetch each source's locked commit, so it reads with no network
+  outdated  Ask each source's remote where its branch or tag is now
+  update    Move a source to a newer commit, and list the nodes that drift
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
-      --base <BASE>
-          The commit the change starts from (for a PR, its base)
+  -h, --help
+          Print help (see a summary with '-h')
 
-      --head <HEAD>
-          The commit the change ends at; any commit (the checkout isn't read)
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
 
-          [default: HEAD]
+      --as <ACTOR>
+          Act as this actor in coordination commands.
 
-      --main <MAIN>
-          The main branch: paths the head has exactly as main had them where the two last met came from main, and aren't selected (default: `mdkg.mainRef`, else `main`; neither resolving skips nothing)
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
-      --targets
-          Require verified revisions and metadata before using the test-target plan
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg source status
+  mdkg source diff <node>
+```
+
+#### `mdkg source add`
+
+```text
+Pin a repository as a source in .mdkg/sources.json.
+
+Pins --commit, or a local repository's HEAD. Writes only the lock, for you to commit, with no network: a remote one (git+https://, git+ssh://, a GitHub URL or user@host:path) needs --commit, and `source fetch` checks it.
+
+Usage: mdkg source add [OPTIONS] <NAME> <URL>
+
+Arguments:
+  <NAME>
+          The source's name: a-z, 0-9, `.`, `_` and `-`
+
+  <URL>
+          A git+file:// URL or an absolute path; git+https://, git+ssh://, a GitHub URL or user@host:path
+
+Options:
+      --commit <COMMIT>
+          The full commit to pin (needed for a remote; default for a local repository: its HEAD)
+
+      --ref <ref>
+          A remote's branch or tag to follow (default: its HEAD)
 
       --json
           Print JSON
@@ -7295,20 +11513,329 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
-  mdkg affected --base main --json
+  mdkg source add guides git+file:///srv/guides
+  mdkg source add guides /srv/guides --commit <full commit>
+  mdkg source add guides https://github.com/example/guides --ref main --commit <full commit>
+```
+
+#### `mdkg source status`
+
+```text
+List the sources and each node that points at one, with its state.
+
+Reads only this repository's files and the source cache, never the network.
+
+Usage: mdkg source status [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]
+          Only this source (`.` for this repository)
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg source status
+  mdkg source status guides --json
+```
+
+#### `mdkg source diff`
+
+```text
+Show what changed in a node's source since it recorded its digest
+
+Usage: mdkg source diff [OPTIONS] <NODE>
+
+Arguments:
+  <NODE>
+          The node: an id, a qid or a unique prefix
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg source diff <node>
+```
+
+#### `mdkg source fetch`
+
+```text
+Fetch each source's locked commit, so it reads with no network.
+
+Into this machine's source cache, shared by every worktree. A commit the cache already has isn't fetched again. Writes no graph file.
+
+Usage: mdkg source fetch [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]
+          Only this source (default: every one)
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg source fetch
+  mdkg source fetch guides --json
+```
+
+#### `mdkg source outdated`
+
+```text
+Ask each source's remote where its branch or tag is now.
+
+Fetches nothing and writes no file.
+
+Usage: mdkg source outdated [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]
+          Only this source (default: every one)
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg source outdated
+  mdkg source outdated guides --json
+```
+
+#### `mdkg source update`
+
+```text
+Move a source to a newer commit, and list the nodes that drift.
+
+Fetches --to (default: the source's ref, else the remote's HEAD), pins the lock row to its commit, and reports each node pointing at the source whose target bytes changed. Writes only the lock, for you to commit; the nodes' digests are left as they are.
+
+Usage: mdkg source update [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+          The source to move
+
+Options:
+      --to <TO>
+          A full commit, or a branch or tag
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg source update guides
+  mdkg source update guides --to v2.0
+  mdkg source update guides --to <full commit> --json
 ```
 
 ### `mdkg schema`
@@ -7334,17 +11861,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
   mdkg schema
@@ -7354,7 +11897,9 @@ Examples:
 ### `mdkg serve`
 
 ```text
-Serve this graph's coordinator over its socket and, when asked, TLS; `serve status` tells whether it runs
+Serve this graph over a Unix socket and optional loopback TCP.
+
+The network API is still a draft. Use `serve status` to check whether the local API is running.
 
 Usage: mdkg serve [OPTIONS]
        mdkg serve <COMMAND>
@@ -7378,17 +11923,33 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg serve status`
@@ -7410,17 +11971,139 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+```
+
+### `mdkg machine`
+
+```text
+This machine: its harnesses and whether each is signed in (`machine show`). Enrolment commands aren't built yet
+
+Usage: mdkg machine [OPTIONS] [COMMAND]
+
+Commands:
+  show  This machine's harnesses: whether each is installed, its version, whether it is signed in (true, false, or null when that can't be told), and the command that signs it in
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+```
+
+#### `mdkg machine show`
+
+```text
+This machine's harnesses: whether each is installed, its version, whether it is signed in (true, false, or null when that can't be told), and the command that signs it in.
+
+Each harness is asked with its own check (`claude auth status`, `codex login status`); OpenCode keeps its own config, so it is null. No account, login method or key is shown, and no Keychain entry is read or listed.
+
+Usage: mdkg machine show [OPTIONS]
+
+Options:
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg machine show
+  mdkg machine show --json
 ```
 
 ### `mdkg git-serve`
@@ -7443,32 +12126,50 @@ Global options:
           Run against this repository root (default: the current directory)
 
       --as <ACTOR>
-          Act as this actor in coordination commands (default: $MDKG_ACTOR, then the worktree's folder name)
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
-          Let a development build upgrade the coordinator store.
+          Let this command upgrade a managed coordinator store.
 
-          The store is copied first; never use this on a live repository's store. Installed builds always may; only a build running from a Cargo build folder needs this.
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
 
       --read-only
           Never write the coordinator store.
 
-          The store is opened read-only: never created, upgraded, recovered or checkpointed. Only `status`, which doesn't record its observation, and `msg inbox`, `msg wait` and `msg thread`, which read as with `--no-mark`, run with it. Every other command is refused with `store.read_only` (exit 1) before it runs.
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ## Anchor output
 
-mdkg anchor leads with the anchor path to commit, then counts distinct
-actors by kind (launcher, named and system). For example:
+`mdkg anchor` prints the anchor path to commit. When there are new
+records to checkpoint, it adds a line counting distinct actors by
+kind (launcher, named and system). For example:
 
 ~~~text
 anchored store <store> at seq 42 (<hash>) in .mdkg/anchors/<store>.json; commit it
 checkpoint 42: records 1 to 41; actors: launcher 35, named 2 (full list: --json)
 ~~~
 
-mdkg anchor --json includes the complete sorted list in
-data.checkpoint.actors, including actors omitted from the bounded prose
-summary. Verified by anchor_text_counts_actors_and_json_keeps_the_complete_list
+When `mdkg anchor --json` records a checkpoint, `data.checkpoint.actors`
+includes the complete sorted actor list. A successful repeat with no new
+records prints only the path line and omits `data.checkpoint` in JSON.
+Verified by anchor_text_counts_actors_and_json_keeps_the_complete_list
 in crates/mdkg-cli/tests/work.rs.
 
 ## Doctor build warnings
@@ -7477,8 +12178,8 @@ Doctor prints one builds row with the stale process count, current and
 observed builds, and PIDs grouped by build and process kind. For example:
 
 ~~~text
-warn builds   mixed mdkg builds: 2 stale launcher/MCP process(es); current 0.7.1 at <new> (clean, built <date>); 0.7.0 at <old> (clean, built <date>): launcher pids [123, 456]
-hint: restart stale launcher and MCP processes after upgrading mdkg
+warn builds   mixed mdkg builds: 2 stale launcher/MCP process(es); current 0.7.5 at <new> (clean, built <date>); 0.7.5 at <old> (clean, built <date>): launcher pids [123, 456]
+  hint: restart stale launcher and MCP processes after upgrading mdkg
 ~~~
 
 JSON retains the builds check and its coded diagnostic. The same grouped
@@ -7526,16 +12227,22 @@ crates/mdkg-cli/tests/install_worktree.rs.
 
 ## Exit codes
 
-Every command exits with one of these. With `--json`, the envelope's
-`diagnostics` carry the stable code that says why.
+These are the standard CLI exit codes. In a JSON envelope,
+`diagnostics` carry the stable code for the result.
+
+`hooks run` can use exit 2 to signal a block or wake to the harness.
+`git-serve` passes through Git's exit status and uses exit 1 for its
+own refusals. Shells can report signal termination as 128 plus the
+signal number. `events wait` exits 0 on timeout and returns
+`event: null` in JSON.
 
 | Exit | Means |
 |---|---|
 | 0 | Success, warnings included |
 | 1 | Bad arguments: an unknown command or flag, a missing or bad value |
 | 2 | A check found errors: `validate`, `verify`, `doctor`, `skills validate`, `entry gate` or `export`'s anchor check, or a write refused because the graph it would leave doesn't validate |
-| 3 | Something named doesn't exist (a node, workspace, file, lease, changeset, channel, message or agent), or there's none to act on, such as no active goal |
+| 3 | A lookup reported no match, such as `agents logs` for an unknown agent or `goal next` with no active goal. The status depends on the command: `agents stop` exits 1 for an unknown agent, and `goal current` exits 0 with no active goal. |
 | 4 | The graph, store or Keychain can't be read or written, or another failure |
-| 5 | A coordination conflict, such as a lease someone else holds: sync or pick other work, then retry |
-| 6 | Waited and nothing happened: `msg wait` ran out of time |
+| 5 | A conflict or refusal based on current state, such as a lease someone else holds, a claim blocked by task template placeholders, or `migrate --dry-run` on an already migrated graph. Read the diagnostic before retrying. |
+| 6 | `msg wait` or `agents stop --wait` ran out of time |
 | 7 | A handle names several nodes; the diagnostic lists them |

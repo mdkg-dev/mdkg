@@ -5,11 +5,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mdkg_run::mail::Import;
-use mdkg_run::{CliMail, ErrorKind, Mail};
+use mdkg_run::CliMail;
+use mdkg_run::mail::LauncherMail;
+use mdkg_session::ErrorKind;
+use mdkg_session::mail::{Import, Mail};
 
 fn setup(name: &str) -> (PathBuf, CliMail) {
-    let root = std::env::temp_dir().join(format!("mdkg-climail-{name}-{}", uuid::Uuid::now_v7()));
+    // A short root, so the store's doorbell socket fits `sun_path` and waits
+    // are armed, as with a repository's own store.
+    let _ = name;
+    let id = uuid::Uuid::now_v7().simple().to_string();
+    let root = PathBuf::from("/tmp").join(format!("mcm-{}", &id[20..]));
     fs::create_dir_all(&root).expect("root");
     let mail = CliMail {
         program: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-mdkg.sh"),
@@ -21,6 +27,9 @@ fn setup(name: &str) -> (PathBuf, CliMail) {
         receipts: None,
         receipt_transport_overridden: false,
         wake_kinds: None,
+        // These tests are of the CLI contract: every look a CLI child.
+        in_process_looks: false,
+        wake_safety_poll: None,
     };
     (root, mail)
 }
@@ -41,7 +50,6 @@ fn receipt_transport_override_refuses_before_the_installed_callback() {
         review_import: |_, _| panic!("must not bypass overridden transport"),
         baseline: |_| panic!("must not bypass overridden transport"),
         activity: |_, _, _| panic!("must not bypass overridden transport"),
-        tasks: |_, _, _| panic!("must not bypass overridden transport"),
         deliver: |_, _| panic!("must not bypass overridden transport"),
         fault: |_, _| panic!("must not bypass overridden transport"),
         clear: |_, _, _| panic!("must not bypass overridden transport"),
@@ -49,7 +57,7 @@ fn receipt_transport_override_refuses_before_the_installed_callback() {
         sent: |_, _, _, _| panic!("must not bypass overridden transport"),
     });
     let error = mail
-        .receipt_send(&mdkg_run::mail::Receipt {
+        .receipt_send(&mdkg_session::mail::Receipt {
             id: "unused",
             agent: "worker",
             to: "orchestrator",
@@ -62,7 +70,7 @@ fn receipt_transport_override_refuses_before_the_installed_callback() {
     );
     assert!(mail.receipt_baseline().is_err());
     assert!(
-        mail.attest_review_import(&mdkg_run::mail::ReviewImport {
+        mail.attest_review_import(&mdkg_session::mail::ReviewImport {
             reviewer: "reviewer",
             turn: "turn",
             message: "message",
@@ -108,7 +116,7 @@ fn inbox_reads_as_the_agent_and_parses_the_contract() {
     assert_eq!(
         log(&root),
         [format!(
-            "--root {} --as=lane msg inbox --limit 20 --json",
+            "--root {} --as=lane msg inbox --lease-requests --limit 20 --json",
             root.display()
         )]
     );
@@ -211,7 +219,12 @@ fn wake_kinds_filter_transport_waits_without_filtering_delivery_reads() {
     mail.wake_kinds = Some(vec![]);
     mail.wait("lane", Some(5), 1)
         .expect("empty filter still blocks on events");
-    assert!(log(&root).last().unwrap().contains("msg wait --timeout 1"));
+    assert!(
+        log(&root)
+            .last()
+            .unwrap()
+            .contains("msg wait --no-mark --timeout 0")
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -221,7 +234,8 @@ fn a_wait_timeout_is_none_and_a_held_claim_is_a_conflict() {
     assert!(mail.wait("lane", Some(3), 1).expect("wait").is_some());
     let call = &log(&root)[0];
     assert!(
-        call.contains("msg wait --timeout 1 --channel-kind=") && call.contains(" --after 3"),
+        call.contains("msg wait --no-mark --timeout 0 --channel-kind=")
+            && call.contains(" --after 3"),
         "{call}"
     );
     fs::write(root.join("fake-wait"), "").expect("w");
@@ -265,5 +279,140 @@ fn digest_reads_without_marking_and_marks_only_the_given_body() {
         "{:?}",
         calls
     );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The live children of this process, by `pgrep -P`.
+fn children() -> Vec<String> {
+    let out = std::process::Command::new("pgrep")
+        .args(["-P", &std::process::id().to_string()])
+        .output()
+        .expect("pgrep");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+fn wait_calls(root: &Path) -> usize {
+    log(root).iter().filter(|c| c.contains("msg wait")).count()
+}
+
+/// An idle wait with CLI looks holds no child process: it reads once (a
+/// `--timeout 0` wait, which returns at once), waits in this process while
+/// the store is quiet, and looks once more at its deadline.
+#[test]
+fn an_idle_wait_holds_no_child_process() {
+    let (root, mail) = setup("idle");
+    fs::create_dir_all(root.join("common/mdkg")).expect("store folder");
+    fs::write(root.join("common/mdkg/coord.sqlite"), "db").expect("store");
+    fs::write(root.join("fake-wait"), "").expect("no mail");
+    let waiting = std::thread::spawn(move || {
+        let mut mail = mail;
+        mail.wait("lane", None, 4).expect("wait")
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(children(), Vec::<String>::new(), "no child while idle");
+    assert_eq!(wait_calls(&root), 1, "{:?}", log(&root));
+    assert_eq!(waiting.join().expect("wait thread"), None);
+    assert_eq!(
+        wait_calls(&root),
+        2,
+        "no read until the deadline's last look"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A ring of the store's doorbell (as every commit rings it): the wait
+/// reads again, after the CLI looks' gap, and returns the mail that read
+/// finds.
+#[test]
+fn a_store_change_rings_a_read() {
+    let (root, mail) = setup("ring");
+    fs::create_dir_all(root.join("common/mdkg")).expect("store folder");
+    fs::write(root.join("common/mdkg/coord.sqlite"), "db").expect("store");
+    fs::write(root.join("fake-wait"), "").expect("no mail yet");
+    let started = std::time::Instant::now();
+    let waiting = std::thread::spawn(move || {
+        let mut mail = mail;
+        mail.wait("lane", None, 20).expect("wait")
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    assert_eq!(wait_calls(&root), 1);
+    // Mail lands: its commit rings the store's doorbell.
+    fs::remove_file(root.join("fake-wait")).expect("mail");
+    mdkg_api::wake::ring(&root.join("common/mdkg/coord.sqlite"));
+    let found = waiting.join().expect("wait thread");
+    assert!(found.is_some(), "the ring's read finds the mail");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(wait_calls(&root), 2, "{:?}", log(&root));
+    let _ = fs::remove_dir_all(root);
+}
+
+/// CLI looks (the transport overridden by `MDKG_RUN_MDKG`) keep their gap
+/// however often the doorbell rings: a writer committing 10 times a second
+/// for 6 s gets at most one CLI child per 2 s (R6).
+#[test]
+fn cli_looks_keep_their_gap_under_a_busy_doorbell() {
+    let (root, mail) = setup("busy-ring");
+    fs::create_dir_all(root.join("common/mdkg")).expect("store folder");
+    let store = root.join("common/mdkg/coord.sqlite");
+    fs::write(&store, "db").expect("store");
+    fs::write(root.join("fake-wait"), "").expect("no mail");
+    let started = std::time::Instant::now();
+    let waiting = std::thread::spawn(move || {
+        let mut mail = mail;
+        mail.wait("lane", None, 6).expect("wait")
+    });
+    while !waiting.is_finished() {
+        mdkg_api::wake::ring(&store);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(waiting.join().expect("wait thread"), None);
+    let took = started.elapsed();
+    let calls = wait_calls(&root);
+    // The first look, then one per gap: 6 s allows 1 + 3, and the
+    // deadline's last look may make one more.
+    assert!(calls >= 2, "the rings were looked at: {:?}", log(&root));
+    assert!(
+        calls as u64 <= took.as_secs() / 2 + 2,
+        "{calls} CLI looks in {took:?}: {:?}",
+        log(&root)
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The children a mail command starts count in the calling thread's spawn
+/// tally, so the supervisor's spawn guard sees them.
+#[test]
+fn a_mail_commands_own_children_count_for_the_spawn_guard() {
+    let (root, mail) = setup("tally");
+    fs::write(root.join("fake-children"), "...").expect("three children");
+    let counted = std::thread::spawn(move || {
+        let mut mail = mail;
+        let before = mdkg_git::children::spawned_here();
+        mail.digest_inbox_after("lane", None, 5).expect("inbox");
+        mdkg_git::children::spawned_here() - before
+    })
+    .join()
+    .expect("thread");
+    assert_eq!(counted, 4, "the command and its three children");
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A waking predicate ends the wait without another read.
+#[test]
+fn a_wake_ends_the_wait() {
+    let (root, mut mail) = setup("woken");
+    fs::write(root.join("fake-wait"), "").expect("no mail");
+    let started = std::time::Instant::now();
+    let woken = mail
+        .wait_headers_waking("lane", None, 30, &|| {
+            started.elapsed() > std::time::Duration::from_millis(500)
+        })
+        .expect("wait");
+    assert!(woken.is_none());
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!(wait_calls(&root), 1);
     let _ = fs::remove_dir_all(root);
 }

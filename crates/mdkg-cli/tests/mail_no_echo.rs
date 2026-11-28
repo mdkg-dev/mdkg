@@ -50,7 +50,7 @@ fn copy_tree(src: &Path, dest: &Path) {
 }
 
 fn repo(case: &str) -> Scratch {
-    let dir = common::temp::dir(&format!("mdkg-cli-no-echo-{case}"));
+    let dir = common::temp::short(&format!("mdkg-cli-no-echo-{case}"));
     let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
     copy_tree(&conformance.join("base"), &dir);
     copy_tree(&conformance.join("cases/g01-valid-basic"), &dir);
@@ -274,11 +274,6 @@ fn unresolved_handles_use_one_wording_and_quote_nothing() {
             &["claim", "markerhandle7"],
             "coord.path_missing",
             "no node matches that handle, and no worktree has that path",
-        ),
-        (
-            &["task", "start", "markerhandle7"],
-            "node.not_found",
-            "no node matches that handle",
         ),
     ] {
         let (code, out) = run(&repo.0, "owner-a", args);

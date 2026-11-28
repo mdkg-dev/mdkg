@@ -12,141 +12,25 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::error::{CODE_MAIL_FAILED, ErrorKind, RunError};
-
-/// One message as `msg inbox` prints it. Fields the launcher doesn't use
-/// are ignored, so the contract can grow.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Message {
-    pub message_id: String,
-    pub seq: u64,
-    /// Immutable body digest used to mark precisely the delivered message.
-    #[serde(default)]
-    pub digest: String,
-    #[serde(default)]
-    pub context_id: Option<String>,
-    pub kind: String,
-    pub sender: String,
-    #[serde(default)]
-    pub via: Option<String>,
-    #[serde(default)]
-    pub room: Option<String>,
-    #[serde(default)]
-    pub sent_at: Option<String>,
-    /// Nodes and replaced messages recorded with this delivery.
-    #[serde(default)]
-    pub nodes: Vec<String>,
-    #[serde(default)]
-    pub supersedes: Vec<String>,
-    /// Absent once the body is purged.
-    #[serde(default)]
-    pub parts: Vec<Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct Inbox {
-    #[serde(default)]
-    pub messages: Vec<Message>,
-    /// The highest `seq` returned.
-    #[serde(default)]
-    pub cursor: Option<u64>,
-    /// More unacked mail than `--limit` returned.
-    #[serde(default)]
-    pub more: bool,
-}
-
-/// Receiver reads deliberately deserialize only mail headers, never bodies.
-#[derive(Debug, Clone, Deserialize)]
-pub struct Header {
-    pub seq: u64,
-    pub kind: String,
-    pub sender: String,
-    pub room: Option<String>,
-    /// The messages it replies to, the first being the one it answers.
-    #[serde(default, rename = "referenceIds")]
-    pub reference_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct Headers {
-    pub messages: Vec<Header>,
-    pub cursor: Option<u64>,
-    pub more: bool,
-}
-
-/// What a turn imports as its reply.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Import<'a> {
-    pub kind: &'a str,
-    /// The agent the reply is from.
-    pub from: &'a str,
-    pub reply_to: &'a str,
-    /// The sender to reply to, for a direct message.
-    pub to: &'a str,
-    /// The room to reply into, for a room message (instead of `to`).
-    pub room: Option<&'a str>,
-    pub context: Option<&'a str>,
-    pub file: &'a Path,
-}
-
-/// A digest reply is addressed to the configured coordinator and binds
-/// the node cards and review requests shown in this turn.
-#[derive(Debug)]
-pub struct DigestImport<'a> {
-    pub kind: &'a str,
-    pub from: &'a str,
-    pub to: &'a str,
-    pub nodes: &'a [String],
-    /// A shown direct message from the reply's destination, if any.
-    pub answer: Option<&'a str>,
-    pub references: &'a [String],
-    pub file: &'a Path,
-}
-
-/// Captured reviewer output after a real turn, for the installed launcher's
-/// private attestation callback. None of these fields come from a tool call.
-#[derive(Debug)]
-pub struct ReviewImport<'a> {
-    pub reviewer: &'a str,
-    pub turn: &'a str,
-    pub message: &'a str,
-    pub requests: &'a [String],
-    pub file: &'a Path,
-}
-
-/// A note the launcher sends as itself, never as the agent: what it did
-/// with the agent's turn (audit, 2026-10-22).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Note<'a> {
-    /// The sender it goes to, directly: a room post's sender too.
-    pub to: &'a str,
-    /// The agent's reply it answers, in that reply's conversation; none for
-    /// a reply that went into a room the launcher may not be in.
-    pub reply_to: Option<&'a str>,
-    pub text: &'a str,
-}
-
-/// The kinds of mail that answer a message: a turn that sent one of these
-/// for the message it was shown has no final reply imported
-/// ([`Mail::sent_to`]).
-pub const ANSWER_KINDS: &[&str] = &["handoff", "findings"];
+use mdkg_api::mail::launcher::{Look, LookError, LookQuery, Seen};
+use mdkg_api::mail::{Inbox as CoordInbox, InboxQuery};
+use mdkg_api::wake;
+use mdkg_session::error::{CODE_MAIL_FAILED, ErrorKind, RunError};
+use mdkg_session::mail::{
+    CleanRelease, DigestImport, FaultSent, Header, Headers, HeldNode, Import, Inbox, Mail, Message,
+    Note, Receipt, Renewal, ReviewImport, TaskTags, no_receipts,
+};
 
 /// Private installed-launcher receipt adapters. No CLI flag selects these.
 #[derive(Debug, Clone, Copy)]
 pub struct ReceiptCallbacks {
     pub review_import: fn(&CliMail, &ReviewImport<'_>) -> Result<(), RunError>,
-    pub baseline: fn(&CliMail) -> Result<mdkg_coord_sqlite::ActivityCursor, RunError>,
+    pub baseline: fn(&CliMail) -> Result<mdkg_api::store::ActivityCursor, RunError>,
     pub activity: fn(
         &CliMail,
-        &mdkg_coord_sqlite::ActivityCursor,
+        &mdkg_api::store::ActivityCursor,
         &str,
-    ) -> Result<mdkg_coord_sqlite::ActivitySnapshot, RunError>,
-    pub tasks: fn(
-        &crate::state::Pinned,
-        &crate::turn::receipt::GitSpan,
-        &str,
-    ) -> Result<crate::turn::receipt::tasks::Evidence, RunError>,
+    ) -> Result<mdkg_api::store::ActivitySnapshot, RunError>,
     pub deliver: fn(&CliMail, &Receipt<'_>) -> Result<String, RunError>,
     /// Sends one fault occurrence (A26).
     pub fault: fn(&CliMail, &crate::fault::Fault) -> Result<FaultSent, RunError>,
@@ -160,267 +44,64 @@ pub struct ReceiptCallbacks {
     pub sent: fn(&CliMail, &str, &Message, u64) -> Result<u64, RunError>,
 }
 
-/// What became of a fault send.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FaultSent {
-    /// Stored as this new copy.
-    Sent(String),
-    /// The store's copy stands, under this id: nothing new was stored.
-    Stood(String),
-    /// The occurrence's condition already ended; it is never sent again.
-    Cleared,
-}
-
-#[derive(Debug)]
-pub struct Receipt<'a> {
-    pub id: &'a str,
-    pub agent: &'a str,
-    pub to: &'a str,
-    pub body: &'a str,
-}
-
-fn no_receipts() -> RunError {
-    RunError::failure(
-        CODE_MAIL_FAILED,
-        "receipt delivery unavailable: no installed launcher callback",
-    )
-}
-
-/// The coordinator calls a turn makes.
-pub trait Mail {
-    /// Durable coordinator metadata for decisions already retained in this
-    /// turn's inbox. Old/mocked clients promote nothing by default.
-    fn decision_audit(&mut self, _agent: &str, _ids: &[String]) -> Result<Vec<Value>, RunError> {
-        Ok(Vec::new())
-    }
-    fn receipt_baseline(&mut self) -> Result<mdkg_coord_sqlite::ActivityCursor, RunError> {
+/// The launcher's calls that name its own types or the store's: the
+/// store's activity, a turn's git span and evidence, and a fault. The rest
+/// of a turn's coordinator calls are [`Mail`]'s.
+pub trait LauncherMail: Mail {
+    fn receipt_baseline(&mut self) -> Result<mdkg_api::store::ActivityCursor, RunError> {
         Err(no_receipts())
     }
     fn receipt_activity(
         &mut self,
-        _cursor: &mdkg_coord_sqlite::ActivityCursor,
+        _cursor: &mdkg_api::store::ActivityCursor,
         _agent: &str,
-    ) -> Result<mdkg_coord_sqlite::ActivitySnapshot, RunError> {
+    ) -> Result<mdkg_api::store::ActivitySnapshot, RunError> {
         Err(no_receipts())
+    }
+    /// The graph nodes `agent` holds live leases on: one in-process read of
+    /// the coordinator, no spawn.
+    fn held_nodes(&mut self, agent: &str) -> Result<Vec<HeldNode>, RunError> {
+        let cursor = self.receipt_baseline()?;
+        let held = self.receipt_activity(&cursor, agent)?;
+        let mut nodes: Vec<_> = held
+            .leases
+            .into_iter()
+            .filter(|l| l.owner == agent)
+            .filter_map(|lease| {
+                Some(HeldNode {
+                    key: lease.node?,
+                    scope: lease.scope.to_string(),
+                })
+            })
+            .collect();
+        nodes.sort_by(|a, b| (&a.key, &a.scope).cmp(&(&b.key, &b.scope)));
+        nodes.dedup();
+        Ok(nodes)
     }
     fn receipt_tasks(
         &mut self,
-        _pin: &crate::state::Pinned,
+        _pin: &mdkg_session::state::Pinned,
         _span: &crate::turn::receipt::GitSpan,
         _root: &str,
     ) -> Result<crate::turn::receipt::tasks::Evidence, RunError> {
-        Err(no_receipts())
-    }
-    fn receipt_send(&mut self, _receipt: &Receipt<'_>) -> Result<String, RunError> {
-        Err(no_receipts())
-    }
-    /// The highest number of a message `from` sent after message number
-    /// `after` that answers `answers`: a [`ANSWER_KINDS`] message to its
-    /// sender that replies to it or is in its context. Otherwise `after`.
-    /// A turn compares it with its start to tell whether it already
-    /// answered that message itself; questions, notes and other mail to
-    /// the sender don't count (review of 710641d2). A client that can't
-    /// tell returns an error, and the reply is imported as before.
-    fn sent_to(&mut self, _from: &str, _answers: &Message, _after: u64) -> Result<u64, RunError> {
         Err(no_receipts())
     }
     /// Sends one fault occurrence from `mdkg:supervisor` (A26).
     fn fault_send(&mut self, _fault: &crate::fault::Fault) -> Result<FaultSent, RunError> {
         Err(no_receipts())
     }
-    /// Clears `agent`'s faults reporting `condition` (their `clears`), now
-    /// seen to end; returns the occurrences cleared.
-    fn fault_clear(&mut self, _agent: &str, _condition: &str) -> Result<Vec<String>, RunError> {
-        Err(no_receipts())
-    }
-    /// How many occurrences of `agent`'s `code` were cleared.
-    fn fault_clears(&mut self, _agent: &str, _code: &str) -> Result<u64, RunError> {
-        Err(no_receipts())
-    }
-    /// The agent's unacked receipts, oldest first: hidden from
-    /// [`Mail::inbox`], read only to set them aside (A26). A client with no
-    /// receipt read has none to set aside.
-    fn receipts(&mut self, _agent: &str, _limit: usize) -> Result<Inbox, RunError> {
-        Ok(Inbox::default())
-    }
-    /// A no-mark header page, oldest first; no fallback to a body listing.
-    fn headers(
-        &mut self,
-        _agent: &str,
-        _after: Option<u64>,
-        _limit: usize,
-    ) -> Result<Headers, RunError> {
-        Err(RunError::failure(
-            CODE_MAIL_FAILED,
-            "mail client has no no-mark header read",
-        ))
-    }
-    fn wait_headers(
-        &mut self,
-        _agent: &str,
-        _after: Option<u64>,
-        _timeout_secs: u64,
-    ) -> Result<Option<Headers>, RunError> {
-        Err(RunError::failure(
-            CODE_MAIL_FAILED,
-            "mail client has no no-mark header wait",
-        ))
-    }
-    /// An in-process invalidation can end a long header wait without
-    /// changing the CLI protocol. Mock/alternate transports retain their
-    /// existing wait implementation by default.
-    fn wait_headers_waking(
-        &mut self,
-        agent: &str,
-        after: Option<u64>,
-        timeout_secs: u64,
-        wake: &dyn Fn() -> bool,
-    ) -> Result<Option<Headers>, RunError> {
-        if wake() {
-            return Ok(None);
-        }
-        self.wait_headers(agent, after, timeout_secs)
-    }
-    /// The agent's unacked mail, oldest first.
-    fn inbox(&mut self, agent: &str, limit: usize) -> Result<Inbox, RunError>;
-    /// The agent's unacked mail newer than `after`, oldest first: the next
-    /// page after an inbox's `cursor`.
-    fn inbox_after(
-        &mut self,
-        agent: &str,
-        after: Option<u64>,
-        limit: usize,
-    ) -> Result<Inbox, RunError> {
-        let Some(after) = after else {
-            return self.inbox(agent, limit);
-        };
-        let all = self.inbox(agent, usize::MAX)?;
-        let newer: Vec<Message> = all.messages.into_iter().filter(|m| m.seq > after).collect();
-        let more = newer.len() > limit;
-        let messages: Vec<Message> = newer.into_iter().take(limit).collect();
-        Ok(Inbox {
-            cursor: messages.iter().map(|m| m.seq).max(),
-            messages,
-            more,
-        })
-    }
-    /// A digest computes over mail without marking bodies as shown.
-    fn digest_inbox_after(
-        &mut self,
-        _agent: &str,
-        _after: Option<u64>,
-        _limit: usize,
-    ) -> Result<Inbox, RunError> {
-        Err(RunError::failure(
-            CODE_MAIL_FAILED,
-            "mail client has no no-mark digest read",
-        ))
-    }
-    /// Mark only complete bodies delivered to a successful digest turn.
-    fn mark_digest_shown(&mut self, _agent: &str, _messages: &[Message]) -> Result<(), RunError> {
-        Err(RunError::failure(
-            CODE_MAIL_FAILED,
-            "mail client cannot mark digest bodies shown",
-        ))
-    }
-    /// Blocks until unacked mail newer than `after` that wakes the agent
-    /// exists (a channel post only in a waking kind); `None` on timeout.
-    fn wait(
-        &mut self,
-        agent: &str,
-        after: Option<u64>,
-        timeout_secs: u64,
-    ) -> Result<Option<Inbox>, RunError>;
-    fn wait_digest(
-        &mut self,
-        _agent: &str,
-        _after: Option<u64>,
-        _timeout_secs: u64,
-    ) -> Result<Option<Inbox>, RunError> {
-        Err(RunError::failure(
-            CODE_MAIL_FAILED,
-            "mail client has no no-mark digest wait",
-        ))
-    }
-    /// Records the reply; returns its message id.
-    fn import(&mut self, import: &Import<'_>) -> Result<String, RunError>;
-    fn import_digest(&mut self, _import: &DigestImport<'_>) -> Result<String, RunError> {
-        Err(RunError::failure(
-            CODE_MAIL_FAILED,
-            "mail client cannot import digest replies",
-        ))
-    }
-    /// Non-installed transports produce no trusted review provenance.
-    fn attest_review_import(&mut self, _proof: &ReviewImport<'_>) -> Result<(), RunError> {
-        Ok(())
-    }
-    fn ack(&mut self, agent: &str, ids: &[String], outcome: &str) -> Result<(), RunError>;
-    /// Takes the lease on a scope.
-    fn claim(&mut self, scope: &str) -> Result<(), RunError>;
-    /// Renews this holder's lease on a scope mid-turn, or takes it again
-    /// if it lapsed and nobody else has it: a claim of a turn one already
-    /// holds is refused (round 6).
-    fn renew(&mut self, scope: &str) -> Result<(), RunError> {
-        self.claim(scope)
-    }
-    /// Renew an already-held turn, never reacquiring one that expired.
-    /// Returns the verified deadline (epoch milliseconds). Receiver admission
-    /// must abort if continuity cannot be verified.
-    fn renew_held(&mut self, _scope: &str) -> Result<u64, RunError> {
-        Err(RunError::failure(
-            CODE_MAIL_FAILED,
-            "mail client cannot verify continuous turn ownership",
-        ))
-    }
-    /// [`Mail::renew_held`] within `budget` for all its lease calls, saying
-    /// whether a failure is a lease call that ran out of it unanswered
-    /// ([`Renewal::timed_out`]): under load, worth trying again before
-    /// anything is held on it (friction 87). A start passes
-    /// [`RECEIVER_START_BUDGET`], a dispatcher [`RECEIVER_RENEWAL_BUDGET`].
-    fn renew_held_checked(&mut self, scope: &str, _budget: Duration) -> Result<u64, Renewal> {
-        self.renew_held(scope).map_err(|error| Renewal {
-            error,
-            timed_out: false,
-        })
-    }
-    fn release(&mut self, scope: &str) -> Result<(), RunError>;
-    /// Releases `agent`'s clean path leases (`release --clean`) as the
-    /// agent, judged in its worktree `top`: after every turn, so leases on
-    /// files the turn committed don't wait out their term.
-    fn release_clean(&mut self, _agent: &str, _top: &Path) -> Result<(), RunError> {
-        Ok(())
-    }
-    /// Who claims: unique to this launcher process.
-    fn holder(&self) -> String;
-    /// The actor that imports replies (the launcher's own): a send skips
-    /// its writer, so a reply can't go to it.
-    fn writer(&self) -> Option<String> {
-        None
-    }
-    /// Releases a lease a dead launcher process left, as its holder.
-    fn release_as(&mut self, scope: &str, holder: &str) -> Result<(), RunError>;
-    /// Whether `actor` holds an active lease covering `scope`, a path
-    /// relative to the repository's top (`holds`): before the launcher
-    /// commits a worker's change under `.mdkg/` (audit, 2026-10-22).
-    /// With `node`, the node the file is: held only if nobody holds it
-    /// under another path.
-    fn holds(&mut self, actor: &str, scope: &str, node: Option<&str>) -> Result<bool, RunError>;
-    /// Sends a note from the launcher's own actor; returns its message id.
-    fn note(&mut self, note: &Note<'_>) -> Result<String, RunError>;
-    /// Who sent message `id`, read as `agent`; `None` when it can't be
-    /// found. The wake filter asks it of a note that replies.
-    fn sender_of(&mut self, _agent: &str, _id: &str) -> Result<Option<String>, RunError> {
-        Ok(None)
-    }
 }
 
-/// Why [`Mail::renew_held_checked`] failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Renewal {
-    pub error: RunError,
-    /// A lease call ran out of its time budget, or its output cap, and
-    /// was stopped unanswered: nothing it says is known.
-    pub timed_out: bool,
+/// Gives a launcher's own mdkg call the launcher's trace, never one it
+/// inherited: a continuous supervisor reads only its `--traceparent`, so
+/// a `$TRACEPARENT` from the shell that started it would otherwise stamp
+/// days of receipts, acks and turn leases. A one-shot launcher's trace
+/// (its flag, else its valid variable) goes as the flag.
+fn pass_trace(command: &mut Command) {
+    command.env_remove("TRACEPARENT");
+    if let Some(traceparent) = mdkg_api::host::record_traceparent() {
+        command.arg(format!("--traceparent={traceparent}"));
+    }
 }
 
 /// [`Mail`] through the mdkg CLI.
@@ -448,6 +129,12 @@ pub struct CliMail {
     /// A supervisor's committed wake filter, used only for wake reads and
     /// waits. Ordinary inbox reads still include deferred mail.
     pub wake_kinds: Option<Vec<String>>,
+    /// Whether idle waits look at the store in this process. False when
+    /// `MDKG_RUN_MDKG` makes another mdkg the mail transport: an
+    /// in-process look would bypass it, so every look is a CLI child.
+    pub in_process_looks: bool,
+    /// The host's doorbell safety interval for mail waits.
+    pub wake_safety_poll: Option<Duration>,
 }
 
 /// The most pages of 100 [`CliMail::sender_of`] reads of a conversation
@@ -469,6 +156,72 @@ pub(crate) const RECEIVER_RENEWAL_BUDGET: Duration = Duration::from_secs(5);
 
 /// How long the launcher's `release --clean` after a turn may take.
 const RELEASE_CLEAN_BUDGET: Duration = Duration::from_secs(30);
+
+/// How long past its own `--timeout` a `msg wait` child may run: all a
+/// one-shot read (`--timeout 0`) between in-process waits gets.
+const WAIT_SLACK: Duration = Duration::from_secs(10);
+
+/// A receiver's non-waiting header read (`msg inbox`): its wall-clock bound.
+const HEADER_READ_BUDGET: Duration = Duration::from_secs(10);
+
+/// A bounded CLI call's wall-clock limit, and the name its timeout is
+/// reported under: which call ran out of which bound.
+#[derive(Debug, Clone, Copy)]
+struct Bound {
+    until: Instant,
+    budget: Duration,
+    name: &'static str,
+}
+
+impl Bound {
+    fn new(name: &'static str, budget: Duration) -> Self {
+        Self {
+            until: Instant::now() + budget,
+            budget,
+            name,
+        }
+    }
+
+    /// The message for `args` stopped at this bound: the command (its
+    /// subcommand, its flags that take no value, and `--timeout`'s; never
+    /// a value that could carry mail) and the bound.
+    fn stopped(&self, program: &Path, args: &[&str], e: &std::io::Error) -> String {
+        let split = args.iter().position(|a| *a == "--").unwrap_or(args.len());
+        let args = &args[..split];
+        let words = if args.first() == Some(&"msg") { 2 } else { 1 };
+        let mut call: Vec<&str> = args.iter().take(words).copied().collect();
+        let mut rest = args.iter().skip(words).copied().peekable();
+        while let Some(a) = rest.next() {
+            match a {
+                "--timeout" => call.extend(["--timeout", rest.next().unwrap_or("?")]),
+                "--after" | "--limit" => {
+                    rest.next();
+                }
+                "--no-mark" => (),
+                a if a.starts_with("--") && !a.contains('=') => call.push(a),
+                _ => (),
+            }
+        }
+        let program = program.file_name().map_or_else(
+            || program.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        format!(
+            "`{program} {}` timed out ({e}) under the {}'s {} s bound",
+            call.join(" "),
+            self.name,
+            fmt_secs(self.budget)
+        )
+    }
+}
+
+fn fmt_secs(d: Duration) -> String {
+    if d.subsec_millis() == 0 {
+        d.as_secs().to_string()
+    } else {
+        format!("{:.1}", d.as_secs_f64())
+    }
+}
 
 /// The same cap for a start's check of the lease it just claimed, before
 /// anything runs on it: under load a few seconds weren't enough (friction
@@ -507,6 +260,8 @@ impl CliMail {
             receipts: None,
             receipt_transport_overridden,
             wake_kinds: None,
+            in_process_looks: !receipt_transport_overridden,
+            wake_safety_poll: None,
         }
     }
 
@@ -529,7 +284,7 @@ impl CliMail {
             Some(_) => None,
             None => Some(format!(
                 "--channel-kind={}",
-                crate::hooks::ROOM_WAKE_KINDS.join(",")
+                mdkg_api::hook::mail::ROOM_WAKE_KINDS.join(",")
             )),
         }
     }
@@ -560,15 +315,17 @@ impl CliMail {
             diagnostics: Vec<Diagnostic>,
         }
         let mut command = Command::new(&self.program);
+        mdkg_git::children::tally(&mut command);
         if let Some(c) = &self.trusted_common {
-            command.env(crate::profile::TRUSTED_COMMON_DIR, c);
+            command.env(mdkg_git::TRUSTED_COMMON_DIR_ENV, c);
         }
         if let Some(w) = &self.trusted_worktree {
-            command.env(crate::profile::TRUSTED_WORKTREE, w);
+            command.env(mdkg_git::TRUSTED_WORKTREE_ENV, w);
         }
-        if mdkg_coord_sqlite::store_upgrades_allowed() {
+        if mdkg_api::store::store_upgrades_allowed() {
             command.arg("--allow-store-upgrade");
         }
+        pass_trace(&mut command);
         command
             .arg("--root")
             .arg(&self.root)
@@ -592,9 +349,26 @@ impl CliMail {
                 result => result,
             }
         } else {
-            crate::turn::capped_output(&mut command, 64 << 20, Duration::from_secs(10))
+            mdkg_session::bounded::capped_output(&mut command, 64 << 20, HEADER_READ_BUDGET)
         }
-        .map_err(|_| RunError::failure(CODE_MAIL_FAILED, "receiver header read failed"))?;
+        .map_err(|e| {
+            RunError::failure(
+                CODE_MAIL_FAILED,
+                if e.kind() == std::io::ErrorKind::TimedOut {
+                    let bound = if event == "wait" {
+                        Duration::from_secs(timeout) + WAIT_SLACK
+                    } else {
+                        HEADER_READ_BUDGET
+                    };
+                    format!(
+                        "receiver header read (`msg {event}`) timed out ({e}) under its {} s bound",
+                        fmt_secs(bound)
+                    )
+                } else {
+                    "receiver header read failed".to_owned()
+                },
+            )
+        })?;
         let envelope: Envelope = serde_json::from_slice(&out.stdout).map_err(|_| {
             RunError::failure(
                 CODE_MAIL_FAILED,
@@ -626,15 +400,17 @@ impl CliMail {
     ) -> Result<Value, RunError> {
         let failed = || RunError::failure(CODE_MAIL_FAILED, "receiver sender lookup failed");
         let mut command = Command::new(&self.program);
+        mdkg_git::children::tally(&mut command);
         if let Some(c) = &self.trusted_common {
-            command.env(crate::profile::TRUSTED_COMMON_DIR, c);
+            command.env(mdkg_git::TRUSTED_COMMON_DIR_ENV, c);
         }
         if let Some(w) = &self.trusted_worktree {
-            command.env(crate::profile::TRUSTED_WORKTREE, w);
+            command.env(mdkg_git::TRUSTED_WORKTREE_ENV, w);
         }
-        if mdkg_coord_sqlite::store_upgrades_allowed() {
+        if mdkg_api::store::store_upgrades_allowed() {
             command.arg("--allow-store-upgrade");
         }
+        pass_trace(&mut command);
         command
             .arg("--root")
             .arg(&self.root)
@@ -644,8 +420,20 @@ impl CliMail {
             .arg("--json")
             .arg("--")
             .arg(id);
-        let out = crate::turn::capped_output(&mut command, SENDER_PAGE_MAX, limit)
-            .map_err(|_| failed())?;
+        let out = mdkg_session::bounded::capped_output(&mut command, SENDER_PAGE_MAX, limit).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::TimedOut {
+                RunError::failure(
+                    CODE_MAIL_FAILED,
+                    format!(
+                        "receiver sender lookup (`msg thread`) timed out: stopped unanswered at \
+                         the end of its {} s bound",
+                        SENDER_BUDGET.as_secs()
+                    ),
+                )
+            } else {
+                failed()
+            }
+        })?;
         let envelope: Value = serde_json::from_slice(&out.stdout).map_err(|_| failed())?;
         if envelope["ok"] != true || !out.status.success() {
             return Err(failed());
@@ -662,9 +450,9 @@ impl CliMail {
     fn turn_deadline_until(
         &self,
         scope: &str,
-        until: Option<Instant>,
+        bound: Option<Bound>,
     ) -> Result<Option<u64>, Renewal> {
-        let (_, data) = self.call_bounded(&self.holder, &["holds", "--", scope], until)?;
+        let (_, data) = self.call_bounded(&self.holder, &["holds", "--", scope], bound)?;
         Ok(if data["holds"] == true {
             data["lease"]["deadline_ms"].as_u64()
         } else {
@@ -682,17 +470,20 @@ impl CliMail {
         &self,
         actor: &str,
         args: &[&str],
-        until: Option<Instant>,
+        bound: Option<Bound>,
     ) -> Result<(i32, Value), RunError> {
-        self.call_bounded(actor, args, until).map_err(|r| r.error)
+        self.call_bounded(actor, args, bound).map_err(|r| r.error)
     }
 
     /// [`CliMail::call_until`], saying whether a bounded call timed out.
+    /// A `msg wait` with no bound of its own is bounded at its `--timeout`
+    /// plus [`WAIT_SLACK`]: a one-shot read (`--timeout 0`) gets that
+    /// slack alone.
     fn call_bounded(
         &self,
         actor: &str,
         args: &[&str],
-        until: Option<Instant>,
+        bound: Option<Bound>,
     ) -> Result<(i32, Value), Renewal> {
         let failed = |error| Renewal {
             error,
@@ -701,34 +492,53 @@ impl CliMail {
         // `--json` goes before any `--`, after which everything is a value.
         let split = args.iter().position(|a| *a == "--").unwrap_or(args.len());
         let mut cmd = Command::new(&self.program);
+        mdkg_git::children::tally(&mut cmd);
         if let Some(c) = &self.trusted_common {
-            cmd.env(crate::profile::TRUSTED_COMMON_DIR, c);
+            cmd.env(mdkg_git::TRUSTED_COMMON_DIR_ENV, c);
         }
         if let Some(w) = &self.trusted_worktree {
-            cmd.env(crate::profile::TRUSTED_WORKTREE, w);
+            cmd.env(mdkg_git::TRUSTED_WORKTREE_ENV, w);
         }
         // A launcher allowed to upgrade the store passes that on (lane 2's
         // guard): its own mail calls run the same build.
-        if mdkg_coord_sqlite::store_upgrades_allowed() {
+        if mdkg_api::store::store_upgrades_allowed() {
             cmd.arg("--allow-store-upgrade");
         }
+        pass_trace(&mut cmd);
         cmd.arg("--root")
             .arg(&self.root)
             .arg(format!("--as={actor}"))
             .args(&args[..split])
             .arg("--json")
             .args(&args[split..]);
-        let out = match until {
-            Some(until) => bounded_output(&mut cmd, until),
-            None if args.starts_with(&["msg", "wait"]) => {
-                let timeout = args
-                    .windows(2)
-                    .find(|pair| pair[0] == "--timeout")
-                    .and_then(|pair| pair[1].parse().ok())
-                    .unwrap_or(600);
-                idle_output(&mut cmd, timeout, 64 << 20)
+        let waited = (bound.is_none() && args.starts_with(&["msg", "wait"])).then(|| {
+            let timeout: u64 = args
+                .windows(2)
+                .find(|pair| pair[0] == "--timeout")
+                .and_then(|pair| pair[1].parse().ok())
+                .unwrap_or(600);
+            let budget = Duration::from_secs(timeout) + WAIT_SLACK;
+            (
+                timeout,
+                Bound::new(
+                    if timeout == 0 {
+                        "one-shot mail read"
+                    } else {
+                        "mail wait"
+                    },
+                    budget,
+                ),
+            )
+        });
+        let out = match (bound, waited) {
+            (Some(bound), _) => bounded_output(&mut cmd, bound.until),
+            (None, Some((timeout, _))) => idle_output(&mut cmd, timeout, 64 << 20),
+            (None, None) => {
+                mdkg_git::children::note_spawn();
+                let out = cmd.output();
+                mdkg_git::children::count_program(cmd.get_program(), out.is_ok());
+                out
             }
-            None => cmd.output(),
         }
         .map_err(|e| Renewal {
             timed_out: e.kind() == std::io::ErrorKind::TimedOut,
@@ -738,7 +548,12 @@ impl CliMail {
                 } else {
                     CODE_MAIL_FAILED
                 },
-                format!("can't run {}: {e}", self.program.display()),
+                match bound.or(waited.map(|(_, b)| b)) {
+                    Some(b) if e.kind() == std::io::ErrorKind::TimedOut => {
+                        b.stopped(&self.program, args, &e)
+                    }
+                    _ => format!("can't run {}: {e}", self.program.display()),
+                },
             ),
         })?;
         let code = out.status.code().unwrap_or(-1);
@@ -778,6 +593,180 @@ impl CliMail {
         Err(failed(e))
     }
 
+    /// The coordinator store this client's mail is in: under the trusted
+    /// common folder, or the one git names for `root` (asked once per
+    /// root).
+    fn store_file(&self) -> PathBuf {
+        static COMMON: std::sync::Mutex<std::collections::BTreeMap<PathBuf, PathBuf>> =
+            std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let common = self.trusted_common.clone().unwrap_or_else(|| {
+            let mut known = COMMON.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = known.get(&self.root) {
+                return c.clone();
+            }
+            // Without git's answer, the usual place: the wait then still
+            // looks every safety interval.
+            let c = mdkg_git::common_dir(&self.root).unwrap_or_else(|_| self.root.join(".git"));
+            known.insert(self.root.clone(), c.clone());
+            c
+        });
+        common.join("mdkg").join("coord.sqlite")
+    }
+
+    /// The wake selection a look makes, as [`Self::wake_filter`] gives the
+    /// CLI's: a nonempty committed filter's kinds, nothing for an empty
+    /// one, else the waking channel kinds.
+    fn wake_query(&self, after: Option<u64>, limit: Option<usize>) -> InboxQuery {
+        let (kinds, room_kinds) = match &self.wake_kinds {
+            Some(kinds) => (kinds.clone(), Vec::new()),
+            None => (
+                Vec::new(),
+                mdkg_api::hook::mail::ROOM_WAKE_KINDS
+                    .iter()
+                    .map(|k| (*k).to_string())
+                    .collect(),
+            ),
+        };
+        InboxQuery {
+            kinds,
+            room_kinds,
+            after,
+            limit,
+            now_ms: mdkg_format::time::now_ms(),
+            ..InboxQuery::default()
+        }
+    }
+
+    /// Waits up to `timeout_secs` for `agent`'s waking mail after `after`,
+    /// in this process: it looks at the start, after each ring of the
+    /// store's doorbell ([`wake::wait_for_mailbox`]), and each safety poll, and
+    /// starts no process while the store is one this build reads. A look
+    /// that finds mail ends the wait with `found(Some(inbox))`; a store
+    /// replaced or restored under it ends the wait with `found(None)`, so
+    /// the caller reads again from its own cursor (failing toward waking).
+    ///
+    /// Looks run `cli` instead, a one-shot CLI read at most once a
+    /// [`MIN_CLI_GAP`], when the mail transport is overridden
+    /// (`MDKG_RUN_MDKG`), and for a look this build can't make: a store
+    /// to upgrade, a hot journal to recover, or a newer build's store that
+    /// was already newer when this supervisor started. A store a newer
+    /// build moved since then stops the supervisor at once, to re-exec as
+    /// its reload watch does. `None` at the deadline, or when the
+    /// supervisor stops or `wake` says so.
+    ///
+    /// With no `wake`, under a supervisor whose every stop rings the
+    /// doorbell ([`crate::supervise::Control::rings`]), the wait asks for a
+    /// stop only when woken, so an idle wait wakes for nothing; else it
+    /// asks every 200 ms.
+    #[allow(clippy::too_many_arguments)]
+    fn wait_in_process<T>(
+        &self,
+        agent: &str,
+        after: Option<u64>,
+        limit: Option<usize>,
+        timeout_secs: u64,
+        wake: Option<&dyn Fn() -> bool>,
+        found: impl Fn(Option<CoordInbox>) -> T,
+        mut cli: impl FnMut() -> Result<Option<T>, RunError>,
+    ) -> Result<Option<T>, RunError> {
+        let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+        let rung = wake.is_none() && crate::supervise::rung_store().is_some();
+        let stop = || crate::supervise::stop_requested() || wake.is_some_and(|w| w());
+        let stop: &dyn Fn() -> bool = &stop;
+        let store = self.store_file();
+        let mut look = self.in_process_looks.then(|| Look::new(&store));
+        // When the last CLI look started: CLI looks keep their gap.
+        let mut cli_at: Option<Instant> = None;
+        // Waits out the gap since the last CLI look; whether it stopped.
+        let gap = |cli_at: Option<Instant>| {
+            cli_at.is_some_and(|at| pause_until((at + MIN_CLI_GAP).min(deadline), stop))
+        };
+        let mut note = note_once;
+        // The look reads `agent`'s own mailbox and its roles' (a delivery
+        // to a role rings each holder's): armed for its own, other
+        // mailboxes' mail doesn't wake it.
+        let mut look_once = || {
+            let in_process = match look.as_mut() {
+                None => None,
+                Some(look) => {
+                    let query = self.wake_query(after, limit);
+                    let selection = LookQuery {
+                        actor: agent,
+                        mailbox: None,
+                        senders: &[],
+                        query: &query,
+                    };
+                    Some(look.look(&selection, mdkg_format::time::now_ms()))
+                }
+            };
+            match route(agent, in_process) {
+                Route::Mail(inbox) => return Ok(Some(Some(found(Some(inbox))))),
+                Route::Nothing => return Ok(None),
+                Route::Reset => return Ok(Some(Some(found(None)))),
+                Route::Failed(e) => return Err(e),
+                Route::Newer(seen) => match newer_look(
+                    agent,
+                    &seen,
+                    deadline,
+                    stop,
+                    self.wake_safety_poll.unwrap_or(NEWER_GAP_DEFAULT),
+                ) {
+                    NewerLook::Now => {}
+                    NewerLook::NotYet => return Ok(None),
+                    NewerLook::Stop => return Ok(Some(None)),
+                },
+                Route::Cli => {
+                    if gap(cli_at) {
+                        return Ok(Some(None));
+                    }
+                }
+            }
+            cli_at = Some(Instant::now());
+            Ok(cli()?.map(Some))
+        };
+        // The first look runs once the doorbell is armed; a test may hold
+        // the wait just before it, and just after it when it found nothing.
+        let mut hold = first_look_hold();
+        let check = move || {
+            let hold = hold.take();
+            if let Some(dir) = &hold {
+                hold_at(dir, "armed");
+            }
+            let looked = look_once();
+            if let (Some(dir), Ok(None)) = (&hold, &looked) {
+                hold_at(dir, "looked");
+            }
+            looked
+        };
+        let waited = if rung {
+            wake::wait_for_mailbox_rung(
+                &store,
+                Some(agent),
+                deadline,
+                self.wake_safety_poll,
+                stop,
+                &mut note,
+                check,
+            )
+        } else {
+            wake::wait_for_mailbox(
+                &store,
+                Some(agent),
+                deadline,
+                self.wake_safety_poll,
+                Some(stop),
+                &mut note,
+                check,
+            )
+        }?;
+        Ok(match waited {
+            wake::Waited::Found(found) => found,
+            // The doorbell's store was replaced: wake, and read again.
+            wake::Waited::Stale => Some(found(None)),
+            wake::Waited::Deadline | wake::Waited::Stopped => None,
+        })
+    }
+
     fn inbox_from(data: Value) -> Result<Inbox, RunError> {
         serde_json::from_value(data).map_err(|e| {
             RunError::failure(CODE_MAIL_FAILED, format!("unexpected inbox output: {e}"))
@@ -785,9 +774,302 @@ impl CliMail {
     }
 }
 
+/// The test hook that pins a mail wait's re-arm window: in a debug build
+/// with `MDKG_TEST_HOLD_FIRST_LOOK=<dir>`, every in-process mail wait
+/// stops twice around its first look, once its doorbell is armed: before
+/// the look, and after it when it found nothing (before the wait blocks).
+/// At each it writes `<dir>/armed` or `<dir>/looked` and waits until the
+/// test removes the file (a minute at most). Release builds never hold.
+pub const HOLD_FIRST_LOOK_ENV: &str = "MDKG_TEST_HOLD_FIRST_LOOK";
+
+fn first_look_hold() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var_os(HOLD_FIRST_LOOK_ENV)
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Writes `<dir>/<point>`, then waits until it's gone.
+fn hold_at(dir: &Path, point: &str) {
+    let marker = dir.join(point);
+    if std::fs::write(&marker, b"").is_err() {
+        return;
+    }
+    let until = Instant::now() + Duration::from_secs(60);
+    while marker.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What a supervisor's wait does with one look (the design's version and
+/// fault tables).
+#[derive(Debug)]
+enum Route {
+    /// Mail: the wait ends with it.
+    Mail(CoordInbox),
+    /// No new mail, or an absent store (its creation rings): keep waiting.
+    Nothing,
+    /// The store was replaced, removed or restored: wake, and the turn
+    /// reads from its own cursor.
+    Reset,
+    /// A store or mail fault: `run.mail_failed`, the mail-error backoff.
+    Failed(RunError),
+    /// A newer build's store (what the look said): stop if it moved since
+    /// this supervisor started (the reload watch re-execs it), else a CLI
+    /// look at the safety poll's cadence ([`newer_look`]).
+    Newer(String),
+    /// A CLI look, at most one per [`MIN_CLI_GAP`]: the transport is
+    /// overridden (no in-process look was made), or the store needs an
+    /// upgrade or crash recovery, which only a writer makes.
+    Cli,
+}
+
+fn route(agent: &str, look: Option<Result<Seen, LookError>>) -> Route {
+    match look {
+        Some(Ok(Seen::Mail(inbox))) => Route::Mail(inbox),
+        Some(Ok(Seen::Nothing | Seen::Unchanged)) => Route::Nothing,
+        Some(Ok(Seen::Reset)) => Route::Reset,
+        Some(Err(e @ (LookError::Store(_) | LookError::Mail(_)))) => {
+            Route::Failed(look_failed(agent, &e))
+        }
+        Some(Err(e @ LookError::Newer(_))) => Route::Newer(e.to_string()),
+        None | Some(Err(LookError::Upgrade { .. } | LookError::Recovery(_))) => Route::Cli,
+    }
+}
+
+/// A look's store or mail fault as the supervisor reports it:
+/// `run.mail_failed`, naming the code the CLI gives the same fault (a store
+/// fault is the CLI's `coord.store_failed`), so an operator can tell a busy
+/// or damaged store from a mail read error.
+fn look_failed(agent: &str, e: &LookError) -> RunError {
+    let code = match e {
+        LookError::Mail(_) => "a mail read error",
+        _ => mdkg_format::diag::Code::CoordStoreFailed.as_str(),
+    };
+    RunError::failure(
+        CODE_MAIL_FAILED,
+        format!("{agent}'s mail look failed ({code}): {e}"),
+    )
+}
+
+/// What a wait does after a look found a newer build's store.
+#[derive(Debug, PartialEq, Eq)]
+enum NewerLook {
+    /// A CLI look, now.
+    Now,
+    /// None before the deadline: keep waiting.
+    NotYet,
+    /// Stop: asked to, or the store moved since this supervisor started.
+    Stop,
+}
+
+/// When each agent's last CLI look at a newer build's store started, in
+/// this process: the cadence holds across its waits.
+static NEWER_LOOKS: std::sync::Mutex<std::collections::BTreeMap<String, Instant>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// How often an older supervisor makes a CLI look with no safety interval.
+const NEWER_GAP_DEFAULT: Duration = Duration::from_secs(30);
+
+/// A look found the store at a newer build's versions (`seen`, the look's
+/// words). `agent`'s CLI looks run at most once per `gap`, across
+/// waits, instead of on every ring, and so does the reload check, which
+/// reads git: a store that moved since this supervisor started stops it,
+/// and the reload watch's store reason re-execs it, with no report here (the
+/// supervisor says why it stopped). Otherwise the first look is reported
+/// once per process ([`report_newer`]).
+fn newer_look(
+    agent: &str,
+    seen: &str,
+    deadline: Instant,
+    stop: &dyn Fn() -> bool,
+    gap: Duration,
+) -> NewerLook {
+    newer_look_with(
+        agent,
+        seen,
+        deadline,
+        stop,
+        gap,
+        &crate::supervise::restart_due_now,
+    )
+}
+
+/// [`newer_look`], with the reload check `restart_due`.
+fn newer_look_with(
+    agent: &str,
+    seen: &str,
+    deadline: Instant,
+    stop: &dyn Fn() -> bool,
+    gap: Duration,
+    restart_due: &dyn Fn() -> bool,
+) -> NewerLook {
+    let last = NEWER_LOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(agent)
+        .copied();
+    if let Some(at) = last {
+        let due = at + gap;
+        if pause_until(due.min(deadline), stop) {
+            return NewerLook::Stop;
+        }
+        if Instant::now() < due {
+            return NewerLook::NotYet;
+        }
+    }
+    NEWER_LOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(agent.to_string(), Instant::now());
+    if restart_due() {
+        return NewerLook::Stop;
+    }
+    report_newer(seen, gap);
+    NewerLook::Now
+}
+
+/// What a supervisor older than the store reports: what the look found,
+/// this build's versions, and what it does about it.
+fn newer_report(seen: &str, gap: Duration) -> String {
+    format!(
+        "{seen} (a newer mdkg wrote it); this mdkg {} reads store {}, so its mail looks are CLI \
+         reads once every {} s until it restarts on a build that reads the store",
+        env!("CARGO_PKG_VERSION"),
+        mdkg_api::store::build_label(),
+        gap.as_secs()
+    )
+}
+
+/// Reports a newer build's store: a warning on stderr (the supervisor's
+/// log), once per process, and the same text in its supervisor record for
+/// `agents status`, which keeps the first note it records. A record write
+/// that fails is tried again at the next look that goes ahead (one per
+/// safety poll), and its failure is said once.
+fn report_newer(seen: &str, gap: Duration) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SAID: AtomicBool = AtomicBool::new(false);
+    static WRITE_FAILED: AtomicBool = AtomicBool::new(false);
+    let report = newer_report(seen, gap);
+    if !SAID.swap(true, Ordering::Relaxed) {
+        eprintln!("warning: mail wait: {report}");
+    }
+    if let Err(e) = crate::supervise::note_store_newer(&report)
+        && !WRITE_FAILED.swap(true, Ordering::Relaxed)
+    {
+        eprintln!(
+            "warning: mail wait: can't record it in the supervisor record (tried again at the next look): {}",
+            e.message
+        );
+    }
+}
+
+/// The least time between two CLI looks of one wait: a busy store rings
+/// on every commit, and each CLI look is a process with git children of its
+/// own. In-process looks have no gap: one costs a `PRAGMA data_version`.
+pub const MIN_CLI_GAP: Duration = Duration::from_secs(2);
+
+/// Sleeps until `until` unless `stop` says to stop first, asking it every
+/// 200 ms; whether it stopped.
+fn pause_until(until: Instant, stop: &dyn Fn() -> bool) -> bool {
+    loop {
+        if stop() {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200).min(until - now));
+    }
+}
+
+/// A doorbell note (polling instead of the socket, a missed ring), logged
+/// once per supervisor process.
+fn note_once(note: &wake::Note) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static POLLING: AtomicBool = AtomicBool::new(false);
+    static MISSED: AtomicBool = AtomicBool::new(false);
+    let said = match note {
+        wake::Note::Polling(_) => &POLLING,
+        wake::Note::Missed => &MISSED,
+    };
+    if !said.swap(true, Ordering::Relaxed) {
+        eprintln!("warning: mail wait: {}", note.message());
+    }
+}
+
+/// A wake's inbox from a look: the headers a wake needs. Bodies, nodes and
+/// replaced messages are left out: a wake is a signal, and the turn reads
+/// its inbox through the CLI, which marks what it shows.
+fn wake_inbox(inbox: CoordInbox) -> Inbox {
+    Inbox {
+        lease_requests: Vec::new(),
+        messages: inbox
+            .messages
+            .into_iter()
+            .map(|m| Message {
+                message_id: m.message_id,
+                seq: m.seq,
+                digest: m.digest,
+                context_id: Some(m.context_id),
+                kind: m.kind,
+                sender: m.sender,
+                via: m.via,
+                room: m.room,
+                sent_at: None,
+                nodes: Vec::new(),
+                supersedes: Vec::new(),
+                parts: Vec::new(),
+            })
+            .collect(),
+        cursor: Some(inbox.cursor),
+        more: inbox.more,
+    }
+}
+
+/// A receiver's header page from a look.
+fn wake_headers(inbox: CoordInbox) -> Headers {
+    Headers {
+        messages: inbox
+            .messages
+            .into_iter()
+            .map(|m| Header {
+                seq: m.seq,
+                kind: m.kind,
+                sender: m.sender,
+                room: m.room,
+                reference_ids: m.reference_ids,
+            })
+            .collect(),
+        cursor: Some(inbox.cursor),
+        more: inbox.more,
+    }
+}
+
 const WAIT_TIMEOUT: &str = "msg.wait_timeout";
 
+/// The most headers a receiver's wake page lists, as `header_call` caps
+/// its CLI page.
+const HEADER_PAGE: usize = 5;
+
 impl Mail for CliMail {
+    fn turn_ended(&mut self) {
+        wake::ring(&self.store_file());
+    }
+
+    fn tasks_have_tag(&mut self, tasks: &[String], held: &[HeldNode], tag: &str) -> TaskTags {
+        self.receipt_callbacks().map_or_else(
+            |_| TaskTags {
+                matched: false,
+                unreadable: tasks.to_vec(),
+            },
+            |_| crate::turn::receipt::tasks::graph::tasks_have_tag(self, tasks, held, tag),
+        )
+    }
+
     fn attest_review_import(&mut self, proof: &ReviewImport<'_>) -> Result<(), RunError> {
         (self.receipt_callbacks()?.review_import)(self, proof)
     }
@@ -800,8 +1082,10 @@ impl Mail for CliMail {
         let limit = limit.to_string();
         let after = after.map(|n| n.to_string());
         let mut args = vec!["msg", "inbox", "--no-mark", "--limit", &limit];
-        if let Some(a) = &after {
-            args.extend(["--after", a]);
+        match &after {
+            Some(a) => args.extend(["--after", a]),
+            // A first page names the lease requests waiting on the agent.
+            None => args.push("--lease-requests"),
         }
         let (_, data) = self.call(agent, &args)?;
         Self::inbox_from(data)
@@ -824,21 +1108,29 @@ impl Mail for CliMail {
         after: Option<u64>,
         timeout_secs: u64,
     ) -> Result<Option<Inbox>, RunError> {
-        let timeout = timeout_secs.to_string();
+        let after_n = after;
         let after = after.map(|n| n.to_string());
         let kinds = self.wake_filter();
-        let mut args = vec!["msg", "wait", "--no-mark", "--timeout", &timeout];
+        let mut args = vec!["msg", "wait", "--no-mark", "--timeout", "0"];
         if let Some(kinds) = &kinds {
             args.push(kinds);
         }
         if let Some(a) = &after {
             args.extend(["--after", a]);
         }
-        match self.call(agent, &args) {
-            Ok((_, data)) => Self::inbox_from(data).map(Some),
-            Err(e) if e.code == WAIT_TIMEOUT => Ok(None),
-            Err(e) => Err(e),
-        }
+        self.wait_in_process(
+            agent,
+            after_n,
+            None,
+            timeout_secs,
+            None,
+            |inbox| inbox.map(wake_inbox).unwrap_or_default(),
+            || match self.call(agent, &args) {
+                Ok((_, data)) => Self::inbox_from(data).map(Some),
+                Err(e) if e.code == WAIT_TIMEOUT => Ok(None),
+                Err(e) => Err(e),
+            },
+        )
     }
     fn import_digest(&mut self, i: &DigestImport<'_>) -> Result<String, RunError> {
         let mut args = vec![
@@ -885,32 +1177,11 @@ impl Mail for CliMail {
             .cloned()
             .ok_or_else(|| RunError::failure(CODE_MAIL_FAILED, "unexpected decision audit output"))
     }
-    fn receipt_baseline(&mut self) -> Result<mdkg_coord_sqlite::ActivityCursor, RunError> {
-        (self.receipt_callbacks()?.baseline)(self)
-    }
-    fn receipt_activity(
-        &mut self,
-        cursor: &mdkg_coord_sqlite::ActivityCursor,
-        agent: &str,
-    ) -> Result<mdkg_coord_sqlite::ActivitySnapshot, RunError> {
-        (self.receipt_callbacks()?.activity)(self, cursor, agent)
-    }
-    fn receipt_tasks(
-        &mut self,
-        pin: &crate::state::Pinned,
-        span: &crate::turn::receipt::GitSpan,
-        root: &str,
-    ) -> Result<crate::turn::receipt::tasks::Evidence, RunError> {
-        (self.receipt_callbacks()?.tasks)(pin, span, root)
-    }
     fn receipt_send(&mut self, receipt: &Receipt<'_>) -> Result<String, RunError> {
         (self.receipt_callbacks()?.deliver)(self, receipt)
     }
     fn sent_to(&mut self, from: &str, answers: &Message, after: u64) -> Result<u64, RunError> {
         (self.receipt_callbacks()?.sent)(self, from, answers, after)
-    }
-    fn fault_send(&mut self, fault: &crate::fault::Fault) -> Result<FaultSent, RunError> {
-        (self.receipt_callbacks()?.fault)(self, fault)
     }
     fn fault_clear(&mut self, agent: &str, condition: &str) -> Result<Vec<String>, RunError> {
         (self.receipt_callbacks()?.clear)(self, agent, condition)
@@ -933,7 +1204,15 @@ impl Mail for CliMail {
         after: Option<u64>,
         timeout_secs: u64,
     ) -> Result<Option<Headers>, RunError> {
-        self.header_call(agent, "wait", after, 200, timeout_secs, &|| false)
+        self.wait_in_process(
+            agent,
+            after,
+            Some(HEADER_PAGE),
+            timeout_secs,
+            None,
+            |inbox| inbox.map(wake_headers).unwrap_or_default(),
+            || self.header_call(agent, "wait", after, 200, 0, &|| false),
+        )
     }
     fn wait_headers_waking(
         &mut self,
@@ -942,11 +1221,20 @@ impl Mail for CliMail {
         timeout_secs: u64,
         wake: &dyn Fn() -> bool,
     ) -> Result<Option<Headers>, RunError> {
-        self.header_call(agent, "wait", after, 200, timeout_secs, wake)
+        self.wait_in_process(
+            agent,
+            after,
+            Some(HEADER_PAGE),
+            timeout_secs,
+            Some(wake),
+            |inbox| inbox.map(wake_headers).unwrap_or_default(),
+            || self.header_call(agent, "wait", after, 200, 0, wake),
+        )
     }
     fn inbox(&mut self, agent: &str, limit: usize) -> Result<Inbox, RunError> {
         let limit = limit.to_string();
-        let (_, data) = self.call(agent, &["msg", "inbox", "--limit", &limit])?;
+        let args = ["msg", "inbox", "--lease-requests", "--limit", &limit];
+        let (_, data) = self.call(agent, &args)?;
         Self::inbox_from(data)
     }
     fn receipts(&mut self, agent: &str, limit: usize) -> Result<Inbox, RunError> {
@@ -978,24 +1266,35 @@ impl Mail for CliMail {
         after: Option<u64>,
         timeout_secs: u64,
     ) -> Result<Option<Inbox>, RunError> {
-        let timeout = timeout_secs.to_string();
         let after_s = after.map(|a| a.to_string());
         // A nonempty configured filter applies to direct and channel mail.
         // Without it, keep the default channel selection. An empty filter
         // permits event invalidation but never passes the turn predicate.
         let kinds = self.wake_filter();
-        let mut args = vec!["msg", "wait", "--timeout", &timeout];
+        // CLI looks (`--timeout 0`), when a look can't be made in this
+        // process: the same command and filters as a long wait. Neither
+        // kind of look marks mail shown: a wake is a signal, and the turn's
+        // own inbox read marks what the agent is shown.
+        let mut args = vec!["msg", "wait", "--no-mark", "--timeout", "0"];
         if let Some(kinds) = &kinds {
             args.push(kinds);
         }
         if let Some(a) = &after_s {
             args.extend(["--after", a]);
         }
-        match self.call(agent, &args) {
-            Ok((_, data)) => Self::inbox_from(data).map(Some),
-            Err(e) if e.code == WAIT_TIMEOUT => Ok(None),
-            Err(e) => Err(e),
-        }
+        self.wait_in_process(
+            agent,
+            after,
+            None,
+            timeout_secs,
+            None,
+            |inbox| inbox.map(wake_inbox).unwrap_or_default(),
+            || match self.call(agent, &args) {
+                Ok((_, data)) => Self::inbox_from(data).map(Some),
+                Err(e) if e.code == WAIT_TIMEOUT => Ok(None),
+                Err(e) => Err(e),
+            },
+        )
     }
 
     fn import(&mut self, i: &Import<'_>) -> Result<String, RunError> {
@@ -1078,7 +1377,7 @@ impl Mail for CliMail {
         self.claim(scope)
     }
 
-    fn release_clean(&mut self, agent: &str, top: &Path) -> Result<(), RunError> {
+    fn release_clean(&mut self, agent: &str, top: &Path) -> Result<CleanRelease, RunError> {
         // In the agent's worktree, which the turn checked: the worktree
         // pin moves there, the common dir's stays, so it can't leave the
         // repository.
@@ -1089,9 +1388,22 @@ impl Mail for CliMail {
             .call_until(
                 agent,
                 &["release", "--clean"],
-                Some(Instant::now() + RELEASE_CLEAN_BUDGET),
+                Some(Bound::new("clean lease release", RELEASE_CLEAN_BUDGET)),
             )
-            .map(|_| ())
+            .map(|(_, data)| CleanRelease::of(&data))
+    }
+
+    fn release_committed(&mut self, agent: &str, top: &Path) -> Result<CleanRelease, RunError> {
+        let mut there = self.clone();
+        there.root = top.to_path_buf();
+        there.trusted_worktree = Some(top.to_path_buf());
+        there
+            .call_until(
+                agent,
+                &["release", "--committed"],
+                Some(Bound::new("committed lease release", RELEASE_CLEAN_BUDGET)),
+            )
+            .map(|(_, data)| CleanRelease::of(&data))
     }
 
     fn renew_held(&mut self, scope: &str) -> Result<u64, RunError> {
@@ -1108,19 +1420,28 @@ impl Mail for CliMail {
             timed_out: false,
         };
         let cap = Instant::now() + budget;
+        let bound = |until| Bound {
+            until,
+            budget,
+            name: "turn lease check",
+        };
         let before = self
-            .turn_deadline_until(scope, Some(cap))?
+            .turn_deadline_until(scope, Some(bound(cap)))?
             .ok_or_else(lost)?;
         let holder = self.holder.clone();
         // Never let renewal or its verification wait past the current lease.
         // This path never calls claim, even if the holder disappeared.
-        let until = renewal_deadline(cap, before, crate::state::now_ms(), Instant::now())
+        let until = renewal_deadline(cap, before, mdkg_format::time::now_ms(), Instant::now())
             .ok_or_else(lost)?;
-        let renewed = self.call_bounded(&holder, &["renew", "--local-turn", scope], Some(until));
+        let renewed = self.call_bounded(
+            &holder,
+            &["renew", "--local-turn", scope],
+            Some(bound(until)),
+        );
         let after = self
-            .turn_deadline_until(scope, Some(until))?
+            .turn_deadline_until(scope, Some(bound(until)))?
             .ok_or_else(lost)?;
-        if after <= crate::state::now_ms() {
+        if after <= mdkg_format::time::now_ms() {
             return Err(lost());
         }
         // Answered, but past the budget: as slow as a call stopped unanswered.
@@ -1232,6 +1553,31 @@ impl Mail for CliMail {
     }
 }
 
+impl LauncherMail for CliMail {
+    fn receipt_baseline(&mut self) -> Result<mdkg_api::store::ActivityCursor, RunError> {
+        (self.receipt_callbacks()?.baseline)(self)
+    }
+    fn receipt_activity(
+        &mut self,
+        cursor: &mdkg_api::store::ActivityCursor,
+        agent: &str,
+    ) -> Result<mdkg_api::store::ActivitySnapshot, RunError> {
+        (self.receipt_callbacks()?.activity)(self, cursor, agent)
+    }
+    fn receipt_tasks(
+        &mut self,
+        pin: &mdkg_session::state::Pinned,
+        span: &crate::turn::receipt::GitSpan,
+        root: &str,
+    ) -> Result<crate::turn::receipt::tasks::Evidence, RunError> {
+        self.receipt_callbacks()?;
+        crate::turn::receipt::tasks::graph::collect(pin, span, root)
+    }
+    fn fault_send(&mut self, fault: &crate::fault::Fault) -> Result<FaultSent, RunError> {
+        (self.receipt_callbacks()?.fault)(self, fault)
+    }
+}
+
 /// Lease calls have a wall-clock bound independent of a configured authority.
 /// Anonymous files avoid pipe backpressure or descendants holding a pipe open.
 fn bounded_output(cmd: &mut Command, until: Instant) -> std::io::Result<std::process::Output> {
@@ -1252,7 +1598,7 @@ fn idle_output_waking(
 ) -> std::io::Result<std::process::Output> {
     command_output(
         cmd,
-        Instant::now() + Duration::from_secs(timeout.saturating_add(10)),
+        Instant::now() + Duration::from_secs(timeout) + WAIT_SLACK,
         max,
         Some(&|| crate::supervise::stop_requested() || wake()),
     )
@@ -1284,7 +1630,7 @@ fn command_output(
     if Instant::now() >= until {
         return Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
-            "turn lease check timed out",
+            "not started: no time left",
         ));
     }
     let mut stdout = file()?;
@@ -1295,12 +1641,15 @@ fn command_output(
             "CLI wait invalidated",
         ));
     }
-    let mut child = cmd
+    mdkg_git::children::note_spawn();
+    let child = cmd
         .stdin(Stdio::null())
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?)
         .process_group(0)
-        .spawn()?;
+        .spawn();
+    mdkg_git::children::count_program(cmd.get_program(), child.is_ok());
+    let mut child = child?;
     let status = loop {
         let poll = child.try_wait();
         if let Ok(Some(status)) = poll {
@@ -1318,14 +1667,17 @@ fn command_output(
             }
             let _ = child.kill();
             let _ = child.wait();
-            break Err(std::io::Error::new(
-                if cancelled {
-                    std::io::ErrorKind::Interrupted
-                } else {
-                    std::io::ErrorKind::TimedOut
-                },
-                "CLI call cancelled, timed out or exceeded its output limit",
-            ));
+            break Err(if cancelled {
+                std::io::Error::new(std::io::ErrorKind::Interrupted, "CLI call cancelled")
+            } else if Instant::now() >= until || poll.is_err() {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "stopped unanswered")
+            } else {
+                // Stopped like a timeout: nothing it said is known.
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "stopped for exceeding its output limit",
+                )
+            });
         }
         std::thread::sleep(Duration::from_millis(if interrupt.is_some() {
             100
@@ -1353,10 +1705,90 @@ fn command_output(
 mod tests {
     use super::*;
 
-    fn idle_cli_case(kind: &str, drain: bool, idle: Duration) {
+    /// Each row of the design's version and fault tables, as a wait routes
+    /// it (R5, R6, R8).
+    #[test]
+    fn each_look_routes_as_the_tables_say() {
+        use mdkg_api::store::StoreError;
+        let inbox = CoordInbox {
+            messages: Vec::new(),
+            event_cursor: String::new(),
+            cursor: 1,
+            more: false,
+        };
+        assert!(matches!(
+            route("lane", Some(Ok(Seen::Mail(inbox)))),
+            Route::Mail(_)
+        ));
+        // Absent is no mail (`Nothing`), as is an unchanged store.
+        assert!(matches!(
+            route("lane", Some(Ok(Seen::Nothing))),
+            Route::Nothing
+        ));
+        assert!(matches!(
+            route("lane", Some(Ok(Seen::Unchanged))),
+            Route::Nothing
+        ));
+        assert!(matches!(route("lane", Some(Ok(Seen::Reset))), Route::Reset));
+        // MDKG_RUN_MDKG: no in-process look, every look a CLI child.
+        assert!(matches!(route("lane", None), Route::Cli));
+        let upgrade = LookError::Upgrade {
+            from: "1".into(),
+            to: "2".into(),
+        };
+        assert!(matches!(route("lane", Some(Err(upgrade))), Route::Cli));
+        let hot = LookError::Recovery(StoreError::Io(std::io::Error::other("hot journal")));
+        assert!(matches!(route("lane", Some(Err(hot))), Route::Cli));
+        // A newer build's store, at the open or inside the peek's
+        // transaction (`Schema`, mapped to `Newer` by the look).
+        let newer: LookError = StoreError::Schema("newer".into()).into();
+        match route("lane", Some(Err(newer))) {
+            Route::Newer(seen) => assert!(seen.contains("newer"), "{seen}"),
+            other => panic!("{other:?}"),
+        }
+        let busy = LookError::Store(StoreError::Io(std::io::Error::other("database is locked")));
+        match route("lane", Some(Err(busy))) {
+            Route::Failed(e) => {
+                assert_eq!(e.code, CODE_MAIL_FAILED);
+                assert!(e.message.contains("(coord.store_failed)"), "{}", e.message);
+            }
+            other => panic!("{other:?}"),
+        }
+        let bad = LookError::Store(StoreError::BadMeta("damaged".into()));
+        assert!(matches!(route("lane", Some(Err(bad))), Route::Failed(_)));
+    }
+
+    /// A look's store fault names the CLI's code for it; a mail fault says
+    /// it is one. Both are `run.mail_failed`, no new public code.
+    #[test]
+    fn a_look_fault_names_the_stores_code() {
+        let store = LookError::Store(mdkg_api::store::StoreError::Io(std::io::Error::other(
+            "database is locked",
+        )));
+        let e = look_failed("lane", &store);
+        assert_eq!(e.code, CODE_MAIL_FAILED);
+        assert!(
+            e.message.contains("(coord.store_failed)") && e.message.contains("database is locked"),
+            "{}",
+            e.message
+        );
+        let mail = LookError::Mail(mdkg_api::mail::MailError::UnknownRoom("x".into()));
+        let e = look_failed("lane", &mail);
+        assert_eq!(e.code, CODE_MAIL_FAILED);
+        assert!(e.message.contains("(a mail read error)"), "{}", e.message);
+    }
+
+    /// An idle supervisor wait of `kind` for `idle`, then a stop or a drain
+    /// that must end it within a second. With CLI looks (`in_process`
+    /// false), it reads once at the start; in this process, it starts no
+    /// process at all.
+    fn idle_cli_case(kind: &str, drain: bool, idle: Duration, in_process: bool) {
         use crate::supervise::{Control, registry::Registered, stop, with_agent, with_control};
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("mdkg-idle-{}", uuid::Uuid::now_v7()));
+        // A short root, so the store's doorbell socket fits `sun_path` and
+        // the wait is armed, as with a repository's own store.
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        let dir = PathBuf::from("/tmp").join(format!("mi-{}", &id[20..]));
         std::fs::create_dir_all(dir.join(".git/mdkg/run")).unwrap();
         let run_dir = dir.join(".git/mdkg/run");
         let script = dir.join("wait");
@@ -1365,7 +1797,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf 'wait\\n' >> '{}'\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = --timeout ]; then shift; timeout=$1; break; fi; shift; done\nexec /bin/sleep \"$timeout\"\n",
+                "#!/bin/sh\nprintf 'wait\\n' >> '{}'\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = --timeout ]; then shift; timeout=$1; break; fi; shift; done\nif [ \"$timeout\" = 0 ]; then echo '{{\"schema\":\"mdkg.msg.wait.v1\",\"ok\":false,\"diagnostics\":[{{\"code\":\"msg.wait_timeout\",\"severity\":\"error\",\"message\":\"no mail\"}}]}}'; exit 6; fi\nexec /bin/sleep \"$timeout\"\n",
                 dir.join("calls").display()
             ),
         )
@@ -1379,6 +1811,7 @@ mod tests {
         );
         control.set_supervisor(registered.clone());
         let mut mail = CliMail::new(script, dir.clone(), "launcher".into());
+        mail.in_process_looks = in_process;
         let started = Instant::now();
         std::thread::scope(|scope| {
             // Unblock the worker even if readiness or a count assertion fails.
@@ -1407,7 +1840,7 @@ mod tests {
                     })
                 })
             });
-            while !dir.join("calls").exists() {
+            while !in_process && !dir.join("calls").exists() {
                 assert!(
                     started.elapsed() < Duration::from_secs(15),
                     "child not ready"
@@ -1415,10 +1848,32 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             std::thread::sleep(idle);
-            assert_eq!(
-                std::fs::read_to_string(dir.join("calls")).unwrap(),
-                "wait\n"
-            );
+            if in_process {
+                assert!(!dir.join("calls").exists(), "no CLI look in process");
+            } else {
+                assert_eq!(
+                    std::fs::read_to_string(dir.join("calls")).unwrap(),
+                    "wait\n"
+                );
+            }
+            // The CLI call that wrote `calls` has returned; under load its
+            // process can take a moment to be gone. None may stay.
+            let quiet = Instant::now();
+            loop {
+                let children = std::process::Command::new("pgrep")
+                    .args(["-P", &std::process::id().to_string()])
+                    .output()
+                    .unwrap();
+                if children.stdout.is_empty() {
+                    break;
+                }
+                assert!(
+                    quiet.elapsed() < Duration::from_secs(3),
+                    "no child while idle: {}",
+                    String::from_utf8_lossy(&children.stdout)
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
             let stopped = Instant::now();
             if drain {
                 stop::write(
@@ -1441,18 +1896,298 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A supervisor older than the store (ROUTENEWER): it reports it once,
+    /// in its supervisor record too, and its CLI looks follow the safety
+    /// poll across waits instead of every ring. Ten rings a second for 6 s,
+    /// over three waits, make one CLI look; a short cadence looks again.
     #[test]
-    fn idle_cli_wait_starts_only_one_child_in_thirty_seconds() {
-        idle_cli_case("mail", false, Duration::from_secs(30));
+    fn a_newer_store_is_reported_once_and_looked_at_on_the_safety_poll() {
+        use crate::supervise::{Control, registry, with_agent, with_control};
+        use mdkg_api::Upgrade;
+        use mdkg_api::store::Store;
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        let dir = PathBuf::from("/tmp").join(format!("mn-{}", &id[20..]));
+        std::fs::create_dir_all(dir.join("mdkg/run")).unwrap();
+        let path = dir.join("mdkg").join("coord.sqlite");
+        drop(Store::open_with(&path, 7_200_000, Upgrade::Allow).unwrap());
+        // What a newer build leaves: a schema this one doesn't read.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE meta SET value = '999' WHERE key = 'schema'", [])
+            .unwrap();
+        let script = dir.join("fake-mdkg");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf 'look\\n' >> '{}'\necho '{{\"schema\":\"mdkg.msg.wait.v1\",\"ok\":false,\"diagnostics\":[{{\"code\":\"msg.wait_timeout\",\"severity\":\"error\",\"message\":\"no mail\"}}]}}'\nexit 6\n",
+                dir.join("calls").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let looks = || {
+            std::fs::read_to_string(dir.join("calls"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let run_dir = dir.join("mdkg/run");
+        let control = Control::default();
+        let registered = std::sync::Arc::new(
+            registry::Registered::register(&run_dir, &["newer-lane".into()], None, None)
+                .unwrap()
+                .unwrap(),
+        );
+        control.set_supervisor(registered.clone());
+        let mut mail = CliMail::new(script.clone(), dir.clone(), "launcher".into());
+        mail.trusted_common = Some(dir.clone());
+        mail.in_process_looks = true;
+        let ringing = AtomicBool::new(true);
+        // Stops the ringer even when an assert below fails: the scope
+        // joins it before the failure is reported.
+        struct Silence<'a>(&'a AtomicBool);
+        impl Drop for Silence<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Relaxed);
+            }
+        }
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while ringing.load(Ordering::Relaxed) {
+                    wake::ring(&path);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+            let _silence = Silence(&ringing);
+            with_control(Some(&control), || {
+                with_agent("newer-lane", || {
+                    for _ in 0..3 {
+                        assert!(mail.wait_digest("newer-lane", None, 2).unwrap().is_none());
+                    }
+                    assert_eq!(looks(), 1, "one CLI look in 6 s of rings");
+                    // Reported once, in the record agents status lists.
+                    let (found, _) = registry::list(&run_dir).unwrap();
+                    let lines = registry::store_newer(&found);
+                    assert_eq!(lines.len(), 1, "{lines:?}");
+                    assert!(
+                        lines[0].contains("unsupported schema 999")
+                            && lines[0].contains(&mdkg_api::store::build_label())
+                            && lines[0].contains(env!("CARGO_PKG_VERSION")),
+                        "{}",
+                        lines[0]
+                    );
+                    // At a short cadence, it looks again within one wait.
+                    mail.wake_safety_poll = Some(Duration::from_millis(500));
+                    assert!(mail.wait_digest("newer-lane", None, 2).unwrap().is_none());
+                    let again = looks();
+                    assert!((3..=6).contains(&again), "{again} looks");
+                });
+            });
+        });
+        drop(registered);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A supervisor whose store moved since it started stops at its first
+    /// newer-store look and reports nothing (it says why it stopped); one
+    /// that keeps running reports once, at its first look that goes ahead.
+    #[test]
+    fn a_newer_store_look_that_stops_reports_nothing() {
+        use crate::supervise::{Control, registry, with_control};
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        let dir = PathBuf::from("/tmp").join(format!("mr-{}", &id[20..]));
+        let run_dir = dir.join("mdkg/run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let control = Control::default();
+        control.set_supervisor(std::sync::Arc::new(
+            registry::Registered::register(&run_dir, &["moved-lane".into()], None, None)
+                .unwrap()
+                .unwrap(),
+        ));
+        let seen = "coordinator store has unsupported schema 999";
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let reported = || registry::store_newer(&registry::list(&run_dir).unwrap().0);
+        with_control(Some(&control), || {
+            let look = newer_look_with(
+                "moved-lane",
+                seen,
+                deadline,
+                &|| false,
+                NEWER_GAP_DEFAULT,
+                &|| true,
+            );
+            assert_eq!(look, NewerLook::Stop);
+            assert!(reported().is_empty(), "{:?}", reported());
+            let look = newer_look_with(
+                "moved-lane",
+                seen,
+                deadline,
+                &|| false,
+                Duration::ZERO,
+                &|| false,
+            );
+            assert_eq!(look, NewerLook::Now);
+            let lines = reported();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].contains("unsupported schema 999"), "{}", lines[0]);
+        });
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// An idle wait with CLI looks (`MDKG_RUN_MDKG`) reads once (a
+    /// `--timeout 0` wait) and holds no child until its safety read, 30 s
+    /// after it began.
+    #[test]
+    fn idle_cli_wait_reads_once_and_holds_no_child_until_its_safety_read() {
+        idle_cli_case("mail", false, Duration::from_secs(25), false);
+    }
+
+    /// An idle wait that looks in this process starts no process at all.
+    #[test]
+    fn idle_in_process_wait_starts_no_process() {
+        for kind in ["mail", "digest", "headers"] {
+            idle_cli_case(kind, false, Duration::from_millis(1500), true);
+        }
     }
 
     #[test]
     fn stop_and_drain_interrupt_all_cli_waits_within_one_second() {
-        for kind in ["mail", "digest", "headers"] {
-            for drain in [false, true] {
-                idle_cli_case(kind, drain, Duration::from_millis(100));
+        for in_process in [false, true] {
+            for kind in ["mail", "digest", "headers"] {
+                for drain in [false, true] {
+                    idle_cli_case(kind, drain, Duration::from_millis(100), in_process);
+                }
             }
         }
+    }
+
+    /// A launcher's mdkg call never inherits a `$TRACEPARENT`: with no
+    /// trace of the launcher's own (none is set in this test process), the
+    /// call gets neither the variable nor the flag.
+    #[test]
+    fn a_launcher_call_drops_an_inherited_traceparent() {
+        let mut command = Command::new("mdkg");
+        command.env(
+            "TRACEPARENT",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        );
+        pass_trace(&mut command);
+        let envs: Vec<_> = command.get_envs().collect();
+        assert_eq!(envs, [(std::ffi::OsStr::new("TRACEPARENT"), None)]);
+        assert_eq!(mdkg_api::host::record_traceparent(), None);
+        assert_eq!(command.get_args().count(), 0);
+    }
+
+    /// R2 of the idle hour: with no safety poll, a write a sandboxed agent
+    /// made without ringing is seen when its turn ends, since the
+    /// supervisor's transport rings every waiter of the store then.
+    #[test]
+    fn a_turns_end_rings_every_waiter_of_the_store() {
+        use mdkg_api::wake::{Waiter, Woke};
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        let dir = PathBuf::from("/tmp").join(format!("te-{}", &id[20..]));
+        std::fs::create_dir_all(dir.join("mdkg")).unwrap();
+        let path = dir.join("mdkg").join("coord.sqlite");
+        drop(
+            mdkg_api::store::Store::open_with(&path, 7_200_000, mdkg_api::Upgrade::Allow).unwrap(),
+        );
+        let mut mail = CliMail::new(dir.join("no-mdkg"), dir.clone(), "launcher".into());
+        mail.trusted_common = Some(dir.clone());
+        // Another agent's mail waiter, and a watcher.
+        let mut other = Waiter::arm_for(&path, Some("orchestrator"));
+        let mut watcher = Waiter::arm(&path);
+        assert!(!other.polls() && !watcher.polls());
+        let quiet = || Instant::now() + Duration::from_millis(200);
+        assert_eq!(other.wait(quiet(), None), Woke::Deadline);
+        mail.turn_ended();
+        let soon = || Instant::now() + Duration::from_secs(5);
+        assert_eq!(other.wait(soon(), None), Woke::Rung);
+        assert_eq!(watcher.wait(soon(), None), Woke::Rung);
+        drop((other, watcher));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Against a real store: an idle wait starts no process while other
+    /// mailboxes' mail commits ten times a second, and a send to the agent
+    /// ends its wait within p50 30 ms and p99 250 ms (the 100 ms target is
+    /// reported, not asserted, so a loaded host doesn't flake it).
+    #[test]
+    fn an_in_process_wait_starts_nothing_on_a_busy_store_and_wakes_on_a_send() {
+        use mdkg_api::Upgrade;
+        use mdkg_api::mail::{Outgoing, Retention, To};
+        use mdkg_api::store::Store;
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        let dir = PathBuf::from("/tmp").join(format!("ml-{}", &id[20..]));
+        std::fs::create_dir_all(dir.join("mdkg")).unwrap();
+        let path = dir.join("mdkg").join("coord.sqlite");
+        let note = |n: usize, to: &str| Outgoing {
+            message_id: format!("m{n}"),
+            context_id: None,
+            kind: "note".into(),
+            sender: "sender".into(),
+            via: None,
+            sender_mailboxes: vec!["sender".into()],
+            to: To::Mailboxes(vec![to.into()]),
+            reference_ids: Vec::new(),
+            parts: serde_json::json!([{"kind": "text", "text": "hi"}]),
+            retention: Retention::PurgeOnAck,
+            human_hold_days: 7,
+            now_ms: mdkg_format::time::now_ms(),
+        };
+        let mut store = Store::open_with(&path, 7_200_000, Upgrade::Allow).unwrap();
+        // No mdkg there: a CLI look would fail the wait.
+        let mut mail = CliMail::new(dir.join("no-mdkg"), dir.clone(), "launcher".into());
+        mail.trusted_common = Some(dir.clone());
+        mail.in_process_looks = true;
+        let (woke, wakes) = std::sync::mpsc::channel();
+        let (go, after) = std::sync::mpsc::channel::<Option<u64>>();
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(move || {
+                // Busy: 3 s of other mailboxes' mail, none for the agent.
+                assert_eq!(mail.wait("lane", None, 3).unwrap(), None);
+                woke.send((Instant::now(), None)).unwrap();
+                while let Ok(cursor) = after.recv() {
+                    let found = mail.wait("lane", cursor, 10).unwrap();
+                    woke.send((Instant::now(), found.and_then(|i| i.cursor)))
+                        .unwrap();
+                }
+            });
+            let busy = Instant::now();
+            let mut n = 0;
+            while busy.elapsed() < Duration::from_millis(2_900) {
+                n += 1;
+                store.send(&note(n, "other")).unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // The busy wait ended at its deadline, having started nothing.
+            wakes.recv_timeout(Duration::from_secs(10)).unwrap();
+            let mut cursor = None;
+            let mut took = Vec::new();
+            for _ in 0..100 {
+                go.send(cursor).unwrap();
+                // Let the wait arm and block.
+                std::thread::sleep(Duration::from_millis(30));
+                n += 1;
+                // From before the send: its commit and ring count too.
+                let sent = Instant::now();
+                store.send(&note(n, "lane")).unwrap();
+                let (at, seen) = wakes.recv_timeout(Duration::from_secs(10)).unwrap();
+                assert!(seen.is_some(), "the wake names the mail");
+                cursor = seen;
+                took.push(at.saturating_duration_since(sent));
+            }
+            drop(go);
+            waiter.join().unwrap();
+            took.sort();
+            let (p50, p99) = (took[49], took[98]);
+            eprintln!("wake latency over 100 sends: p50 {p50:?}, p99 {p99:?}");
+            assert!(p50 <= Duration::from_millis(30), "p50 {p50:?}");
+            assert!(p99 <= Duration::from_millis(250), "p99 {p99:?}");
+        });
+        drop(store);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// A stand-in mdkg: `holds` answers the next of `deadlines` (a
@@ -1635,6 +2370,14 @@ esac
         // The error itself is unchanged: `renew_held` reports the same.
         assert_eq!(e.error.code, CODE_MAIL_FAILED);
         assert!(e.error.message.contains("timed out"), "{e:?}");
+        // It names the call and the bound it ran out of.
+        assert!(
+            e.error
+                .message
+                .contains("under the turn lease check's 5 s bound"),
+            "{e:?}"
+        );
+        assert!(e.error.message.contains("`mdkg "), "{e:?}");
         std::fs::remove_dir_all(dir).unwrap();
         // An answer that the lease is gone isn't a timeout.
         let (dir, mut mail) = fake_mdkg("answered-lost", &["none"]);
@@ -1663,6 +2406,129 @@ esac
         mail.renew_held_checked("run:x", RECEIVER_START_BUDGET)
             .expect("the start's budget waits out two slow holds");
         assert_eq!(RECEIVER_START_BUDGET, Duration::from_secs(60));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A call stopped at its bound says which call and which bound,
+    /// and never repeats a value that could carry mail.
+    #[test]
+    fn a_stopped_call_names_the_call_and_its_bound() {
+        let program = Path::new("/opt/bin/mdkg-next");
+        let stopped = std::io::Error::new(std::io::ErrorKind::TimedOut, "stopped unanswered");
+        let read = Bound::new("one-shot mail read", WAIT_SLACK);
+        assert_eq!(
+            read.stopped(
+                program,
+                &[
+                    "msg",
+                    "wait",
+                    "--no-mark",
+                    "--timeout",
+                    "0",
+                    "--kind=question",
+                    "--after",
+                    "12",
+                ],
+                &stopped,
+            ),
+            "`mdkg-next msg wait --timeout 0` timed out (stopped unanswered) under the \
+             one-shot mail read's 10 s bound"
+        );
+        let clean = Bound::new("clean lease release", RELEASE_CLEAN_BUDGET);
+        assert_eq!(
+            clean.stopped(program, &["release", "--clean"], &stopped),
+            "`mdkg-next release --clean` timed out (stopped unanswered) under the clean lease \
+             release's 30 s bound"
+        );
+        let check = Bound::new("turn lease check", Duration::from_millis(500));
+        assert_eq!(
+            check.stopped(program, &["holds", "--", "run:x"], &stopped),
+            "`mdkg-next holds` timed out (stopped unanswered) under the turn lease check's \
+             0.5 s bound"
+        );
+        assert!(
+            !check
+                .stopped(program, &["msg", "send", "--text=secret body"], &stopped)
+                .contains("secret")
+        );
+    }
+
+    /// The restart-storm reproduction at the mail client: while the store is busy
+    /// the one-shot read between in-process waits hangs, and is stopped at
+    /// its 10 s bound, named; once it's free the next wait answers, with
+    /// nothing left over from the stopped one.
+    #[test]
+    fn a_wait_whose_read_hangs_names_its_bound_and_the_next_wait_answers() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mdkg-mail-busy-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let script = dir.join("mdkg");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+d=$(dirname "$0")
+if [ -f "$d/busy" ]; then exec /bin/sleep 30; fi
+echo '{"ok":false,"diagnostics":[{"severity":"error","code":"msg.wait_timeout","message":"no mail"}]}'
+exit 6
+"#,
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        Command::new(&script).output().expect("warm fixture");
+        std::fs::write(dir.join("busy"), "").expect("busy");
+        let mut mail = CliMail::new(script, dir.clone(), "launcher".into());
+        mail.trusted_common = Some(dir.clone());
+        // The CLI read path: an overridden transport, or a store this
+        // build can't read in process.
+        mail.in_process_looks = false;
+        let started = Instant::now();
+        let e = mail.wait("alice", None, 1).expect_err("the read hangs");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "stopped at its bound"
+        );
+        assert_eq!(e.code, CODE_MAIL_FAILED);
+        assert!(
+            e.message
+                .contains("`mdkg msg wait --timeout 0` timed out (stopped unanswered)")
+                && e.message.contains("one-shot mail read's 10 s bound"),
+            "{e:?}"
+        );
+        std::fs::remove_file(dir.join("busy")).expect("free");
+        assert_eq!(mail.wait("alice", None, 1).expect("answers"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A receiver's header read that hangs is stopped at its bound and
+    /// says which call and which bound, like the supervisor's own reads.
+    #[test]
+    fn a_receiver_header_read_that_hangs_names_its_call_and_bound() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mdkg-mail-hdr-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let script = dir.join("mdkg");
+        std::fs::write(&script, "#!/bin/sh\nexec /bin/sleep 30\n").expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let mut mail = CliMail::new(script, dir.clone(), "launcher".into());
+        mail.trusted_common = Some(dir.clone());
+        // The CLI read path: an overridden transport, or a store this
+        // build can't read in process.
+        mail.in_process_looks = false;
+        let started = Instant::now();
+        let e = mail
+            .wait_headers_waking("alice", None, 1, &|| false)
+            .expect_err("the read hangs");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "stopped at its bound"
+        );
+        assert_eq!(e.code, CODE_MAIL_FAILED);
+        assert!(
+            e.message.contains(
+                "receiver header read (`msg wait`) timed out (stopped unanswered) under its 10 s bound"
+            ),
+            "{e:?}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -9,7 +9,7 @@ Thanks for helping. mdkg is a Rust workspace, pinned to the toolchain in
 cargo build
 cargo nextest run --workspace
 cargo test --workspace --doc
-scripts/check.sh
+cargo run --quiet --locked -p mdkg-xtask -- check
 ```
 
 The tests run on [cargo-nextest](https://nexte.st): install it with
@@ -20,14 +20,39 @@ so a slow binary no longer holds up the ones after it; the profile in
 runs three minutes without finishing. nextest runs no doctests, so run
 those with `cargo test --doc`.
 
+On macOS, plain `cargo test`, `cargo nextest` and `cargo run` work with
+Cargo's default runner settings. You can opt into `mdkg-first-launch` to
+run each new test program's first launch alone, so the system's scan of
+new programs doesn't stall a burst of them. Install it with
+`cargo install --locked --path crates/mdkg-first-launch` and set the
+runner variable for your target in your shell.
+
+```sh
+# Apple silicon
+export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER=mdkg-first-launch
+# Intel
+export CARGO_TARGET_X86_64_APPLE_DARWIN_RUNNER=mdkg-first-launch
+```
+
+On macOS, `xtask check` and `xtask test` build the checkout's runner and
+use a private copy for their test commands.
+
 The repository's `affected` rules cover every source file. When adding or
 moving one, keep its test-selection rule current; unmapped paths fall back to
 the full selection. See [scoping test runs](docs/affected.md).
 
-`scripts/check.sh` is the gate CI runs. It runs:
+`cargo run --quiet --locked -p mdkg-xtask -- check` (`xtask check`) is the
+gate CI runs. It runs, in order (a failed step stops the run, except that
+every test command runs before the tests fail it):
+- the architecture guard (`mdkg guard`) and the credential scan;
+- the dependency policy from `deny.toml` (`cargo-deny` 0.22.0, offline).
+  Use `cargo fetch --locked` to fill the local cache before the first run;
+- `xtask`'s own tests and the runner's;
 - `cargo fmt --check`;
-- clippy with warnings as errors;
+- clippy with warnings as errors, and the unused-dependency check
+  (`cargo-machete`);
 - the tests on cargo-nextest, then the doctests on `cargo test --doc`;
+- the workflow pins and the third-party notices;
 - with mdkg 0.6.0 installed, the checks that 0.6.0 still reads what 0.7
   reads from 0.6 graphs. Point `MDKG_NODE24` at Node 24 and `MDKG_TS_CLI`
   at 0.6.0's `dist/cli.js`; otherwise they're skipped.
@@ -73,6 +98,6 @@ gives your user that key's hidraw device alone, as the README says.
 
 ## Pull requests
 
-Keep each change focused, with `scripts/check.sh` passing. The CI workflow
-runs it on Linux and macOS, and the release workflow's `plan` job checks
+Keep each change focused, with `xtask check` passing. The CI workflow
+runs it on Linux, and the release workflow's `plan` job checks
 the packaging config.

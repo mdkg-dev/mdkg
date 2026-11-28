@@ -39,6 +39,9 @@ pub struct IndexNode {
     /// `scope`, as written.
     pub scope: Vec<String>,
     pub attributes: Frontmatter,
+    /// Format 0.7 extension keys (`x-<namespace>.<field>…`) as stored, in
+    /// file order. mdkg never interprets them; reads print them.
+    pub extensions: Frontmatter,
     /// Path relative to the loader root, with `/` separators. Committed-tree
     /// readers use the repository root, including a nested graph prefix.
     pub path: String,
@@ -127,6 +130,12 @@ impl IndexNode {
     /// Indexes a parsed node under workspace `ws`, qualifying its edges.
     pub fn from_parsed(node: mdkg_format::Node, ws: &str, path: String) -> Self {
         let edges = qualify_edges(&node.edges, ws);
+        let mut extensions = Frontmatter::default();
+        for (key, value) in node.frontmatter.entries() {
+            if mdkg_format::frontmatter::is_extension_key(key) {
+                extensions.insert(key.clone(), value.clone());
+            }
+        }
         IndexNode {
             qid: format!("{ws}:{}", node.id),
             id: node.id,
@@ -148,6 +157,7 @@ impl IndexNode {
             skills: node.skills,
             scope: node.scope,
             attributes: node.attributes,
+            extensions,
             path,
             edges,
             body: node.body,
@@ -394,8 +404,11 @@ pub fn read_document(file: &Path) -> Result<String, GraphError> {
 pub fn relative_path(root: &Path, file: &Path) -> String {
     // A file outside the graph root (profile C's store work folder) keeps
     // its absolute path, which joins onto the root as itself.
-    let Ok(inside) = file.strip_prefix(root) else {
-        return file.to_string_lossy().into_owned();
+    // A committed read's root is "" (every path is a prefix of it), so an
+    // absolute path stays absolute there too.
+    let inside = match file.strip_prefix(root) {
+        Ok(inside) if !inside.has_root() => inside,
+        _ => return file.to_string_lossy().into_owned(),
     };
     inside
         .components()

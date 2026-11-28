@@ -47,7 +47,15 @@ if [ -s fake-linger ]; then
     i=$((i + 1))
   done
 fi
-echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\"}"
+# A fake-usage file holds the result's cost and usage fields (`"total_cost_usd":...`),
+# and the init then names a model.
+usage=""
+if [ -f fake-usage ]; then
+  usage=",$(cat fake-usage)"
+  echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\",\"model\":\"fake-claude-model\"}"
+else
+  echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$session\"}"
+fi
 # fake-mode limit-event: only the rejected rate_limit_event says it's the
 # limit; the final result names no limit, and Claude exits 0.
 if [ "$(cat fake-mode 2>/dev/null)" = limit-event ]; then
@@ -90,6 +98,15 @@ if [ "$(cat fake-mode 2>/dev/null)" = limit ]; then
     exit 0
   fi
 fi
+# fake-mode tools: three tool calls (two ended, one never), whose
+# arguments and results name private text a span must never carry.
+if [ "$(cat fake-mode 2>/dev/null)" = tools ]; then
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo fake-private-arg"}}]}}'
+  echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"fake-private-output"}]}}'
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/fake-private/path.rs"}}]}}'
+  echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"no such file"}]}}'
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Edit","input":{"file_path":"/fake-private/edit.rs"}}]}}'
+fi
 # A fake-send file is a command the agent runs during its turn: its own
 # mail, as a handoff by MCP or the CLI would send it.
 [ -s fake-send ] && sh fake-send > "$FAKE_DIR/fake-send.out" 2>&1
@@ -98,5 +115,5 @@ case "$(cat fake-mode 2>/dev/null || echo ok)" in
   error) echo "{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"session_id\":\"$session\"}" ;;
   crash) echo "boom" >&2; exit 3 ;;
   # A fake-reply file holds the final message (one line), else "claude reply".
-  *) echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$(cat fake-reply 2>/dev/null || echo claude reply)\",\"session_id\":\"$session\"}" ;;
+  *) echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$(cat fake-reply 2>/dev/null || echo claude reply)\",\"session_id\":\"$session\"$usage}" ;;
 esac

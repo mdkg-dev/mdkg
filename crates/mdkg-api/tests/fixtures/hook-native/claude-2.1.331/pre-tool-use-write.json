@@ -1,0 +1,75 @@
+{
+  "harness": "claude",
+  "event": "edit",
+  "native": "PreToolUse",
+  "source": "recorded live from Claude Code 2.1.331 (claude -p --restricted, per-run --settings hooks) on 2026-11-25; paths normalized to /work and /home",
+  "required": [
+    "/session_id",
+    "/cwd",
+    "/hook_event_name",
+    "/tool_name",
+    "/tool_input/file_path"
+  ],
+  "payload": {
+    "session_id": "5237f393-ffd9-44ba-b593-b148a3579305",
+    "transcript_path": "/home/.claude/projects/-work/5237f393-ffd9-44ba-b593-b148a3579305.jsonl",
+    "cwd": "/work",
+    "scratchpad_dir": "/tmp/claude/-work/5237f393-ffd9-44ba-b593-b148a3579305/scratchpad",
+    "prompt_id": "b335615c-98d6-451e-9b19-172f0c3d712e",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "/work/b.txt",
+      "content": "x"
+    },
+    "tool_use_id": "toolu_01DuY5ivx2vvWXmTUiVMgyVj"
+  },
+  "expect": {
+    "parse": {
+      "input": {
+        "cwd": "/work",
+        "session": "5237f393-ffd9-44ba-b593-b148a3579305",
+        "turn": null,
+        "harness_event": null,
+        "start_provenance": null,
+        "stop_active": false,
+        "tool": "Write",
+        "command": null,
+        "paths": [
+          "/work/b.txt"
+        ]
+      }
+    },
+    "render": {
+      "silent": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "context": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "block": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "deny": {
+        "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Claim src/a.rs: `mdkg claim src/a.rs`\"}}\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "wake": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    }
+  }
+}

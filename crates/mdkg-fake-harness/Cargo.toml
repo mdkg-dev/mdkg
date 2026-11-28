@@ -1,0 +1,34 @@
+[package]
+name = "mdkg-fake-harness"
+version = "0.7.5"
+description = "Test support: a fake Claude Code, Codex or OpenCode that plays a scripted turn (output lines, a usage limit, an exit code, a crash, a hang) from a fixture file. Never shipped"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+readme = "README.md"
+# Test support only: never on crates.io, never in a release archive.
+publish = false
+
+[package.metadata.dist]
+dist = false
+
+[[bin]]
+name = "mdkg-fake-harness"
+path = "src/main.rs"
+
+[dependencies]
+# The harness ids a usage limit names (`Harness`): the kernel's one list.
+mdkg-session = { path = "../mdkg-session" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The scenario test (tests/mdkg_run_turn.rs) runs a whole launcher turn
+# against the fake. Test-only: the fake itself never depends on the
+# launcher, so Omni and the trace corpus can use it without mdkg-run.
+mdkg-run = { path = "../mdkg-run" }
+
+[lints]
+workspace = true

@@ -437,7 +437,12 @@ fn process_crash_at_every_plumbing_boundary_plus_failed_write_is_exactly_once() 
             .expect("retained lock");
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
-            match probe.try_lock() {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "probes the graph ref lock after a holder exits"
+            )]
+            let acquired = probe.try_lock();
+            match acquired {
                 Ok(()) => break,
                 Err(std::fs::TryLockError::WouldBlock) => {
                     assert!(
@@ -948,6 +953,30 @@ fn publish_rebuilds_on_a_newer_tip_and_keeps_both_writes() {
             .iter()
             .any(|(id, _)| id == "mine")
     );
+}
+
+#[test]
+fn read_only_shared_lock_never_creates_the_file_and_observes_a_writer() {
+    let repo = Repo::new();
+    let common = repo.0.join(".git");
+    assert!(matches!(
+        GraphLock::try_shared_read_only(&common).expect("no lock file"),
+        SharedRead::NoLockFile
+    ));
+    assert!(!common.join("mdkg/graph/lock").exists());
+
+    let writer = GraphLock::exclusive(&common, LockMode::Local).expect("writer lock");
+    assert!(matches!(
+        GraphLock::try_shared_read_only(&common).expect("writer holds the lock"),
+        SharedRead::Busy
+    ));
+    drop(writer);
+
+    let SharedRead::Held(reader) = GraphLock::try_shared_read_only(&common).expect("reader lock")
+    else {
+        panic!("a reader can take the idle lock");
+    };
+    assert_eq!(reader.kind, LockKind::Shared);
 }
 
 #[test]
@@ -2142,4 +2171,131 @@ fn an_intent_naming_another_parent_than_its_pin_is_kept() {
     );
     assert_eq!(journal.pending().expect("pending").len(), 1, "intent kept");
     assert_eq!(writer.pending().expect("pins").len(), 1, "pin kept");
+}
+
+/// GITIDENT: git resolves the committer identity; its name and email are
+/// kept with the config files the read depended on, from the second read
+/// in a process on, and read again from git after any of them changes.
+#[test]
+fn the_commit_identity_is_read_again_only_after_its_config_changes() {
+    if !identity_may_be_kept() {
+        return;
+    }
+    let repo = Repo::new();
+    // Older than git's racy-clean margin, so a read of it may be kept.
+    let settle = || std::thread::sleep(Duration::from_millis(150));
+    settle();
+    let read = || identity_read(&repo.0);
+    let (runs, first) = read();
+    assert_eq!(runs, 1, "a first read is the one git var");
+    assert_eq!(
+        (first.name.as_str(), first.email.as_str()),
+        ("Refwrite Test", "refwrite@example.invalid")
+    );
+    let (runs, second) = read();
+    assert!(runs >= 2, "a second read takes the dependencies: {runs}");
+    assert_eq!(second, first);
+    let (runs, kept) = read();
+    assert_eq!(runs, 0, "kept while nothing changed");
+    assert_eq!(kept.name, first.name);
+    assert_eq!(
+        kept.offset_minutes, first.offset_minutes,
+        "dated in-process"
+    );
+    // A config change is read again from git.
+    repo.git(&["config", "user.name", "Renamed Test"]);
+    settle();
+    let (runs, renamed) = read();
+    assert!(runs >= 1, "read again after the change");
+    assert_eq!(renamed.name, "Renamed Test");
+    let (runs, kept) = read();
+    assert_eq!((runs, kept.name.as_str()), (0, "Renamed Test"));
+}
+
+/// Whether this process may keep a commit identity: not under a
+/// `GIT_COMMITTER_DATE`, nor a `TZ` it can't date in as git does.
+fn identity_may_be_kept() -> bool {
+    let kept = std::env::var_os("GIT_COMMITTER_DATE").is_none_or(|d| d.is_empty())
+        && mdkg_git::plumbing::ident::Stamp::now().is_some();
+    if !kept {
+        eprintln!("GIT_COMMITTER_DATE or TZ makes every read git's: nothing is kept");
+    }
+    kept
+}
+
+/// The git runs one identity read in `repo` takes, and what it read.
+fn identity_read(repo: &Path) -> (u64, mdkg_git::plumbing::Ident) {
+    let before = mdkg_git::git_runs();
+    let ident = identity::commit_identity(repo).expect("identity");
+    (mdkg_git::git_runs() - before, ident)
+}
+
+/// GITIDENT review 2, F8: an identity whose config no stamp sees costs
+/// main's one `git var` per read, never the dependencies' runs again: a
+/// linked repository config (stow, home-manager), which no run is spent
+/// on, and an include of `~user/`, which the second read's listing finds.
+#[test]
+fn an_identity_no_stamp_sees_is_one_git_var_per_read() {
+    if !identity_may_be_kept() {
+        return;
+    }
+    let settle = || std::thread::sleep(Duration::from_millis(150));
+    let linked = Repo::new();
+    let config = linked.0.join(".git/config");
+    let target = linked.0.join(".git/config.real");
+    std::fs::rename(&config, &target).unwrap();
+    symlink(&target, &config).unwrap();
+    settle();
+    for n in 1..=4 {
+        let (runs, ident) = identity_read(&linked.0);
+        assert_eq!(runs, 1, "read {n} of a linked config");
+        assert_eq!(ident.name, "Refwrite Test");
+    }
+    let included = Repo::new();
+    included.git(&["config", "include.path", "~nobody/mdkg-none.cfg"]);
+    settle();
+    // A first read (its worktree check may read the include's config too).
+    identity_read(&included.0);
+    let (runs, _) = identity_read(&included.0);
+    assert!(
+        runs >= 2,
+        "the second read looks for the dependencies: {runs}"
+    );
+    for n in 3..=5 {
+        let (runs, ident) = identity_read(&included.0);
+        assert_eq!(runs, 1, "read {n} with an include no stamp sees");
+        assert_eq!(ident.name, "Refwrite Test");
+    }
+}
+
+/// GITIDENT review 2, F9: a kept identity holds only while its folder is
+/// the repository it was read in. A worktree of one repository, removed
+/// and added again at the same path from another, is read again.
+#[test]
+fn a_kept_identity_is_read_again_for_another_repository_at_its_path() {
+    if !identity_may_be_kept() {
+        return;
+    }
+    let settle = || std::thread::sleep(Duration::from_millis(150));
+    let (a, b) = (Repo::new(), Repo::new());
+    a.git(&["config", "user.name", "Repo A"]);
+    b.git(&["config", "user.name", "Repo B"]);
+    let tree = a.0.with_extension("tree");
+    let tree_arg = tree.to_str().unwrap();
+    a.git(&["worktree", "add", "-q", "--detach", tree_arg]);
+    settle();
+    identity_read(&tree);
+    identity_read(&tree);
+    let (runs, kept) = identity_read(&tree);
+    assert_eq!((runs, kept.name.as_str()), (0, "Repo A"));
+    a.git(&["worktree", "remove", "--force", tree_arg]);
+    b.git(&["worktree", "add", "-q", "--detach", tree_arg]);
+    mdkg_git::fresh_reads();
+    settle();
+    let (_, read) = identity_read(&tree);
+    assert_eq!(
+        read.name, "Repo B",
+        "the folder is another repository's now"
+    );
+    b.git(&["worktree", "remove", "--force", tree_arg]);
 }

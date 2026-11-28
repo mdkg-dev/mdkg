@@ -27,6 +27,11 @@ fn isolated(cmd: &mut Command) -> &mut Command {
         .env("GIT_COMMITTER_NAME", "Test")
         .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
         .env("MDKG_WAIT_POLL_MS", "20")
+        // `agents stop --now` gives an interrupted harness 1 s, not 60.
+        .env("MDKG_STOP_NOW_GRACE_MS", "1000")
+        // A long-running watch looks for a replaced binary, a moved store
+        // or a changed definition every 2 s here (30 s by default).
+        .env("MDKG_RELOAD_LOOK_MS", "2000")
         .env("MDKG_RUN_CLAUDE", fixture("fake-claude.sh"))
         // Never the real Keychain: no key there, as far as tests know.
         .env("MDKG_RUN_SECURITY", "/usr/bin/false")
@@ -66,7 +71,16 @@ fn copy_tree(src: &Path, dest: &Path) {
 /// A repository on `main` with the launcher's graph worktree, whose config
 /// gets `agents`.
 fn make_repo(agents: Value) -> (Scratch, PathBuf) {
-    let dir = common::temp::dir("mdkg-cli-agents");
+    make_repo_in(agents, common::temp::dir("mdkg-cli-agents"))
+}
+
+/// [`make_repo`] under a short folder, where the doorbell's sockets fit
+/// (a socket path has at most 103 bytes; macOS's temporary folder is long).
+fn make_short_repo(agents: Value) -> (Scratch, PathBuf) {
+    make_repo_in(agents, common::temp::short("mdkg-ev"))
+}
+
+fn make_repo_in(agents: Value, dir: PathBuf) -> (Scratch, PathBuf) {
     let dir = fs::canonicalize(dir).expect("canonical");
     let repo = dir.join("repo");
     let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
@@ -89,6 +103,7 @@ fn make_repo(agents: Value) -> (Scratch, PathBuf) {
         |repo| {
             copy_tree(&base, repo);
             copy_tree(&case, repo);
+            common::claimable_work_template(repo, "task");
             fs::remove_file(repo.join("commands")).ok();
             fs::remove_file(repo.join("README.md")).ok();
             fs::write(
@@ -213,7 +228,7 @@ fn send(repo: &Path, to: &str, text: &str, reply_to: Option<&str>) -> String {
     if let Some(r) = reply_to {
         args.extend(["--reply-to", r]);
     }
-    ok(repo, "nick", &args)["data"]["message"]["messageId"]
+    ok(repo, "peer", &args)["data"]["message"]["messageId"]
         .as_str()
         .expect("id")
         .to_string()
@@ -337,6 +352,10 @@ fn definition_concurrent_same_actor_edits_preserve_both_changes() {
         .write(true)
         .open(repo.join(".git/mdkg/graph-worktree.lock"))
         .expect("graph lock");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "simulates a graph worktree writer"
+    )]
     lock.lock().expect("hold graph lock");
     let mut writers = Vec::new();
     for (field, value) in [
@@ -942,7 +961,7 @@ fn definition_process_crash_after_add_recovers_with_edit() {
 }
 
 #[test]
-fn definition_process_crash_edit_and_rm_recover_with_printed_restore_commands() {
+fn definition_process_crash_edit_and_rm_are_put_back_by_the_next_graph_write() {
     for args in [
         vec!["agents", "edit", "writer", "--instructions", "Crash edit"],
         vec!["agents", "rm", "writer"],
@@ -975,30 +994,10 @@ fn definition_process_crash_edit_and_rm_recover_with_printed_restore_commands() 
         assert_eq!(out.status.code(), Some(86), "{args:?}: {out:?}");
         assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), head);
         assert_ne!(fs::read(root.join(target)).ok(), Some(before.clone()));
-        let (code, frozen) = mdkg(&root, "launcher", &["done", "task-1"]);
-        assert_eq!(code, 4, "{frozen}");
-        let diagnostic = &frozen["diagnostics"][0];
-        assert!(diagnostic["message"].as_str().unwrap().contains(target));
-        let hint = diagnostic["hint"].as_str().unwrap();
-        assert!(
-            hint.contains(target) && hint.contains("restore --source=HEAD"),
-            "{hint}"
-        );
-        assert_eq!(mdkg(&root, "launcher", &["agents", "edit", "writer"]).0, 4);
-        let commands: Vec<_> = hint
-            .lines()
-            .filter(|line| line.contains("restore --source=HEAD"))
-            .collect();
-        assert_eq!(commands.len(), 2, "{hint}");
-        for line in commands {
-            let cmd = line.split_once(": git ").expect("exact printed command").1;
-            let restored = isolated(&mut Command::new("/bin/sh"))
-                .current_dir(&root)
-                .args(["-c", &format!("git {cmd}")])
-                .output()
-                .unwrap();
-            assert!(restored.status.success(), "{restored:?}");
-        }
+        // The crash left a journal: the next graph write puts the
+        // definition back under the graph writer's lock and goes on.
+        let (code, repaired) = mdkg(&root, "launcher", &["done", "task-1"]);
+        assert_eq!(code, 0, "{args:?}: {repaired}");
         assert_eq!(fs::read(root.join(target)).unwrap(), before);
         assert_clean(&root);
         // Neither the crash nor the freeze silently releases the lease.
@@ -1019,7 +1018,6 @@ fn definition_process_crash_edit_and_rm_recover_with_printed_restore_commands() 
             &["agents", "edit", "writer", "--instructions", "After repair"],
         );
         assert_definition_commit(&root, &edited, "Edit");
-        ok(&root, "replacement", &["done", "task-1"]);
         assert_clean(&root);
     }
 }
@@ -1537,7 +1535,7 @@ fn native_codex_overrides_reach_saved_state_and_removed_fields_clear() {
         let (code, events) = up(&repo, &["writer"]);
         assert_eq!(code, 0, "{events:?}");
         assert_eq!(events[0]["data"]["turn"]["outcome"], "idle");
-        let dir = mdkg_run::state::run_dir(&root).expect("run dir");
+        let dir = mdkg_session::state::run_dir(&root).expect("run dir");
         let read = || {
             serde_json::from_slice::<Value>(&fs::read(dir.join("writer.json")).unwrap()).unwrap()
         };
@@ -1687,11 +1685,77 @@ fn status_shows_a_turn_lease_its_last_turn_couldnt_release() {
     );
 }
 
+/// Every file under `dir` (its git folder included), with its bytes and
+/// modification time.
+fn every_file(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).expect("read dir").flatten() {
+            let meta = e.path().symlink_metadata().expect("metadata");
+            if meta.is_dir() {
+                stack.push(e.path());
+            } else {
+                let bytes = if meta.is_file() {
+                    fs::read(e.path()).expect("file bytes")
+                } else {
+                    Vec::new()
+                };
+                out.push((e.path(), bytes, meta.modified().expect("mtime")));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `agents status` under `--read-only`, for an agent that has run a turn
+/// (its supervisor's exit, turn index, journal, progress record, delivery
+/// receipt and the mail it answered), writes nothing: no file under the
+/// repository, its git folder and the coordinator store's WAL included,
+/// changes, comes or goes (the store's `-shm` read marks aside).
+#[test]
+fn read_only_agents_status_after_a_turn_writes_nothing() {
+    let (_dir, repo) = make_repo(json!({
+        "coder": {"harness": "claude", "role": "worker"},
+    }));
+    send(&repo, "coder", "pick up task-1", None);
+    let (code, events) = up(&repo, &[]);
+    assert_eq!(code, 0, "{events:?}");
+    assert_eq!(turns(&events, "coder").len(), 1, "{events:?}");
+    let _live = common::hold_store(&repo.join(".git/mdkg/coord.sqlite"));
+    let before = every_file(&repo);
+    let status = ok(
+        &graph(&repo),
+        "launcher",
+        &["--read-only", "agents", "status", "--no-probe"],
+    );
+    assert_eq!(status["schema"], "mdkg.agents.status.v1", "{status}");
+    let coder = &status["data"]["agents"][0];
+    assert_eq!(coder["name"], "coder", "{status}");
+    assert_eq!(coder["known"], true, "{status}");
+    assert!(!coder["last_exit"].is_null(), "{status}");
+    let after = every_file(&repo);
+    let names = |files: &[(PathBuf, Vec<u8>, std::time::SystemTime)]| {
+        files.iter().map(|f| f.0.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&before), names(&after), "a file came or went");
+    for (b, a) in before.iter().zip(&after) {
+        // Any reader of a WAL store marks its read in the `-shm`, an
+        // index SQLite rebuilds from the WAL; the database and its WAL are
+        // the data.
+        if b.0.to_string_lossy().ends_with("-shm") {
+            continue;
+        }
+        assert!(b == a, "{} changed", b.0.display());
+    }
+}
+
 #[test]
 fn up_runs_each_configured_agent_on_its_mail_and_makes_a_workers_worktree() {
     let (_dir, repo) = make_repo(json!({
         "coder": {"harness": "claude", "role": "worker",
-                  "instructions": "Standing order: act on handoffs from nick."},
+                  "instructions": "Standing order: act on handoffs from peer."},
         "rev": {"harness": "claude", "role": "reviewer"},
         "idle": {"harness": "claude", "role": "reviewer"},
     }));
@@ -1736,12 +1800,12 @@ fn up_runs_each_configured_agent_on_its_mail_and_makes_a_workers_worktree() {
     assert!(made.join(".git").is_file());
     let prompt = fs::read_to_string(made.join("claude.prompt")).expect("prompt");
     assert!(
-        prompt.contains("Standing order: act on handoffs from nick."),
+        prompt.contains("Standing order: act on handoffs from peer."),
         "{prompt}"
     );
     assert!(prompt.contains("pick up task-1"));
-    // The replies reached nick.
-    let inbox = ok(&repo, "nick", &["msg", "inbox"]);
+    // The replies reached peer.
+    let inbox = ok(&repo, "peer", &["msg", "inbox"]);
     let from: Vec<&str> = inbox["data"]["messages"]
         .as_array()
         .expect("messages")
@@ -1779,8 +1843,8 @@ fn default_up_keeps_configured_or_known_selection_and_only_appends_interactive()
         "retired",
         None,
         mdkg_run::state::SpecFlags {
-            harness: Some(mdkg_run::Harness::Claude),
-            role: Some(mdkg_run::Role::Reviewer),
+            harness: Some(mdkg_session::Harness::Claude),
+            role: Some(mdkg_session::Role::Reviewer),
             ..Default::default()
         },
         &graph(&repo),
@@ -1807,7 +1871,7 @@ fn default_up_keeps_configured_or_known_selection_and_only_appends_interactive()
         "{events:?}"
     );
     assert_eq!(
-        mdkg_run::state::load(&dir, "retired")
+        mdkg_session::state::load::<mdkg_run::AgentState>(&dir, "retired")
             .unwrap()
             .unwrap()
             .turns,
@@ -2088,6 +2152,58 @@ fn state_snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<
     files
 }
 
+/// [`state_snapshot`] without the coordinator store, whose writes
+/// [`room_lease_only`] checks instead.
+fn state_but_store(dir: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut files = state_snapshot(dir);
+    files.retain(|path, _| {
+        !(path.file_name().and_then(|n| n.to_str())).is_some_and(|n| n.starts_with("coord.sqlite"))
+    });
+    files
+}
+
+/// The coordinator journal's last sequence number.
+fn journal_seq(repo: &Path) -> i64 {
+    rusqlite::Connection::open(repo.join(".git/mdkg/coord.sqlite"))
+        .expect("store")
+        .query_row("SELECT coalesce(max(seq), 0) FROM journal", [], |r| {
+            r.get(0)
+        })
+        .expect("journal")
+}
+
+/// A refused start's only store writes since `since`: the room's lease,
+/// taken first (P3LEASE F1) and given back, and no other lease activity.
+fn room_lease_only(repo: &Path, since: i64, what: &str) {
+    let conn = rusqlite::Connection::open(repo.join(".git/mdkg/coord.sqlite")).expect("store");
+    let mut rows = conn
+        .prepare("SELECT command FROM journal WHERE seq > ?1 ORDER BY seq")
+        .expect("journal");
+    let commands: Vec<Value> = rows
+        .query_map([since], |r| r.get::<_, String>(0))
+        .expect("journal")
+        .map(|c| serde_json::from_str(&c.expect("command")).expect("json"))
+        .collect();
+    for c in &commands {
+        assert!(
+            c["op"] == "expire_due"
+                || (c["owner"].as_str()).is_some_and(|o| o.starts_with("mdkg-supervisor-")),
+            "{what}: lease activity besides the room's: {commands:?}"
+        );
+    }
+    assert!(
+        commands
+            .iter()
+            .any(|c| c["op"] == "claim" && c["scope"] == "role:supervisor"),
+        "{what}: {commands:?}"
+    );
+    assert_eq!(
+        commands.last().map(|c| c["op"].clone()),
+        Some(json!("release")),
+        "{what}: the room's lease is given back: {commands:?}"
+    );
+}
+
 #[test]
 fn mixed_names_are_preflighted_before_any_agent_preparation() {
     let (_dir, repo) = make_repo(json!({
@@ -2096,7 +2212,7 @@ fn mixed_names_are_preflighted_before_any_agent_preparation() {
     let config = graph(&repo).join(".mdkg/config.json");
     let before = fs::read(&config).unwrap();
     let metadata = repo.join(".git/mdkg");
-    let before_state = state_snapshot(&metadata);
+    let before_state = state_but_store(&metadata);
     for flags in [
         vec!["--keep-logs"],
         vec!["--fresh"],
@@ -2109,6 +2225,7 @@ fn mixed_names_are_preflighted_before_any_agent_preparation() {
         for names in [["reviewer", "typo"], ["typo", "reviewer"]] {
             let mut args = names.to_vec();
             args.extend_from_slice(&flags);
+            let since = journal_seq(&repo);
             let (code, events) = up(&repo, &args);
             assert_ne!(code, 0, "{args:?}: {events:?}");
             let message = events[0]["diagnostics"][0]["message"].as_str().unwrap();
@@ -2117,10 +2234,17 @@ fn mixed_names_are_preflighted_before_any_agent_preparation() {
                 "{events:?}"
             );
             assert_eq!(
-                state_snapshot(&metadata),
+                state_but_store(&metadata),
                 before_state,
-                "{args:?} wrote state or lease activity"
+                "{args:?} wrote state"
             );
+            // A dry run takes no room lease; every other start takes it
+            // first and gives it back.
+            if flags[0] == "--dry-run" {
+                assert_eq!(journal_seq(&repo), since, "{args:?} wrote lease activity");
+            } else {
+                room_lease_only(&repo, since, &format!("{args:?}"));
+            }
             assert_eq!(fs::read(&config).unwrap(), before);
             assert!(!graph(&repo).join(".mdkg/agents/typo.json").exists());
             assert!(!repo.join(".worktrees/typo").exists());
@@ -2135,14 +2259,12 @@ fn a_later_unreadable_definition_refuses_before_preparing_an_earlier_agent() {
         "broken": 1,
     }));
     let state = repo.join(".git/mdkg");
-    let before = state_snapshot(&state);
+    let before = state_but_store(&state);
+    let since = journal_seq(&repo);
     let (code, events) = up(&repo, &["reviewer", "broken"]);
     assert_ne!(code, 0, "{events:?}");
-    assert_eq!(
-        state_snapshot(&state),
-        before,
-        "wrote state or lease activity"
-    );
+    assert_eq!(state_but_store(&state), before, "wrote state");
+    room_lease_only(&repo, since, "reviewer broken");
 }
 
 #[test]
@@ -2276,13 +2398,13 @@ fn durable_mixed_group_finalization_refuses_before_writes_and_recovers_only_unfi
         if unrun {
             // Prepare b's runtime state before taking its turn lease, so the
             // refusal occurs at its turn, after a has already completed.
-            let dir = mdkg_run::state::run_dir(&root).unwrap();
+            let dir = mdkg_session::state::run_dir(&root).unwrap();
             let b = mdkg_run::state::resolve(
                 "b",
                 None,
                 mdkg_run::state::SpecFlags {
-                    harness: Some(mdkg_run::Harness::Claude),
-                    role: Some(mdkg_run::Role::Reviewer),
+                    harness: Some(mdkg_session::Harness::Claude),
+                    role: Some(mdkg_session::Role::Reviewer),
                     ..Default::default()
                 },
                 &root,
@@ -2352,6 +2474,65 @@ fn durable_mixed_group_finalization_refuses_before_writes_and_recovers_only_unfi
             assert_eq!(read_progress(&repo, name)["finished"], true);
         }
     }
+}
+
+/// A manual `--once` pass whose turn fails fatally (here its progress can't
+/// be written when the turn completes) records `faulted` with the error's
+/// code, as a watch worker's failure does, before the pass's exit.
+#[test]
+fn a_once_pass_whose_turn_fails_fatally_reads_as_faulted() {
+    use std::os::unix::fs::PermissionsExt;
+    let (scratch, repo) = make_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
+    let root = graph(&repo);
+    send(&repo, "rev", "inspect once", None);
+    let progress = repo.join(".git/mdkg/run/progress");
+    // The harness runs after the turn is admitted, then leaves the progress
+    // folder unwritable, so the turn's completion can't be recorded.
+    let script = scratch.0.join("locking-claude");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" != auth ]; then chmod 555 '{}'; fi\nexec '{}' \"$@\"\n",
+            progress.display(),
+            fixture("fake-claude.sh").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    let out = isolated(&mut command)
+        .current_dir(&root)
+        .arg("--root")
+        .arg(&root)
+        .args([
+            "--as", "launcher", "agents", "up", "--once", "rev", "--json",
+        ])
+        .env("MDKG_RUN_CLAUDE", &script)
+        .output()
+        .unwrap();
+    fs::set_permissions(&progress, fs::Permissions::from_mode(0o755)).unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{stdout}");
+    let (kinds, page) = lifecycle(&root);
+    let events = page["events"].as_array().expect("events");
+    let faulted: Vec<usize> = (0..events.len())
+        .filter(|&i| events[i]["event"] == "faulted")
+        .collect();
+    assert_eq!(faulted.len(), 1, "{kinds:?} {stdout}");
+    let fault = &events[faulted[0]];
+    assert_eq!(fault["agent"], "rev", "{fault}");
+    let code = fault["reason"].as_str().expect("the error's code");
+    assert!(stdout.contains(code), "{code}: {stdout}");
+    let exited = events
+        .iter()
+        .position(|e| e["event"] == "exited" && e["agent"] == "rev")
+        .unwrap_or_else(|| panic!("no exit: {kinds:?}"));
+    assert!(faulted[0] < exited, "{kinds:?}");
+    assert_eq!(
+        events[exited]["reason"],
+        format!("failed:{code}").as_str(),
+        "{kinds:?}"
+    );
 }
 
 #[test]
@@ -2498,6 +2679,55 @@ fn durable_interrupted_cli_turn_requires_resume_and_carries_recovery_context() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A recovery that fails after it locked the supervisor's record still
+/// shows that record first: the "supervisor recovery metadata:" line on
+/// stderr before the error, in text and JSON mode alike, and the JSON
+/// failure envelope carries only the error, as before the operation moved
+/// (P2CLI-AGENTS review 2 F4).
+#[test]
+fn a_failed_recovery_shows_the_locked_record_before_its_error() {
+    let (_scratch, repo) = make_repo(json!({"z": {"harness":"claude", "role":"reviewer"}}));
+    assert_eq!(up(&repo, &["z"]).0, 0);
+    let root = graph(&repo);
+    assert!(progress_file(&repo, "z").is_file());
+    // The loop guard's folder is a file: clearing the guard, after the
+    // record was locked, fails.
+    let guard = repo.join(".git/mdkg/run/guard");
+    if guard.is_dir() {
+        fs::remove_dir_all(&guard).unwrap();
+    }
+    fs::write(&guard, b"not a folder").unwrap();
+    for json in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        isolated(&mut cmd)
+            .arg("--root")
+            .arg(&root)
+            .args(["--as", "launcher", "agents", "resume", "z"]);
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.output().expect("run mdkg");
+        assert_ne!(out.status.code(), Some(0), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        let shown = err
+            .find("supervisor recovery metadata: ")
+            .unwrap_or_else(|| panic!("json {json}: no record line: {err}"));
+        assert!(err[shown..].contains("\"schema\""), "json {json}: {err}");
+        if json {
+            let v: Value = serde_json::from_slice(&out.stdout).expect("json");
+            assert_eq!(v["ok"], false, "{v}");
+            assert!(v["data"].is_null(), "{v}");
+            assert_eq!(v["diagnostics"].as_array().map(Vec::len), Some(1), "{v}");
+            assert!(!String::from_utf8_lossy(&out.stdout).contains("recovery metadata"));
+        } else {
+            let error = err
+                .find("loop guard")
+                .unwrap_or_else(|| panic!("no error: {err}"));
+            assert!(shown < error, "the record comes first: {err}");
+        }
+    }
 }
 
 #[test]
@@ -2819,6 +3049,21 @@ fn an_idle_watch_woken_right_after_an_edit_runs_the_edited_definition() {
             1,
             "{case}: {err}"
         );
+        // The restart the check before the turn found reads as one drain,
+        // before the re-exec starts again under the same id.
+        let (kinds, page) = lifecycle(&root);
+        let events = page["events"].as_array().expect("events");
+        let drains: Vec<usize> = (0..events.len())
+            .filter(|&i| events[i]["event"] == "draining")
+            .collect();
+        assert_eq!(drains.len(), 1, "{case}: {kinds:?}");
+        assert_eq!(events[drains[0]]["reason"], "restart", "{case}: {page}");
+        assert!(events[drains[0]]["agent"].is_null(), "{case}: {page}");
+        let re_exec = events
+            .iter()
+            .position(|e| e["event"] == "started" && e["reason"] == "re_exec")
+            .unwrap_or_else(|| panic!("{case}: no re-exec: {kinds:?}"));
+        assert!(drains[0] < re_exec, "{case}: {kinds:?}");
         let progress = read_progress(&repo, "rev");
         assert_eq!(progress["progress"]["ran"], 2, "{case}: {progress}");
         assert_eq!(progress["finished"], true);
@@ -2932,6 +3177,18 @@ impl Watching {
     /// `program` runs `agents up rev` from `root`, as the operator would,
     /// with `claude` as the harness.
     fn start(scratch: &Path, root: &Path, program: &Path, claude: &Path, extra: &[&str]) -> Self {
+        Self::start_env(scratch, root, program, claude, extra, &[])
+    }
+
+    /// [`Watching::start`] with `env` set on the supervisor too.
+    fn start_env(
+        scratch: &Path,
+        root: &Path,
+        program: &Path,
+        claude: &Path,
+        extra: &[&str],
+        env: &[(&str, &str)],
+    ) -> Self {
         let home = scratch.join("home");
         fs::create_dir_all(home.join(".codex")).expect("home");
         let stderr = scratch.join("watch.err");
@@ -2947,6 +3204,7 @@ impl Watching {
                 .env("XDG_DATA_HOME", home.join(".local/share"))
                 .env("CODEX_HOME", home.join(".codex"))
                 .env("MDKG_RUN_CLAUDE", claude)
+                .envs(env.iter().copied())
                 .stdout(fs::File::create(scratch.join("watch.out")).expect("watch stdout"))
                 .stderr(fs::File::create(&stderr).expect("watch stderr")),
             scratch,
@@ -3085,6 +3343,339 @@ fn sigterm_lets_the_current_turn_finish_then_leaves_the_watch_finished() {
     assert_eq!(code, 0, "{events:?}");
 }
 
+/// P3LEASE review 1 F1 and F7: `agents up` claims the room's lease before
+/// anything else, so a start refused by another holder leaves nothing
+/// behind (no progress record, supervisor record or worker worktree), and
+/// a start that fails after taking it (an unknown agent, as a re-exec's
+/// rejected definition fails) gives it back.
+#[test]
+fn the_room_lease_comes_first_and_a_failed_start_gives_it_back() {
+    let (_scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    let add = ["agents", "add", "rev", "--harness", "claude", "--role"];
+    ok(&root, "launcher", &[&add[..], &["worker"]].concat());
+    ok(&root, "root", &["claim", "role:supervisor"]);
+    for args in [
+        &["agents", "up", "rev", "--wait", "1"][..],
+        &["agents", "up", "--once", "rev"][..],
+    ] {
+        let (code, out) = mdkg(&root, "launcher", args);
+        assert_eq!(code, 5, "{args:?}: {out}");
+        assert_eq!(out["diagnostics"][0]["code"], "coord.lease_held", "{out}");
+    }
+    assert!(!progress_file(&repo, "rev").exists(), "a watch was started");
+    let records = fs::read_dir(repo.join(".git/mdkg/run/supervisors"))
+        .map(|d| d.flatten().count())
+        .unwrap_or(0);
+    assert_eq!(records, 0, "a supervisor registered");
+    assert!(
+        !repo.join(".worktrees/rev").exists(),
+        "a worker's worktree was made"
+    );
+    ok(&root, "root", &["release", "role:supervisor"]);
+    let (code, out) = mdkg(&root, "launcher", &["agents", "up", "--once", "nobody"]);
+    assert_ne!(code, 0, "{out}");
+    ok(&root, "root", &["claim", "role:supervisor"]);
+}
+
+/// The room-supervisor lease (P3LEASE): a second supervisor (`agents up`
+/// watching, or passing once) on a room another supervisor drives is
+/// refused before it starts, and so is an
+/// attached session's claim of the lease; a drain releases it, so the
+/// session can take the room, and `agents up` is then refused in turn. A
+/// supervisor killed with its lease held leaves it to the next start,
+/// which releases it as the gone holder, and releases its own when it drains.
+#[test]
+fn two_supervisors_never_drive_one_room() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    let add = ["agents", "add", "rev", "--harness", "claude", "--role"];
+    ok(&root, "launcher", &[&add[..], &["reviewer"]].concat());
+    let program = Path::new(env!("CARGO_BIN_EXE_mdkg"));
+    let claude = fixture("fake-claude.sh");
+    let refused = |out: &Value, holder: &str| {
+        let d = &out["diagnostics"][0];
+        assert_eq!(d["code"], "coord.lease_held", "{out}");
+        let message = d["message"].as_str().unwrap_or_default();
+        assert!(message.contains(holder), "{out}");
+        assert!(message.contains("role:supervisor"), "{out}");
+    };
+    let mut first = Watching::start(&scratch.0, &root, program, &claude, &[]);
+    first.wait_for("the first supervisor's start", |w| {
+        w.err().contains("agents up: rev")
+    });
+    // A second runtime, watching, passing once or a manual pass, starts
+    // nothing.
+    for args in [
+        &["agents", "up", "rev", "--wait", "1"][..],
+        &["agents", "up", "--once"][..],
+        &["agents", "up", "--once", "rev"][..],
+    ] {
+        let (code, out) = mdkg(&root, "launcher", args);
+        assert_eq!(code, 5, "{args:?}: {out}");
+        refused(&out, "mdkg-supervisor-");
+    }
+    assert!(
+        first.group.child.try_wait().unwrap().is_none(),
+        "{}",
+        first.err()
+    );
+    // An attached session's claim is refused too.
+    let (code, out) = mdkg(&root, "root", &["claim", "role:supervisor"]);
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(out["diagnostics"][0]["code"], "coord.lease_held", "{out}");
+    // The drain releases it: the session takes the room, and holds it
+    // against `agents up`.
+    ok(&root, "launcher", &["agents", "stop", "--all", "--drain"]);
+    assert!(first.exit().success(), "{}", first.err());
+    ok(&root, "root", &["claim", "role:supervisor"]);
+    let (code, events) = up(&repo, &[]);
+    assert_eq!(code, 5, "{events:?}");
+    refused(&events[0], "root");
+    ok(&root, "root", &["release", "role:supervisor"]);
+    // A supervisor killed holding it: the next start takes it over.
+    let mut crashed = Watching::start(&scratch.0, &root, program, &claude, &[]);
+    crashed.wait_for("the crashing supervisor's start", |w| {
+        w.err().contains("agents up: rev")
+    });
+    crashed.signal_group("-KILL");
+    crashed.exit();
+    let (code, out) = mdkg(&root, "root", &["claim", "role:supervisor"]);
+    assert_ne!(code, 0, "the killed supervisor still holds it: {out}");
+    let mut next = Watching::start(&scratch.0, &root, program, &claude, &[]);
+    next.wait_for("the next supervisor's start", |w| {
+        w.err().contains("agents up: rev")
+    });
+    ok(&root, "launcher", &["agents", "stop", "--all", "--drain"]);
+    assert!(next.exit().success(), "{}", next.err());
+    // And released it when it drained.
+    ok(&root, "root", &["claim", "role:supervisor"]);
+}
+
+/// A supervisor that re-execs on a reload resumes, with no new mail, each
+/// agent that holds a lease on a graph node: one turn, whose prompt says
+/// so and names the node, recorded with cause `resumed_after_restart` in
+/// its lifecycle event and its turn index. An agent with no node lease
+/// waits for mail, and one `agents stop` drained before the reload stays
+/// stopped. `agents status` names the cause on the last turn, and the
+/// resumed turn keeps the session that worked the task. The same for each
+/// harness: the reload is the supervisor's.
+#[test]
+fn a_reload_resumes_an_agent_holding_its_task_and_only_it() {
+    use std::time::{Duration, Instant};
+    for (harness, prompt_file) in [
+        ("claude", "claude.prompt"),
+        ("codex", "codex.prompt"),
+        ("opencode", "opencode.args"),
+    ] {
+        let (scratch, repo) = make_repo(json!({}));
+        let root = graph(&repo);
+        let home = scratch.0.join("home");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        for name in ["rev", "idle", "gone"] {
+            ok(
+                &root,
+                "launcher",
+                &[
+                    "agents",
+                    "add",
+                    name,
+                    "--harness",
+                    harness,
+                    "--role",
+                    "reviewer",
+                ],
+            );
+        }
+        let task = ok(&root, "launcher", &["new", "task", "Fix the login page"]);
+        let task = task["data"]["node"]["id"]
+            .as_str()
+            .or_else(|| task["data"]["id"].as_str())
+            .unwrap_or_else(|| panic!("{task}"))
+            .to_string();
+        let other = ok(&root, "launcher", &["new", "task", "Fix the logout page"]);
+        let other = other["data"]["node"]["id"]
+            .as_str()
+            .or_else(|| other["data"]["id"].as_str())
+            .unwrap_or_else(|| panic!("{other}"))
+            .to_string();
+        ok(&root, "rev", &["claim", &task]);
+        ok(&root, "gone", &["claim", &other]);
+        let stderr = scratch.0.join("watch.err");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        isolated(&mut command)
+            .current_dir(&root)
+            .arg("--root")
+            .arg(&root)
+            .args(["--as", "launcher", "agents", "up", "rev", "idle", "gone"])
+            .args(["--wait", "1", "--json"])
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("CODEX_HOME", home.join(".codex"))
+            .env("MDKG_RUN_CODEX", fixture("fake-codex.sh"))
+            .env("MDKG_RUN_OPENCODE", fixture("fake-opencode.sh"))
+            .stdout(fs::File::create(scratch.0.join("watch.out")).unwrap())
+            .stderr(fs::File::create(&stderr).unwrap());
+        let mut child = Group::spawn(&mut command, &scratch.0);
+        let wait_for = |what: &str, child: &mut Group, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !done() {
+                let err = fs::read_to_string(&stderr).unwrap_or_default();
+                assert!(
+                    child.child.try_wait().unwrap().is_none(),
+                    "{harness}: {what}: {err}"
+                );
+                assert!(Instant::now() < deadline, "{harness}: {what}: {err}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let events = |kind: &str, agent: &str| -> Vec<Value> {
+            lifecycle(&root).1["events"]
+                .as_array()
+                .expect("events")
+                .iter()
+                .filter(|e| e["event"] == kind && e["agent"] == agent)
+                .cloned()
+                .collect()
+        };
+        wait_for("idle", &mut child, &|| {
+            ["rev", "idle", "gone"]
+                .iter()
+                .all(|a| !events("idle", a).is_empty())
+        });
+        // No restart, no turn: holding a node starts nothing by itself.
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!root.join(prompt_file).exists(), "{harness}: a turn ran");
+        ok(&root, "launcher", &["agents", "stop", "gone", "--drain"]);
+        wait_for("gone stopped", &mut child, &|| {
+            !events("stopped", "gone").is_empty()
+        });
+        // rev works its task in one mail turn first, so its session has
+        // worked that task: the resumed turn keeps the session.
+        send(&repo, "rev", "work on the task", None);
+        wait_for("rev's mail turn", &mut child, &|| {
+            !events("turn_ended", "rev").is_empty()
+        });
+        let worked = read_state_session(&repo, "rev");
+        assert!(worked.is_some(), "{harness}: no session");
+        // Codex keeps its session's rollout in CODEX_HOME, which the fake
+        // doesn't write: the record a real Codex leaves, so it resumes.
+        if harness == "codex" {
+            let day = home.join(".codex/sessions/2026/11/13");
+            fs::create_dir_all(&day).unwrap();
+            let id = worked.as_deref().unwrap();
+            fs::write(day.join(format!("rollout-x-{id}.jsonl")), "").unwrap();
+        }
+        fs::remove_file(root.join(prompt_file)).unwrap();
+        // A notice waiting doesn't wake rev, and stays out of its resumed
+        // turn: the resume prompt starts that turn, not the notice.
+        ok(
+            &repo,
+            "peer",
+            &[
+                "msg",
+                "send",
+                "--to",
+                "rev",
+                "--kind",
+                "notice",
+                "--text",
+                "A WAITING NOTICE",
+            ],
+        );
+        ok(
+            &root,
+            "launcher",
+            &["agents", "edit", "rev", "--instructions", "EDITED"],
+        );
+        wait_for("resumed turn", &mut child, &|| {
+            events("turn_ended", "rev").len() >= 2
+        });
+        let err = fs::read_to_string(&stderr).unwrap_or_default();
+        assert!(
+            err.contains("turns finished, restarting"),
+            "{harness}: {err}"
+        );
+        let prompt = fs::read_to_string(root.join(prompt_file)).unwrap();
+        assert!(
+            prompt.contains(
+                "Your supervisor restarted (your agent definition or its policy changed)"
+            ),
+            "{harness}: {prompt}"
+        );
+        assert!(prompt.contains(&task), "{harness}: {prompt}");
+        assert!(!prompt.contains(&other), "{harness}: {prompt}");
+        assert!(!prompt.contains("A WAITING NOTICE"), "{harness}: {prompt}");
+        let started = events("turn_started", "rev");
+        assert_eq!(started.len(), 2, "{harness}: {started:?}");
+        assert_eq!(started[0].get("reason"), None, "{harness}");
+        assert_eq!(started[1]["reason"], "resumed_after_restart", "{harness}");
+        let index = fs::read_to_string(repo.join(".git/mdkg/run/rev/turns.jsonl")).unwrap();
+        let start: Value = index
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .rfind(|l| l["line"] == "start")
+            .unwrap_or_else(|| panic!("{harness}: {index}"));
+        assert_eq!(start["line"], "start", "{harness}: {index}");
+        assert_eq!(
+            start["cause"], "resumed_after_restart",
+            "{harness}: {index}"
+        );
+        // `agents status` names it too, on the agent's last turn.
+        let last_turn = |agent: &str| -> Value {
+            let status = ok(&root, "launcher", &["agents", "status", "--no-probe"]);
+            status["data"]["agents"]
+                .as_array()
+                .expect("agents")
+                .iter()
+                .find(|a| a["name"] == agent)
+                .map(|a| a["last_turn"].clone())
+                .unwrap_or_else(|| panic!("{harness}: {status}"))
+        };
+        let rev = last_turn("rev");
+        assert_eq!(rev["cause"], "resumed_after_restart", "{harness}");
+        // The session that worked the task goes on (a fresh session per
+        // task starts none for the task it already holds).
+        assert_eq!(rev["session_start"], "resumed", "{harness}");
+        assert_eq!(read_state_session(&repo, "rev"), worked, "{harness}");
+        // One resumed turn only, and none for the agent with no node or the
+        // stopped one, after the restart as before it.
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(events("turn_started", "rev").len(), 2, "{harness}");
+        assert!(events("turn_started", "idle").is_empty(), "{harness}");
+        assert!(events("turn_started", "gone").is_empty(), "{harness}");
+        // Mail still wakes the agent with no node, in an ordinary turn.
+        fs::remove_file(root.join(prompt_file)).unwrap();
+        send(&repo, "idle", "a request", None);
+        wait_for("idle's turn", &mut child, &|| {
+            !events("turn_ended", "idle").is_empty()
+        });
+        let prompt = fs::read_to_string(root.join(prompt_file)).unwrap();
+        assert!(
+            !prompt.contains("Your supervisor restarted"),
+            "{harness}: {prompt}"
+        );
+        assert_eq!(
+            events("turn_started", "idle")[0].get("reason"),
+            None,
+            "{harness}"
+        );
+        assert_eq!(last_turn("idle")["cause"], Value::Null, "{harness}");
+        ok(&root, "launcher", &["agents", "stop", "--all", "--drain"]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "{harness}: still running");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let err = fs::read_to_string(&stderr).unwrap();
+        assert!(status.success(), "{harness}: {err}");
+    }
+}
+
 #[test]
 fn sigterm_during_a_reload_drain_stops_instead_of_re_execing() {
     let (scratch, repo) = make_repo(json!({}));
@@ -3221,8 +3812,59 @@ fn agents_stop_drains_a_turn_in_flight_then_the_supervisor_exits() {
     assert_eq!(code, 0, "{events:?}");
 }
 
+/// [`held_claude`], but deaf to SIGINT: it touches `<scratch>/interrupted`
+/// when one arrives and keeps waiting, so only the process group's SIGTERM
+/// after the grace ends it.
+fn deaf_claude(scratch: &Path) -> PathBuf {
+    deaf_claude_saying(scratch, "")
+}
+
+/// [`deaf_claude`], which first prints `said` (shell lines) on stdout.
+fn deaf_claude_saying(scratch: &Path, said: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = scratch.join("deaf-claude");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = auth ] && exec '{fake}' \"$@\"\ntrap \"touch '{dir}/interrupted'\" INT\n{said}touch '{dir}/started'\nn=0\nwhile [ ! -e '{dir}/release' ]; do\n  [ -d '{dir}' ] && kill -0 \"$PPID\" 2>/dev/null && [ \"$n\" -lt 12000 ] || exit 1\n  n=$((n + 1))\n  sleep 0.05\ndone\nexec '{fake}' \"$@\"\n",
+            fake = fixture("fake-claude.sh").display(),
+            dir = scratch.display()
+        ),
+    )
+    .expect("deaf claude");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("deaf claude mode");
+    script
+}
+
+/// Claims `path` as `actor` `minutes` ago, so `release --clean` no longer
+/// counts it just claimed.
+fn claim_ago(root: &Path, actor: &str, path: &str, minutes: u64) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .arg("--root")
+        .arg(root)
+        .args(["--as", actor, "claim", path, "--json"])
+        .env("MDKG_NOW_MS", (now - minutes * 60_000).to_string())
+        .output()
+        .expect("run mdkg");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// `agents stop --now` (the k-limit case: a long turn holding committed,
+/// clean leases): the supervisor interrupts the turn in flight, SIGINT to
+/// its harness, then SIGTERM to its process group after the grace when
+/// the harness ignores it; records the turn as stopped, not failed;
+/// releases the committed, clean lease, keeps the one with uncommitted
+/// changes and names both; then stops the agent and exits.
 #[test]
-fn agents_stop_reaches_an_idle_agent_within_a_poll_and_clears_a_dead_supervisors_request() {
+fn agents_stop_now_interrupts_the_turn_releases_clean_leases_and_stops() {
     let (scratch, repo) = make_repo(json!({}));
     let root = graph(&repo);
     ok(
@@ -3238,24 +3880,216 @@ fn agents_stop_reaches_an_idle_agent_within_a_poll_and_clears_a_dead_supervisors
             "reviewer",
         ],
     );
-    // A request a supervisor that died never acted on.
-    let stop_dir = repo.join(".git/mdkg/run/stop");
-    fs::create_dir_all(&stop_dir).unwrap();
-    let dead = uuid::Uuid::now_v7().to_string();
-    fs::write(
-        stop_dir.join("rev.json"),
-        json!({"schema": "mdkg.run.stop.v1", "mode": "drain", "requested_by": "nick",
-            "requested_at": "2026-10-30T12:00:00.000Z", "supervisor_id": dead})
-        .to_string(),
-    )
-    .unwrap();
+    // In the agent's worktree, where its turn's leases are judged: one
+    // file committed, one new and not (a turn refuses a tracked edit in
+    // the graph's checkout).
+    // Two more claimed a minute ago, inside the term's first quarter that
+    // `release --clean` waits out: a stopped turn still lets go of the
+    // committed one and names the open one. In the agent's own worktree,
+    // named after it, as a lane's is: `release --committed` reads only
+    // the commits of the worktree its actor is named after.
+    let own = repo.join(".worktrees/rev");
+    sh(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "agent/rev",
+            own.to_str().expect("utf-8"),
+        ],
+    );
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "edit",
+            "rev",
+            "--cwd",
+            own.to_str().expect("utf-8"),
+        ],
+    );
+    let root = own;
+    fs::write(root.join("done.txt"), "done\n").expect("done");
+    fs::write(root.join("fresh.txt"), "fresh\n").expect("fresh");
+    claim_ago(&root, "rev", "done.txt", 31);
+    claim_ago(&root, "rev", "fresh.txt", 1);
+    sh(&root, &["add", "done.txt", "fresh.txt"]);
+    sh(&root, &["commit", "-q", "-m", "work"]);
+    fs::write(root.join("open.txt"), "still editing\n").expect("open");
+    fs::write(root.join("fresh-open.txt"), "just started\n").expect("fresh open");
+    claim_ago(&root, "rev", "open.txt", 31);
+    claim_ago(&root, "rev", "fresh-open.txt", 1);
+    let root = graph(&repo);
+    send(&repo, "rev", "a held request", None);
+    let claude = deaf_claude(&scratch.0);
+    let program = Path::new(env!("CARGO_BIN_EXE_mdkg"));
+    let mut watch = Watching::start(&scratch.0, &root, program, &claude, &[]);
+    watch.wait_for("turn start", |_| scratch.0.join("started").exists());
+    let asked = std::time::Instant::now();
+    let (code, out) = stop(&root, &["rev", "--now", "--wait", "60"]);
+    assert_eq!(code, 0, "{out}\n{}", watch.err());
+    assert_eq!(out["data"]["agents"][0]["state"], "stopped", "{out}");
+    // Ended within the grace (1 s here) and the supervisor's looks, never
+    // by the harness's own ten-minute give-up.
+    assert!(asked.elapsed() < std::time::Duration::from_secs(30));
+    assert!(scratch.0.join("interrupted").exists(), "no SIGINT");
+    assert!(!scratch.0.join("release").exists());
+    let status = watch.exit();
+    assert!(status.success(), "{}", watch.err());
+    let err = watch.err();
+    assert!(
+        err.contains("agents stop --now interrupted the turn"),
+        "{err}"
+    );
+    assert!(err.contains("released done.txt, fresh.txt"), "{err}");
+    for kept in ["open.txt", "fresh-open.txt"] {
+        assert!(
+            err.contains(&format!("{kept} (its paths have uncommitted")),
+            "{kept}: {err}"
+        );
+    }
+    assert!(err.contains("every agent stopped by agents stop"), "{err}");
+    assert_eq!(last_exit(&root, "rev")["reason"], "drained");
+    let lines = index_lines(&repo, "rev");
+    let end = lines.last().expect("end line");
+    assert_eq!(end["line"], "end", "{lines:?}");
+    assert_eq!(end["outcome"], "stopped", "{lines:?}");
+    assert!(!repo.join(".git/mdkg/run/stop/rev.json").exists());
+    // The open lease stays held; the committed one is free.
+    let (_, held) = mdkg(&root, "rev", &["status", "--mine"]);
+    let scopes: Vec<&str> = held["data"]["leases"]
+        .as_array()
+        .map(|l| l.iter().filter_map(|l| l["scope"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(scopes.contains(&"open.txt"), "{held}");
+    assert!(scopes.contains(&"fresh-open.txt"), "{held}");
+    assert!(!scopes.contains(&"done.txt"), "{held}");
+    assert!(!scopes.contains(&"fresh.txt"), "{held}");
+}
+
+/// A turn `agents stop --now` interrupted is stopped, not timed out, when
+/// its turn timeout falls inside the grace: the grace bounds it.
+#[test]
+fn agents_stop_now_keeps_the_grace_past_the_turn_timeout() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "rev",
+            "--harness",
+            "claude",
+            "--role",
+            "reviewer",
+        ],
+    );
+    send(&repo, "rev", "a held request", None);
+    let claude = deaf_claude(&scratch.0);
+    let program = Path::new(env!("CARGO_BIN_EXE_mdkg"));
+    let mut watch = Watching::start_env(
+        &scratch.0,
+        &root,
+        program,
+        &claude,
+        &["--timeout", "3"],
+        &[("MDKG_STOP_NOW_GRACE_MS", "8000")],
+    );
+    watch.wait_for("turn start", |_| scratch.0.join("started").exists());
+    let (code, out) = stop(&root, &["rev", "--now", "--wait", "60"]);
+    assert_eq!(code, 0, "{out}\n{}", watch.err());
+    assert!(scratch.0.join("interrupted").exists(), "no SIGINT");
+    assert!(watch.exit().success(), "{}", watch.err());
+    let err = watch.err();
+    assert!(
+        err.contains("agents stop --now interrupted the turn"),
+        "{err}"
+    );
+    assert!(!err.contains("timed out"), "{err}");
+    let lines = index_lines(&repo, "rev");
+    assert_eq!(
+        lines.last().expect("end")["outcome"],
+        "stopped",
+        "{lines:?}"
+    );
+}
+
+/// A subscription harness that reported its usage limit before the
+/// interrupt still ends a stopped turn, not a limited one.
+#[test]
+fn agents_stop_now_stays_stopped_after_a_usage_limit_event() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "rev",
+            "--harness",
+            "claude",
+            "--role",
+            "reviewer",
+        ],
+    );
+    send(&repo, "rev", "a held request", None);
+    let claude = deaf_claude_saying(
+        &scratch.0,
+        concat!(
+            "echo '{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",",
+            "\"resetsAt\":1793000000,\"rateLimitType\":\"five_hour\"}}'\n",
+            "echo '{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,",
+            "\"result\":\"Claude AI usage limit reached|1792900000\"}'\n",
+        ),
+    );
+    let program = Path::new(env!("CARGO_BIN_EXE_mdkg"));
+    let mut watch = Watching::start(&scratch.0, &root, program, &claude, &[]);
+    watch.wait_for("turn start", |_| scratch.0.join("started").exists());
+    let (code, out) = stop(&root, &["rev", "--now", "--wait", "60"]);
+    assert_eq!(code, 0, "{out}\n{}", watch.err());
+    assert!(watch.exit().success(), "{}", watch.err());
+    let err = watch.err();
+    assert!(
+        err.contains("agents stop --now interrupted the turn"),
+        "{err}"
+    );
+    let lines = index_lines(&repo, "rev");
+    assert_eq!(
+        lines.last().expect("end")["outcome"],
+        "stopped",
+        "{lines:?}"
+    );
+}
+
+/// A stop rings the supervisor's waits once the request is persisted, so an
+/// idle agent drains within a second of `agents stop` (R1), with nothing
+/// polling for it.
+#[test]
+fn agents_stop_reaches_an_idle_agent_at_its_ring() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "rev",
+            "--harness",
+            "claude",
+            "--role",
+            "reviewer",
+        ],
+    );
     let claude = held_claude(&scratch.0);
     let mdkg = Path::new(env!("CARGO_BIN_EXE_mdkg"));
     let mut watch = Watching::start(&scratch.0, &root, mdkg, &claude, &[]);
-    watch.wait_for("stale request removed", |w| {
-        w.err().contains("removed rev's stop request")
-    });
-    assert!(watch.err().contains(&dead), "{}", watch.err());
     let supervisors = repo.join(".git/mdkg/run/supervisors");
     watch.wait_for("supervisor record", |_| {
         fs::read_dir(&supervisors).is_ok_and(|d| {
@@ -3265,21 +4099,25 @@ fn agents_stop_reaches_an_idle_agent_within_a_poll_and_clears_a_dead_supervisors
     });
     // Let the supervisor reach its idle wait.
     std::thread::sleep(std::time::Duration::from_millis(500));
-    let started = std::time::Instant::now();
-    let (code, out) = stop(&root, &["--all", "--drain", "--wait", "30"]);
+    // Timed from before `agents stop` starts, so the time from its ring
+    // (sent inside it, once the request is saved) to the supervisor's exit,
+    // which follows the drain of its only agent, is within what's measured.
+    let asked = std::time::Instant::now();
+    let (code, out) = stop(&root, &["--all", "--drain"]);
     assert_eq!(code, 0, "{out}");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(15),
-        "{out}"
-    );
-    let agent = &out["data"]["agents"][0];
-    assert_eq!(agent["name"], "rev", "{out}");
-    assert_eq!(agent["state"], "stopped", "{out}");
-    assert!(agent["in_flight_turn"].is_null(), "{out}");
     let status = watch.exit();
+    let took = asked.elapsed();
     assert!(status.success(), "{}", watch.err());
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "{took:?}: {}",
+        watch.err()
+    );
     assert!(!scratch.0.join("started").exists(), "no turn ran");
-    assert!(!stop_dir.join("rev.json").exists());
+    assert!(!repo.join(".git/mdkg/run/stop/rev.json").exists());
+    let (code, out) = stop(&root, &["rev", "--drain"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["agents"][0]["state"], "not_running", "{out}");
     // The supervisor removed its record on exit.
     assert_eq!(
         fs::read_dir(&supervisors)
@@ -3295,10 +4133,178 @@ fn agents_stop_reaches_an_idle_agent_within_a_poll_and_clears_a_dead_supervisors
     assert_eq!(out["data"]["agents"], json!([]), "{out}");
 }
 
+/// SIGTERM's handler only sets its flag and rings (R2): the watcher wakes
+/// on the ring and stops the supervisor, whose idle waits end at once.
+#[test]
+fn sigterm_stops_an_idle_supervisor_at_its_ring() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "rev",
+            "--harness",
+            "claude",
+            "--role",
+            "reviewer",
+        ],
+    );
+    let claude = held_claude(&scratch.0);
+    let mdkg = Path::new(env!("CARGO_BIN_EXE_mdkg"));
+    let mut watch = Watching::start(&scratch.0, &root, mdkg, &claude, &[]);
+    let supervisors = repo.join(".git/mdkg/run/supervisors");
+    watch.wait_for("supervisor record", |_| {
+        fs::read_dir(&supervisors).is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "json"))
+        })
+    });
+    // Let the supervisor reach its idle wait.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let rung = std::time::Instant::now();
+    watch.signal_group("-TERM");
+    let status = watch.exit();
+    let took = rung.elapsed();
+    assert!(status.success(), "{}", watch.err());
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "{took:?}: {}",
+        watch.err()
+    );
+    assert!(
+        watch.err().contains("stopped by SIGTERM"),
+        "{}",
+        watch.err()
+    );
+    assert!(!scratch.0.join("started").exists(), "no turn ran");
+}
+
+/// A stop whose supervisor ended before it drained the agent is honoured
+/// by the next start (R3; DECISION 1, 2026-11-13): the agent drains before
+/// any turn, the start says who asked and when, and the start after it
+/// runs the agent.
+#[test]
+fn a_dead_supervisors_stop_is_honoured_at_the_next_start() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "rev",
+            "--harness",
+            "claude",
+            "--role",
+            "reviewer",
+        ],
+    );
+    send(&repo, "rev", "mail waiting before the start", None);
+    // A request a supervisor that died never acted on.
+    let stop_dir = repo.join(".git/mdkg/run/stop");
+    fs::create_dir_all(&stop_dir).unwrap();
+    let dead = uuid::Uuid::now_v7().to_string();
+    fs::write(
+        stop_dir.join("rev.json"),
+        json!({"schema": "mdkg.run.stop.v1", "mode": "drain", "requested_by": "launcher",
+            "requested_at": "2026-10-30T12:00:00.000Z", "supervisor_id": dead})
+        .to_string(),
+    )
+    .unwrap();
+    let claude = held_claude(&scratch.0);
+    let mdkg = Path::new(env!("CARGO_BIN_EXE_mdkg"));
+    let mut watch = Watching::start(&scratch.0, &root, mdkg, &claude, &[]);
+    // Its only agent drains at once, so the supervisor ends on its own.
+    let status = watch.exit();
+    assert!(status.success(), "{}", watch.err());
+    let err = watch.err();
+    assert!(
+        err.contains("rev stays stopped: launcher asked to stop it at 2026-10-30T12:00:00.000Z"),
+        "{err}"
+    );
+    assert!(err.contains(&dead), "{err}");
+    assert!(err.contains("run agents up again to start it"), "{err}");
+    assert!(!scratch.0.join("started").exists(), "no turn ran");
+    assert!(!stop_dir.join("rev.json").exists());
+    assert_eq!(last_exit(&root, "rev")["reason"], "drained");
+    // The next start runs it, on the mail that waited.
+    let (code, events) = up(&repo, &["rev"]);
+    assert_eq!(code, 0, "{events:?}");
+    assert_eq!(turns(&events, "rev").len(), 1, "{events:?}");
+}
+
+/// A manual pass honours a dead supervisor's stop too: `agents up <agent>
+/// --once` runs no turn and is done with the request, so the pass after it
+/// runs the agent. A stop it can't readdress (its folder can't be written)
+/// refuses the start, with no turn and the request left as it was.
+#[test]
+fn a_dead_supervisors_stop_holds_a_manual_pass_and_refuses_a_start_it_cant_honour() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "rev",
+            "--harness",
+            "claude",
+            "--role",
+            "reviewer",
+        ],
+    );
+    send(&repo, "rev", "mail waiting before the start", None);
+    let stop_dir = repo.join(".git/mdkg/run/stop");
+    let request = stop_dir.join("rev.json");
+    let dead_request = || {
+        fs::create_dir_all(&stop_dir).unwrap();
+        fs::write(
+            &request,
+            json!({"schema": "mdkg.run.stop.v1", "mode": "drain", "requested_by": "launcher",
+                "requested_at": "2026-10-30T12:00:00.000Z",
+                "supervisor_id": uuid::Uuid::now_v7().to_string()})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    // Can't be readdressed: the start is refused before any turn.
+    dead_request();
+    let saved = fs::read(&request).unwrap();
+    fs::set_permissions(&stop_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let (code, events) = up(&repo, &["rev"]);
+    fs::set_permissions(&stop_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_ne!(code, 0, "{events:?}");
+    assert!(turns(&events, "rev").is_empty(), "{events:?}");
+    let refusal = events.iter().find(|e| e["ok"] == false).expect("refused");
+    assert!(
+        refusal["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("rev's stop request") && m.contains("isn't started")),
+        "{refusal}"
+    );
+    assert_eq!(fs::read(&request).unwrap(), saved, "the request is kept");
+    // Honoured by a manual pass: no turn, and the request is done with.
+    let (code, events) = up(&repo, &["rev"]);
+    assert_eq!(code, 0, "{events:?}");
+    assert!(turns(&events, "rev").is_empty(), "{events:?}");
+    assert!(!request.exists());
+    // The next pass runs it, on the mail that waited.
+    let (code, events) = up(&repo, &["rev"]);
+    assert_eq!(code, 0, "{events:?}");
+    assert_eq!(turns(&events, "rev").len(), 1, "{events:?}");
+}
+
 /// A drained agent's reason is recorded as it's let go, so the
-/// supervisor that drained it neither hides nor overwrites a later run's
-/// (#20921): drain rev while the watch runs rev2, run rev once by hand,
-/// then SIGTERM the watch.
+/// supervisor that drained it neither hides nor overwrites it, nor a later
+/// run's (#20921): drain rev while the watch runs rev2, find a pass by
+/// hand refused while the watch holds the room (P3LEASE), SIGTERM the
+/// watch, then run rev once by hand.
 #[test]
 fn a_drained_agents_later_run_keeps_its_own_exit_reason() {
     let (scratch, repo) = make_repo(json!({
@@ -3333,18 +4339,31 @@ fn a_drained_agents_later_run_keeps_its_own_exit_reason() {
     let drained = last_exit(&root, "rev");
     assert_eq!(drained["reason"], "drained", "{drained}");
     assert!(last_exit(&root, "rev2").is_null());
-    // A pass by hand, while the first watch still runs rev2.
+    // No pass by hand while the watch still runs rev2: it holds the room
+    // (P3LEASE review 1 F2).
     send(&repo, "rev", "by hand", None);
+    let (code, out) = mdkg_out(&root, "launcher", &["agents", "up", "--once", "rev"]);
+    assert_eq!(code, 5, "{out}");
+    assert!(out.contains("coord.lease_held"), "{out}");
+    assert_eq!(
+        last_exit(&root, "rev"),
+        drained,
+        "a refused pass records nothing"
+    );
+    // The watch ends: rev2 gets its own reason, and rev keeps the one it
+    // was let go with, never the watch's.
+    watch.signal("-TERM");
+    let status = watch.exit();
+    assert!(status.success(), "{}", watch.err());
+    assert_eq!(last_exit(&root, "rev"), drained);
+    assert_eq!(last_exit(&root, "rev2")["reason"], "signal");
+    // A later pass by hand records its own reason, under its own
+    // supervisor, and leaves rev2's.
     let (code, out) = mdkg_out(&root, "launcher", &["agents", "up", "--once", "rev"]);
     assert_eq!(code, 0, "{out}");
     let once = last_exit(&root, "rev");
     assert_eq!(once["reason"], "once", "{once}");
     assert_ne!(once["supervisor_id"], drained["supervisor_id"], "{once}");
-    // The first watch ends: rev keeps the later reason, rev2 gets its own.
-    watch.signal("-TERM");
-    let status = watch.exit();
-    assert!(status.success(), "{}", watch.err());
-    assert_eq!(last_exit(&root, "rev"), once);
     assert_eq!(last_exit(&root, "rev2")["reason"], "signal");
 }
 
@@ -3405,7 +4424,7 @@ fn unknown_agent_exits_3() {
 }
 
 #[test]
-fn agents_stop_refuses_a_forced_stop_no_mode_and_an_unknown_agent() {
+fn agents_stop_refuses_both_modes_no_mode_and_an_unknown_agent() {
     let (_scratch, repo) = make_repo(json!({}));
     let root = graph(&repo);
     ok(
@@ -3421,9 +4440,13 @@ fn agents_stop_refuses_a_forced_stop_no_mode_and_an_unknown_agent() {
             "reviewer",
         ],
     );
+    // One mode: --drain or --now, never both.
     let (code, out) = stop(&root, &["rev", "--drain", "--now"]);
     assert_eq!(code, 1, "{out}");
-    assert_eq!(out["diagnostics"][0]["code"], "api.unsupported", "{out}");
+    assert_eq!(
+        out["diagnostics"][0]["code"], "usage.invalid_arguments",
+        "{out}"
+    );
     let (code, out) = stop(&root, &["rev"]);
     assert_eq!(code, 1, "{out}");
     assert_eq!(
@@ -3477,12 +4500,12 @@ fn agents_stop_inside_a_turn_may_stop_only_that_agent() {
     refused(&serde_json::from_slice(&out.stdout).expect("json"));
     // A live turn of keyed's in the process chain, under `env -i`.
     let common = mdkg_coord_sqlite::git::common_dir(&repo).expect("common");
-    let _turn = mdkg_run::hooks::record_turn_context(
+    let _turn = mdkg_session::hooks::record_turn_context(
         &common,
         "turn-live-stop",
-        &mdkg_run::hooks::TurnContext {
+        &mdkg_session::hooks::TurnContext {
             actor: "keyed".into(),
-            harness: mdkg_run::profile::Harness::Codex,
+            harness: mdkg_session::Harness::Codex,
             session: None,
             cwd: repo.clone(),
             starting_head: None,
@@ -3536,9 +4559,26 @@ fn agents_stop_inside_a_turn_may_stop_only_that_agent() {
         out["diagnostics"][0]["code"], "usage.invalid_arguments",
         "{out}"
     );
-    // Outside any turn, any agent.
+    // Outside any turn, any agent. This test's own process recorded
+    // keyed's turn, which made it that turn's launcher, and every process
+    // it starts runs under the turn; it ends the turn first (KM3 D4).
+    drop(_turn);
     let out = ok(&root, "launcher", &["agents", "stop", "other", "--drain"]);
     assert_eq!(out["data"]["agents"][0]["state"], "not_running", "{out}");
+    // A caller with no launcher ancestry stops any agent, the one whose
+    // turn it was too.
+    let out = ok(
+        &root,
+        "launcher",
+        &["agents", "stop", "keyed", "other", "--drain"],
+    );
+    let states: Vec<&Value> = out["data"]["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .map(|a| &a["state"])
+        .collect();
+    assert_eq!(states, ["not_running", "not_running"], "{out}");
 }
 
 fn status_agent(root: &Path, name: &str) -> (Value, Value) {
@@ -3551,6 +4591,59 @@ fn status_agent(root: &Path, name: &str) -> (Value, Value) {
         .unwrap_or_else(|| panic!("no {name}: {out}"))
         .clone();
     (out, agent)
+}
+
+/// The agent's running turn in `agents status --json`, with every field a
+/// lane needs to tell a long quiet turn from a stuck one. The held fake
+/// harness writes no output, so its last output is null: lifecycle events
+/// (`harness.starting`) aren't output.
+fn running_turn(agent: &Value) -> Value {
+    let turn = agent["current_turn"].clone();
+    assert!(turn["turn_id"].is_string(), "{agent}");
+    assert!(turn["started_at"].is_string(), "{agent}");
+    assert!(
+        turn["harness_pid"].as_u64().is_some_and(|p| p > 0),
+        "{agent}"
+    );
+    assert!(turn["harness_group"].is_u64(), "{agent}");
+    assert!(turn["last_output_at"].is_null(), "{agent}");
+    let harness = agent["harness_turns"]
+        .as_array()
+        .and_then(|t| t.iter().find(|t| t["turn_id"] == turn["turn_id"]))
+        .unwrap_or_else(|| panic!("no live record: {agent}"));
+    assert_eq!(harness["state"], "live", "{agent}");
+    assert_eq!(harness["pid"], turn["harness_pid"], "{agent}");
+    turn
+}
+
+/// `agents status` text prints the running turn under the agent's line,
+/// with no last output for a harness that has written none.
+fn assert_turn_line(root: &Path, name: &str, turn: &Value) {
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(root)
+        .args(["--as", "launcher", "agents", "status", "--no-probe"])
+        .output()
+        .expect("status");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    let want = format!(
+        "  turn {} running since {}, harness pid {}",
+        turn["number"],
+        turn["started_at"].as_str().expect("started_at"),
+        turn["harness_pid"]
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with(&format!("{name}: ")))
+        .unwrap_or_else(|| panic!("no {name}: {text}"));
+    assert!(
+        lines[at + 1..]
+            .iter()
+            .take_while(|l| l.starts_with("  "))
+            .any(|l| *l == want),
+        "{want:?} in {text}"
+    );
 }
 
 fn index_lines(repo: &Path, agent: &str) -> Vec<Value> {
@@ -3675,6 +4768,465 @@ fn agents_status_gives_what_a_client_needs_to_re_attach() {
     assert_eq!(rev["state"], "stopped", "{rev}");
     assert!(rev["supervisor"].is_null(), "{rev}");
     assert_eq!(rev["follow_from"], format!("{turn_id}:end"), "{rev}");
+}
+
+/// The supervisor's record counts its child starts and wakes, rewritten
+/// at least every 30 s, so a reader outside the process sees them while a
+/// turn runs; `agents status --json` shows the same.
+#[test]
+fn the_supervisor_record_counts_starts_and_wakes_readable_while_a_turn_runs() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "rev",
+            "--harness",
+            "claude",
+            "--role",
+            "reviewer",
+        ],
+    );
+    send(&repo, "rev", "a held request", None);
+    let claude = held_claude(&scratch.0);
+    let mdkg = Path::new(env!("CARGO_BIN_EXE_mdkg"));
+    let mut watch = Watching::start(&scratch.0, &root, mdkg, &claude, &[]);
+    watch.wait_for("turn start", |_| scratch.0.join("started").exists());
+    let records = repo.join(".git/mdkg/run/supervisors");
+    let read = || -> Option<serde_json::Value> {
+        let entry = fs::read_dir(&records)
+            .ok()?
+            .filter_map(Result::ok)
+            .find(|e| e.path().extension().is_some_and(|x| x == "json"))?;
+        serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()
+    };
+    // The harness started before its turn's record write, or a reader
+    // that asks (one ring of the counts doorbell) sees it written: either
+    // way, while the turn is held.
+    watch.wait_for("counts with the harness started", |_| {
+        let record = read();
+        if let Some(id) = record.as_ref().and_then(|r| r["supervisor_id"].as_str()) {
+            mdkg_run::supervise::registry::ask_counts(&repo.join(".git/mdkg/coord.sqlite"), id);
+        }
+        record.is_some_and(|r| r["counts"]["spawns"]["harness"]["started"].as_u64() >= Some(1))
+    });
+    let record = read().expect("the record");
+    let counts = &record["counts"];
+    assert_eq!(
+        counts["schema"], "mdkg.run.supervisor_counts.v1",
+        "{record}"
+    );
+    assert!(
+        counts["since_ms"].as_u64() <= counts["at_ms"].as_u64(),
+        "{record}"
+    );
+    for kind in ["harness", "mdkg_cli", "git"] {
+        let s = &counts["spawns"][kind];
+        assert_eq!(
+            s["attempts"].as_u64(),
+            Some(s["started"].as_u64().unwrap() + s["failed"].as_u64().unwrap()),
+            "{kind}: {record}"
+        );
+    }
+    assert_eq!(counts["spawns"]["harness"]["failed"], 0, "{record}");
+    assert!(
+        counts["spawns"]["git"]["started"].as_u64() >= Some(1),
+        "{record}"
+    );
+    for key in ["rings", "safety_polls", "mode", "mode_reason", "timers"] {
+        assert!(counts["wakes"].get(key).is_some(), "{key}: {record}");
+    }
+    let (_, rev) = status_agent(&root, "rev");
+    let shown = &rev["supervisor"]["counts"];
+    assert_eq!(shown["schema"], "mdkg.run.supervisor_counts.v1", "{rev}");
+    assert!(shown["at_ms"].as_u64() >= counts["at_ms"].as_u64(), "{rev}");
+    // A write this test asked for may land after the read above: status
+    // shows that record or a later one.
+    assert!(
+        shown["spawns"]["harness"]["started"].as_u64()
+            >= counts["spawns"]["harness"]["started"].as_u64(),
+        "{rev}"
+    );
+    fs::write(scratch.0.join("release"), "").unwrap();
+    watch.wait_for("turn end", |_| index_lines(&repo, "rev").len() == 2);
+    watch.wait_for("idle", |_| status_agent(&root, "rev").1["state"] == "idle");
+    let (code, _) = stop(&root, &["rev", "--drain", "--wait", "30"]);
+    assert_eq!(code, 0);
+    assert!(watch.exit().success(), "{}", watch.err());
+}
+
+/// `agents up rev` with `args` and the default timers (no reload look and
+/// no safety poll), as an operator's supervisor runs.
+fn up_counting(scratch: &Path, root: &Path, claude: &Path, args: &[&str]) -> Watching {
+    up_counting_with(scratch, root, claude, args, &[])
+}
+
+/// [`up_counting`] with `env` added to the supervisor's environment.
+fn up_counting_with(
+    scratch: &Path,
+    root: &Path,
+    claude: &Path,
+    args: &[&str],
+    env: &[(&str, &Path)],
+) -> Watching {
+    let home = scratch.join("home");
+    fs::create_dir_all(home.join(".codex")).expect("home");
+    let stderr = scratch.join("watch.err");
+    let group = Group::spawn(
+        isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+            .current_dir(root)
+            .arg("--root")
+            .arg(root)
+            .args(["--as", "launcher", "agents", "up", "rev"])
+            .args(args)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("CODEX_HOME", home.join(".codex"))
+            .env("MDKG_RUN_CLAUDE", claude)
+            // The defaults, as an operator's supervisor runs.
+            .env_remove("MDKG_RELOAD_LOOK_MS")
+            .env_remove("MDKG_WAKE_SAFETY_MS")
+            // Counts nothing unless a probe made the file first.
+            .env("MDKG_SPAWN_TALLY", scratch.join("spawn-tally"))
+            .envs(env.iter().copied())
+            .stdout(fs::File::create(scratch.join("watch.out")).expect("watch stdout"))
+            .stderr(fs::File::create(&stderr).expect("watch stderr")),
+        scratch,
+    );
+    Watching { group, stderr }
+}
+
+/// The one supervisor record's `counts`, if there is one yet, after asking
+/// its supervisor to write them (one ring of its counts doorbell): they
+/// are written soon after, so a caller waits for the `at_ms` it needs.
+fn record_counts(repo: &Path) -> Option<serde_json::Value> {
+    let entry = fs::read_dir(repo.join(".git/mdkg/run/supervisors"))
+        .ok()?
+        .filter_map(Result::ok)
+        .find(|e| e.path().extension().is_some_and(|x| x == "json"))?;
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
+    if let Some(id) = record["supervisor_id"].as_str() {
+        mdkg_run::supervise::registry::ask_counts(&repo.join(".git/mdkg/coord.sqlite"), id);
+    }
+    Some(record["counts"].clone()).filter(|c| !c.is_null())
+}
+
+/// Counts written after `after_ms`: asked for until they come.
+fn counts_after(watch: &mut Watching, repo: &Path, after_ms: u64) -> serde_json::Value {
+    let at = |c: &serde_json::Value| c["at_ms"].as_u64().unwrap_or(0);
+    watch.wait_for("counts written when asked", |_| {
+        record_counts(repo).is_some_and(|c| at(&c) > after_ms)
+    });
+    record_counts(repo).expect("counts")
+}
+
+/// With `--once` there is no reload watcher, yet a reader that asks gets
+/// the record's counts written while the turn runs: `at_ms` moves on while
+/// the harness is held.
+#[test]
+fn agents_up_once_writes_the_record_counts_when_asked_while_its_turn_runs() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    add_reviewer(&root, "rev");
+    send(&repo, "rev", "a held request", None);
+    let claude = held_claude(&scratch.0);
+    let mut watch = up_counting(&scratch.0, &root, &claude, &["--once"]);
+    watch.wait_for("turn start", |_| scratch.0.join("started").exists());
+    let at = || record_counts(&repo).and_then(|c| c["at_ms"].as_u64());
+    watch.wait_for("a counted record", |_| at().is_some());
+    let first = at().expect("at_ms");
+    watch.wait_for("a later count while the turn is held", |_| {
+        at().is_some_and(|later| later > first)
+    });
+    fs::write(scratch.0.join("release"), "").unwrap();
+    assert!(watch.exit().success(), "{}", watch.err());
+}
+
+/// With no safety poll and no wait deadline, mail must never be missed:
+/// mail that lands while the agent's turn runs (nobody waits on the
+/// doorbell then), and mail that lands as the supervisor re-arms its wait
+/// after a turn, each start the next turn. Nothing but the doorbell and the
+/// look after arming can find them: the idle wait's deadline is a week.
+#[test]
+fn mail_landing_mid_turn_or_while_re_arming_starts_the_next_turn() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    add_reviewer(&root, "rev");
+    send(&repo, "rev", "the first request", None);
+    let claude = held_claude(&scratch.0);
+    let mut watch = up_counting(&scratch.0, &root, &claude, &[]);
+    watch.wait_for("turn start", |_| scratch.0.join("started").exists());
+    // Mid-turn: the doorbell rings no waiter of this agent's now.
+    send(&repo, "rev", "a request sent mid-turn", None);
+    fs::write(scratch.0.join("release"), "").unwrap();
+    watch.wait_for("the mid-turn mail's turn", |_| {
+        index_lines(&repo, "rev").len() >= 4
+    });
+    // As the supervisor goes back to waiting: right after the turn's end.
+    send(&repo, "rev", "a request sent as it re-arms", None);
+    watch.wait_for("the re-arming mail's turn", |_| {
+        index_lines(&repo, "rev").len() >= 6
+    });
+    // Then idle with nothing missed: no timer woke it.
+    watch.wait_for("idle", |_| status_agent(&root, "rev").1["state"] == "idle");
+    let counts = counts_after(&mut watch, &repo, 0);
+    assert_eq!(counts["wakes"]["safety_polls"], 0, "{counts}");
+    assert_eq!(counts["spawns"]["harness"]["failed"], 0, "{counts}");
+    let (code, _) = stop(&root, &["rev", "--drain", "--wait", "30"]);
+    assert_eq!(code, 0);
+    assert!(watch.exit().success(), "{}", watch.err());
+}
+
+/// The re-arm window, pinned (root's condition for the idle hour): the
+/// supervisor is held by its test hook once its mail wait is armed, both
+/// before its first look and after a first look that found nothing, and
+/// mail sent at either point starts the next turn. With no safety poll and
+/// a week's deadline, only the look after arming (the first point) or the
+/// ring that arming caught (the second) can find it. Six rounds, three at
+/// each point, in one supervisor.
+#[test]
+fn mail_sent_while_the_wait_is_armed_but_has_not_looked_starts_a_turn() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    add_reviewer(&root, "rev");
+    let claude = held_claude(&scratch.0);
+    // Every turn runs straight through.
+    fs::write(scratch.0.join("release"), "").unwrap();
+    let hold = scratch.0.join("hold");
+    fs::create_dir_all(&hold).unwrap();
+    let mut watch = up_counting_with(
+        &scratch.0,
+        &root,
+        &claude,
+        &[],
+        &[(mdkg_run::mail::HOLD_FIRST_LOOK_ENV, hold.as_path())],
+    );
+    let armed = hold.join("armed");
+    let looked = hold.join("looked");
+    for round in 0..6 {
+        watch.wait_for("the wait armed, its first look held", |_| armed.exists());
+        if round % 2 == 0 {
+            // Armed, not yet looked: the first look must find it.
+            send(
+                &repo,
+                "rev",
+                &format!("request {round}, before the look"),
+                None,
+            );
+            fs::remove_file(&armed).unwrap();
+        } else {
+            // Looked and found nothing, not yet blocked: the ring must.
+            fs::remove_file(&armed).unwrap();
+            watch.wait_for("the first look found nothing", |_| looked.exists());
+            send(
+                &repo,
+                "rev",
+                &format!("request {round}, after the look"),
+                None,
+            );
+            fs::remove_file(&looked).unwrap();
+        }
+        watch.wait_for("the held mail's turn", |_| {
+            index_lines(&repo, "rev").len() >= 2 * (round + 1)
+        });
+    }
+    // Then idle on the next wait, its first look let go: nothing missed.
+    watch.wait_for("the next wait armed", |_| armed.exists());
+    fs::remove_file(&armed).unwrap();
+    watch.wait_for("its first look found nothing", |_| looked.exists());
+    fs::remove_file(&looked).unwrap();
+    watch.wait_for("idle", |_| status_agent(&root, "rev").1["state"] == "idle");
+    assert_eq!(index_lines(&repo, "rev").len(), 12);
+    let counts = counts_after(&mut watch, &repo, 0);
+    assert_eq!(counts["wakes"]["safety_polls"], 0, "{counts}");
+    assert_eq!(counts["spawns"]["harness"]["failed"], 0, "{counts}");
+    let (code, _) = stop(&root, &["rev", "--drain", "--wait", "30"]);
+    assert_eq!(code, 0);
+    assert!(watch.exit().success(), "{}", watch.err());
+}
+
+/// Every timer a supervisor may have, each named in its counts with its
+/// reason. With the defaults none wakes an idle one: the safety poll and
+/// the reload look are a machine's opt-ins, the graph sync runs only in
+/// ref mode with a remote, and the reload tick only without the watcher's
+/// socket. A new timer is named here, or the idle test below fails.
+const TIMERS: [&str; 6] = [
+    "mail_safety_poll",
+    "mail_stop_look",
+    "mail_wait_deadline",
+    "reload_look",
+    "reload_tick",
+    "graph_sync_look",
+];
+
+/// The idle hour's minute (CUT075's done test): with the defaults, an
+/// idle supervisor (no mail, no turn, no stop) starts no process and takes
+/// no timed wake. Its counts, written only when asked, show no child
+/// started and no timer woken over the minute.
+#[test]
+fn an_idle_supervisor_starts_no_process_and_takes_no_timed_wake() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    add_reviewer(&root, "rev");
+    let claude = held_claude(&scratch.0);
+    let mut watch = up_counting(&scratch.0, &root, &claude, &[]);
+    watch.wait_for("idle", |_| status_agent(&root, "rev").1["state"] == "idle");
+    let n = |c: &serde_json::Value, path: &[&str]| {
+        path.iter().fold(c, |v, k| &v[*k]).as_u64().unwrap_or(0)
+    };
+    // Past the start's own reads.
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    let first = counts_after(&mut watch, &repo, 0);
+    let first = counts_after(&mut watch, &repo, n(&first, &["at_ms"]));
+    std::thread::sleep(std::time::Duration::from_secs(60));
+    let last = counts_after(&mut watch, &repo, n(&first, &["at_ms"]) + 59_000);
+    let ms = n(&last, &["at_ms"]) - n(&first, &["at_ms"]);
+    assert!(ms >= 59_000, "{first} {last}");
+    let timers = last["wakes"]["timers"].as_array().expect("timers");
+    let wakes_before = |name: &str| {
+        first["wakes"]["timers"]
+            .as_array()
+            .and_then(|t| t.iter().find(|t| t["name"] == name))
+            .map_or(0, |t| n(t, &["wakes"]))
+    };
+    for timer in timers {
+        let name = timer["name"].as_str().expect("name");
+        assert!(TIMERS.contains(&name), "an unknown timer: {timer}");
+        assert!(
+            !timer["reason"].as_str().unwrap_or("").is_empty(),
+            "{timer}"
+        );
+        let woke = n(timer, &["wakes"]) - wakes_before(name);
+        assert_eq!(
+            woke, 0,
+            "{name} woke {woke} times in {ms} ms: {first} {last}"
+        );
+    }
+    let timer = |name: &str| timers.iter().find(|t| t["name"] == name);
+    for name in [
+        "reload_look",
+        "reload_tick",
+        "mail_safety_poll",
+        "mail_stop_look",
+    ] {
+        assert!(timer(name).is_none(), "{name}: {last}");
+    }
+    // The mail wait has no deadline anyone sees: a week, renewed.
+    let week = mdkg_run::supervise::NO_DEADLINE_SECS * 1000;
+    assert!(
+        timer("mail_wait_deadline")
+            .is_some_and(|t| (week - 60_000..=week).contains(&n(t, &["every_ms"]))),
+        "{last}"
+    );
+    for wake in ["rings", "safety_polls"] {
+        assert_eq!(
+            n(&last, &["wakes", wake]),
+            n(&first, &["wakes", wake]),
+            "wakes.{wake}: {first} {last}"
+        );
+    }
+    for kind in ["harness", "mdkg_cli", "git"] {
+        let started =
+            n(&last, &["spawns", kind, "attempts"]) - n(&first, &["spawns", kind, "attempts"]);
+        assert_eq!(
+            started, 0,
+            "an idle supervisor started {started} {kind} process(es) in {ms} ms: {first} {last}"
+        );
+    }
+    assert_eq!(status_agent(&root, "rev").1["state"], "idle");
+    let (code, _) = stop(&root, &["rev", "--drain", "--wait", "30"]);
+    assert_eq!(code, 0);
+    assert!(watch.exit().success(), "{}", watch.err());
+}
+
+/// A probe, not a check: what an idle supervisor's counters read over a
+/// minute with no mail (child starts by kind, and wakes). Run it with
+/// `--run-ignored only` and `--no-capture` to print the readings.
+#[test]
+#[ignore = "a minute-long probe for idle supervisors' child starts"]
+fn probe_an_idle_supervisors_counts_over_a_minute() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    add_reviewer(&root, "rev");
+    let claude = held_claude(&scratch.0);
+    // Every process the supervisor and the mdkg processes under it start,
+    // whatever its kind (a `ps` too), one byte each.
+    let tally = scratch.0.join("spawn-tally");
+    fs::write(&tally, b"").expect("tally");
+    let tallied = || fs::metadata(&tally).expect("tally").len();
+    let mut watch = up_counting(&scratch.0, &root, &claude, &[]);
+    watch.wait_for("idle", |_| status_agent(&root, "rev").1["state"] == "idle");
+    watch.wait_for("a counted record", |_| record_counts(&repo).is_some());
+    let first = record_counts(&repo).expect("counts");
+    let first = counts_after(&mut watch, &repo, first["at_ms"].as_u64().unwrap_or(0));
+    let tally_first = tallied();
+    std::thread::sleep(std::time::Duration::from_secs(60));
+    let last = counts_after(
+        &mut watch,
+        &repo,
+        first["at_ms"].as_u64().unwrap_or(0) + 59_000,
+    );
+    let tally_last = tallied();
+    let n = |c: &serde_json::Value, path: &[&str]| {
+        path.iter().fold(c, |v, k| &v[*k]).as_u64().unwrap_or(0)
+    };
+    let secs = (n(&last, &["at_ms"]) - n(&first, &["at_ms"])) as f64 / 1000.0;
+    for kind in ["harness", "mdkg_cli", "git"] {
+        eprintln!(
+            "idle probe: {kind} attempts {} over {secs:.1} s",
+            n(&last, &["spawns", kind, "attempts"]) - n(&first, &["spawns", kind, "attempts"])
+        );
+    }
+    for wake in ["rings", "safety_polls"] {
+        eprintln!(
+            "idle probe: wakes.{wake} {} over {secs:.1} s",
+            n(&last, &["wakes", wake]) - n(&first, &["wakes", wake])
+        );
+    }
+    eprintln!(
+        "idle probe: every process started {} over the minute ({tally_first} before it)",
+        tally_last - tally_first
+    );
+    eprintln!(
+        "idle probe: wakes.mode {} ({})",
+        last["wakes"]["mode"], last["wakes"]["mode_reason"]
+    );
+    eprintln!("idle probe: first {first}");
+    eprintln!("idle probe: last {last}");
+    let (code, _) = stop(&root, &["rev", "--drain", "--wait", "30"]);
+    assert_eq!(code, 0);
+    assert!(watch.exit().success(), "{}", watch.err());
+}
+
+/// The record's wake counters come from the supervisor's own mail waits:
+/// once it waits idle, its record names the wait's mode.
+#[test]
+fn an_idle_supervisors_record_names_its_wait_mode() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    add_reviewer(&root, "rev");
+    let claude = held_claude(&scratch.0);
+    let mut watch = up_counting(&scratch.0, &root, &claude, &[]);
+    watch.wait_for("idle", |_| status_agent(&root, "rev").1["state"] == "idle");
+    watch.wait_for("a wait mode in the record", |_| {
+        record_counts(&repo).is_some_and(|c| !c["wakes"]["mode"].is_null())
+    });
+    let counts = record_counts(&repo).expect("counts");
+    let mode = counts["wakes"]["mode"].as_str().expect("mode");
+    assert!(mode == "socket" || mode == "polling", "{counts}");
+    assert_eq!(
+        counts["wakes"]["mode_reason"].is_null(),
+        mode == "socket",
+        "{counts}"
+    );
+    assert_eq!(counts["spawns"]["harness"]["attempts"], 0, "{counts}");
+    let (code, _) = stop(&root, &["rev", "--drain", "--wait", "30"]);
+    assert_eq!(code, 0);
+    assert!(watch.exit().success(), "{}", watch.err());
 }
 
 #[test]
@@ -4603,12 +6155,12 @@ fn use_key_marks_one_key_turn_only_where_the_policy_allows_it() {
     // A live turn of this repository in the process chain makes it an
     // agent's, though the command runs under `env -i` as a person.
     let common = mdkg_coord_sqlite::git::common_dir(&repo).expect("common");
-    let _turn = mdkg_run::hooks::record_turn_context(
+    let _turn = mdkg_session::hooks::record_turn_context(
         &common,
         "turn-live-1",
-        &mdkg_run::hooks::TurnContext {
+        &mdkg_session::hooks::TurnContext {
             actor: "keyed".into(),
-            harness: mdkg_run::profile::Harness::Claude,
+            harness: mdkg_session::Harness::Claude,
             session: Some("s".into()),
             cwd: repo.clone(),
             starting_head: None,
@@ -4665,6 +6217,58 @@ fn use_key_marks_one_key_turn_only_where_the_policy_allows_it() {
         "{status}"
     );
     assert!(billing("plain").is_null(), "{status}");
+}
+
+/// `agents resume` on an initialized graph outside any git repository
+/// refuses as the command always did, with git's own message and the hint
+/// that coordination needs a repository: named actor or not. With none
+/// named, the default actor (the worktree's folder name) can't be had, and
+/// the reason is the repository, not a missing actor (P2CLI-AGENTS F1).
+#[test]
+fn resume_outside_git_names_the_repository_whether_or_not_an_actor_is_named() {
+    let scratch = std::env::temp_dir().join(format!("mdkg-resume-nogit-{}", uuid::Uuid::now_v7()));
+    let root = scratch.join("g");
+    fs::create_dir_all(root.join(".mdkg")).expect("graph");
+    fs::write(
+        root.join(".mdkg/config.json"),
+        json!({"schema_version": 3, "format_version": "0.7",
+            "graph_id": uuid::Uuid::now_v7().to_string()})
+        .to_string(),
+    )
+    .expect("config");
+    let refusal = |named: bool| -> Value {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        isolated(&mut cmd)
+            .env_remove("MDKG_ACTOR")
+            .env("GIT_CEILING_DIRECTORIES", &scratch)
+            .arg("--root")
+            .arg(&root);
+        if named {
+            cmd.args(["--as", "launcher"]);
+        }
+        let out = cmd
+            .args(["agents", "resume", "rev", "--json"])
+            .output()
+            .expect("run mdkg");
+        assert_ne!(out.status.code(), Some(0), "{out:?}");
+        serde_json::from_slice(&out.stdout).expect("json")
+    };
+    let unnamed = refusal(false);
+    let d = &unnamed["diagnostics"][0];
+    assert_eq!(unnamed["schema"], "mdkg.agents.resume.v1", "{unnamed}");
+    assert_eq!(d["code"], "io.git_failed", "{unnamed}");
+    assert_eq!(
+        d["hint"], "coordination needs the graph to be inside a git repository",
+        "{unnamed}"
+    );
+    assert!(
+        d["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("not a git repository")),
+        "{unnamed}"
+    );
+    assert_eq!(refusal(true)["diagnostics"], unnamed["diagnostics"]);
+    fs::remove_dir_all(&scratch).ok();
 }
 
 /// Not a test of its own: `use_key_marks_one_key_turn...` runs this binary
@@ -4758,6 +6362,365 @@ fn two_capacity_failures_in_a_row_start_the_next_turn_fresh() {
     assert_ne!(read_state_session(&repo, "rev"), session, "a new session");
 }
 
+/// `agents up` starts a fresh session for a turn on a new task, by
+/// default: mail from the agent's `reports_to` naming a task its session
+/// hasn't worked. The same task resumes, `agents status` names why, and
+/// the `resume` session policy keeps one session (decided 2026-11-13).
+#[test]
+fn agents_up_starts_a_fresh_session_for_a_new_task_by_default() {
+    let (_scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "rev",
+            "--harness",
+            "claude",
+            "--role",
+            "reviewer",
+        ],
+    );
+    let new_task = |title: &str| {
+        let out = ok(&root, "launcher", &["new", "task", title]);
+        out["data"]["node"]["id"]
+            .as_str()
+            .or_else(|| out["data"]["id"].as_str())
+            .unwrap_or_else(|| panic!("{out}"))
+            .to_string()
+    };
+    let a = new_task("Fix the login page");
+    let b = new_task("Fix the logout page");
+    let turn_on = |task: &str| -> (Option<String>, Value) {
+        ok(
+            &root,
+            "orchestrator",
+            &[
+                "msg", "send", "--to", "rev", "--kind", "handoff", "--text", "work", "--node", task,
+            ],
+        );
+        let (code, events) = up(&repo, &["rev"]);
+        assert_eq!(code, 0, "{events:?}");
+        assert_eq!(turns(&events, "rev").len(), 1, "{events:?}");
+        let status = ok(&root, "launcher", &["agents", "status", "--no-probe"]);
+        let agent = status["data"]["agents"]
+            .as_array()
+            .expect("agents")
+            .iter()
+            .find(|a| a["name"] == "rev")
+            .cloned()
+            .unwrap_or_else(|| panic!("{status}"));
+        (
+            read_state_session(&repo, "rev"),
+            agent["last_turn"]["session_start"].clone(),
+        )
+    };
+    let (first, why) = turn_on(&a);
+    assert!(first.is_some());
+    assert_eq!(why, "first_turn");
+    assert_eq!(turn_on(&a), (first.clone(), json!("resumed")));
+    let (fresh, why) = turn_on(&b);
+    assert_eq!(why, "new_task");
+    assert!(fresh.is_some() && fresh != first, "a new session");
+    // The resume policy keeps the session across tasks.
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "edit",
+            "rev",
+            "--policy",
+            r#"{"session": "resume"}"#,
+        ],
+    );
+    assert_eq!(turn_on(&a), (fresh, json!("resumed")));
+}
+
+/// A task claimed inside a turn is worked only in the next one (decided
+/// 2026-11-14), in a fresh session. A task note reaches a lane busy in a
+/// turn on other work, in its old session, which reads and acks it and
+/// claims the task it names: in that turn `update` is refused with
+/// `coord.claimed_in_turn`, and so is a commit naming the task in a
+/// `Task:` trailer, by the hooks' `task.fresh`. The turn ends; the
+/// supervisor starts the next one fresh on the claim, and that session
+/// makes the task's first commit.
+#[test]
+fn a_task_claimed_in_a_turn_gets_its_first_commit_from_a_fresh_session() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "rev",
+            "--harness",
+            "claude",
+            "--role",
+            "worker",
+        ],
+    );
+    let out = ok(&root, "launcher", &["new", "task", "Fix the login page"]);
+    let b = out["data"]["node"]["id"]
+        .as_str()
+        .or_else(|| out["data"]["id"].as_str())
+        .unwrap_or_else(|| panic!("{out}"))
+        .to_string();
+    // The task is on main, as an orchestrator's graph commit puts it.
+    sh(&repo, &["merge", "-q", "--ff-only", "mdkg-graph"]);
+    // A first pass makes the worktree and its session.
+    send(&repo, "rev", "Start.", None);
+    let (code, events) = up(&repo, &["rev"]);
+    assert_eq!(code, 0, "{events:?}");
+    let old = read_state_session(&repo, "rev");
+    assert!(old.is_some());
+    let lane = repo.join(".worktrees/rev");
+    let mdkg = env!("CARGO_BIN_EXE_mdkg");
+    // Each turn: in the first, the note arrives and the lane claims its
+    // task; every turn sets the task's state,
+    // asks the hook about a commit naming it, and commits when the hook
+    // says nothing, as a harness would.
+    let input = json!({"session_id": "s", "cwd": lane, "hook_event_name": "PreToolUse",
+                       "tool_name": "Bash",
+                       "tool_input": {"command": format!("git commit -m Work -m 'Task: {b}'")}});
+    fs::write(lane.join("hook-input.json"), input.to_string()).expect("hook input");
+    fs::write(
+        lane.join("fake-send"),
+        format!(
+            "here=$(pwd); n=$(cat attempts 2>/dev/null || echo 0); n=$((n + 1)); echo $n > attempts\n\
+             if [ $n = 1 ]; then (cd '{root}' && \
+             '{mdkg}' --as orchestrator msg send --to rev --kind note --text 'Your next task.' \
+             --node {b} --json >/dev/null && \
+             '{mdkg}' --as rev msg inbox --kind note --json > \"$here/inbox.json\" && \
+             task=$(grep -o 'task-[0-9a-z-]*' \"$here/inbox.json\" | head -n 1) && \
+             cursor=$(grep -o '\"cursor\": *[0-9]*' \"$here/inbox.json\" | grep -o '[0-9]*$') && \
+             '{mdkg}' --as rev msg ack --through \"$cursor\" --kind note --json \
+             > \"$here/ack.json\" && \
+             '{mdkg}' --as rev claim \"$task\" --json > \"$here/claim.json\"); fi\n\
+             (cd '{root}' && '{mdkg}' --as rev update {b} --status review --json) > update.$n.json\n\
+             MDKG_ACTOR=rev '{mdkg}' hook run --harness claude --native PreToolUse \
+             < hook-input.json > hook.$n.out 2>&1\n\
+             if ! grep -q 'claimed in this turn' hook.$n.out; then\n\
+             git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty \
+             -m Work -m 'Task: {b}' && echo $n >> committed; fi\n",
+            root = root.display()
+        ),
+    )
+    .expect("fake-send");
+    send(&repo, "rev", "Carry on with your current work.", None);
+    let mut watch = Watching::start(
+        &scratch.0,
+        &root,
+        Path::new(mdkg),
+        &fixture("fake-claude.sh"),
+        &["--max-turns", "2", "--json"],
+    );
+    let status = watch.exit();
+    assert!(status.success(), "{}", watch.err());
+    let read = |f: &str| fs::read_to_string(lane.join(f)).unwrap_or_default();
+    // The busy turn read the note, took its task from it, acked it and
+    // claimed the task.
+    assert!(read("inbox.json").contains(&b), "{}", read("inbox.json"));
+    let acked: Value = serde_json::from_str(&read("ack.json")).unwrap_or(Value::Null);
+    assert_eq!(acked["ok"], json!(true), "{acked}");
+    let claim: Value = serde_json::from_str(&read("claim.json")).unwrap_or(Value::Null);
+    assert_eq!(claim["ok"], json!(true), "{claim}");
+    // The old session's turn: refused twice, committed nothing.
+    let first: Value = serde_json::from_str(&read("update.1.json")).unwrap_or(Value::Null);
+    assert_eq!(first["ok"], json!(false), "{first}");
+    assert_eq!(
+        first["diagnostics"][0]["code"], "coord.claimed_in_turn",
+        "{first}"
+    );
+    assert!(
+        read("hook.1.out").contains("claimed in this turn; your next turn starts fresh on it"),
+        "{}",
+        read("hook.1.out")
+    );
+    // The queued turn's: both go through, and it makes the commit.
+    let second: Value = serde_json::from_str(&read("update.2.json")).unwrap_or(Value::Null);
+    assert_eq!(second["ok"], json!(true), "{second}");
+    assert_eq!(read("committed").trim(), "2", "{}", read("hook.2.out"));
+    let log = git_text(&lane, &["log", "--format=%B", &format!("--grep=Task: {b}")]);
+    assert_eq!(log.matches(&format!("Task: {b}")).count(), 1, "{log}");
+    // And they ran in two sessions: the second turn started fresh.
+    let out = fs::read_to_string(scratch.0.join("watch.out")).expect("watch out");
+    let events: Vec<Value> = out
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let ran = turns(&events, "rev");
+    assert_eq!(ran.len(), 2, "{out}");
+    let session = |t: &Value| t["data"]["turn"]["session"].as_str().map(String::from);
+    assert_eq!(
+        session(ran[0]),
+        old,
+        "the busy turn is the old session's: {out}"
+    );
+    assert_ne!(session(ran[1]), session(ran[0]), "{out}");
+    // The note was acked, so the claim starts the next turn: on the task,
+    // in a new session.
+    let (_, agent) = status_agent(&root, "rev");
+    assert_eq!(agent["last_turn"]["cause"], "claimed_task", "{agent}");
+    assert_eq!(agent["last_turn"]["session_start"], "new_task", "{agent}");
+}
+
+/// A watched turn that ends holding a task it didn't hold when it began
+/// starts the agent's next turn at once, with no new mail, in a fresh
+/// session, with a prompt naming the task and cause `claimed_task`
+/// (decided 2026-11-14). A mail turn on no task whose session has worked
+/// none claims its first task; that queued turn claims a second, which
+/// queues one more turn; that one claims nothing new, so nothing more runs
+/// until mail comes, and mail on the task it holds resumes its session.
+/// (A one-pass `agents up --once` runs one turn per agent, unchanged.)
+#[test]
+fn a_turn_that_claims_a_task_starts_the_next_turn_with_no_mail() {
+    use std::time::Duration;
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "rev",
+            "--harness",
+            "claude",
+            "--role",
+            "worker",
+        ],
+    );
+    let new_task = |title: &str| {
+        let out = ok(&root, "launcher", &["new", "task", title]);
+        out["data"]["node"]["id"]
+            .as_str()
+            .or_else(|| out["data"]["id"].as_str())
+            .unwrap_or_else(|| panic!("{out}"))
+            .to_string()
+    };
+    let b = new_task("Fix the login page");
+    let c = new_task("Fix the logout page");
+    let started = || -> Vec<Value> {
+        lifecycle(&root).1["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .filter(|e| e["event"] == "turn_started" && e["agent"] == "rev")
+            .cloned()
+            .collect()
+    };
+    let ended = || {
+        lifecycle(&root).1["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .filter(|e| e["event"] == "turn_ended" && e["agent"] == "rev")
+            .count()
+    };
+    let last_turn = || {
+        let (_, agent) = status_agent(&root, "rev");
+        agent["last_turn"].clone()
+    };
+    // A first pass makes the worktree and its session; it claims nothing.
+    send(&repo, "rev", "Start.", None);
+    let (code, events) = up(&repo, &["rev"]);
+    assert_eq!(code, 0, "{events:?}");
+    let before = ended();
+    let first = read_state_session(&repo, "rev");
+    assert!(first.is_some());
+    // Each turn claims a task, in the graph worktree, which has the new
+    // nodes: B the first time, C after that.
+    let lane = repo.join(".worktrees/rev");
+    let mdkg = env!("CARGO_BIN_EXE_mdkg");
+    fs::write(
+        lane.join("fake-send"),
+        format!(
+            "n=$(cat claims 2>/dev/null || echo 0); n=$((n + 1)); echo $n > claims\n\
+             if [ $n = 1 ]; then t={b}; else t={c}; fi\n\
+             cd '{}' && '{mdkg}' --as rev claim $t --json\n",
+            root.display()
+        ),
+    )
+    .expect("fake-send");
+    send(&repo, "rev", "Pick up your next task.", None);
+    let mut watch = Watching::start(
+        &scratch.0,
+        &root,
+        Path::new(mdkg),
+        &fixture("fake-claude.sh"),
+        &["--max-turns", "4", "--json"],
+    );
+    // The mail turn claims B, its queued turn claims C, and C's queued
+    // turn claims nothing new.
+    watch.wait_for("the mail turn and two queued turns", |_| {
+        ended() >= before + 3
+    });
+    let claimed = fs::read_to_string(lane.join("fake-send.out")).unwrap_or_default();
+    assert!(claimed.contains("lease"), "{claimed}");
+    let prompt = fs::read_to_string(lane.join("claude.prompt")).expect("prompt");
+    assert!(
+        prompt.contains(&format!("Your last turn claimed {c}, and this turn starts")),
+        "{prompt}"
+    );
+    let reasons: Vec<Value> = started().iter().map(|e| e["reason"].clone()).collect();
+    assert_eq!(
+        reasons[reasons.len() - 3..],
+        [Value::Null, json!("claimed_task"), json!("claimed_task")],
+        "{reasons:?}"
+    );
+    let last = last_turn();
+    assert_eq!(last["cause"], "claimed_task", "{last}");
+    assert_eq!(last["session_start"], "new_task", "a fresh session: {last}");
+    // The mail turn resumed the first pass's session, which had worked no
+    // task; each queued turn started a fresh one all the same.
+    let out = fs::read_to_string(scratch.0.join("watch.out")).expect("watch out");
+    let events: Vec<Value> = out
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let sessions: Vec<Option<String>> = turns(&events, "rev")
+        .iter()
+        .map(|t| t["data"]["turn"]["session"].as_str().map(String::from))
+        .collect();
+    assert_eq!(sessions.len(), 3, "{out}");
+    assert_eq!(sessions[0], first, "the mail turn resumes: {out}");
+    assert_ne!(sessions[1], sessions[0], "B starts fresh: {out}");
+    assert_ne!(sessions[2], sessions[1], "C starts fresh: {out}");
+    let third = read_state_session(&repo, "rev");
+    assert_eq!(third, sessions[2]);
+    // The last queued turn held C as it began, so claiming it again isn't
+    // a claim: no turn runs without mail (the watch waits 1 s at a time).
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        ended(),
+        before + 3,
+        "a turn ran with no mail: {}",
+        watch.err()
+    );
+    // Mail on C resumes the session that started it; the watch reaches
+    // its cap with that turn and ends.
+    fs::remove_file(lane.join("fake-send")).expect("rm fake-send");
+    ok(
+        &root,
+        "orchestrator",
+        &[
+            "msg", "send", "--to", "rev", "--kind", "handoff", "--text", "work", "--node", &c,
+        ],
+    );
+    let status = watch.exit();
+    assert!(status.success(), "{}", watch.err());
+    assert_eq!(ended(), before + 4, "{}", watch.err());
+    let last = last_turn();
+    assert!(last["cause"].is_null(), "{last}");
+    assert_eq!(last["session_start"], "resumed", "{last}");
+    assert_eq!(read_state_session(&repo, "rev"), third);
+}
+
 #[test]
 fn a_replaced_binary_drains_and_re_execs_the_new_one() {
     let (scratch, repo) = make_repo(json!({}));
@@ -4814,6 +6777,79 @@ fn a_replaced_binary_drains_and_re_execs_the_new_one() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(turns(&events, "rev").len(), 1, "{out}");
+}
+
+/// An install re-execs the watch, and an agent that holds its task resumes
+/// it with no new mail: one turn, whose prompt names the install and the
+/// task, recorded as `resumed_after_restart`. (With no node lease, the
+/// agent waits for mail: a_replaced_binary_drains_and_re_execs_the_new_one.)
+#[test]
+fn a_replaced_binary_resumes_an_agent_holding_its_task() {
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    ok(
+        &root,
+        "launcher",
+        &[
+            "agents",
+            "add",
+            "rev",
+            "--harness",
+            "claude",
+            "--role",
+            "reviewer",
+        ],
+    );
+    let task = ok(&root, "launcher", &["new", "task", "Fix the login page"]);
+    let task = task["data"]["node"]["id"]
+        .as_str()
+        .or_else(|| task["data"]["id"].as_str())
+        .unwrap_or_else(|| panic!("{task}"))
+        .to_string();
+    ok(&root, "rev", &["claim", &task]);
+    let bin = scratch.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let program = bin.join("mdkg");
+    fs::copy(env!("CARGO_BIN_EXE_mdkg"), &program).unwrap();
+    let mut watch = Watching::start(
+        &scratch.0,
+        &root,
+        &program,
+        &fixture("fake-claude.sh"),
+        &["--max-turns", "1", "--json"],
+    );
+    watch.wait_for("watch start", |_| progress_file(&repo, "rev").exists());
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(
+        !root.join("claude.prompt").exists(),
+        "a turn before the install"
+    );
+    let fresh = bin.join("mdkg.new");
+    fs::copy(env!("CARGO_BIN_EXE_mdkg"), &fresh).unwrap();
+    fs::rename(&fresh, &program).unwrap();
+    // No mail: the resumed turn is the one --max-turns allows.
+    let status = watch.exit();
+    assert!(status.success(), "{}", watch.err());
+    assert!(
+        watch
+            .err()
+            .contains("the mdkg binary was replaced; turns finished, restarting")
+    );
+    let prompt = fs::read_to_string(root.join("claude.prompt")).unwrap();
+    assert!(
+        prompt.contains("Your supervisor restarted (the mdkg binary was replaced)"),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&task), "{prompt}");
+    let (_, page) = lifecycle(&root);
+    let started: Vec<&Value> = page["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|e| e["event"] == "turn_started")
+        .collect();
+    assert_eq!(started.len(), 1, "{page}");
+    assert_eq!(started[0]["reason"], "resumed_after_restart", "{page}");
 }
 
 /// Sets `field` in `rev`'s definition in the worktree, without committing.
@@ -4993,7 +7029,7 @@ fn the_watcher_sees_a_store_a_newer_build_moved_and_not_its_own() {
     let (_scratch, repo) = make_repo(json!({}));
     let root = graph(&repo);
     let store = repo.join(".git/mdkg/coord.sqlite");
-    let authority = mdkg_run::orchestration::authority(&root).expect("authority");
+    let authority = mdkg_session::orchestration::authority(&root).expect("authority");
     let definitions = Definitions::new(&root, &root, "", &[], &authority);
     let watch = Watch::new(definitions, None, Some(store.clone()));
     // The store as this build left it isn't a reason to restart.
@@ -5152,6 +7188,12 @@ fn conformance_10_a_drain_lets_the_turn_finish_records_no_interruption_and_holds
     let mut watch = Watching::start(&scratch.0, &root, mdkg, &claude, &[]);
     watch.wait_for("turn start", |_| scratch.0.join("started").exists());
     assert!(lease_active(&root, "run:rev"));
+    // While the turn runs, status names it from the run dir: its id, start,
+    // harness pid and group, and when it last wrote output.
+    let (_, rev) = status_agent(&root, "rev");
+    assert_eq!(rev["state"], "running", "{rev}");
+    let running = running_turn(&rev);
+    assert_turn_line(&root, "rev", &running);
     // A wait shorter than the turn: draining, exit 6, nothing killed.
     let (code, out) = stop(&root, &["rev", "--drain", "--wait", "1"]);
     assert_eq!(code, 6, "{out}");
@@ -5165,7 +7207,11 @@ fn conformance_10_a_drain_lets_the_turn_finish_records_no_interruption_and_holds
     // A7: the agent reads draining while its turn still runs.
     let (_, rev) = status_agent(&root, "rev");
     assert_eq!(rev["state"], "draining", "{rev}");
-    assert!(rev["current_turn"].is_object(), "{rev}");
+    // The same turn, reported whole while the drain waits on it.
+    let draining = running_turn(&rev);
+    assert_eq!(draining["turn_id"], running["turn_id"], "{rev}");
+    assert_eq!(draining["harness_pid"], running["harness_pid"], "{rev}");
+    assert_turn_line(&root, "rev", &draining);
     fs::write(scratch.0.join("release"), "").unwrap();
     assert!(watch.exit().success(), "{}", watch.err());
     // The turn finished as it would have: replied, never interrupted.
@@ -5713,6 +7759,15 @@ fn agents_turns_pages_newest_first_and_logs_lines_carry_their_position() {
     assert!(first["ended"].is_string(), "{first}");
     let receipt = first["receipt"].as_str().expect("a receipt");
     assert!(Path::new(receipt).is_file(), "{first}");
+    // Its usage, from the receipt: Codex gives no cost, and says so.
+    let usage = &first["usage"];
+    assert_eq!(usage["breakdown"]["cost_usd"], "unreported", "{first}");
+    assert_eq!(usage["cost_usd"], Value::Null, "{first}");
+    assert!(usage["started_at"].is_string(), "{first}");
+    assert!(usage["ended_at"].is_string(), "{first}");
+    assert!(usage["duration_ms"].is_u64(), "{first}");
+    // A turn with no receipt has none.
+    assert_eq!(three["usage"], Value::Null, "{three}");
     // Refusals: no such turn, a bad limit, no such agent.
     let (code, none) = mdkg(&root, "launcher", &["agents", "turns", "cx", "--turn", "9"]);
     assert_ne!(code, 0, "{none}");
@@ -5730,6 +7785,85 @@ fn agents_turns_pages_newest_first_and_logs_lines_carry_their_position() {
     let (code, who) = mdkg(&root, "launcher", &["agents", "turns", "nobody"]);
     assert_ne!(code, 0, "{who}");
     assert_eq!(who["diagnostics"][0]["code"], "run.unknown_agent", "{who}");
+    // One implementation: on this same graph, the registry's handlers
+    // give each request the CLI's data and diagnostic codes, so neither
+    // the CLI's binding of its arguments nor its errors can drift.
+    let mut options = mdkg_api::Options::default();
+    options.launcher_ops = mdkg_run::ops::OPS;
+    let kernel = mdkg_api::Kernel::new(options);
+    let graph = kernel
+        .open(&root, mdkg_api::OpenOptions::default())
+        .expect("open the graph");
+    // The environment the CLI's process had: this one's, run in `root`.
+    let mut inputs = mdkg_api::CallInputs::default();
+    inputs.env.home = std::env::var_os("HOME").map(PathBuf::from);
+    inputs.env.xdg_config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    inputs.env.cwd = Some(root.clone());
+    let call = graph
+        .call_via_with(
+            mdkg_api::Caller::this_process(),
+            Some("launcher".into()),
+            mdkg_api::Transport::Library,
+            None,
+            inputs,
+        )
+        .expect("a call");
+    let codes = |diagnostics: &[mdkg_api::Diagnostic]| -> Value {
+        diagnostics.iter().map(|d| json!(d.code.as_str())).collect()
+    };
+    // Through the registry, the only public entry (TYPEDPRIVATE).
+    let run = |op: &'static mdkg_api::OpSpec, body: Value| {
+        call.run(op.name, &mdkg_api::Request { op: op.name, body })
+    };
+    let turns = mdkg_run::ops::OPS
+        .iter()
+        .find(|op| op.name == "agents.turns")
+        .expect("agents turns' row");
+    let cli_codes = |out: &Value| -> Value {
+        out["diagnostics"]
+            .as_array()
+            .map(|ds| ds.iter().map(|d| d["code"].clone()).collect())
+            .unwrap_or_else(|| json!([]))
+    };
+    type Ask = (Option<u64>, Option<u64>, Option<u64>);
+    for (agent, (limit, before, turn), args) in [
+        ("cx", (None, None, None) as Ask, &[][..]),
+        ("cx", (Some(2), None, None), &["--limit", "2"]),
+        (
+            "cx",
+            (Some(2), Some(3), None),
+            &["--limit", "2", "--before", "3"],
+        ),
+        ("cx", (None, None, Some(1)), &["--turn", "1"]),
+        ("cx", (None, None, Some(9)), &["--turn", "9"]),
+        ("cx", (Some(0), None, None), &["--limit", "0"]),
+        (
+            "cx",
+            (None, Some(2), Some(1)),
+            &["--before", "2", "--turn", "1"],
+        ),
+        ("nobody", (None, None, None), &[]),
+    ] {
+        let mut argv = vec!["agents", "turns", agent];
+        argv.extend_from_slice(args);
+        let (_, cli) = mdkg(&root, "launcher", &argv);
+        let api = run(
+            turns,
+            json!({"agent": agent, "limit": limit, "before": before, "turn": turn}),
+        );
+        let data = serde_json::to_value(&api.data).expect("data");
+        assert_eq!(cli["data"], data, "{argv:?}: {cli}");
+        assert_eq!(cli_codes(&cli), codes(&api.diagnostics), "{argv:?}: {cli}");
+        assert_eq!(cli["ok"], api.failure.is_none(), "{argv:?}: {cli}");
+    }
+    let (_, cli) = mdkg(&root, "launcher", &["agents", "list"]);
+    let api = run(
+        mdkg_api::find("agents.list").expect("agents list's row"),
+        json!({}),
+    );
+    let data = serde_json::to_value(&api.data).expect("data");
+    assert_eq!(cli["data"], data, "{cli} {:?}", api.diagnostics);
+    assert_eq!(cli_codes(&cli), codes(&api.diagnostics), "{cli}");
     // Each logs line's position resumes after that line.
     let turn_id = first["turn_id"].as_str().expect("id").to_string();
     let lines = |args: &[&str]| -> Vec<Value> {
@@ -5789,13 +7923,16 @@ fn synthesized_lines_resume_past_their_turn_and_are_never_repeated() {
     // the harness started, its launcher on another host (interrupted).
     let purged = uuid::Uuid::now_v7().to_string();
     let cut = uuid::Uuid::now_v7().to_string();
+    // Its pid is this test's, which runs but never with that start time:
+    // pid 1 is another user's process, which can't be read in place and so
+    // never proves its launcher gone.
     for (n, id, end) in [(2u64, &purged, true), (3, &cut, false)] {
         writeln!(
             index,
             "{}",
             json!({"line": "start", "turn_id": id, "number": n, "files": format!("turn-{n}"),
                 "started_at": "2026-10-30T00:00:00Z", "supervisor_id": null,
-                "host": "elsewhere", "pid": 1, "pid_started_at": "never"})
+                "host": "elsewhere", "pid": std::process::id(), "pid_started_at": "never"})
         )
         .expect("start");
         if end {
@@ -6227,7 +8364,7 @@ fn a_turn_that_already_mailed_its_recipient_imports_no_second_reply() {
     let from_writer = || {
         let inbox = ok(
             &root,
-            "nick",
+            "peer",
             &["msg", "inbox", "--all", "--from", "writer"],
         );
         inbox["data"]["messages"]
@@ -6256,7 +8393,7 @@ fn a_turn_that_already_mailed_its_recipient_imports_no_second_reply() {
     assert_eq!(from_writer(), 2);
     // A question to the sender in the same context isn't an answer: the
     // final message is still imported (review of 710641d2).
-    mails("nick", "question");
+    mails("peer", "question");
     send(&repo, "writer", "Ask me something first.", None);
     let (code, events) = up(&repo, &["writer"]);
     assert_eq!(code, 0, "{events:?}");
@@ -6274,7 +8411,7 @@ fn a_turn_that_already_mailed_its_recipient_imports_no_second_reply() {
     // A handoff to the sender itself: no second reply. The final message
     // holds a credential, which the retained receipt must not keep, as it
     // was never imported through the mail filters (review of 8a8ff4b8).
-    mails("nick", "handoff");
+    mails("peer", "handoff");
     let secret = concat!("https://someone:SYNTHETIC_SKIPPED", "@example.test/d");
     fs::write(lane.join("fake-reply"), format!("done; {secret}")).expect("fake-reply");
     send(&repo, "writer", "Hand it back.", None);
@@ -6570,7 +8707,7 @@ fn prepare_preserves_used_file_worker_state_at_the_resolved_worktree() {
         saved.turns = 7;
         saved.cursor = Some(91);
         let cwd = PathBuf::from(first["data"]["cwd"].as_str().unwrap());
-        saved.spec.pinned = Some(mdkg_run::state::Pinned {
+        saved.spec.pinned = Some(mdkg_session::state::Pinned {
             top: cwd.clone(),
             git_dir: PathBuf::from(git_text(&cwd, &["rev-parse", "--absolute-git-dir"])),
         });
@@ -6606,6 +8743,122 @@ fn prepare_preserves_used_file_worker_state_at_the_resolved_worktree() {
         assert_eq!(updated.spec.pinned, saved.spec.pinned);
         assert_eq!((updated.turns, updated.cursor), (saved.turns, saved.cursor));
     }
+}
+
+/// A supervisor that finds the graph checkout frozen by a graph writer
+/// mid-commit (the graph-worktree lock held, Git's index lock present)
+/// waits for the writer, records `sync_waited`, and runs. Held past
+/// `coordination.agents.sync_lock_wait_s`, it exits 4 saying it waited.
+#[test]
+fn a_starting_supervisor_waits_for_a_graph_writer_mid_commit() {
+    use std::time::{Duration, Instant};
+    let (_dir, repo) = make_repo(json!({"rev":{"harness":"claude","role":"reviewer"}}));
+    let root = graph(&repo);
+    let git_dir = git_text(&root, &["rev-parse", "--absolute-git-dir"]);
+    let index_lock = PathBuf::from(git_dir.trim()).join("index.lock");
+    let lock_path = repo.join(".git/mdkg/graph-worktree.lock");
+    let hold = || {
+        fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "simulates a graph worktree writer in mid-commit"
+        )]
+        file.lock().unwrap();
+        fs::write(&index_lock, b"a commit in progress").unwrap();
+        file
+    };
+    let holder = hold();
+    let writer = {
+        let index_lock = index_lock.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            fs::remove_file(&index_lock).unwrap();
+            drop(holder);
+        })
+    };
+    let started = Instant::now();
+    let (code, events) = up(&repo, &["rev"]);
+    writer.join().unwrap();
+    assert_eq!(code, 0, "{events:?}");
+    assert!(started.elapsed() >= Duration::from_millis(900));
+    let (kinds, _) = lifecycle(&root);
+    assert!(kinds.iter().any(|k| k == "sync_waited"), "{kinds:?}");
+    // Past the bound: one second, then exit 4.
+    let path = root.join(".mdkg/config.json");
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    cfg["coordination"]["agents"] = json!({"sync_lock_wait_s": 1});
+    fs::write(&path, cfg.to_string()).unwrap();
+    commit_graph_config(&root);
+    let holder = hold();
+    let (code, events) = up(&repo, &["rev"]);
+    assert_eq!(code, 4, "{events:?}");
+    let shown = format!("{events:?}");
+    assert!(shown.contains("index.lock"), "{shown}");
+    assert!(shown.contains("waited 1 s for a graph writer"), "{shown}");
+    drop(holder);
+    fs::remove_file(&index_lock).unwrap();
+}
+
+/// A graph writer that holds the graph-write lock over a clean checkout
+/// is waited for too, and a supervisor that waited runs what the writer
+/// committed, not what it read before: here the writer removes the
+/// agent, so the `--once` start refuses it instead of running its old
+/// definition.
+#[test]
+fn a_supervisor_that_waited_for_a_graph_writer_runs_what_it_committed() {
+    use std::time::{Duration, Instant};
+    let (_dir, repo) = make_repo(json!({
+        "rev": {"harness":"claude","role":"reviewer"},
+        "other": {"harness":"claude","role":"reviewer"}
+    }));
+    let root = graph(&repo);
+    let lock_path = repo.join(".git/mdkg/graph-worktree.lock");
+    fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
+    let holder = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "simulates a graph worktree writer"
+    )]
+    holder.lock().unwrap();
+    let writer = {
+        let root = root.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            let path = root.join(".mdkg/config.json");
+            let mut cfg: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            cfg["agents"].as_object_mut().unwrap().remove("rev");
+            fs::write(&path, cfg.to_string()).unwrap();
+            commit_graph_config(&root);
+            drop(holder);
+        })
+    };
+    let started = Instant::now();
+    let (code, events) = up(&repo, &["rev"]);
+    writer.join().unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(900));
+    assert_eq!(code, 3, "{events:?}");
+    let refusal = events.last().expect("a refusal");
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    assert_eq!(
+        refusal["diagnostics"][0]["code"], "run.unknown_agent",
+        "{refusal}"
+    );
+    // Nothing pending: the remaining agent starts at once.
+    let (code, events) = up(&repo, &["other"]);
+    assert_eq!(code, 0, "{events:?}");
 }
 
 #[test]
@@ -6693,7 +8946,7 @@ fn prepare_refuses_inside_a_turn_before_making_worktree_or_state() {
             "writer",
             "--json",
         ])
-        .env(mdkg_run::profile::TURN_MARK, "fixture-turn")
+        .env(mdkg_ops::caller::TURN_MARK, "fixture-turn")
         .output()
         .unwrap();
     let value: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -6702,8 +8955,712 @@ fn prepare_refuses_inside_a_turn_before_making_worktree_or_state() {
         value["diagnostics"][0]["code"], "run.turn_active",
         "{value}"
     );
+    // The refusal names its rule: a mark with no live turn proves no caller.
+    let message = value["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.contains("no live launcher turn"), "{value}");
     assert!(!repo.join(".worktrees/writer").exists());
     assert!(!repo.join(".git/mdkg/run/writer.json").exists());
+}
+
+/// `agents prepare` from inside a live launcher turn, as `as` with the
+/// turn `actor`'s record live and working in `turn_cwd`.
+fn prepare_in_turn(root: &Path, turn_cwd: &Path, actor: &str, as_: &str, mark: &str) -> Value {
+    prepare_in_turn_with(root, turn_cwd, actor, as_, mark, |_| ())
+}
+
+/// [`prepare_in_turn`], letting `alter` change the live turn's record
+/// while the test still holds its lock.
+fn prepare_in_turn_with(
+    root: &Path,
+    turn_cwd: &Path,
+    actor: &str,
+    as_: &str,
+    mark: &str,
+    alter: impl FnOnce(&Path),
+) -> Value {
+    let common = mdkg_coord_sqlite::git::common_dir(root).expect("common");
+    let _turn = mdkg_session::hooks::record_turn_context(
+        &common,
+        mark,
+        &mdkg_session::hooks::TurnContext {
+            actor: actor.into(),
+            harness: mdkg_session::Harness::Claude,
+            session: Some("s".into()),
+            cwd: turn_cwd.to_path_buf(),
+            starting_head: None,
+        },
+    )
+    .expect("live turn");
+    alter(&mdkg_session::hooks::dir(&common).join(format!("turns/{mark}.json")));
+    let out = isolated(Command::new(env!("CARGO_BIN_EXE_mdkg")).current_dir(root))
+        .args(["--root", root.to_str().expect("utf-8 root"), "--as", as_])
+        .args(["agents", "prepare", "writer", "--json"])
+        .env(mdkg_ops::caller::TURN_MARK, mark)
+        .output()
+        .expect("mdkg runs");
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+#[test]
+fn prepare_inside_a_turn_is_for_the_agents_reports_to_or_the_orchestrator_role() {
+    let (_dir, repo) = make_repo(json!({
+        "writer":{"harness":"claude","role":"worker","worktree":true,"reports_to":"lead"}
+    }));
+    let root = graph(&repo);
+    let refused = |out: &Value, code: &str, rule: &str| {
+        assert_eq!(out["ok"], false, "{out}");
+        assert_eq!(out["diagnostics"][0]["code"], code, "{out}");
+        let message = out["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(message.contains(rule), "{rule}: {out}");
+        assert!(!repo.join(".git/mdkg/run/writer.json").exists(), "{out}");
+    };
+    // Neither its reports_to nor the orchestrator role.
+    let out = prepare_in_turn(&root, &root, "stranger", "stranger", "turn-stranger");
+    refused(
+        &out,
+        "run.turn_active",
+        "neither writer's reports_to nor the holder of role:orchestrator",
+    );
+    assert!(!repo.join(".worktrees/writer").exists());
+    // Acting as the reports_to from someone else's turn proves nothing.
+    let out = prepare_in_turn(&root, &root, "stranger", "lead", "turn-posing");
+    refused(
+        &out,
+        "run.turn_active",
+        "the caller acts as lead, but the live turn is stranger's",
+    );
+    // The agent itself, from its own turn.
+    let out = prepare_in_turn(&root, &root, "writer", "writer", "turn-self");
+    refused(&out, "run.turn_active", "can't prepare its own worktree");
+    assert!(!repo.join(".worktrees/writer").exists());
+
+    // Its reports_to, from its live turn: the worktree up uses.
+    let out = prepare_in_turn(&root, &root, "lead", "lead", "turn-lead");
+    assert_eq!(out["ok"], true, "{out}");
+    let cwd = PathBuf::from(out["data"]["cwd"].as_str().expect("cwd"));
+    assert_eq!(cwd, repo.join(".worktrees/writer"));
+    assert_eq!(
+        git_text(&cwd, &["symbolic-ref", "--short", "HEAD"]),
+        "agent/writer"
+    );
+
+    // The holder of role:orchestrator, from its live turn; it verifies.
+    ok(&root, "boss", &["claim", "role:orchestrator"]);
+    let out = prepare_in_turn(&root, &root, "boss", "boss", "turn-boss");
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["data"]["cwd"].as_str(), cwd.to_str());
+    // A role it doesn't hold any more grants nothing.
+    ok(&root, "boss", &["release", "role:orchestrator"]);
+    let out = prepare_in_turn(&root, &root, "boss", "boss", "turn-boss-2");
+    assert_eq!(out["ok"], false, "{out}");
+    assert_eq!(out["diagnostics"][0]["code"], "run.turn_active", "{out}");
+
+    // Never the calling turn's own worktree.
+    let out = prepare_in_turn(&root, &cwd, "lead", "lead", "turn-lead-inside");
+    assert_eq!(out["ok"], false, "{out}");
+    assert_eq!(out["diagnostics"][0]["code"], "run.cwd_outside", "{out}");
+}
+
+#[test]
+fn prepare_inside_a_turn_refuses_a_local_authority_override_and_a_borrowed_turn_mark() {
+    let (_dir, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    fs::create_dir_all(root.join(".mdkg/agents")).unwrap();
+    fs::write(
+        root.join(".mdkg/agents/writer.json"),
+        json!({"schema":"mdkg.agent.v1","harness":"codex","role":"worker",
+               "worktree":true,"reports_to":"lead","sandbox":"workspace-write"})
+        .to_string(),
+    )
+    .unwrap();
+    sh(&root, &["add", ".mdkg/agents/writer.json"]);
+    sh(&root, &["commit", "-qm", "configure writer"]);
+    let refused = |out: &Value, rule: &str| {
+        assert_eq!(out["ok"], false, "{out}");
+        assert_eq!(out["diagnostics"][0]["code"], "run.turn_active", "{out}");
+        let message = out["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(message.contains(rule), "{rule}: {out}");
+        assert!(!repo.join(".worktrees/writer").exists(), "{out}");
+        assert!(!repo.join(".git/mdkg/run/writer.json").exists(), "{out}");
+    };
+
+    // A machine-local setting that widens the committed sandbox.
+    let local = repo.join(".git/mdkg/config.local.json");
+    for widened in [
+        json!({"agents":{"writer":{"sandbox":"danger-full-access"}}}),
+        json!({"agents":{"writer":{"approvals":"never"}}}),
+    ] {
+        fs::write(&local, widened.to_string()).unwrap();
+        let out = prepare_in_turn(&root, &root, "lead", "lead", "turn-local");
+        refused(&out, "differ from its committed definition");
+    }
+    fs::remove_file(&local).unwrap();
+
+    // A live turn mark whose launcher isn't this caller's ancestor: a
+    // sibling process stands in for another turn's launcher.
+    let mut sibling = Command::new("sleep").arg("60").spawn().expect("sleep");
+    let lstart = Command::new("/bin/ps")
+        .env("TZ", "UTC")
+        .env("LC_ALL", "C")
+        .args(["-o", "lstart=", "-p", &sibling.id().to_string()])
+        .output()
+        .expect("ps");
+    let started = String::from_utf8_lossy(&lstart.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(!started.is_empty(), "the sibling's start time");
+    let out = prepare_in_turn_with(&root, &root, "lead", "lead", "turn-borrowed", |record| {
+        let mut turn: Value =
+            serde_json::from_slice(&fs::read(record).expect("turn record")).expect("json");
+        turn["launcher_process"] = json!({"pid": sibling.id(), "started": started});
+        fs::write(record, turn.to_string()).expect("rewrite turn record");
+    });
+    let _ = sibling.kill();
+    let _ = sibling.wait();
+    refused(&out, "doesn't run under the launcher of the turn");
+
+    // One launcher running another live turn too (a multi-agent `agents
+    // up`): which turn the caller serves is ambiguous, so it refuses.
+    let common = mdkg_coord_sqlite::git::common_dir(&root).expect("common");
+    let busy = mdkg_session::hooks::record_turn_context(
+        &common,
+        "turn-busy",
+        &mdkg_session::hooks::TurnContext {
+            actor: "other".into(),
+            harness: mdkg_session::Harness::Codex,
+            session: None,
+            cwd: root.clone(),
+            starting_head: None,
+        },
+    )
+    .expect("a second live turn");
+    let out = prepare_in_turn(&root, &root, "lead", "lead", "turn-shared");
+    refused(&out, "runs another live turn too");
+    drop(busy);
+
+    // Unaltered, its reports_to prepares it.
+    let out = prepare_in_turn(&root, &root, "lead", "lead", "turn-lead");
+    assert_eq!(out["ok"], true, "{out}");
+}
+
+/// A live-turn record for `mark`'s turn as `actor`, launched by `launcher`
+/// and naming no process yet, as the runner writes it before the gate.
+fn seam_record(actor: &str, mark: &str, launcher: &str) -> String {
+    json!({
+        "schema": "mdkg.seam.live_turn.v1", "turn_id": mark, "actor": actor,
+        "worktree": "/", "harness": "claude", "mark": mark,
+        "launcher": {"pid": "LAUNCHER", "started": ""},
+        "boot_id": mdkg_session::host::this_boot(),
+    })
+    .to_string()
+    .replace("\"LAUNCHER\"", launcher)
+}
+
+/// Runs `script` as a harness of `mark`'s turn, started through the real
+/// gate with this test as its launcher, and returns the gate's output.
+fn gated_harness(common: &Path, actor: &str, mark: &str, script: &str) -> std::process::Output {
+    use std::os::unix::process::CommandExt as _;
+    let record = mdkg_session::hooks::dir(common).join(format!("turns/{mark}.seam"));
+    fs::write(
+        &record,
+        seam_record(actor, mark, &std::process::id().to_string()),
+    )
+    .expect("record");
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .args(["agents", "turn", "gate"])
+        .arg(&record)
+        .arg(std::process::id().to_string())
+        .args(["--", "/bin/sh", "-c", script])
+        .process_group(0)
+        .output()
+        .expect("the gate runs");
+    let named: Value = serde_json::from_slice(&fs::read(&record).expect("record")).expect("json");
+    assert!(named["process"]["pid"].as_u64().is_some(), "{named}");
+    fs::remove_file(&record).expect("the runner's removal");
+    out
+}
+
+fn envelope(out: &std::process::Output) -> Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+        panic!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+#[test]
+fn the_turn_gate_starts_nothing_for_another_launcher() {
+    let (dir, repo) = make_repo(json!({}));
+    let common = mdkg_coord_sqlite::git::common_dir(&repo).expect("common");
+    let turns = mdkg_session::hooks::dir(&common).join("turns");
+    fs::create_dir_all(&turns).unwrap();
+    let record = turns.join("t-gate.seam");
+    let sentinel = dir.0.join("ran");
+    let gate = |launcher: u32| {
+        isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+            .args(["agents", "turn", "gate"])
+            .arg(&record)
+            .arg(launcher.to_string())
+            .args(["--", "/usr/bin/touch"])
+            .arg(&sentinel)
+            .output()
+            .expect("the gate runs")
+    };
+    // The record names another launcher than the gate's parent (this test).
+    fs::write(&record, seam_record("writer", "t-gate", "1")).unwrap();
+    let out = gate(std::process::id());
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+    assert!(!sentinel.exists(), "the harness never ran");
+    let left: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert!(left["process"].is_null(), "{left}");
+    // Its parent isn't the launcher it was told of.
+    fs::write(
+        &record,
+        seam_record("writer", "t-gate", &std::process::id().to_string()),
+    )
+    .unwrap();
+    let out = gate(1);
+    assert_eq!(out.status.code(), Some(125), "{out:?}");
+    assert!(!sentinel.exists(), "the harness never ran");
+    // Its launcher, recorded: it names itself, then runs the harness.
+    let out = gate(std::process::id());
+    assert!(out.status.success(), "{out:?}");
+    assert!(sentinel.exists());
+    let named: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert!(named["process"]["pid"].as_u64().is_some(), "{named}");
+    assert!(
+        !named["process"]["started"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty(),
+        "{named}"
+    );
+    // A harness that can't be started: the gate named itself, then takes
+    // its name back out, so the runner ends the turn not_started.
+    fs::write(
+        &record,
+        seam_record("writer", "t-gate", &std::process::id().to_string()),
+    )
+    .unwrap();
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .args(["agents", "turn", "gate"])
+        .arg(&record)
+        .arg(std::process::id().to_string())
+        .args(["--"])
+        .arg(dir.0.join("no-such-harness"))
+        .output()
+        .expect("the gate runs");
+    assert_eq!(out.status.code(), Some(127), "{out:?}");
+    let left: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert!(left["process"].is_null(), "{left}");
+    assert_eq!(left["actor"], "writer", "{left}");
+}
+
+#[test]
+fn an_in_turn_prepare_binds_to_its_nearest_harness_and_no_other() {
+    let (_dir, repo) = make_repo(json!({
+        "writer":{"harness":"claude","role":"worker","worktree":true,"reports_to":"lead"}
+    }));
+    let root = graph(&repo);
+    let common = mdkg_coord_sqlite::git::common_dir(&root).expect("common");
+    let context = |actor: &str| mdkg_session::hooks::TurnContext {
+        actor: actor.into(),
+        harness: mdkg_session::Harness::Claude,
+        session: Some("s".into()),
+        cwd: root.clone(),
+        starting_head: None,
+    };
+    // One launcher (this test, as `agents up` is) runs three live turns.
+    let _lead = mdkg_session::hooks::record_turn_context(&common, "turn-lead", &context("lead"))
+        .expect("lead's turn");
+    let _other = mdkg_session::hooks::record_turn_context(&common, "turn-other", &context("other"))
+        .expect("other's turn");
+    let _writer =
+        mdkg_session::hooks::record_turn_context(&common, "turn-writer", &context("writer"))
+            .expect("writer's turn");
+    let mdkg = env!("CARGO_BIN_EXE_mdkg");
+    let prepare = |as_: &str, mark: &str| {
+        format!(
+            "MDKG_RUN_TURN={mark} '{mdkg}' --root '{}' --as {as_} agents prepare writer --json",
+            root.display()
+        )
+    };
+    let refused = |out: &Value, rule: &str| {
+        assert_eq!(out["ok"], false, "{out}");
+        assert_eq!(out["diagnostics"][0]["code"], "run.turn_active", "{out}");
+        let message = out["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(message.contains(rule), "{rule}: {out}");
+        assert!(!repo.join(".git/mdkg/run/writer.json").exists(), "{out}");
+    };
+
+    // With no harness on its path, the launcher rule (option B): a launcher
+    // running several turns can't say which one the caller serves.
+    let out = envelope(
+        &isolated(Command::new("/bin/sh").args(["-c", &prepare("lead", "turn-lead")]))
+            .output()
+            .expect("sh"),
+    );
+    refused(&out, "runs another live turn too");
+
+    // The worker's own harness: bound to its turn, and refused as before.
+    let out = envelope(&gated_harness(
+        &common,
+        "writer",
+        "turn-writer",
+        &prepare("writer", "turn-writer"),
+    ));
+    refused(&out, "can't prepare its own worktree");
+
+    // A harness of another turn nested inside lead's (a worker its harness
+    // started) can't borrow lead's mark: its nearest harness is other's.
+    let inner = mdkg_session::hooks::dir(&common).join("turns/turn-other.seam");
+    let nested = format!(
+        "printf '%s' '{}' > '{inner}'; '{mdkg}' agents turn gate '{inner}' $$ -- /bin/sh -c \"{}\"",
+        seam_record("other", "turn-other", "'$$'"),
+        prepare("lead", "turn-lead").replace('"', "\\\""),
+        inner = inner.display(),
+    );
+    let out = envelope(&gated_harness(&common, "lead", "turn-lead", &nested));
+    refused(&out, "another turn than its turn mark names");
+    fs::remove_file(&inner).expect("inner record");
+
+    // The writer's harness writes a record with lead's actor and live mark
+    // naming a process it started, which a real gate verifies: that
+    // process isn't a child of lead's launcher, so it can't act as lead.
+    let forged = mdkg_session::hooks::dir(&common).join("turns/forged.seam");
+    let forging = format!(
+        "printf '%s' '{}' > '{forged}'; '{mdkg}' agents turn gate '{forged}' $$ -- /bin/sh -c \"{}\"",
+        seam_record("lead", "turn-lead", "'$$'"),
+        prepare("lead", "turn-lead").replace('"', "\\\""),
+        forged = forged.display(),
+    );
+    let out = envelope(&gated_harness(&common, "writer", "turn-writer", &forging));
+    refused(&out, "a harness its turn mark's launcher didn't start");
+    fs::remove_file(&forged).expect("forged record");
+
+    // Lead's own harness, beside the other live turns of its launcher: bound
+    // to lead's turn, it prepares the agent lead coordinates.
+    let out = envelope(&gated_harness(
+        &common,
+        "lead",
+        "turn-lead",
+        &prepare("lead", "turn-lead"),
+    ));
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(
+        out["data"]["cwd"].as_str().map(PathBuf::from),
+        Some(repo.join(".worktrees/writer"))
+    );
+}
+
+#[test]
+fn a_harness_its_supervisor_left_running_stays_inside_its_turn() {
+    use std::os::unix::process::CommandExt as _;
+    let (dir, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    fs::create_dir_all(root.join(".mdkg/agents")).unwrap();
+    fs::write(
+        root.join(".mdkg/agents/writer.json"),
+        json!({"schema":"mdkg.agent.v1","harness":"claude","role":"worker","worktree":true})
+            .to_string(),
+    )
+    .unwrap();
+    sh(&root, &["add", ".mdkg/agents/writer.json"]);
+    sh(&root, &["commit", "-qm", "configure writer"]);
+    ok(&root, "launcher", &["agents", "prepare", "writer"]);
+    let d = dir.0.join("signals");
+    fs::create_dir_all(&d).unwrap();
+    let harness = dir.0.join("orphan-harness.sh");
+    // It records its pid and the record as it saw it on its first
+    // instruction, waits, then lists mail as a person with its turn mark
+    // taken out, so only the turn's records can tell it's inside a turn.
+    let turns =
+        mdkg_session::hooks::dir(&mdkg_coord_sqlite::git::common_dir(&root).expect("common"))
+            .join("turns");
+    fs::write(
+        &harness,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = auth ]; then printf '%s\\n' '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}}'; exit 0; fi\n\
+             cat '{turns}'/*.seam > '{d}/record'\necho $$ > '{d}/pid'\ncat >/dev/null\n\
+             until [ -f '{d}/go' ]; do sleep 0.05; done\n\
+             /usr/bin/env -u MDKG_RUN_TURN -u MDKG_ACTOR '{mdkg}' --root '{root}' --as human:peer msg list --json > '{d}/list.json' 2> '{d}/list.err'\n\
+             : > '{d}/listed'\nuntil [ -f '{d}/exit' ]; do sleep 0.05; done\n\
+             printf '%s\\n' '{{\"type\":\"result\",\"result\":\"NO_REPLY\"}}'\n",
+            turns = turns.display(),
+            d = d.display(),
+            mdkg = env!("CARGO_BIN_EXE_mdkg"),
+            root = root.display(),
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&harness, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut supervisor = isolated(Command::new(env!("CARGO_BIN_EXE_mdkg")).current_dir(&root))
+        .args(["--root", root.to_str().unwrap(), "--as", "launcher"])
+        .args([
+            "agents", "up", "writer", "--once", "--prompt", "Wait.", "--json",
+        ])
+        .env("MDKG_RUN_CLAUDE", &harness)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("agents up");
+    let wait_for = |file: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !d.join(file).exists() {
+            assert!(std::time::Instant::now() < deadline, "no {file}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    wait_for("pid");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let pid: u32 = fs::read_to_string(d.join("pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // The gate named the harness before its first instruction ran.
+    let seen: Value = serde_json::from_slice(&fs::read(d.join("record")).unwrap()).unwrap();
+    assert_eq!(seen["process"]["pid"], pid, "{seen}");
+    assert_eq!(seen["process"]["group"], pid, "{seen}");
+    assert_eq!(seen["actor"], "writer", "{seen}");
+    let lstart = Command::new("/bin/ps")
+        .env("TZ", "UTC")
+        .env("LC_ALL", "C")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps");
+    assert_eq!(
+        seen["process"]["started"].as_str().map(str::trim),
+        Some(String::from_utf8_lossy(&lstart.stdout).trim()),
+        "{seen}"
+    );
+    // The supervisor's whole group, its group guard with it, killed: the
+    // harness, in a group of its own, runs on with no launcher.
+    let group = rustix::process::Pid::from_raw(supervisor.id() as i32).expect("pid");
+    rustix::process::kill_process_group(group, rustix::process::Signal::KILL).expect("killed");
+    let _ = supervisor.wait();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let alive = |pid: u32| {
+        rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid as i32).expect("pid"))
+            .is_ok()
+    };
+    assert!(alive(pid), "the orphaned harness still runs");
+    fs::write(d.join("go"), "").unwrap();
+    wait_for("listed");
+    let listed = fs::read_to_string(d.join("list.json")).unwrap();
+    let listed: Value = serde_json::from_str(&listed).unwrap_or_else(|_| {
+        panic!(
+            "{listed}\n{}",
+            fs::read_to_string(d.join("list.err")).unwrap_or_default()
+        )
+    });
+    assert_eq!(listed["ok"], false, "{listed}");
+    assert_eq!(
+        listed["diagnostics"][0]["code"], "run.turn_active",
+        "{listed}"
+    );
+    // The same person, outside the harness, lists.
+    let out = ok(&root, "human:peer", &["msg", "list"]);
+    assert_eq!(out["ok"], true, "{out}");
+    // Those checks only read: the orphan's record and marker stay.
+    let seams = || -> Vec<std::path::PathBuf> {
+        fs::read_dir(&turns)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "seam"))
+            .collect()
+    };
+    let orphan = seams();
+    assert_eq!(orphan.len(), 1, "{orphan:?}");
+    let marker = turns.join(format!("{}.json", seen["mark"].as_str().expect("mark")));
+    assert!(marker.is_file(), "{}", marker.display());
+    fs::write(d.join("exit"), "").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while alive(pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!alive(pid));
+    // The next supervisor of the actor finds that turn gone and removes its
+    // record and marker before its own turn starts: its harness sees only
+    // its own record.
+    for f in ["pid", "record", "listed"] {
+        fs::remove_file(d.join(f)).unwrap();
+    }
+    // The killed turn is interrupted: the operator resumes it first.
+    ok(&root, "launcher", &["agents", "resume", "writer"]);
+    let restarted = isolated(Command::new(env!("CARGO_BIN_EXE_mdkg")).current_dir(&root))
+        .args(["--root", root.to_str().unwrap(), "--as", "launcher"])
+        .args([
+            "agents", "up", "writer", "--once", "--prompt", "Again.", "--json",
+        ])
+        .env("MDKG_RUN_CLAUDE", &harness)
+        .output()
+        .expect("agents up again");
+    let again: u32 = fs::read_to_string(d.join("pid"))
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&restarted.stdout)))
+        .trim()
+        .parse()
+        .unwrap();
+    let seen: Value = serde_json::from_slice(&fs::read(d.join("record")).unwrap())
+        .expect("only the restarted turn's record");
+    assert_eq!(seen["process"]["pid"], again, "{seen}");
+    assert_ne!(again, pid);
+    assert!(!orphan[0].exists(), "{}", orphan[0].display());
+    assert!(!marker.exists(), "{}", marker.display());
+    assert!(seams().is_empty(), "{:?}", seams());
+}
+
+#[test]
+fn each_harness_and_a_launch_wrapper_start_after_their_record_and_a_setsid_tool_stays_in_the_turn()
+{
+    use std::os::unix::fs::PermissionsExt;
+    let (scratch, repo) = make_repo(json!({}));
+    let root = graph(&repo);
+    let common = mdkg_coord_sqlite::git::common_dir(&root).expect("common");
+    let turns_dir = mdkg_session::hooks::dir(&common).join("turns");
+    let wrapper = fake_wrapper(&scratch.0);
+    let home = scratch.0.join("home");
+    fs::create_dir_all(home.join(".codex")).expect("home");
+    for (harness, role) in [
+        ("claude", "reviewer"),
+        ("codex", "reviewer"),
+        ("opencode", "worker"),
+    ] {
+        let agent = format!("g-{harness}");
+        ok(
+            &root,
+            "launcher",
+            &[
+                "agents",
+                "add",
+                &agent,
+                "--harness",
+                harness,
+                "--role",
+                role,
+            ],
+        );
+        for wrapped in [false, true] {
+            let config = home.join(".config/mdkg/config.json");
+            if wrapped {
+                user_wrapper(&scratch.0, &wrapper);
+            } else {
+                let _ = fs::remove_file(&config);
+            }
+            let out = scratch.0.join(format!("{harness}-{wrapped}"));
+            fs::create_dir_all(&out).unwrap();
+            // On the turn's first instruction: the record as it is, its own
+            // pid, then a tool in a session of its own that a person's
+            // command runs in, its turn mark taken out. Not on the checks
+            // before the turn: Claude's auth status, OpenCode's preflight.
+            let stub = scratch.0.join(format!("stub-{harness}.sh"));
+            fs::write(
+                &stub,
+                format!(
+                    "#!/bin/sh\no='{out}'\n\
+                     case \"$1\" in auth|--version|serve|api) exec '{fake}' \"$@\";; esac\n\
+                     if [ -n \"$MDKG_RUN_TURN\" ] && [ ! -f \"$o/pid\" ]; then\n\
+                     cat '{turns}'/*.seam > \"$o/record\"; echo $$ > \"$o/pid\"\n\
+                     /usr/bin/env -u MDKG_RUN_TURN -u MDKG_ACTOR /usr/bin/perl -MPOSIX -e \
+                     'POSIX::setsid() > 0 or die \"setsid: $!\"; print STDERR getpgrp(), \"\\n\"; exec @ARGV or die' \
+                     '{mdkg}' --root '{root}' --as human:peer msg list --json > \"$o/list.json\" 2> \"$o/list.err\"\n\
+                     fi\nexec '{fake}' \"$@\"\n",
+                    out = out.display(),
+                    turns = turns_dir.display(),
+                    mdkg = env!("CARGO_BIN_EXE_mdkg"),
+                    root = root.display(),
+                    fake = fixture(&format!("fake-{harness}.sh")).display(),
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+            send(&repo, &agent, "gated request", None);
+            let run = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+                .current_dir(&root)
+                .arg("--root")
+                .arg(&root)
+                .args([
+                    "--as", "launcher", "agents", "up", &agent, "--once", "--json",
+                ])
+                .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", home.join(".config"))
+                .env("XDG_DATA_HOME", home.join(".local/share"))
+                .env("CODEX_HOME", home.join(".codex"))
+                .env("MDKG_RUN_CLAUDE", &stub)
+                .env("MDKG_RUN_CODEX", &stub)
+                .env("MDKG_RUN_OPENCODE", &stub)
+                .output()
+                .expect("agents up");
+            let label = format!("{harness}, wrapped: {wrapped}");
+            assert_eq!(
+                run.status.code(),
+                Some(0),
+                "{label}: {}{}",
+                String::from_utf8_lossy(&run.stdout),
+                String::from_utf8_lossy(&run.stderr)
+            );
+            let pid: u32 = fs::read_to_string(out.join("pid"))
+                .unwrap_or_else(|_| panic!("{label}: the harness never ran"))
+                .trim()
+                .parse()
+                .unwrap();
+            // The gate named the process before its first instruction ran:
+            // the harness itself, or the wrapper that execs it.
+            let seen: Value = serde_json::from_slice(&fs::read(out.join("record")).unwrap())
+                .unwrap_or_else(|e| panic!("{label}: one record: {e}"));
+            assert_eq!(seen["actor"], agent.as_str(), "{label}: {seen}");
+            assert_eq!(seen["harness"], harness, "{label}: {seen}");
+            assert_eq!(seen["process"]["pid"], pid, "{label}: {seen}");
+            assert_eq!(seen["process"]["group"], pid, "{label}: {seen}");
+            assert!(
+                seen["process"]["started"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()),
+                "{label}: {seen}"
+            );
+            // The tool left the harness's group, and is still inside its turn.
+            let err = fs::read_to_string(out.join("list.err")).unwrap();
+            let group: u32 = err
+                .lines()
+                .next()
+                .and_then(|l| l.trim().parse().ok())
+                .unwrap_or_else(|| panic!("{label}: {err}"));
+            assert_ne!(group, pid, "{label}");
+            let listed: Value = serde_json::from_slice(&fs::read(out.join("list.json")).unwrap())
+                .unwrap_or_else(|e| panic!("{label}: {e}: {err}"));
+            assert_eq!(listed["ok"], false, "{label}: {listed}");
+            assert_eq!(
+                listed["diagnostics"][0]["code"], "run.turn_active",
+                "{label}: {listed}"
+            );
+            // The runner removed its record at the turn's end.
+            let left: Vec<_> = fs::read_dir(&turns_dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|x| x == "seam"))
+                .collect();
+            assert!(left.is_empty(), "{label}: {left:?}");
+        }
+    }
 }
 
 #[test]
@@ -6804,7 +9761,7 @@ fn authority_fields_definition_writes_require_an_outside_turn_person() {
             .args(["--root", root.to_str().unwrap(), "--as", "orchestrator"])
             .args(args)
             .arg("--json")
-            .env(mdkg_run::profile::TURN_MARK, "fixture-turn")
+            .env(mdkg_ops::caller::TURN_MARK, "fixture-turn")
             .output()
             .unwrap();
         serde_json::from_slice(&out.stdout).unwrap()
@@ -6962,7 +9919,7 @@ fn authority_fields_cannot_be_laundered_through_a_dirty_definition() {
             "ordinary edit",
             "--json",
         ])
-        .env(mdkg_run::profile::TURN_MARK, "fixture-turn")
+        .env(mdkg_ops::caller::TURN_MARK, "fixture-turn")
         .output()
         .unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -7005,7 +9962,7 @@ fn authority_fields_null_native_overrides_allow_ordinary_turn_edits() {
                 .args(["--as", "worker"])
                 .args(args)
                 .arg("--json")
-                .env(mdkg_run::profile::TURN_MARK, "fixture-turn")
+                .env(mdkg_ops::caller::TURN_MARK, "fixture-turn")
                 .output()
                 .unwrap();
             serde_json::from_slice(&out.stdout).unwrap()
@@ -7040,4 +9997,1112 @@ fn authority_fields_null_native_overrides_allow_ordinary_turn_edits() {
             before
         );
     }
+}
+
+/// A worker whose worktree is switched to another branch is refused at
+/// every wake of its supervisor (`agents up --once` with no names runs the
+/// supervisor's own loop once): `agents status` shows the refusal with its code and time,
+/// the first refused wake sends one fault to `reports_to` and the next
+/// doesn't, and an admitted turn ends it.
+#[test]
+fn a_refused_wake_shows_in_status_and_sends_one_fault() {
+    let (_dir, repo) = make_repo(json!({"writer":{"harness":"claude","role":"worker",
+        "worktree":true,"reports_to":"boss"}}));
+    let root = graph(&repo);
+    let prepared = ok(&root, "launcher", &["agents", "prepare", "writer"]);
+    let cwd = PathBuf::from(prepared["data"]["cwd"].as_str().unwrap());
+    sh(&cwd, &["switch", "-q", "-c", "side"]);
+    let status = |name: &str| -> Value {
+        let out = ok(&root, "launcher", &["agents", "status", "--no-probe"]);
+        out["data"]["agents"]
+            .as_array()
+            .expect("agents")
+            .iter()
+            .find(|a| a["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} in {out}"))
+    };
+    let faults = || -> Vec<Value> {
+        let inbox = ok(
+            &root,
+            "boss",
+            &["msg", "inbox", "--all", "--kind", "fault", "--no-mark"],
+        );
+        inbox["data"]["messages"]
+            .as_array()
+            .expect("messages")
+            .clone()
+    };
+    send(&root, "writer", "First wake", None);
+    let (_, events) = up(&repo, &[]);
+    let turn = turns(&events, "writer");
+    assert_eq!(turn.len(), 1, "{events:?}");
+    let first = status("writer");
+    let refused = &first["refused"];
+    assert_eq!(refused["code"], "run.branch_refused", "{first}");
+    assert_eq!(refused["count"], 1, "{first}");
+    assert!(refused["since"].as_str().is_some_and(|t| !t.is_empty()));
+    assert_eq!(refused["since"], refused["at"]);
+    let sent = faults();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["sender"], "mdkg:supervisor");
+    let data = &sent[0]["parts"][1]["data"];
+    assert_eq!(data["code"], "run.branch_refused", "{data}");
+    assert_eq!(data["agent"], "writer");
+    assert!(
+        data["suggested"]
+            .as_str()
+            .is_some_and(|s| s.contains("agents status writer")
+                && s.starts_with("`git switch agent/writer` in this worktree")),
+        "{data}"
+    );
+    // The same refusal again: counted, not re-sent.
+    send(&root, "writer", "Second wake", None);
+    up(&repo, &[]);
+    let second = status("writer");
+    assert_eq!(second["refused"]["count"], 2, "{second}");
+    assert_eq!(second["refused"]["since"], refused["since"]);
+    assert_eq!(faults().len(), 1);
+    // Back on its own branch, the next wake is admitted: the refusal is
+    // gone from status, and no new fault is sent.
+    sh(&cwd, &["switch", "-q", "agent/writer"]);
+    send(&root, "writer", "Third wake", None);
+    let (code, events) = up(&repo, &[]);
+    assert_eq!(code, 0, "{events:?}");
+    let admitted = status("writer");
+    assert!(admitted.get("refused").is_none(), "{admitted}");
+    assert_eq!(faults().len(), 1);
+}
+
+/// `agents status --json` shows each login's last limit reading: one per
+/// login kept (a Claude reading, a Codex refusal), and a login the agents
+/// use with none kept, null with why. Never read from a harness's files.
+#[test]
+fn status_shows_the_last_limit_reading_per_login() {
+    let (_dir, repo) = make_repo(json!({
+        "rev": {"harness": "claude", "role": "reviewer"},
+        "cx": {"harness": "codex", "role": "reviewer"},
+        "oc": {"harness": "opencode", "role": "reviewer"},
+    }));
+    let root = graph(&repo);
+    let limits = repo.join(".git/mdkg/run/limits");
+    fs::create_dir_all(&limits).unwrap();
+    let claude = json!({"login": "claude", "harness": "claude", "agent": "rev", "turn": 5,
+        "at": "2026-11-10T05:37:00.000Z", "reached": false,
+        "reading": {"window": "weekly", "used_pct": 29.0, "reset_at": "2026-11-17T06:00:00.000Z",
+            "status": "allowed_warning", "reason": null,
+            "windows": [{"window": "five_hour", "used_pct": 1.0,
+                "reset_at": "2026-11-10T07:10:00.000Z", "status": "allowed"}]}});
+    let codex = json!({"login": "codex", "harness": "codex", "agent": "cx", "turn": 2,
+        "at": "2026-11-10T05:38:00.000Z", "reached": true,
+        "reading": {"window": null, "used_pct": null, "reset_at": null, "status": "rejected",
+            "windows": [], "reason": "Codex's limit error gives no window, used_pct, reset_at"}});
+    fs::write(limits.join("claude.json"), claude.to_string()).unwrap();
+    fs::write(limits.join("codex.json"), codex.to_string()).unwrap();
+    let status = ok(&root, "launcher", &["agents", "status", "--no-probe"]);
+    let got = status["data"]["limits"].as_array().expect("limits");
+    let logins: Vec<&str> = got.iter().map(|l| l["login"].as_str().unwrap()).collect();
+    assert_eq!(logins, ["claude", "codex", "opencode"], "{got:?}");
+    assert_eq!(got[0]["last"], claude);
+    assert!(got[0]["reason"].is_null());
+    assert_eq!(got[1]["last"], codex);
+    assert!(got[2]["last"].is_null());
+    assert!(
+        got[2]["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("OpenCode")),
+        "{got:?}"
+    );
+    assert!(status["data"].get("limit_problems").is_none());
+    // The text form names each login's reading on a line.
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(&root)
+        .args(["agents", "status", "--no-probe"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("limit claude: weekly 29% used, resets 2026-11-17T06:00:00.000Z (allowed_warning; rev turn 5"),
+        "{text}"
+    );
+    assert!(
+        text.contains("limit codex: unnamed window (reached; cx turn 2"),
+        "{text}"
+    );
+}
+
+/// `agents events`: the kinds of every event in the log, and the page.
+fn lifecycle(root: &Path) -> (Vec<String>, Value) {
+    let page = ok(root, "launcher", &["agents", "events", "--limit", "1000"]);
+    assert_eq!(page["schema"], "mdkg.agents.events.v1", "{page}");
+    let kinds = page["data"]["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .map(|e| {
+            let agent = e["agent"]
+                .as_str()
+                .map_or(String::new(), |a| format!(":{a}"));
+            format!("{}{agent}", e["event"].as_str().expect("event"))
+        })
+        .collect();
+    (kinds, page["data"].clone())
+}
+
+/// `msg watch --from-start`'s first `n` supervisor events, within a
+/// minute.
+fn supervisor_stream(root: &Path, n: usize) -> Vec<Value> {
+    use std::io::BufRead as _;
+    let mut watch = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(root)
+        .args([
+            "--as",
+            "launcher",
+            "msg",
+            "watch",
+            "--from-start",
+            "--types",
+            "mdkg.supervisor.*",
+            "--json",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("msg watch");
+    let stdout = watch.stdout.take().expect("watch stdout");
+    let (tx, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut events = Vec::new();
+    while events.len() < n {
+        let line = lines
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the stream's supervisor events within a minute");
+        let event: Value = serde_json::from_str(&line).expect("an event");
+        if event["type"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("mdkg.supervisor."))
+        {
+            events.push(event);
+        }
+    }
+    watch.kill().ok();
+    watch.wait().ok();
+    events
+}
+
+#[test]
+fn a_supervisor_run_replays_as_lifecycle_events_from_a_cursor() {
+    let (_scratch, repo) = make_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
+    let root = graph(&repo);
+    let (kinds, _) = lifecycle(&root);
+    assert!(kinds.is_empty(), "{kinds:?}");
+    send(&repo, "rev", "inspect once", None);
+    let (code, events) = up(&repo, &["rev"]);
+    assert_eq!(code, 0, "{events:?}");
+    let (kinds, page) = lifecycle(&root);
+    // One run, in order: no event of another supervisor in between.
+    let expected = [
+        "started",
+        "idle:rev",
+        "turn_started:rev",
+        "turn_ended:rev",
+        "exited:rev",
+        "stopped",
+    ];
+    let mut at = 0;
+    for kind in &kinds {
+        if at < expected.len() && kind == expected[at] {
+            at += 1;
+        }
+    }
+    assert_eq!(at, expected.len(), "{kinds:?}");
+    let all = page["events"].as_array().expect("events");
+    let started = all
+        .iter()
+        .find(|e| e["event"] == "started")
+        .expect("started");
+    let id = started["supervisor_id"].as_str().expect("id");
+    assert!(all.iter().all(|e| e["supervisor_id"] == id), "{page}");
+    assert!(
+        all.iter()
+            .all(|e| e["incarnation"] == started["incarnation"]),
+        "{page}"
+    );
+    let revisions: Vec<u64> = all
+        .iter()
+        .map(|e| e["revision"].as_u64().expect("rev"))
+        .collect();
+    assert!(revisions.windows(2).all(|w| w[0] < w[1]), "{revisions:?}");
+    let turn = all
+        .iter()
+        .find(|e| e["event"] == "turn_ended")
+        .expect("turn");
+    assert_eq!(turn["turn"], 1, "{turn}");
+    // A good turn has no failure, so no cause.
+    assert!(
+        turn.get("cause").is_none() && turn.get("reason").is_none(),
+        "{turn}"
+    );
+    // Its start and end name the same turn, by the id its index names.
+    let started_turn = all
+        .iter()
+        .find(|e| e["event"] == "turn_started")
+        .expect("turn started");
+    let turn_id = started_turn["turn_id"].as_str().expect("a turn id");
+    assert_eq!(turn["turn_id"], turn_id, "{turn}");
+    assert!(
+        index_lines(&repo, "rev")
+            .iter()
+            .any(|l| l["turn_id"] == turn_id),
+        "the turn index names {turn_id}"
+    );
+    let exited = all.iter().find(|e| e["event"] == "exited").expect("exited");
+    assert_eq!(exited["reason"], "once", "{exited}");
+    assert_eq!(page["open"], json!([]), "a clean stop ends the incarnation");
+
+    // The coordinator's event stream carries the same events, in the same
+    // order, at the same places in the log: one source.
+    let streamed = supervisor_stream(&root, all.len());
+    let same: Vec<(String, u64, Value)> = all
+        .iter()
+        .map(|e| {
+            (
+                format!("mdkg.supervisor.{}", e["event"].as_str().expect("event")),
+                e["seq"].as_u64().expect("seq"),
+                e["revision"].clone(),
+            )
+        })
+        .collect();
+    let seen: Vec<(String, u64, Value)> = streamed
+        .iter()
+        .map(|e| {
+            let seq = e["cursor"]
+                .as_str()
+                .and_then(|c| c.split('.').nth(3))
+                .and_then(|s| s.parse().ok())
+                .expect("a stream cursor");
+            (
+                e["type"].as_str().expect("type").to_string(),
+                seq,
+                e["data"]["revision"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(seen, same, "{streamed:?}");
+    assert!(
+        streamed
+            .iter()
+            .filter(|e| e["data"]["agent"] == "rev")
+            .all(|e| e["subjects"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|s| s == "/v1/agents/rev"))),
+        "{streamed:?}"
+    );
+
+    // A cursor reads on from where the page ended: nothing new yet, then
+    // only the next run's events.
+    let cursor = page["cursor"].as_str().expect("cursor").to_string();
+    let next = ok(&root, "launcher", &["agents", "events", "--after", &cursor]);
+    assert_eq!(next["data"]["events"], json!([]), "{next}");
+    assert_eq!(next["data"]["cursor"], cursor.as_str());
+    up(&repo, &["rev"]);
+    let next = ok(&root, "launcher", &["agents", "events", "--after", &cursor]);
+    let first = &next["data"]["events"][0];
+    assert_eq!(first["event"], "started", "{next}");
+    // A run with no new mail: whatever turn it starts, an end that names a
+    // turn id names one the turn index holds, so a reader can fetch it.
+    let index = index_lines(&repo, "rev");
+    for e in next["data"]["events"].as_array().expect("events") {
+        if (e["event"] == "turn_ended" || e["event"] == "refused")
+            && let Some(id) = e["turn_id"].as_str()
+        {
+            assert!(
+                index.iter().any(|l| l["turn_id"] == id),
+                "{e} names {id}, not indexed"
+            );
+        }
+    }
+    assert_ne!(first["supervisor_id"], id, "{next}");
+    assert_eq!(next["data"]["reset"], false);
+    assert!(next["data"].get("gap").is_none() && next["data"].get("log_id").is_none());
+
+    let (code, bad) = mdkg(&root, "launcher", &["agents", "events", "--after", "nope"]);
+    assert_ne!(code, 0, "{bad}");
+    let (code, bad) = mdkg(&root, "launcher", &["agents", "events", "--limit", "0"]);
+    assert_ne!(code, 0, "{bad}");
+}
+
+/// `retry: backoff`: a turn the provider overloaded keeps its mail, and the
+/// supervisor runs it again on the schedule, with no newer mail, recording
+/// the plan as `retry_scheduled` with its cause and time.
+#[test]
+fn a_turn_the_provider_overloaded_runs_again_on_the_backoff_schedule() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::{Duration, Instant};
+    let (scratch, repo) = make_repo(json!({"rev": {"harness": "claude", "role": "reviewer",
+        "policy": {"retry": {"kind": "backoff", "delays_secs": [1]}}}}));
+    let root = graph(&repo);
+    // The first turn fails as Claude does on a 529; later ones, and the
+    // login check, run.
+    let wrapper = scratch.0.join("overloaded-once.sh");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *stream-json*)\n  if [ ! -e '{marker}' ]; then\n    : > '{marker}'\n    echo '{result}'\n    exit 1\n  fi;;\nesac\nexec '{fake}' \"$@\"\n",
+            marker = scratch.0.join("failed-once").display(),
+            result = r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}"#,
+            fake = fixture("fake-claude.sh").display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let id = send(&repo, "rev", "inspect once", None);
+    let stderr = scratch.0.join("up.err");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    isolated(&mut command)
+        .current_dir(&root)
+        .arg("--root")
+        .arg(&root)
+        .args(["--as", "launcher", "agents", "up", "rev"])
+        .args(["--max-turns", "2", "--wait", "1", "--json"])
+        .env("MDKG_RUN_CLAUDE", &wrapper)
+        .stdout(fs::File::create(scratch.0.join("up.out")).unwrap())
+        .stderr(fs::File::create(&stderr).unwrap());
+    let mut child = Group::spawn(&mut command, &scratch.0);
+    // The failed turn's own pause (30 s), then the retry.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        if let Some(status) = child.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no retry: {:?} {}",
+            lifecycle(&root).1,
+            fs::read_to_string(&stderr).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(
+        status.success(),
+        "{status}: {} {}",
+        fs::read_to_string(scratch.0.join("up.out")).unwrap_or_default(),
+        fs::read_to_string(&stderr).unwrap_or_default()
+    );
+    let (kinds, page) = lifecycle(&root);
+    let rev: Vec<&str> = kinds
+        .iter()
+        .map(String::as_str)
+        .filter(|k| k.ends_with(":rev") && !k.starts_with("idle"))
+        .collect();
+    assert_eq!(
+        rev,
+        [
+            "turn_started:rev",
+            "turn_ended:rev",
+            "retry_scheduled:rev",
+            "turn_started:rev",
+            "turn_ended:rev",
+            "exited:rev"
+        ],
+        "{page}"
+    );
+    let events = page["events"].as_array().expect("events");
+    let ended: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["event"] == "turn_ended")
+        .collect();
+    assert_eq!(ended[0]["cause"], "provider_5xx", "{page}");
+    assert!(ended[1].get("cause").is_none(), "{page}");
+    let planned = events
+        .iter()
+        .find(|e| e["event"] == "retry_scheduled")
+        .expect("retry");
+    assert_eq!(planned["reason"], "provider_5xx", "{planned}");
+    assert_eq!(planned["cause"], "provider_5xx", "{planned}");
+    assert_eq!(planned["turn"], ended[0]["turn"], "{planned}");
+    let after = planned["retry_at_ms"].as_u64().expect("retry_at_ms")
+        - planned["at_ms"].as_u64().expect("at_ms");
+    // The plan is read before the log stamps its event.
+    assert!((900..2000).contains(&after), "{planned}");
+    // The retry answered the mail the failed turn left unacked.
+    let inbox = ok(&root, "rev", &["msg", "inbox"]);
+    assert!(!inbox.to_string().contains(&id), "still unacked: {inbox}");
+    // The retry probed its login, and its success left no probe held.
+    let common = git_text(
+        &root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let gate: Value = serde_json::from_slice(
+        &fs::read(Path::new(&common).join("mdkg/run/retry/claude.json")).expect("gate"),
+    )
+    .expect("gate JSON");
+    assert!(gate.get("probe").is_none(), "{gate}");
+    assert!(gate.get("waiting").is_none(), "{gate}");
+}
+
+/// The diagnostic codes of an envelope.
+fn codes_of(envelope: &Value) -> Vec<String> {
+    envelope["diagnostics"]
+        .as_array()
+        .map(|ds| {
+            ds.iter()
+                .filter_map(|d| d["code"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `agents events` run in the background, its stdout read a line at a time.
+struct EventsReader {
+    child: std::process::Child,
+    /// Each line with the wall-clock time the reader thread got it.
+    lines: std::sync::mpsc::Receiver<(std::time::SystemTime, String)>,
+}
+
+/// `agents events --json <args>` under the test's isolation and `env`.
+fn events_command(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    isolated(&mut command)
+        .current_dir(root)
+        .arg("--root")
+        .arg(root)
+        .args(["--as", "launcher", "agents", "events", "--json"])
+        .args(args)
+        .envs(env.iter().copied())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    command
+}
+
+impl EventsReader {
+    fn spawn(root: &Path, args: &[&str]) -> Self {
+        Self::spawn_with(root, args, &[])
+    }
+
+    fn spawn_with(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Self {
+        Self::spawn_command(events_command(root, args, env))
+    }
+
+    fn spawn_command(mut command: Command) -> Self {
+        use std::io::BufRead as _;
+        let mut child = command.spawn().expect("spawn agents events");
+        let stdout = child.stdout.take().expect("stdout");
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send((std::time::SystemTime::now(), line)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { child, lines }
+    }
+
+    /// The next line, as one envelope on one line.
+    fn next(&self, within: std::time::Duration) -> Value {
+        let (_, line) = self.lines.recv_timeout(within).expect("a page in time");
+        let page: Value = serde_json::from_str(&line).expect("one envelope a line");
+        common::conforms_envelope(&page);
+        assert_eq!(page["schema"], "mdkg.agents.events.v1", "{page}");
+        page
+    }
+
+    /// The whole output, once the command ends: a one-shot envelope, with
+    /// when its last line arrived.
+    fn answer_at(&self, within: std::time::Duration) -> (Value, std::time::SystemTime) {
+        let deadline = std::time::Instant::now() + within;
+        let mut out = String::new();
+        let mut at = std::time::SystemTime::now();
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok((when, line)) => {
+                    at = when;
+                    out.push_str(&line);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(e) => panic!("no answer in time ({e}): {out}"),
+            }
+        }
+        let page: Value = serde_json::from_str(&out).expect("an envelope");
+        common::conforms_envelope(&page);
+        (page, at)
+    }
+
+    /// Pages until one holds an event of `kind`; the last page read.
+    fn until(&self, kind: &str) -> Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let page = self.next(left);
+            assert_eq!(page["ok"], true, "{page}");
+            if page["data"]["events"]
+                .as_array()
+                .is_some_and(|es| es.iter().any(|e| e["event"] == kind))
+            {
+                return page;
+            }
+        }
+    }
+}
+
+impl Drop for EventsReader {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+    }
+}
+
+#[test]
+fn a_wait_answers_when_an_event_lands_and_an_idle_one_at_its_end() {
+    use std::time::{Duration, Instant};
+    let (_scratch, repo) = make_short_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
+    let root = graph(&repo);
+    up(&repo, &["rev"]);
+    let (_, page) = lifecycle(&root);
+    let cursor = page["cursor"].as_str().expect("cursor").to_string();
+
+    // Nothing after the cursor: the wait blocks until the next run's first
+    // event, which rings it, well before the wait's end.
+    let waiter = EventsReader::spawn(&root, &["--after", &cursor, "--wait", "30"]);
+    std::thread::sleep(Duration::from_millis(500));
+    up(&repo, &["rev"]);
+    let (answer, arrived) = waiter.answer_at(Duration::from_secs(40));
+    assert_eq!(answer["ok"], true, "{answer}");
+    // Within a second of the append, by the event's own time: the ring,
+    // not the safety poll (30 s) or the wait's end.
+    let appended = std::time::UNIX_EPOCH
+        + Duration::from_millis(
+            answer["data"]["events"][0]["at_ms"]
+                .as_u64()
+                .expect("at_ms"),
+        );
+    let took = arrived.duration_since(appended).unwrap_or_default();
+    assert!(
+        took < Duration::from_secs(1),
+        "{took:?} after the append: {answer}"
+    );
+    assert_eq!(
+        codes_of(&answer),
+        Vec::<String>::new(),
+        "the doorbell armed: {answer}"
+    );
+    let events = answer["data"]["events"].as_array().expect("events");
+    assert_eq!(events[0]["event"], "started", "{answer}");
+    assert_eq!(answer["data"]["reset"], false);
+
+    // Nothing lands: the page answers empty once the wait is over.
+    let (_, page) = lifecycle(&root);
+    let cursor = page["cursor"].as_str().expect("cursor").to_string();
+    let asked = Instant::now();
+    let idle = ok(
+        &root,
+        "launcher",
+        &["agents", "events", "--after", &cursor, "--wait", "2"],
+    );
+    assert!(asked.elapsed() >= Duration::from_secs(2), "{idle}");
+    assert_eq!(idle["data"]["events"], json!([]), "{idle}");
+    assert_eq!(idle["data"]["cursor"], cursor.as_str());
+    assert_eq!(codes_of(&idle), Vec::<String>::new(), "{idle}");
+
+    for bad in [
+        &["agents", "events", "--wait", "601"][..],
+        &["agents", "events", "--wait", "5", "--follow"][..],
+    ] {
+        let (code, out) = mdkg_out(&root, "launcher", bad);
+        assert_ne!(code, 0, "{bad:?}: {out}");
+    }
+}
+
+/// A follower whose reader closes stdout while nothing happens ends at its
+/// next look (here a short safety poll), without writing (review of
+/// bf091593, F1).
+#[test]
+fn an_idle_follower_ends_when_its_reader_closes_stdout() {
+    use std::io::BufRead as _;
+    use std::time::{Duration, Instant};
+    let (_scratch, repo) = make_short_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
+    let root = graph(&repo);
+    let mut child = events_command(&root, &["--follow"], &[("MDKG_WAKE_SAFETY_MS", "500")])
+        .spawn()
+        .expect("spawn agents events");
+    let mut stdout = std::io::BufReader::new(child.stdout.take().expect("stdout"));
+    let mut first = String::new();
+    stdout.read_line(&mut first).expect("the first page");
+    let page: Value = serde_json::from_str(&first).expect("an envelope");
+    assert_eq!(page["ok"], true, "{page}");
+    drop(stdout);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().ok();
+            child.wait().ok();
+            panic!("the follower kept waiting after its reader left");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status:?}");
+}
+
+/// SIGTERM and SIGINT stop a follower at once (its subscription's stop),
+/// and it exits cleanly, whether it follows the lifecycle log or an
+/// agent's turns.
+#[test]
+fn a_follower_stops_at_once_on_sigterm_or_sigint() {
+    use std::io::BufRead as _;
+    use std::time::{Duration, Instant};
+    let (_scratch, repo) = make_short_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
+    let root = graph(&repo);
+    let logs = |root: &Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        isolated(&mut command)
+            .current_dir(root)
+            .arg("--root")
+            .arg(root)
+            .args([
+                "--as", "launcher", "agents", "logs", "rev", "--follow", "--json",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        command
+    };
+    for signal in [rustix::process::Signal::TERM, rustix::process::Signal::INT] {
+        for (which, mut command) in [
+            ("events", events_command(&root, &["--follow"], &[])),
+            ("logs", logs(&root)),
+        ] {
+            let mut child = command.spawn().expect("spawn a follower");
+            let mut stdout = std::io::BufReader::new(child.stdout.take().expect("stdout"));
+            // Its first line (a page, or the agent's state) comes after it
+            // listens for signals.
+            let mut first = String::new();
+            stdout.read_line(&mut first).expect("the first line");
+            assert!(!first.is_empty(), "{which} {signal:?}: no first line");
+            let pid = rustix::process::Pid::from_raw(child.id() as i32).expect("pid");
+            let sent = Instant::now();
+            rustix::process::kill_process(pid, signal).expect("signal");
+            let status = loop {
+                if let Some(status) = child.try_wait().expect("try_wait") {
+                    break status;
+                }
+                if sent.elapsed() > Duration::from_secs(10) {
+                    child.kill().ok();
+                    child.wait().ok();
+                    panic!("{which} {signal:?}: the follower kept following");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert!(status.success(), "{which} {signal:?}: {status:?}");
+            assert!(
+                sent.elapsed() < Duration::from_secs(2),
+                "{which} {signal:?}: stopped after {:?}",
+                sent.elapsed()
+            );
+        }
+    }
+}
+
+/// A follower writing to a device (`/dev/null`, which macOS's `poll`
+/// answers with `POLLNVAL`) is no closed reader: it lives past its safety
+/// polls (review 2 of d3245756).
+#[test]
+fn a_follower_writing_to_dev_null_keeps_following() {
+    use std::time::Duration;
+    let (_scratch, repo) = make_short_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
+    let root = graph(&repo);
+    let null = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("/dev/null");
+    let mut child = events_command(&root, &["--follow"], &[("MDKG_WAKE_SAFETY_MS", "300")])
+        .stdout(null)
+        .spawn()
+        .expect("spawn agents events");
+    std::thread::sleep(Duration::from_secs(3));
+    let ended = child.try_wait().expect("try_wait");
+    child.kill().ok();
+    child.wait().ok();
+    assert_eq!(ended, None, "the follower ended writing to /dev/null");
+}
+
+/// GIDLE R1 and R3 (task-01a1dcbb): an idle stream operation, served by
+/// the CLI's one stream dispatcher on an mdkg-api subscription (`agents
+/// events --follow`), with the machine's defaults, writes nothing for a
+/// minute, starts no process and takes no timed wake: no reader look, no
+/// safety poll, no stop look. Children are counted three ways: from the
+/// OS (every child, however started: [`common::children`]), by mdkg's
+/// spawn tally (`MDKG_SPAWN_TALLY`), and by a `git` shim first on its PATH.
+/// A lifecycle event still reaches it, and SIGTERM, which rings its
+/// waiter's socket, stops it at once with exit 0.
+#[test]
+fn an_idle_follower_takes_no_timed_wake_and_starts_no_process() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    let (scratch, repo) = make_short_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
+    let root = graph(&repo);
+    let real_git = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .expect("git on PATH");
+    let shim = scratch.0.join("shim");
+    fs::create_dir(&shim).expect("shim folder");
+    let log = scratch.0.join("git-starts.log");
+    fs::write(
+        shim.join("git"),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            real_git.display()
+        ),
+    )
+    .expect("shim");
+    fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755)).expect("shim mode");
+    let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(
+        &std::env::var_os("PATH").expect("PATH"),
+    )))
+    .expect("PATH");
+    let counts = scratch.0.join("follow-counts.json");
+    let tally = scratch.0.join("follow.tally");
+    fs::write(&tally, b"").expect("tally");
+    let mut command = events_command(&root, &["--follow"], &[]);
+    command
+        .env("PATH", path)
+        .env("MDKG_TEST_WATCH_COUNTS", &counts)
+        .env("MDKG_SPAWN_TALLY", &tally)
+        .env_remove("MDKG_WAKE_SAFETY_MS")
+        .env_remove("MDKG_WAKE");
+    let mut follower = EventsReader::spawn_command(command);
+    // Its first page comes once it listens for signals.
+    let first = follower.next(Duration::from_secs(30));
+    assert_eq!(first["data"]["events"], json!([]), "{first}");
+    let started = fs::read_to_string(&log).unwrap_or_default();
+    let tallied = fs::read(&tally).expect("tally");
+    common::children::assert_counted();
+    let before = common::children::of(follower.child.id());
+    assert_eq!(before.live, Vec::<u32>::new(), "a child at the start");
+    // The idle minute: no page at all.
+    let idle = follower.lines.recv_timeout(Duration::from_secs(60));
+    assert!(
+        matches!(idle, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+        "an idle follower wrote {idle:?}"
+    );
+    assert_eq!(
+        common::children::of(follower.child.id()),
+        before,
+        "the idle follower started a child"
+    );
+    assert_eq!(
+        fs::read(&tally).expect("tally"),
+        tallied,
+        "mdkg's spawn tally moved"
+    );
+    assert_eq!(
+        fs::read_to_string(&log).unwrap_or_default(),
+        started,
+        "the idle follower started git"
+    );
+    // A lifecycle event still reaches it.
+    up(&repo, &["rev"]);
+    follower.until("stopped");
+    let pid = rustix::process::Pid::from_raw(follower.child.id() as i32).expect("pid");
+    let sent = Instant::now();
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).expect("signal");
+    let status = loop {
+        if let Some(status) = follower.child.try_wait().expect("try_wait") {
+            break status;
+        }
+        assert!(
+            sent.elapsed() < Duration::from_secs(10),
+            "the follower kept following after SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status:?}");
+    assert!(
+        sent.elapsed() < Duration::from_secs(2),
+        "stopped after {:?}",
+        sent.elapsed()
+    );
+    let counts: Value =
+        serde_json::from_str(&fs::read_to_string(&counts).expect("the follower's counts"))
+            .expect("counts JSON");
+    for timed in ["safety_polls", "deadlines", "stop_looks"] {
+        assert_eq!(counts[timed], 0, "{timed}: {counts}");
+    }
+    assert!(counts["rings"].as_u64() >= Some(1), "{counts}");
+}
+
+/// The OS child count the idle tests rely on sees a child that ran and
+/// was reaped, and one still alive, whatever path started it.
+#[test]
+fn the_child_count_sees_a_reaped_child_and_a_live_one() {
+    common::children::assert_counted();
+}
+
+/// A follower whose doorbell can't arm says so on a page at once, not at
+/// the end of its hour-long slice (review of bf091593, F2).
+#[test]
+fn a_polling_follower_says_so_at_once() {
+    let (_scratch, repo) = make_short_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
+    let root = graph(&repo);
+    let follower = EventsReader::spawn_with(&root, &["--follow"], &[("MDKG_WAKE", "poll")]);
+    let first = follower.next(std::time::Duration::from_secs(30));
+    assert_eq!(first["ok"], true, "{first}");
+    let said = follower.next(std::time::Duration::from_secs(10));
+    assert_eq!(
+        codes_of(&said),
+        vec!["msg.wake_polling".to_string()],
+        "{said}"
+    );
+    assert_eq!(said["data"]["events"], json!([]), "{said}");
+}
+
+#[test]
+fn a_follower_prints_each_page_as_it_lands_and_resumes_from_its_cursor() {
+    let (_scratch, repo) = make_short_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
+    let root = graph(&repo);
+    let follower = EventsReader::spawn(&root, &["--follow"]);
+    // Nothing recorded yet: the first page is empty, and says so at once.
+    let first = follower.next(std::time::Duration::from_secs(30));
+    assert_eq!(first["data"]["events"], json!([]), "{first}");
+    up(&repo, &["rev"]);
+    let ended = follower.until("stopped");
+    assert_eq!(
+        codes_of(&ended),
+        Vec::<String>::new(),
+        "the doorbell armed: {ended}"
+    );
+    let cursor = ended["data"]["cursor"]
+        .as_str()
+        .expect("cursor")
+        .to_string();
+    up(&repo, &["rev"]);
+    let next = follower.until("stopped");
+    let seqs: Vec<u64> = next["data"]["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .map(|e| e["seq"].as_u64().expect("seq"))
+        .collect();
+    // The event stream's cursor: `c1.<store>.<generation>.<seq>.<hash>`.
+    let after: u64 = cursor
+        .split('.')
+        .nth(3)
+        .expect("cursor")
+        .parse()
+        .expect("seq");
+    assert!(
+        seqs.iter().all(|s| *s > after),
+        "only new events: {seqs:?} after {after}"
+    );
+    let last = next["data"]["cursor"].as_str().expect("cursor").to_string();
+    drop(follower);
+
+    // Started again with its last cursor, a follower reads on from there.
+    let again = EventsReader::spawn(&root, &["--follow", "--after", &last]);
+    let resumed = again.next(std::time::Duration::from_secs(30));
+    assert_eq!(resumed["data"]["events"], json!([]), "{resumed}");
+    assert_eq!(resumed["data"]["cursor"], last.as_str());
+    assert_eq!(resumed["data"]["reset"], false);
+    drop(again);
+
+    // A store started again since: the old cursor reads as a reset.
+    for file in ["coord.sqlite", "coord.sqlite-wal", "coord.sqlite-shm"] {
+        fs::remove_file(repo.join(".git/mdkg").join(file)).ok();
+    }
+    up(&repo, &["rev"]);
+    let reset = EventsReader::spawn(&root, &["--follow", "--after", &last]);
+    let page = reset.next(std::time::Duration::from_secs(30));
+    assert_eq!(page["data"]["reset"], true, "{page}");
+    assert_eq!(page["data"]["events"][0]["event"], "started", "{page}");
+}
+
+#[test]
+fn a_killed_supervisor_reads_as_gone_until_the_next_one_records_it_vanished() {
+    use std::time::{Duration, Instant};
+    let (scratch, repo) = make_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
+    let root = graph(&repo);
+    // The same invocation both times: the killed one's progress is resumed.
+    let watch = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        isolated(&mut command)
+            .current_dir(&root)
+            .arg("--root")
+            .arg(&root)
+            .args([
+                "--as", "launcher", "agents", "up", "rev", "--wait", "1", "--json",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        Group::spawn(&mut command, &scratch.0)
+    };
+    let mut group = watch();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let id = loop {
+        let (kinds, page) = lifecycle(&root);
+        if kinds.iter().any(|k| k == "idle:rev") {
+            break page["events"][0]["supervisor_id"]
+                .as_str()
+                .expect("id")
+                .to_string();
+        }
+        assert!(Instant::now() < deadline, "never idle: {kinds:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let (_, page) = lifecycle(&root);
+    assert_eq!(page["open"][0]["supervisor_id"], id.as_str(), "{page}");
+    assert_eq!(page["open"][0]["live"], true, "{page}");
+    // A waiter at the log's end, with a short safety poll: the killed
+    // supervisor appends nothing, so nothing rings, and the safety poll
+    // finds it gone. That is no missed ring (review 2 of f3a4edae).
+    let cursor = page["cursor"].as_str().expect("cursor").to_string();
+    let waiter = EventsReader::spawn_with(
+        &root,
+        &["--after", &cursor, "--wait", "30"],
+        &[("MDKG_WAKE_SAFETY_MS", "300")],
+    );
+    std::thread::sleep(Duration::from_secs(1));
+
+    // Killed outright: it records nothing more.
+    let pid = rustix::process::Pid::from_raw(group.child.id() as i32).expect("pid");
+    rustix::process::kill_process_group(pid, rustix::process::Signal::KILL).expect("kill");
+    group.child.wait().expect("reaped");
+    let (answer, _) = waiter.answer_at(Duration::from_secs(25));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["data"]["events"], json!([]), "{answer}");
+    assert_eq!(answer["data"]["open"][0]["live"], false, "{answer}");
+    assert_eq!(codes_of(&answer), Vec::<String>::new(), "{answer}");
+    let (kinds, page) = lifecycle(&root);
+    assert!(
+        !kinds.iter().any(|k| k == "stopped" || k == "vanished"),
+        "{kinds:?}"
+    );
+    assert_eq!(page["open"][0]["supervisor_id"], id.as_str(), "{page}");
+    assert_eq!(page["open"][0]["live"], false, "gone: {page}");
+    // The read wrote nothing.
+    assert_eq!(lifecycle(&root).0, kinds);
+
+    // The next supervisor removes the stale record and says what it saw.
+    let _next = watch();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let page = loop {
+        let (kinds, page) = lifecycle(&root);
+        if kinds.iter().any(|k| k == "vanished") {
+            break page;
+        }
+        assert!(Instant::now() < deadline, "never vanished: {kinds:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let all = page["events"].as_array().expect("events");
+    let vanished = all
+        .iter()
+        .find(|e| e["event"] == "vanished")
+        .unwrap_or_else(|| panic!("{page}"));
+    assert_eq!(vanished["supervisor_id"], id.as_str());
+    assert!(vanished.get("incarnation").is_none(), "{vanished}");
+    // Only the new supervisor is open now, and it's live.
+    let open = page["open"].as_array().expect("open");
+    assert!(
+        open.iter().all(|o| o["supervisor_id"] != id.as_str()),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_drain_reads_as_draining_when_it_is_asked_for_and_on_sigterm() {
+    use std::time::{Duration, Instant};
+    let (scratch, repo) = make_repo(json!({"rev": {"harness":"claude", "role":"reviewer"}}));
+    let root = graph(&repo);
+    let watch = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        isolated(&mut command)
+            .current_dir(&root)
+            .arg("--root")
+            .arg(&root)
+            .args([
+                "--as", "launcher", "agents", "up", "rev", "--wait", "1", "--json",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        Group::spawn(&mut command, &scratch.0)
+    };
+    // The events after `cursor`, once `until` is among them.
+    let after = |cursor: Option<&str>, until: &str| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let mut args = vec!["agents", "events", "--limit", "1000"];
+            if let Some(cursor) = cursor {
+                args.extend(["--after", cursor]);
+            }
+            let page = ok(&root, "launcher", &args);
+            let events = page["data"]["events"].as_array().expect("events").clone();
+            let kind = |e: &Value| {
+                let agent = e["agent"]
+                    .as_str()
+                    .map_or(String::new(), |a| format!(":{a}"));
+                format!("{}{agent}", e["event"].as_str().expect("event"))
+            };
+            if events.iter().any(|e| kind(e) == until) {
+                return (events, page["data"]["cursor"].as_str().map(str::to_string));
+            }
+            assert!(Instant::now() < deadline, "never {until}: {page}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let position = |events: &[Value], event: &str, agent: Option<&str>| {
+        events
+            .iter()
+            .position(|e| e["event"] == event && e["agent"].as_str() == agent)
+            .unwrap_or_else(|| panic!("no {event}: {events:?}"))
+    };
+
+    // `agents stop` records the drain when it asks for it.
+    let mut first = watch();
+    after(None, "idle:rev");
+    let out = ok(
+        &root,
+        "launcher",
+        &["agents", "stop", "rev", "--drain", "--wait", "30"],
+    );
+    assert_eq!(out["data"]["agents"][0]["state"], "stopped", "{out}");
+    let (events, cursor) = after(None, "stopped");
+    let draining = position(&events, "draining", Some("rev"));
+    let exited = position(&events, "exited", Some("rev"));
+    assert!(draining < exited, "{events:?}");
+    let asked = &events[draining];
+    assert_eq!(asked["reason"], "requested", "{asked}");
+    assert!(asked.get("incarnation").is_none(), "the stop's: {asked}");
+    let started = &events[position(&events, "started", None)];
+    assert_eq!(asked["supervisor_id"], started["supervisor_id"], "{asked}");
+    assert_eq!(asked["pid"], started["pid"], "{asked}");
+    assert_eq!(events[exited]["reason"], "drained", "{events:?}");
+    first.child.wait().expect("reaped");
+
+    // SIGTERM: the supervisor records its drain before its agents exit.
+    let mut second = watch();
+    after(cursor.as_deref(), "idle:rev");
+    let pid = rustix::process::Pid::from_raw(second.child.id() as i32).expect("pid");
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).expect("term");
+    second.child.wait().expect("reaped");
+    let (events, _) = after(cursor.as_deref(), "stopped");
+    let draining = position(&events, "draining", None);
+    let exited = position(&events, "exited", Some("rev"));
+    assert!(draining < exited, "{events:?}");
+    assert_eq!(events[draining]["reason"], "signal", "{events:?}");
+    assert!(events[draining]["incarnation"].is_string(), "its own");
+    assert_eq!(events[exited]["reason"], "signal", "{events:?}");
 }

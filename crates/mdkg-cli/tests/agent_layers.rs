@@ -786,6 +786,69 @@ fn optional_naming_authority_overrides_are_refused_without_leaking_values() {
     }
 }
 
+/// A lane's goal is read only from its committed definition: a user or
+/// local layer that sets or changes it is refused, as for the other
+/// graph-owned fields, so `config show --effective` never shows a goal
+/// the actor doesn't pull from.
+#[test]
+fn optional_layers_cannot_set_or_change_a_committed_agents_goal() {
+    let f = Fixture::new();
+    f.ok(&[
+        "agents",
+        "add",
+        "worker",
+        "--harness",
+        "codex",
+        "--role",
+        "worker",
+        "--goal",
+        "goal-1",
+    ]);
+    f.ok(&[
+        "agents",
+        "add",
+        "other",
+        "--harness",
+        "claude",
+        "--role",
+        "worker",
+    ]);
+    for (name, layer) in [
+        ("worker", "local"),
+        ("worker", "user"),
+        ("other", "local"),
+        ("other", "user"),
+    ] {
+        let value = json!({"agents":{name:{"goal":"goal-other"}}});
+        if layer == "user" {
+            f.optional(&value, &json!({}));
+        } else {
+            f.optional(&json!({}), &value);
+        }
+        for args in [
+            vec!["agents", "status"],
+            vec!["config", "show", "--effective"],
+        ] {
+            let out = f.cli(&f.graph, &args);
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "{name} {layer} {args:?}: {out:?}"
+            );
+            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                report["diagnostics"][0]["code"], "run.authority_override",
+                "{name} {layer} {args:?}: {report}"
+            );
+            let message = report["diagnostics"][0]["message"].as_str().unwrap();
+            assert!(message.contains("changes committed goal"), "{message}");
+        }
+    }
+    f.optional(&json!({}), &json!({}));
+    let out = f.cli(&f.graph, &["agents", "status"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+}
+
 #[test]
 fn late_turn_diagnostics_are_redacted_in_both_formats() {
     let f = Fixture::new();
@@ -887,4 +950,69 @@ fn completed_turns_redact_dropped_rule_warnings_in_both_formats() {
         }
     }
     assert_eq!(fs::read(source).unwrap(), before);
+}
+
+/// `agents use-key` quotes no configured credential, on either interface:
+/// a local `effort` override holding one fails the config's validation,
+/// and the CLI's and the MCP tool's replies show it redacted (P2CLI-AGENTS-2
+/// review 1 F1).
+#[test]
+fn use_key_redacts_a_configured_credential_on_the_cli_and_over_mcp() {
+    let f = Fixture::new();
+    f.ok(&[
+        "agents",
+        "add",
+        "worker",
+        "--harness",
+        "claude",
+        "--role",
+        "worker",
+    ]);
+    let credential = format!("sk-{}", "example".repeat(5));
+    f.optional(
+        &json!({}),
+        &json!({"agents":{"worker":{"effort": credential}}}),
+    );
+    let out = f.cli(&f.graph, &["agents", "use-key", "worker", "--json"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    for stream in [&out.stdout, &out.stderr] {
+        assert!(
+            !String::from_utf8_lossy(stream).contains(&credential),
+            "the CLI exposed the credential: {out:?}"
+        );
+    }
+    let cli: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(cli["ok"], false, "{cli}");
+
+    let mut server = f
+        .command(env!("CARGO_BIN_EXE_mdkg"), &f.graph)
+        .args(["--as", "fixture", "mcp"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start mcp");
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "agents_use_key", "arguments": {"agent": "worker"}},
+    });
+    {
+        use std::io::Write as _;
+        let mut stdin = server.stdin.take().expect("stdin");
+        writeln!(stdin, "{call}").expect("send the call");
+    }
+    let out = server.wait_with_output().expect("mcp output");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stdout.contains(&credential), "MCP exposed it: {stdout}");
+    assert!(!stderr.contains(&credential), "MCP exposed it: {stderr}");
+    let reply: Value = stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["id"] == 1)
+        .unwrap_or_else(|| panic!("no reply: {stdout} {stderr}"));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(stdout.contains("[redacted]"), "{stdout}");
 }

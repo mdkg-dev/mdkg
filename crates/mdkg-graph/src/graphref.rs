@@ -18,6 +18,10 @@ use serde_json::Value;
 use crate::config::Config;
 use crate::{GraphError, committed, refwrite};
 
+mod lookup;
+use lookup::lookup_with;
+pub use lookup::{CommittedGraphConfig, lookup_config_file_in};
+
 /// An error with a stable `graph.*` code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
@@ -99,7 +103,8 @@ pub struct GraphRef {
     /// `mdkg.mainRef` as configured, normalized to a full ref: the config
     /// value only. Anchoring, integration and the protected list read this.
     pub main_ref: Option<String>,
-    /// `$MDKG_MAIN_REF` when set, else [`GraphRef::main_ref`]: worktree
+    /// The request's main-ref override (the CLI's `$MDKG_MAIN_REF`
+    /// outside a request) when set, else [`GraphRef::main_ref`]: worktree
     /// bases and reports only, never authority.
     pub main_ref_base: Option<String>,
     /// `mdkg.graph.sync.pushDelay`, default 120 s.
@@ -204,13 +209,41 @@ impl GraphRef {
         lock_mode: refwrite::LockMode,
         graph_root: &str,
     ) -> Result<refwrite::RefWriter, Error> {
+        self.writer_with(repo, lock_mode, graph_root, true)
+    }
+
+    /// [`GraphRef::writer`] for binding a command to the graph cache: its
+    /// lock, its catch-up and its reads. It starts no git process and
+    /// reads no environment, since it skips the up-front check that the
+    /// graph ref can be written, which reads the user's git configuration
+    /// with git. Every write it makes runs that check first (a replay, a
+    /// prepare, a publish), so a graph ref that can't be written is
+    /// refused at the write, never read past.
+    pub fn binder(
+        &self,
+        repo: &Path,
+        lock_mode: refwrite::LockMode,
+    ) -> Result<refwrite::RefWriter, Error> {
+        self.writer_with(repo, lock_mode, "", false)
+    }
+
+    fn writer_with(
+        &self,
+        repo: &Path,
+        lock_mode: refwrite::LockMode,
+        graph_root: &str,
+        checked: bool,
+    ) -> Result<refwrite::RefWriter, Error> {
         checked_root(graph_root)?;
         check_all_folders(&common_config(repo, &self.common)?)?;
-        let writer =
-            refwrite::RefWriter::open(repo, &self.name, self.main_ref.as_deref(), lock_mode)?
-                .trusted()
-                .with_dirs(self.root_dirs())
-                .with_graph_root(graph_root);
+        let open = match checked {
+            true => refwrite::RefWriter::open,
+            false => refwrite::RefWriter::open_unchecked,
+        };
+        let writer = open(repo, &self.name, self.main_ref.as_deref(), lock_mode)?
+            .trusted()
+            .with_dirs(self.root_dirs())
+            .with_graph_root(graph_root);
         let Some(tip) = writer.tip()? else {
             return Err(Error::new(
                 "graph.ref_missing",
@@ -478,7 +511,7 @@ impl GraphRef {
         }
         let dir = refwrite::graph_dir(&self.common)?;
         std::fs::remove_file(dir.join("creating.json"))?;
-        std::fs::File::open(&dir)?.sync_all()?;
+        mdkg_format::fs::sync_dir(&dir)?;
         Ok(())
     }
 
@@ -537,21 +570,12 @@ impl GraphRef {
                 format!("{} doesn't carry graph {graph_id}", self.name),
             ));
         }
+        // Each record is written in-process under git's `config.lock` and
+        // flushed, with the folder, before the next (GITCONFIGW).
         let file = self.common.join("config");
         let set = |key: String, value: &str| -> Result<(), Error> {
-            let out = mdkg_git::command(repo)
-                .arg("config")
-                .arg("--file")
-                .arg(&file)
-                .args([key.as_str(), value])
-                .run(None)?;
-            if !out.status.success() {
-                return Err(Error::new(
-                    "graph.io",
-                    format!("couldn't record {key} (exit {:?})", out.status.code()),
-                ));
-            }
-            Ok(())
+            mdkg_git::config::set(&file, &key, value)
+                .map_err(|e| Error::new("graph.io", format!("couldn't record {key}: {e}")))
         };
         // `.dir` and `.root` first: the id is only ever registered with its
         // folder and root (orchestrator #8321).
@@ -564,13 +588,11 @@ impl GraphRef {
         if !root.is_empty() {
             set(format!("mdkg.graph.{graph_id}.root"), &root)?;
         }
-        set(format!("mdkg.graph.{graph_id}.ref"), &self.name)?;
         // The records are durable before the intent goes.
-        std::fs::File::open(&file)?.sync_all()?;
-        std::fs::File::open(&self.common)?.sync_all()?;
+        set(format!("mdkg.graph.{graph_id}.ref"), &self.name)?;
         let dir = refwrite::graph_dir(&self.common)?;
         match std::fs::remove_file(dir.join("creating.json")) {
-            Ok(()) => std::fs::File::open(&dir)?.sync_all()?,
+            Ok(()) => mdkg_format::fs::sync_dir(&dir)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
@@ -698,7 +720,7 @@ fn create_intent(dir: &Path, bytes: &[u8]) -> Result<(), Error> {
     }
     match result {
         Ok(()) => {
-            std::fs::File::open(dir)?.sync_all()?;
+            mdkg_format::fs::sync_dir(dir)?;
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(Error::new(
@@ -779,8 +801,8 @@ fn resolve_from(
             "mdkg.graph.ref must differ from mdkg.mainRef",
         ));
     }
-    let main_ref_base = match std::env::var("MDKG_MAIN_REF") {
-        Ok(v) if !v.is_empty() => Some(main_ref_name(repo, &v)?),
+    let main_ref_base = match mdkg_git::main_ref_override() {
+        Some(v) if !v.is_empty() => Some(main_ref_name(repo, &v)?),
         _ => main_ref.clone(),
     };
     let remote = match keys.get("mdkg.graph.remote") {
@@ -1162,6 +1184,21 @@ pub struct Authority {
     /// `.mdkg/agents/*.json`, then inline `agents.<name>` entries of the
     /// config that no file replaces (`defaults` excluded).
     pub definitions: BTreeMap<String, Def>,
+    /// The agents named at this commit. Empty from a config-only read
+    /// ([`lookup_config_in`]); [`lookup_config_agents_in`] lists them
+    /// without checking any definition, so `definitions` stays empty there.
+    pub agents: Box<AgentNames>,
+}
+
+/// The agents an [`Authority`] names, read without checking any definition.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AgentNames {
+    /// Each defined agent's name, files and inline entries alike.
+    pub defined: std::collections::BTreeSet<String>,
+    /// Every name a definition gives as its `reports_to`, or
+    /// `orchestrator` for one that gives none (the parser's default). A
+    /// definition that can't be read or parsed adds none.
+    pub reports_to: std::collections::BTreeSet<String>,
 }
 
 /// One agent definition, as committed.
@@ -1175,6 +1212,9 @@ pub struct Def {
 
 /// A definition file's cap, as `mdkg_run::orchestration::agent` reads it.
 pub const DEFINITION_CAP: u64 = 1024 * 1024;
+/// The `reports_to` an agent definition without one gets (the definition
+/// parser's default in the runner crate).
+const DEFAULT_REPORTS_TO: &str = "orchestrator";
 
 /// The authority at the graph tip. In checkout mode it's the HEAD commit of
 /// the registered graph checkout (`mdkg.graph.<id>.worktree`), else the
@@ -1195,7 +1235,16 @@ pub fn authority_in(repo: &Path, graph_root: &str) -> Result<Authority, Error> {
     authority_with(repo, &root, &common, &keys, Read::Whole)
 }
 
-/// [`authority_in`] from a config snapshot already read.
+/// The graph folder at `graph_root` an authority read uses: `.mdkg`
+/// unless the clone records another (`mdkg.graph.<id>.dir`), from one
+/// snapshot of the common config, as [`authority_in`] settles it.
+pub fn dir_in(repo: &Path, graph_root: &str) -> Result<String, Error> {
+    let root = checked_root(graph_root)?;
+    let common = mdkg_git::common_dir(repo)?;
+    let keys = common_config(repo, &common)?;
+    dir_for(&keys, &root)
+}
+
 /// How much of an authority snapshot a read parses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
@@ -1206,6 +1255,10 @@ enum Read {
     /// (orchestrator, 2026-11-02, #15433). Commit selection and identity
     /// checks are the same.
     ConfigOnly,
+    /// The config, with each agent's name and `reports_to` but no checked
+    /// definition: mail's recipient check, which a broken definition must
+    /// not refuse either.
+    ConfigAndAgents,
 }
 
 fn authority_with(
@@ -1314,101 +1367,24 @@ pub fn lookup_config_in(repo: &Path, graph_root: &str) -> Result<Lookup, Error> 
     lookup_with(repo, graph_root, Read::ConfigOnly)
 }
 
-fn lookup_with(repo: &Path, graph_root: &str, read: Read) -> Result<Lookup, Error> {
-    // The root is checked before any probe: a bad spelling is an error,
-    // never absence. One config snapshot for the whole lookup (Terra
-    // #8516, #8551).
-    let root = checked_root(graph_root)?;
-    let common = mdkg_git::common_dir(repo)?;
-    let keys = common_config(repo, &common)?;
-    // The folder at this root is settled before any absence is decided
-    // (Terra #9705).
-    let dir = dir_for(&keys, &root)?;
-    if resolve_from(repo, common.clone(), &keys)?.is_none() {
-        // A checkout record anywhere registers the clone; a `.root` record
-        // only for the root it names (Opus #8729), so a partial record is a
-        // refusal at its own root and never hides absence elsewhere.
-        let registered = keys.iter().any(|(k, v)| {
-            k.starts_with("mdkg.graph.")
-                && (k.ends_with(".worktree") || (k.ends_with(".root") && normalize_root(v) == root))
-        });
-        if !registered {
-            let Some(head) = rev(repo, "HEAD")? else {
-                // Unborn only when proven: HEAD is a symbolic ref to a
-                // branch that doesn't exist yet (Terra #6964). A HEAD
-                // naming a missing or unreadable commit is an error.
-                return if unborn(repo)? {
-                    Ok(Lookup::Absent(Absent::Unborn))
-                } else {
-                    Err(Error::new("graph.io", "HEAD names a commit git can't read"))
-                };
-            };
-            // Every folder on the way to the graph folder must be a real
-            // folder at HEAD: a committed link or file there is an error,
-            // never "no graph" (Terra #7885).
-            let mut path = String::new();
-            let graph = if root.is_empty() {
-                dir
-            } else {
-                format!("{root}/{dir}")
-            };
-            for part in graph.split('/') {
-                if !path.is_empty() {
-                    path.push('/');
-                }
-                path.push_str(part);
-                match head_entry(repo, &head, &path)? {
-                    None => return Ok(Lookup::Absent(Absent::NoGraphConfig)),
-                    Some(kind) if kind == "tree" => {}
-                    Some(kind) => {
-                        return Err(Error::new(
-                            "graph.config_invalid",
-                            format!("{path} is a {kind} at HEAD, not a folder"),
-                        ));
-                    }
-                }
-            }
-            let config = head_entry(repo, &head, &format!("{graph}/config.json"))?;
-            let v2 = head_entry(repo, &head, &format!("{graph}/graph.json"))?;
-            if config.is_none() && v2.is_none() {
-                return Ok(Lookup::Absent(Absent::NoGraphConfig));
-            }
-        }
-    }
-    authority_with(repo, &root, &common, &keys, read).map(Lookup::Found)
+/// [`lookup_config_in`], also listing the agents committed beside the
+/// config ([`Authority::agents`]) through
+/// the same object reader. No definition is checked, so `definitions`
+/// stays empty and a broken one doesn't refuse the lookup.
+pub fn lookup_config_agents_in(repo: &Path, graph_root: &str) -> Result<Lookup, Error> {
+    lookup_with(repo, graph_root, Read::ConfigAndAgents)
 }
 
 /// The type of HEAD's entry at `path` (`blob`, `tree`, `commit`), or `None`
 /// when a successful listing shows none. Any git failure is an error,
 /// never absence.
 fn head_entry(repo: &Path, head: &str, path: &str) -> Result<Option<String>, Error> {
-    let out = mdkg_git::command(repo)
-        .args([
-            "--literal-pathspecs",
-            "ls-tree",
-            "-z",
-            "--full-tree",
-            "--end-of-options",
-            head,
-            "--",
-            path,
-        ])
-        .run(None)?;
-    if !out.status.success() {
-        return Err(Error::new(
+    mdkg_git::tree_entry_kind(repo, head, path).map_err(|e| {
+        Error::new(
             "graph.io",
-            format!(
-                "git couldn't list {path} at HEAD (exit {:?})",
-                out.status.code()
-            ),
-        ));
-    }
-    let Some(entry) = out.stdout.split(|b| *b == 0).find(|e| !e.is_empty()) else {
-        return Ok(None);
-    };
-    let entry = String::from_utf8_lossy(entry);
-    let kind = entry.split_whitespace().nth(1).unwrap_or_default();
-    Ok(Some(kind.to_owned()))
+            format!("git couldn't list {path} at HEAD ({e})"),
+        )
+    })
 }
 
 /// The graph ref's tip, refusing a missing or symbolic ref
@@ -1421,10 +1397,7 @@ pub fn tip(repo: &Path, graph: &GraphRef) -> Result<String, Error> {
 }
 
 fn fresh_tip(repo: &Path, graph: &GraphRef) -> Result<String, Error> {
-    let symbolic = mdkg_git::command(repo)
-        .args(["symbolic-ref", "-q", &graph.name])
-        .run(None)?;
-    if symbolic.status.success() {
+    if mdkg_git::symbolic_ref(repo, &graph.name)?.is_some() {
         return Err(Error::new(
             "graph.ref_invalid",
             format!("{} must not be a symbolic ref", graph.name),
@@ -1443,58 +1416,26 @@ fn fresh_tip(repo: &Path, graph: &GraphRef) -> Result<String, Error> {
 
 /// Whether HEAD is a symbolic ref to a branch with no ref yet.
 fn unborn(repo: &Path) -> Result<bool, Error> {
-    let out = mdkg_git::command(repo)
-        .args(["symbolic-ref", "-q", "HEAD"])
-        .run(None)?;
-    match out.status.code() {
-        Some(0) => {}
-        // Detached: not unborn.
-        Some(1) => return Ok(false),
-        code => {
-            return Err(Error::new(
-                "graph.io",
-                format!("git couldn't read HEAD (exit {code:?})"),
-            ));
-        }
-    }
-    // The exact name: only git's terminating newline is removed, and a
-    // name that isn't UTF-8 is refused rather than altered (Terra #7885).
-    let mut raw = out.stdout;
-    if raw.last() == Some(&b'\n') {
-        raw.pop();
-    }
-    let branch = String::from_utf8(raw)
-        .map_err(|_| Error::new("graph.io", "HEAD names a branch whose name isn't UTF-8"))?;
+    // Detached: not unborn. The exact name: a name that isn't UTF-8 is
+    // refused rather than altered (Terra #7885).
+    let Some(branch) = mdkg_git::symbolic_ref(repo, "HEAD")
+        .map_err(|e| Error::new("graph.io", format!("git couldn't read HEAD ({e})")))?
+    else {
+        return Ok(false);
+    };
     // Only a branch can be unborn; HEAD naming any other missing ref is a
     // broken checkout.
     if !branch.starts_with("refs/heads/") {
         return Ok(false);
     }
-    // Listed with ref paranoia, and any warning (git reports a torn or
-    // garbage ref only on stderr, exit 0) is an error (Opus #7843).
-    let out = mdkg_git::command(repo)
-        .env("GIT_REF_PARANOIA", "1")
-        .args([
-            "for-each-ref",
-            "--format=%(refname)",
-            "--end-of-options",
-            branch.as_str(),
-        ])
-        .run(None)?;
-    if !out.status.success() || !out.stderr.is_empty() {
-        return Err(Error::new(
+    // Read with ref paranoia: a torn or garbage ref is an error (Opus
+    // #7843), and a descendant like `<branch>/x` isn't the branch itself.
+    let exists = mdkg_git::ref_exists(repo, &branch).map_err(|e| {
+        Error::new(
             "graph.io",
-            format!(
-                "git couldn't list {branch} cleanly (exit {:?})",
-                out.status.code()
-            ),
-        ));
-    }
-    // A descendant like `<branch>/x` isn't the branch itself.
-    let exists = out
-        .stdout
-        .split(|b| *b == b'\n')
-        .any(|line| line == branch.as_bytes());
+            format!("git couldn't list {branch} cleanly ({e})"),
+        )
+    })?;
     Ok(!exists)
 }
 
@@ -1502,38 +1443,18 @@ fn unborn(repo: &Path) -> Result<bool, Error> {
 /// doesn't exist (Terra #7266): a name that exists but whose object git
 /// can't read as a commit is an error, never absence.
 fn rev(repo: &Path, name: &str) -> Result<Option<String>, Error> {
-    let peeled = format!("{name}^{{commit}}");
-    let out = mdkg_git::command(repo)
-        .args([
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            peeled.as_str(),
-        ])
-        .run(None)?;
-    match out.status.code() {
-        Some(0) => return Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())),
-        Some(1) => {}
-        code => {
-            return Err(Error::new(
-                "graph.io",
-                format!("git couldn't resolve {name} (exit {code:?})"),
-            ));
-        }
+    let resolve = |spec: &str| {
+        mdkg_git::rev_verify(repo, spec)
+            .map_err(|e| Error::new("graph.io", format!("git couldn't resolve {name} ({e})")))
+    };
+    if let Some(commit) = resolve(&format!("{name}^{{commit}}"))? {
+        return Ok(Some(commit));
     }
-    let out = mdkg_git::command(repo)
-        .args(["rev-parse", "--verify", "--quiet", "--end-of-options", name])
-        .run(None)?;
-    match out.status.code() {
-        Some(1) => Ok(None),
-        Some(0) => Err(Error::new(
+    match resolve(name)? {
+        None => Ok(None),
+        Some(_) => Err(Error::new(
             "graph.io",
             format!("{name} names an object git can't read as a commit"),
-        )),
-        code => Err(Error::new(
-            "graph.io",
-            format!("git couldn't resolve {name} (exit {code:?})"),
         )),
     }
 }
@@ -1961,8 +1882,10 @@ fn read_at_dir(
     dir: &str,
     read: Read,
 ) -> Result<Authority, Error> {
-    // A config-only read never looks at `agents/`: one oversized, linked
-    // or malformed definition file can't refuse it (Terra #15629).
+    // A config-only read never looks at `agents/`, and a config-and-agents
+    // read checks nothing there: one oversized, linked or malformed
+    // definition file can't refuse either (Terra #15629).
+    let mut listed = Vec::new();
     let (config_file, files) = match read {
         Read::Whole => {
             committed::authority_files_dir(repo, commit, graph_root, dir, DEFINITION_CAP)?
@@ -1971,6 +1894,17 @@ fn read_at_dir(
             committed::config_file_dir(repo, commit, graph_root, dir)?,
             Vec::new(),
         ),
+        Read::ConfigAndAgents => {
+            let (config, agents) = committed::config_file_and_agents_dir(
+                repo,
+                commit,
+                graph_root,
+                dir,
+                DEFINITION_CAP,
+            )?;
+            listed = agents;
+            (config, Vec::new())
+        }
     };
     let config = parse_object(&config_file.path, &config_file.bytes)?;
     // The same format checks as the committed reader's.
@@ -2001,6 +1935,38 @@ fn read_at_dir(
             }
         }
     }
+    let mut agent_names = std::collections::BTreeSet::new();
+    let mut reports_to = std::collections::BTreeSet::new();
+    // A definition with no `reports_to` reports to `orchestrator`, the
+    // definition parser's default, so that name is known too.
+    let mut reports = |value: &Value| match value.get("reports_to") {
+        Some(to) => {
+            if let Some(to) = to.as_str() {
+                reports_to.insert(to.to_owned());
+            }
+        }
+        None => {
+            reports_to.insert(DEFAULT_REPORTS_TO.to_owned());
+        }
+    };
+    if read != Read::ConfigOnly {
+        for (name, value) in config
+            .get("agents")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(name, _)| name.as_str() != "defaults")
+        {
+            agent_names.insert(name.clone());
+            reports(value);
+        }
+    }
+    for (name, bytes) in listed {
+        if let Some(value) = bytes.and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+            reports(&value);
+        }
+        agent_names.insert(name);
+    }
     for file in files {
         let name = file
             .path
@@ -2012,6 +1978,8 @@ fn read_at_dir(
             continue;
         }
         let value = parse_object(&file.path, &file.bytes)?;
+        agent_names.insert(name.to_owned());
+        reports(&value);
         definitions.insert(
             name.to_owned(),
             Def {
@@ -2028,6 +1996,10 @@ fn read_at_dir(
         graph_id,
         config,
         definitions,
+        agents: Box::new(AgentNames {
+            defined: agent_names,
+            reports_to,
+        }),
     })
 }
 
@@ -2042,11 +2014,9 @@ fn parse_object(path: &str, bytes: &[u8]) -> Result<Value, Error> {
 }
 
 /// Scope mdkg-git's worktree trust for one synchronous operation, from a
-/// caller's existing pins (for example `mdkg_coord_sqlite::git::WorktreeTrust`'s
+/// caller's existing pins (for example [`mdkg_git::WorktreeTrust`]'s
 /// `common` and `worktree`), so authority reads in a hook honour the
-/// hook's pins, not a daemon's ambient ones. The coordinator's git module
-/// re-exports mdkg-git's trust (orchestrator, 2026-10-30), so a scope set
-/// through either is the same one.
+/// hook's pins even when a daemon has its own ambient pins.
 pub fn with_git_trust<T>(
     common: Option<PathBuf>,
     worktree: Option<PathBuf>,

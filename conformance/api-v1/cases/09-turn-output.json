@@ -13,6 +13,7 @@
         {"stream": "stdout", "line": "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"Edit\",\"input\":{\"file_path\":\"/w/src/lib.rs\"}}]}}"},
         {"stream": "stdout", "line": "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t2\",\"is_error\":true}]}}"},
         {"stream": "stderr", "line": "a harness notice"},
+        {"stream": "stdout", "line": "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"resetsAt\":1794381000,\"rateLimitType\":\"five_hour\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.25,\"resetsAt\":1794381000,\"status\":\"allowed\"}}}}"},
         {"stream": "stdout", "line": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\",\"session_id\":\"s\",\"total_cost_usd\":0.25,\"usage\":{\"input_tokens\":3,\"output_tokens\":4,\"cache_read_input_tokens\":5}}"}
       ],
       "expect": [
@@ -23,7 +24,8 @@
         {"type": "tool.started", "data": {"class": "edit", "name": "Edit", "call_id": "t2", "summary": "/w/src/lib.rs"}},
         {"type": "tool.ended", "data": {"class": "edit", "name": "Edit", "call_id": "t2", "ok": false}},
         {"type": "status", "data": {"text": "a harness notice"}},
-        {"type": "usage", "data": {"input_tokens": 3, "output_tokens": 4, "cache_read_tokens": 5, "total_tokens": null, "cost_usd": 0.25}}
+        {"type": "native"},
+        {"type": "usage", "data": {"input_tokens": 3, "output_tokens": 4, "cache_read_tokens": 5, "cache_creation_tokens": null, "total_tokens": null, "cost_usd": 0.25, "session_cost_usd": 0.25, "session_total_tokens": null, "session_id": "s", "breakdown": {"input_tokens": "reported", "output_tokens": "reported", "cache_read_tokens": "reported", "cache_creation_tokens": "unknown", "total_tokens": "unreported", "cost_usd": "reported", "session_cost_usd": "reported", "session_total_tokens": "unreported", "session_id": "reported"}, "limit": {"window": "five_hour", "used_pct": 25.0, "reset_at": "2026-11-11T07:10:00.000Z", "status": "allowed", "windows": [{"window": "five_hour", "used_pct": 25.0, "reset_at": "2026-11-11T07:10:00.000Z", "status": "allowed"}], "reason": null}, "limit_reason": null}}
       ]
     },
     "codex": {
@@ -32,6 +34,7 @@
         {"stream": "stderr", "line": "OpenAI Codex v0.163.0"},
         {"stream": "stderr", "line": "--------"},
         {"stream": "stderr", "line": "sandbox: read-only"},
+        {"stream": "stderr", "line": "session id: cs"},
         {"stream": "stderr", "line": "--------"},
         {"stream": "stderr", "line": "exec bash -lc 'cargo test'"},
         {"stream": "stderr", "line": "tokens used"},
@@ -41,9 +44,10 @@
         {"type": "status", "data": {"text": "OpenAI Codex v0.163.0"}},
         {"type": "status", "data": {"text": "--------"}},
         {"type": "status", "data": {"text": "sandbox: read-only"}},
+        {"type": "status", "data": {"text": "session id: cs"}},
         {"type": "status", "data": {"text": "--------"}},
         {"type": "status", "data": {"text": "exec bash -lc 'cargo test'"}},
-        {"type": "usage", "data": {"input_tokens": null, "output_tokens": null, "cache_read_tokens": null, "total_tokens": 1234, "cost_usd": null}}
+        {"type": "usage", "data": {"input_tokens": null, "output_tokens": null, "cache_read_tokens": null, "cache_creation_tokens": null, "total_tokens": 1234, "cost_usd": null, "session_cost_usd": null, "session_total_tokens": 1234, "session_id": "cs", "breakdown": {"input_tokens": "unreported", "output_tokens": "unreported", "cache_read_tokens": "unreported", "cache_creation_tokens": "unreported", "total_tokens": "reported", "cost_usd": "unreported", "session_cost_usd": "unreported", "session_total_tokens": "reported", "session_id": "reported"}, "limit": null, "limit_reason": "Codex runs without --json, and its text output reports no limit reading"}}
       ]
     },
     "opencode": {
@@ -60,7 +64,7 @@
         {"type": "tool.started", "data": {"class": "read", "name": "grep", "call_id": "c1", "summary": "fn main"}},
         {"type": "tool.ended", "data": {"class": "read", "name": "grep", "call_id": "c1", "ok": true}},
         {"type": "text", "data": {"text": "found it"}},
-        {"type": "usage", "data": {"input_tokens": 10, "output_tokens": 20, "cache_read_tokens": 30, "total_tokens": null, "cost_usd": 0.5}},
+        {"type": "usage", "data": {"input_tokens": 10, "output_tokens": 20, "cache_read_tokens": 30, "cache_creation_tokens": null, "total_tokens": null, "cost_usd": 0.5, "session_cost_usd": null, "session_total_tokens": null, "session_id": "ses", "breakdown": {"input_tokens": "reported", "output_tokens": "reported", "cache_read_tokens": "reported", "cache_creation_tokens": "unknown", "total_tokens": "unreported", "cost_usd": "reported", "session_cost_usd": "unreported", "session_total_tokens": "unreported", "session_id": "reported"}, "limit": null, "limit_reason": "OpenCode's output reports no limit reading"}},
         {"type": "error", "data": {"text": "overloaded"}}
       ]
     }

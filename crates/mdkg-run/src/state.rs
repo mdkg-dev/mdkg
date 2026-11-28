@@ -7,71 +7,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{CODE_UNKNOWN_AGENT, RunError};
-use crate::profile::{Harness, Role};
-
-/// How an agent runs. Set on its first turn; later flags change it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentSpec {
-    /// The agent's actor id and mailbox.
-    pub name: String,
-    pub harness: Harness,
-    pub role: Role,
-    /// The folder the agent works in.
-    pub cwd: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// Reasoning effort, checked against the selected harness's values.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    /// Cross-harness execution preset. This release supports auto only.
-    #[serde(default = "default_mode")]
-    pub mode: String,
-    /// Harness-native overrides, replacing the preset where supported.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approvals: Option<String>,
-    /// Recipient of deterministic turn receipts and decision questions.
-    /// Its mail goes first: of the page a turn loads (`limit`, after mail
-    /// set aside and paused threads), its oldest conversation is answered
-    /// before older mail from others (dec-01a18ee0 item 14).
-    #[serde(default = "default_reports_to")]
-    pub reports_to: String,
-    /// Extra allowed commands for a Claude worker, in Claude's rule syntax
-    /// (`Bash(npm test *)`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allow: Vec<String>,
-    /// Branches besides `main` a worker may never move or commit to.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub protect: Vec<String>,
-    /// A commit or branch. For a reviewer, the one whose AGENTS.md gives
-    /// the rules; for a worker, where a new worktree starts, before any
-    /// dependency or `main_ref` (`turn::resolve_base`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base: Option<String>,
-    /// The worktree `cwd` is in and its git folder, pinned by the launcher
-    /// the first time it runs the agent there (orchestrator, 2026-10-21).
-    /// Every launcher git command for the agent names them, and a turn is
-    /// refused when the checkout's `.git` no longer points there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pinned: Option<Pinned>,
-}
-
-fn default_mode() -> String {
-    "auto".into()
-}
-
-fn default_reports_to() -> String {
-    "orchestrator".into()
-}
-
-/// A worktree and its git folder, as the launcher found them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pinned {
-    pub top: PathBuf,
-    pub git_dir: PathBuf,
-}
+use crate::harness::Adapted as _;
+use mdkg_format::time::now_ms;
+use mdkg_session::error::{CODE_UNKNOWN_AGENT, RunError};
+use mdkg_session::install::worktree::WorkBase;
+use mdkg_session::state::{
+    AgentSpec, LeaseRecord, check_name, check_reports_to, default_mode, default_reports_to,
+    file_name, state_path,
+};
+use mdkg_session::{Harness, Role};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentState {
@@ -97,65 +41,15 @@ pub struct AgentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_refused: Option<String>,
     /// The commit the launcher cut the agent's worktree from, and why
-    /// ([`crate::turn::resolve_base`]); cleared when the agent moves to
+    /// ([`mdkg_session::install::worktree::resolve_base`]); cleared when the agent moves to
     /// another folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub work_base: Option<crate::turn::WorkBase>,
-}
-
-/// Agent names become file names and lease scopes, so they stay plain.
-pub fn check_name(name: &str) -> Result<(), RunError> {
-    let ok = !name.is_empty()
-        // The coordinator's `run:<name>` takes at most 120 (round 6).
-        && name.len() <= 120
-        && name
-            .chars()
-            // Lowercase: M1's `run:<name>` lease scope takes only lowercase.
-            .all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | ':')
-            })
-        && !name.starts_with('.')
-        && !["human:", "role:", "run:", "mdkg:"].iter().any(|p| {
-            name.get(..p.len())
-                .is_some_and(|n| n.eq_ignore_ascii_case(p))
-        });
-    if ok {
-        Ok(())
-    } else {
-        // The same code as any other malformed name (a mailbox, a room, a
-        // role): the orchestrator's D2, 2026-10-24. The rule goes in the
-        // hint, and the name isn't quoted.
-        Err(RunError::usage("msg.bad_id", "that isn't a valid agent name").with_hint(
-            "an agent name is 1 to 120 of lowercase letters, digits, '-', '_', '.' and ':', and not human:*, role:*, run:* or mdkg:*",
-        ))
-    }
-}
-
-/// Receipt delivery must never wake the agent that just completed a turn.
-/// The launcher actor remains a valid recipient; only the agent itself and
-/// reserved/invalid actor names are refused.
-pub fn check_reports_to(agent_name: &str, reports_to: &str) -> Result<(), RunError> {
-    check_name(reports_to)?;
-    if reports_to == agent_name {
-        return Err(RunError::usage(
-            "usage.invalid_arguments",
-            "reports_to must name a different actor from the agent",
-        )
-        .with_hint("set reports_to to another actor in the agent definition"));
-    }
-    Ok(())
-}
-
-/// The launcher's folder in the coordination plane.
-pub fn run_dir(repo: &Path) -> Result<PathBuf, RunError> {
-    let common = mdkg_coord_sqlite::git::common_dir(repo)
-        .map_err(|e| RunError::io("can't find the git common dir", e))?;
-    Ok(common.join("mdkg").join("run"))
-}
-
-pub(crate) fn file_name(name: &str) -> String {
-    // ':' is legal in names (codex:pr19) but awkward in paths.
-    name.replace(':', "%3A")
+    pub work_base: Option<WorkBase>,
+    /// The tasks the agent's session has worked, with that session's id,
+    /// so a turn on another task starts a fresh session
+    /// ([`crate::turn::session`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked: Option<crate::turn::session::Worked>,
 }
 
 /// An install under way in a worktree (review of c99eb3b): written before
@@ -180,13 +74,6 @@ pub struct InstallMarker {
 
 /// How long a marker counts at most: a lease's two hours.
 pub const MARKER_TTL_MS: u64 = 2 * 60 * 60 * 1000;
-
-pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or_default()
-}
 
 /// A marker this process holds: locked until dropped, then removed.
 #[derive(Debug)]
@@ -219,7 +106,12 @@ pub fn mark_installing(dir: &Path, marker: &InstallMarker) -> std::io::Result<He
         // Read and write: NFS emulates the lock with fcntl, whose exclusive
         // lock needs a writable file (review of 13b3e6e).
         let file = fs::OpenOptions::new().read(true).write(true).open(&tmp)?;
-        match file.lock() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "keeps a turn's activity marker live"
+        )]
+        let acquired = file.lock();
+        match acquired {
             Ok(()) => {}
             // Where there are no locks, the deadline alone ends the marker.
             Err(e) if no_locks(&e) => {}
@@ -250,7 +142,8 @@ pub(crate) fn no_locks(e: &std::io::Error) -> bool {
 /// install (review of 13b3e6e). A lock that can't be tested counts as
 /// held.
 fn unlocked(file: &fs::File) -> bool {
-    matches!(file.try_lock_shared(), Ok(()))
+    let acquired = file.try_lock_shared();
+    matches!(acquired, Ok(()))
 }
 
 /// Whether the marker at `path` still counts: before its deadline, and its
@@ -323,7 +216,7 @@ pub fn not_installing(dir: &Path, cwd: &Path) -> Result<(), RunError> {
         };
         if (cwd.starts_with(&m.top) || m.top.starts_with(&cwd)) && marker_live(&path, &m) {
             return Err(RunError::new(
-                crate::error::ErrorKind::Conflict,
+                mdkg_session::error::ErrorKind::Conflict,
                 "coord.lease_held",
                 format!(
                     "{} is installing in {}, where this agent works",
@@ -342,26 +235,6 @@ pub fn not_installing(dir: &Path, cwd: &Path) -> Result<(), RunError> {
     Ok(())
 }
 
-/// Who holds an agent's turn lease: the launcher process, so a later
-/// launcher can tell a dead holder from a live one (orchestrator,
-/// 2026-10-21). It lives in the launcher's folder, which no agent can write.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LeaseRecord {
-    pub holder: String,
-    pub host: String,
-    pub pid: u32,
-    /// The process's start time as `ps` prints it, so a reused pid isn't
-    /// mistaken for the holder.
-    pub started: String,
-    /// The boot the process ran in (`kern.bootsessionuuid` on macOS,
-    /// `/proc/sys/kernel/random/boot_id` on Linux), so a holder from an
-    /// earlier boot is known gone, and one from this boot is known to be
-    /// on this machine even after its host name changed. Empty when it
-    /// couldn't be read, and in an older build's record.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub boot_id: String,
-}
-
 pub fn lease_record_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{}.lease", file_name(name)))
 }
@@ -376,7 +249,7 @@ pub fn pending_record_path(dir: &Path, name: &str) -> PathBuf {
 
 /// A holder record at `path`, if there's a readable one.
 pub fn read_lease_record(path: &Path) -> Option<LeaseRecord> {
-    mdkg_coord_sqlite::git::read_capped(path, 65536)
+    mdkg_git::read_capped(path, 65536)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
 }
@@ -414,10 +287,14 @@ pub fn lock_lease_record(dir: &Path, name: &str) -> Result<fs::File, RunError> {
         .map_err(|e| RunError::io("can't open turn record lock", e))?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
         return Err(RunError::failure(
-            crate::error::CODE_IO,
+            mdkg_session::error::CODE_IO,
             "turn record lock isn't a regular file",
         ));
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "serializes turn lease-record publication and removal"
+    )]
     file.lock()
         .map_err(|e| RunError::io("can't lock turn record", e))?;
     Ok(file)
@@ -426,7 +303,7 @@ pub fn lock_lease_record(dir: &Path, name: &str) -> Result<fs::File, RunError> {
 /// Caller holds lock_lease_record through this comparison and removal.
 pub fn remove_lease_record(dir: &Path, name: &str, holder: &str) {
     let path = lease_record_path(dir, name);
-    let own = mdkg_coord_sqlite::git::read_capped(&path, 65536)
+    let own = mdkg_git::read_capped(&path, 65536)
         .ok()
         .and_then(|b| serde_json::from_slice::<LeaseRecord>(&b).ok())
         .is_some_and(|r| r.holder == holder);
@@ -455,7 +332,7 @@ pub fn release_failure_path(dir: &Path, name: &str) -> PathBuf {
 
 /// The turn lease release that failed last for `name`, if one is recorded.
 pub fn read_release_failure(dir: &Path, name: &str) -> Option<ReleaseFailure> {
-    mdkg_coord_sqlite::git::read_capped(&release_failure_path(dir, name), 65536)
+    mdkg_git::read_capped(&release_failure_path(dir, name), 65536)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
 }
@@ -479,6 +356,52 @@ pub fn clear_release_failure(dir: &Path, name: &str) {
     let _ = fs::remove_file(release_failure_path(dir, name));
 }
 
+/// A supervisor's wakes of an agent refused at admission, every one with
+/// the same code (a worker's worktree on another branch:
+/// `run.branch_refused`). The supervisor writes it at each refused wake
+/// and removes it once a turn is admitted; `agents status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    /// The refusal's diagnostic code.
+    pub code: String,
+    pub message: String,
+    /// What fixes it, as the refusal says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// The first refused wake of this series.
+    pub since_ms: u64,
+    /// The latest one.
+    pub at_ms: u64,
+    /// How many wakes in a row were refused with this code.
+    pub count: u64,
+}
+
+pub fn refusal_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{}.refused", file_name(name)))
+}
+
+/// `name`'s current series of refused wakes, if one is recorded.
+pub fn read_refusal(dir: &Path, name: &str) -> Option<Refusal> {
+    mdkg_git::read_capped(&refusal_path(dir, name), 65536)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// Records `refusal`, whole. Only `name`'s supervisor writes it.
+pub fn write_refusal(dir: &Path, name: &str, refusal: &Refusal) -> std::io::Result<()> {
+    let path = refusal_path(dir, name);
+    let tmp = path.with_extension("refused.tmp");
+    let mut file = fs::File::create(&tmp)?;
+    std::io::Write::write_all(&mut file, &serde_json::to_vec(refusal)?)?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)
+}
+
+/// Ends `name`'s series of refused wakes; none recorded is fine.
+pub fn clear_refusal(dir: &Path, name: &str) {
+    let _ = fs::remove_file(refusal_path(dir, name));
+}
+
 /// An agent's clean path leases that weren't given back as its turn
 /// ended: the `release --clean` that follows every turn failed (a busy
 /// store's `coord.store_failed`). The supervisor tries it again between
@@ -500,7 +423,7 @@ pub fn clean_failure_path(dir: &Path, name: &str) -> PathBuf {
 
 /// The clean release that failed last for `name`, if one is recorded.
 pub fn read_clean_failure(dir: &Path, name: &str) -> Option<CleanFailure> {
-    mdkg_coord_sqlite::git::read_capped(&clean_failure_path(dir, name), 65536)
+    mdkg_git::read_capped(&clean_failure_path(dir, name), 65536)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
 }
@@ -521,112 +444,15 @@ pub fn clear_clean_failure(dir: &Path, name: &str) {
     let _ = fs::remove_file(clean_failure_path(dir, name));
 }
 
-/// How many turns showed a message to the agent without acking it
-/// (friction 62): a failed turn acks nothing, so its mail comes again. The
-/// prompt marks a repeat, and after [`SHOWS_MAX`] shows the message is set
-/// aside. Kept per agent in the launcher's folder and written under the
-/// turn lease; a missing or unreadable record counts nothing. A failed
-/// turn gives its shows back unless the failure was its own (decided,
-/// dec-01a18ee0 item 8), but a launcher killed between counting and that
-/// take-back leaves them standing: rare, and accepted for 0.7.1 (review
-/// of c5e4782a).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Shows {
-    /// By message id.
-    #[serde(default)]
-    pub messages: std::collections::BTreeMap<String, Shown>,
-}
-
-/// One message's shows ([`Shows`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Shown {
-    /// Its sequence, so the oldest go first when the record is full.
-    pub seq: u64,
-    /// Turns that showed it and didn't ack it.
-    pub shows: u32,
-}
-
 /// Shows without an ack after which a message is set aside.
 pub const SHOWS_MAX: u32 = 3;
-
-/// The most messages [`Shows`] keeps: the oldest go first. A turn shows at
-/// most a page of mail, and acked mail never comes again.
-const SHOWS_KEPT: usize = 256;
-
-pub fn shows_path(dir: &Path, name: &str) -> PathBuf {
-    dir.join(format!("{}.shows", file_name(name)))
-}
-
-impl Shows {
-    pub fn load(dir: &Path, name: &str) -> Self {
-        mdkg_coord_sqlite::git::read_capped(&shows_path(dir, name), 1 << 20)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
-    }
-
-    /// How many earlier turns showed `id` without acking it.
-    pub fn count(&self, id: &str) -> u32 {
-        self.messages.get(id).map_or(0, |s| s.shows)
-    }
-
-    /// Counts one more show of each message.
-    pub fn shown<'a>(&mut self, messages: impl IntoIterator<Item = (&'a str, u64)>) {
-        for (id, seq) in messages {
-            let e = self.messages.entry(id.to_string()).or_default();
-            e.seq = seq;
-            e.shows = e.shows.saturating_add(1);
-        }
-        while self.messages.len() > SHOWS_KEPT {
-            let oldest = self
-                .messages
-                .iter()
-                .min_by_key(|(id, s)| (s.seq, (*id).clone()))
-                .map(|(id, _)| id.clone());
-            match oldest {
-                Some(id) => self.messages.remove(&id),
-                None => break,
-            };
-        }
-    }
-
-    /// Takes back one show of each message, for a failed turn that never
-    /// delivered its prompt or whose failure wasn't the mail's: the model at
-    /// capacity or the subscription's usage limit.
-    pub fn unshown<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) {
-        for id in ids {
-            if let Some(e) = self.messages.get_mut(id) {
-                e.shows = e.shows.saturating_sub(1);
-                if e.shows == 0 {
-                    self.messages.remove(id);
-                }
-            }
-        }
-    }
-
-    /// Forgets messages that were acked.
-    pub fn acked<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) {
-        for id in ids {
-            self.messages.remove(id);
-        }
-    }
-
-    pub fn save(&self, dir: &Path, name: &str) -> Result<(), RunError> {
-        fs::create_dir_all(dir).map_err(|e| RunError::io("can't create the launcher folder", e))?;
-        let path = shows_path(dir, name);
-        let tmp = path.with_extension("shows.tmp");
-        let text = serde_json::to_vec(self)
-            .map_err(|e| RunError::failure(crate::error::CODE_IO, e.to_string()))?;
-        fs::write(&tmp, text).map_err(|e| RunError::io("can't record the mail shown", e))?;
-        fs::rename(&tmp, &path).map_err(|e| RunError::io("can't record the mail shown", e))
-    }
-}
 
 /// The mail an agent's turns set aside in the last [`SET_ASIDE_KEPT_MS`]
 /// (friction 62): each set-aside raises one `run.mail_set_aside` fault
 /// naming all of it, since the store keeps only an agent's latest fault
 /// of a code open (a new one supersedes the last; orchestrator, #12818).
-/// Kept per agent beside [`Shows`], written whole under the turn lease.
+/// Kept per agent beside [`mdkg_session::state::Shows`], written whole
+/// under the turn lease.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetAside {
     #[serde(default)]
@@ -656,7 +482,7 @@ impl SetAside {
     /// The record, without what's older than a day at `now_ms`; a missing
     /// or unreadable one holds nothing.
     pub fn load(dir: &Path, name: &str, now_ms: u64) -> Self {
-        let mut s: Self = mdkg_coord_sqlite::git::read_capped(&set_aside_path(dir, name), 1 << 20)
+        let mut s: Self = mdkg_git::read_capped(&set_aside_path(dir, name), 1 << 20)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
@@ -686,7 +512,7 @@ impl SetAside {
         let path = set_aside_path(dir, name);
         let tmp = path.with_extension("set-aside.tmp");
         let text = serde_json::to_vec(self)
-            .map_err(|e| RunError::failure(crate::error::CODE_IO, e.to_string()))?;
+            .map_err(|e| RunError::failure(mdkg_session::error::CODE_IO, e.to_string()))?;
         let write = || -> std::io::Result<()> {
             let mut f = fs::File::create(&tmp)?;
             std::io::Write::write_all(&mut f, &text)?;
@@ -697,36 +523,13 @@ impl SetAside {
     }
 }
 
-pub fn state_path(dir: &Path, name: &str) -> PathBuf {
-    dir.join(format!("{}.json", file_name(name)))
-}
-
-/// The folder for one agent's turn files.
-pub fn turns_dir(dir: &Path, name: &str) -> PathBuf {
-    dir.join(file_name(name))
-}
-
-pub fn load(dir: &Path, name: &str) -> Result<Option<AgentState>, RunError> {
-    let path = state_path(dir, name);
-    match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
-            RunError::failure(
-                crate::error::CODE_IO,
-                format!("{} isn't a launcher state file: {e}", path.display()),
-            )
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(RunError::io("can't read the agent's state", e)),
-    }
-}
-
 /// Writes the state atomically, so a crash never leaves half a file.
 pub fn save(dir: &Path, state: &AgentState) -> Result<(), RunError> {
     fs::create_dir_all(dir).map_err(|e| RunError::io("can't create the launcher folder", e))?;
     let path = state_path(dir, &state.spec.name);
     let tmp = path.with_extension("json.tmp");
     let mut text = serde_json::to_string_pretty(state)
-        .map_err(|e| RunError::failure(crate::error::CODE_IO, e.to_string()))?;
+        .map_err(|e| RunError::failure(mdkg_session::error::CODE_IO, e.to_string()))?;
     text.push('\n');
     fs::write(&tmp, text).map_err(|e| RunError::io("can't write the agent's state", e))?;
     fs::rename(&tmp, &path).map_err(|e| RunError::io("can't write the agent's state", e))
@@ -936,6 +739,7 @@ fn resolve_spec(
                 cursor: None,
                 commit_refused: None,
                 work_base: None,
+                worked: None,
             })
         }
         Some(mut state) => {
@@ -1021,43 +825,7 @@ fn resolve_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn shows_count_forget_and_keep_the_newest_when_full() {
-        let dir = std::env::temp_dir().join(format!("mdkg-shows-{}", uuid::Uuid::now_v7()));
-        assert_eq!(Shows::load(&dir, "a"), Shows::default(), "none yet");
-        let mut s = Shows::default();
-        s.shown([("m1", 1), ("m2", 2)]);
-        s.shown([("m1", 1)]);
-        assert_eq!((s.count("m1"), s.count("m2"), s.count("m3")), (2, 1, 0));
-        s.unshown(&["m1".to_string(), "m2".to_string(), "m3".to_string()]);
-        assert_eq!((s.count("m1"), s.count("m2")), (1, 0), "taken back");
-        assert!(!s.messages.contains_key("m2"), "none left is forgotten");
-        s.shown([("m1", 1)]);
-        s.acked(&["m1".to_string()]);
-        assert_eq!(s.count("m1"), 0);
-        s.save(&dir, "a").expect("save");
-        assert_eq!(Shows::load(&dir, "a"), s);
-        fs::write(shows_path(&dir, "a"), "{not json").expect("w");
-        assert_eq!(
-            Shows::load(&dir, "a"),
-            Shows::default(),
-            "unreadable counts nothing"
-        );
-        let ids: Vec<String> = (0..SHOWS_KEPT as u64 + 5)
-            .map(|n| format!("x{n}"))
-            .collect();
-        let mut s = Shows::default();
-        s.shown(
-            ids.iter()
-                .enumerate()
-                .map(|(n, id)| (id.as_str(), n as u64)),
-        );
-        assert_eq!(s.messages.len(), SHOWS_KEPT);
-        assert_eq!(s.count("x0"), 0, "the oldest went first");
-        assert_eq!(s.count(&format!("x{}", SHOWS_KEPT + 4)), 1);
-        let _ = fs::remove_dir_all(dir);
-    }
+    use mdkg_session::state::Pinned;
 
     #[test]
     fn set_aside_keeps_a_day_once_each_and_the_newest_when_full() {
@@ -1127,10 +895,10 @@ mod tests {
         assert!(saved.work_base.is_none());
         let json = serde_json::to_value(&saved).unwrap();
         assert!(json.get("work_base").is_none(), "absent until set");
-        saved.work_base = Some(crate::turn::WorkBase {
+        saved.work_base = Some(WorkBase {
             commit: "a".repeat(40),
             from: "refs/remotes/origin/main".into(),
-            source: crate::turn::BaseSource::MainRef,
+            source: mdkg_session::install::worktree::BaseSource::MainRef,
             notes: vec!["a note".into()],
             turns: 0,
         });
@@ -1322,7 +1090,7 @@ mod tests {
                     )
                     .is_err()
                 );
-                assert!(crate::orchestration::agent::Definition::parse("reader", serde_json::json!({"schema":"mdkg.agent.v1", "harness":harness, "role":"reviewer", "sandbox":sandbox, "approvals":approvals})).is_err());
+                assert!(crate::orchestration::agent::parse("reader", serde_json::json!({"schema":"mdkg.agent.v1", "harness":harness, "role":"reviewer", "sandbox":sandbox, "approvals":approvals})).is_err());
             }
         }
         assert!(
@@ -1564,7 +1332,7 @@ mod tests {
         fs::create_dir_all(top.join("sub")).expect("mkdir");
         let top = fs::canonicalize(&top).expect("canonical");
         let marker = InstallMarker {
-            record: crate::turn::lease_record("nick@install-1".into()),
+            record: crate::turn::lease_record("peer@install-1".into()),
             top: top.clone(),
             until_ms: now_ms() + MARKER_TTL_MS,
         };
@@ -1626,7 +1394,7 @@ mod tests {
         fs::create_dir_all(&top).expect("mkdir");
         let top = fs::canonicalize(&top).expect("canonical");
         let marker = InstallMarker {
-            record: crate::turn::lease_record("nick@install-1".into()),
+            record: crate::turn::lease_record("peer@install-1".into()),
             top: top.clone(),
             until_ms: now_ms() + MARKER_TTL_MS,
         };
@@ -1660,7 +1428,7 @@ mod tests {
         let mut r = crate::turn::lease_record("launcher@run-x".into());
         r.started = "Thu Jan  1 00:00:00 1970".into();
         r.pid = u32::MAX;
-        assert!(!crate::turn::holder_gone(&r));
+        assert!(!mdkg_session::host::holder_gone(&r));
     }
 
     #[test]
@@ -1686,13 +1454,16 @@ mod tests {
             return;
         }
         let mut r = crate::turn::lease_record("launcher@run-x".into());
-        assert!(!crate::turn::holder_gone(&r), "this process is alive");
+        assert!(
+            !mdkg_session::host::holder_gone(&r),
+            "this process is alive"
+        );
         let mut child = std::process::Command::new("/usr/bin/true")
             .spawn()
             .expect("true");
         child.wait().expect("wait");
         r.pid = child.id();
-        assert!(crate::turn::holder_gone(&r));
+        assert!(mdkg_session::host::holder_gone(&r));
     }
 
     fn flags(h: Option<Harness>, r: Option<Role>) -> SpecFlags {
@@ -1819,35 +1590,6 @@ mod tests {
     }
 
     #[test]
-    fn names_are_plain_and_never_reserved() {
-        for bad in [
-            "",
-            "human:nick",
-            "Role:x",
-            "run:a",
-            "mdkg:receipts",
-            "MDKG:other",
-            "a/b",
-            "../x",
-            ".hidden",
-            "a b",
-            "Lane",
-        ] {
-            assert!(check_name(bad).is_err(), "{bad}");
-        }
-        for good in [
-            "go-lane-b",
-            "codex:pr19-4226245",
-            "a.b_c",
-            "mdkg",
-            "mdkg-worker",
-            "x:mdkg:receipt",
-        ] {
-            assert!(check_name(good).is_ok(), "{good}");
-        }
-    }
-
-    #[test]
     fn state_round_trips_through_its_file() {
         let dir = std::env::temp_dir().join(format!("mdkg-run-state-{}", uuid::Uuid::now_v7()));
         let s = resolve(
@@ -1859,6 +1601,7 @@ mod tests {
         .expect("created");
         save(&dir, &s).expect("saved");
         assert!(state_path(&dir, "codex:pr1").ends_with("codex%3Apr1.json"));
+        let load = mdkg_session::state::load::<AgentState>;
         assert_eq!(load(&dir, "codex:pr1").expect("read"), Some(s));
         assert_eq!(load(&dir, "missing").expect("read"), None);
         let _ = fs::remove_dir_all(dir);

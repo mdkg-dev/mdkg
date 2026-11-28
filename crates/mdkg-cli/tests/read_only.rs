@@ -66,7 +66,7 @@ fn repo() -> (Scratch, PathBuf, PathBuf, PathBuf) {
 /// roots.
 fn repo_with_graph_in(sub: &str) -> (Scratch, PathBuf, PathBuf, PathBuf) {
     let dir =
-        Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-read-only")).expect("canonical"));
+        Scratch(fs::canonicalize(common::temp::short("mdkg-cli-read-only")).expect("canonical"));
     let repo = dir.0.join("repo");
     let graph = if sub.is_empty() {
         repo.clone()
@@ -166,20 +166,39 @@ fn store(repo: &Path) -> PathBuf {
     repo.join(".git/mdkg/coord.sqlite")
 }
 
-/// What a read must leave alone: the event head, the store's bytes and
-/// its WAL's content (a missing WAL reads as empty: SQLite's read-only
-/// open may create an empty one, which holds nothing), and how many
-/// bodies it holds.
+/// The store as a live one is ([`common::hold_store`]). A store no
+/// connection holds is refused under `--read-only`
+/// (`a_quiescent_store_is_refused_and_nothing_is_created`).
+fn live(repo: &Path) -> rusqlite::Connection {
+    common::hold_store(&store(repo))
+}
+
+/// Whether the store's `-wal` and `-shm` are there.
+fn side_files(repo: &Path) -> (bool, bool) {
+    let path = store(repo);
+    let side = |end: &str| {
+        let mut p = path.as_os_str().to_owned();
+        p.push(end);
+        PathBuf::from(p).exists()
+    };
+    (side("-wal"), side("-shm"))
+}
+
+/// What a read must leave alone: the event head, the store's bytes, its
+/// WAL's content, which side files are there (checked before this probe
+/// reads), and how many bodies it holds.
 #[derive(Debug, PartialEq, Eq)]
 struct Untouched {
     head: String,
     bytes: Vec<u8>,
     wal: Vec<u8>,
+    sides: (bool, bool),
     bodies: i64,
 }
 
 fn untouched(repo: &Path) -> Untouched {
     let path = store(repo);
+    let sides = side_files(repo);
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
     let bodies = mdkg_coord_sqlite::Store::open_raw_read_only(&path)
@@ -193,6 +212,7 @@ fn untouched(repo: &Path) -> Untouched {
         head: mdkg_coord_sqlite::events::head(&path).unwrap_or_else(|e| format!("{e:?}")),
         bytes: fs::read(&path).expect("store bytes"),
         wal: fs::read(wal).unwrap_or_default(),
+        sides,
         bodies,
     }
 }
@@ -202,6 +222,10 @@ fn same(before: &Untouched, after: &Untouched, what: &str) {
     assert_eq!(before.bodies, after.bodies, "{what}: a body was purged");
     assert!(before.bytes == after.bytes, "{what}: store bytes changed");
     assert!(before.wal == after.wal, "{what}: WAL changed");
+    assert_eq!(
+        before.sides, after.sides,
+        "{what}: a side file came or went"
+    );
 }
 
 /// `b` gets `old` at 0 and `new` just before a day later; at `DAY + 1` `old`'s body
@@ -221,10 +245,202 @@ fn two_messages(wa: &Path, wb: &Path) {
     ok(wb, "b", 1, &["msg", "inbox"]);
 }
 
+#[cfg(unix)]
+struct ReadOnlyFile {
+    path: PathBuf,
+    permissions: fs::Permissions,
+}
+
+#[cfg(unix)]
+impl ReadOnlyFile {
+    fn new(path: PathBuf) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        let permissions = fs::metadata(&path).expect("store metadata").permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("read-only store");
+        Self { path, permissions }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnlyFile {
+    fn drop(&mut self) {
+        fs::set_permissions(&self.path, self.permissions.clone()).expect("restore store mode");
+    }
+}
+
+/// Losing write access must not hide readable mail. Purging and marking
+/// stay off on the read handle; an explicit write must still fail.
+#[cfg(unix)]
+#[test]
+fn unwritable_store_inbox_lists_mail_and_warns_without_marking_or_purging() {
+    let (_dir, repo, wa, wb) = repo();
+    two_messages(&wa, &wb);
+    ok(
+        &wa,
+        "a",
+        DAY - 1,
+        &[
+            "msg",
+            "send",
+            "--to",
+            "b",
+            "--kind",
+            "note",
+            "--id",
+            "unshown",
+            "--text",
+            "still unread",
+        ],
+    );
+    let _live = live(&repo);
+    let before = untouched(&repo);
+    let read_only = ReadOnlyFile::new(store(&repo));
+    let out = ok(&wb, "b", DAY + 1, &["msg", "inbox"]);
+    assert_eq!(
+        bodies(&out),
+        vec![
+            ("old".into(), "purged".into()),
+            ("new".into(), "present".into()),
+            ("unshown".into(), "present".into()),
+        ],
+        "{out}"
+    );
+    let warnings = out["diagnostics"].as_array().expect("diagnostics");
+    assert!(
+        warnings.iter().any(|d| {
+            d["severity"] == "warning"
+                && d["code"] == "store.read_only"
+                && d["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("shown marks") && m.contains("purges"))
+        }),
+        "{out}"
+    );
+    same(&before, &untouched(&repo), "unwritable inbox");
+
+    let message = &out["data"]["messages"][2];
+    let shown = format!(
+        "{}/{}/unshown",
+        message["seq"],
+        message["digest"].as_str().expect("digest")
+    );
+    for args in [
+        vec!["msg", "inbox", "--mark-shown", shown.as_str()],
+        vec!["msg", "ack", "unshown"],
+        vec!["msg", "send", "--to", "a", "--text", "must not send"],
+    ] {
+        let (code, failed) = run(&wb, "b", DAY + 1, &args);
+        assert_ne!(code, 0, "{args:?}: {failed}");
+        assert_eq!(failed["ok"], false, "{failed}");
+        assert!(failed["data"].is_null(), "{failed}");
+        same(&before, &untouched(&repo), "refused explicit write");
+    }
+    let text = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .arg("--root")
+        .arg(&wb)
+        .args(["--as", "b", "msg", "inbox"])
+        .env("MDKG_NOW_MS", (DAY + 1).to_string())
+        .output()
+        .expect("text inbox");
+    assert!(text.status.success(), "{text:?}");
+    assert!(String::from_utf8_lossy(&text.stdout).contains("still unread"));
+    let warning = String::from_utf8_lossy(&text.stderr);
+    assert!(warning.contains("warning store.read_only"), "{warning}");
+    assert!(
+        warning.contains("shown marks") && warning.contains("purges"),
+        "{warning}"
+    );
+    same(&before, &untouched(&repo), "text unwritable inbox");
+
+    drop(read_only);
+    let (code, refused) = run(&wb, "b", DAY + 1, &["msg", "ack", "unshown"]);
+    assert_eq!(code, 5, "{refused}");
+    assert!(
+        codes(&refused).contains(&"msg.not_shown".into()),
+        "{refused}"
+    );
+    let writable = ok(&wb, "b", DAY + 1, &["msg", "inbox"]);
+    assert!(codes(&writable).is_empty(), "{writable}");
+    assert_eq!(
+        untouched(&repo).bodies,
+        2,
+        "writable read purged the due body"
+    );
+    ok(&wb, "b", DAY + 1, &["msg", "ack", "unshown"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn unwritable_store_show_keeps_the_coordinator_overlay() {
+    let (_dir, repo, _wa, wb) = repo();
+    ok(&wb, "b", 0, &["claim", "task-1"]);
+    ok(&wb, "b", 1, &["update", "task-1", "--status", "blocked"]);
+    let _live = live(&repo);
+    let before = untouched(&repo);
+    let _read_only = ReadOnlyFile::new(store(&repo));
+    let out = ok(&wb, "b", 2, &["show", "task-1"]);
+    assert_eq!(out["data"]["node"]["status"], "blocked", "{out}");
+    assert!(
+        out["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| { d["code"] == "store.read_only" && d["severity"] == "warning" }),
+        "{out}"
+    );
+    same(&before, &untouched(&repo), "unwritable show");
+}
+
+/// The graph walks, which run in the kernel's library, keep the overlay
+/// too: a store this process can't write is read through a read-only
+/// handle, never skipped.
+#[cfg(unix)]
+#[test]
+fn unwritable_store_graph_walks_keep_the_coordinator_overlay() {
+    let (_dir, repo, _wa, wb) = repo();
+    ok(&wb, "b", 0, &["claim", "task-1"]);
+    ok(&wb, "b", 1, &["update", "task-1", "--status", "blocked"]);
+    let _live = live(&repo);
+    let before = untouched(&repo);
+    let _read_only = ReadOnlyFile::new(store(&repo));
+    for walk in ["refs", "backrefs"] {
+        let out = ok(&wb, "b", 2, &["graph", walk, "task-1"]);
+        assert_eq!(out["data"]["node"]["status"], "blocked", "{out}");
+        assert_eq!(codes(&out), vec!["store.read_only"], "{out}");
+    }
+    same(&before, &untouched(&repo), "unwritable graph walks");
+}
+
+/// A read-only retry still uses the store's schema guard, never an
+/// unvalidated/raw connection just because the writer could not open.
+#[cfg(unix)]
+#[test]
+fn unwritable_store_inbox_still_refuses_an_incompatible_mail_schema() {
+    let (_dir, repo, wa, wb) = repo();
+    two_messages(&wa, &wb);
+    let live = live(&repo);
+    live.execute("UPDATE meta SET value='999' WHERE key='msg_schema'", [])
+        .expect("future mail schema");
+    let before = untouched(&repo);
+    let _read_only = ReadOnlyFile::new(store(&repo));
+    let (code, out) = run(&wb, "b", 2, &["msg", "inbox"]);
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(out["data"].is_null(), "{out}");
+    assert!(
+        out["diagnostics"].as_array().unwrap().iter().any(|d| {
+            d["severity"] == "error" && d["message"].as_str().is_some_and(|m| m.contains("999"))
+        }),
+        "{out}"
+    );
+    same(&before, &untouched(&repo), "incompatible read-only store");
+}
+
 #[test]
 fn read_only_mail_reads_and_status_leave_the_store_byte_identical() {
     let (_dir, repo, wa, wb) = repo();
     two_messages(&wa, &wb);
+    let _live = live(&repo);
     let now = DAY + 1;
     let before = untouched(&repo);
     assert_eq!(before.bodies, 2);
@@ -254,6 +470,28 @@ fn read_only_mail_reads_and_status_leave_the_store_byte_identical() {
     assert_eq!(status["schema"], "mdkg.status.v1");
     same(&before, &untouched(&repo), "--read-only status");
 
+    // The set-based answered check reads the index alone and writes nothing.
+    let answered = ok(
+        &wb,
+        "b",
+        now,
+        &[
+            "--read-only",
+            "msg",
+            "answered",
+            "--ask",
+            "old,a,0",
+            "--ask",
+            "old,b,0",
+            "--kind",
+            "note",
+        ],
+    );
+    let answers = &answered["data"]["answers"];
+    assert_eq!(answers[0]["answered"], true, "{answered}");
+    assert_eq!(answers[1]["answered"], false, "{answered}");
+    same(&before, &untouched(&repo), "--read-only msg answered");
+
     // A plain marking read purges the due body: the reads above had work
     // they could have done, and didn't.
     let marked = ok(&wb, "b", now, &["msg", "inbox", "--all"]);
@@ -261,6 +499,44 @@ fn read_only_mail_reads_and_status_leave_the_store_byte_identical() {
     let after = untouched(&repo);
     assert_eq!(after.bodies, 1);
     assert_ne!(after.head, before.head, "the purge is a record");
+}
+
+/// A store no process holds (each command above closed it) has no `-wal`
+/// or `-shm`, and SQLite would create them to read it: every `--read-only`
+/// read refuses it with `store.read_would_create`, naming what to do, and
+/// creates nothing. Held, the same reads run (the test above).
+#[test]
+fn a_quiescent_store_is_refused_and_nothing_is_created() {
+    let (_dir, repo, wa, wb) = repo();
+    two_messages(&wa, &wb);
+    assert_eq!(side_files(&repo), (false, false), "no process holds it");
+    let bytes = fs::read(store(&repo)).expect("store bytes");
+    for args in [
+        &["--read-only", "status"][..],
+        &["--read-only", "msg", "inbox"],
+        &["--read-only", "msg", "thread", "old"],
+        &["--read-only", "msg", "wait", "--timeout", "0"],
+        &["--read-only", "holds", "--actor", "a", "run:turn-1"],
+    ] {
+        let (code, out) = run(&wb, "b", DAY + 1, args);
+        assert_eq!(code, 1, "{args:?}: {out}");
+        assert_eq!(
+            codes(&out),
+            vec!["store.read_would_create"],
+            "{args:?}: {out}"
+        );
+        let hint = out["diagnostics"][0]["hint"].as_str().unwrap_or_default();
+        assert!(hint.contains("without --read-only"), "{args:?}: {out}");
+        assert_eq!(
+            side_files(&repo),
+            (false, false),
+            "{args:?}: a side file was made"
+        );
+        assert!(
+            fs::read(store(&repo)).expect("store bytes") == bytes,
+            "{args:?}: bytes changed"
+        );
+    }
 }
 
 #[test]
@@ -293,6 +569,7 @@ fn status_no_observe_records_nothing() {
     // A claim makes the store; status then records main as it is.
     ok(&wa, "a", 0, &["claim", ".mdkg/config.json"]);
     ok(&wa, "a", 0, &["status"]);
+    let _live = live(&repo);
     // main moves on, so status has an observation it would record.
     let node = fs::read_dir(repo.join(".mdkg/work"))
         .expect("work folder")
@@ -334,6 +611,7 @@ fn read_only_refuses_writes_before_writing() {
     assert!(!store(&repo).exists(), "no store was created");
 
     two_messages(&wa, &wb);
+    let _live = live(&repo);
     let before = untouched(&repo);
     for args in [
         &["--read-only", "claim", ".mdkg/config.json"][..],
@@ -461,6 +739,7 @@ fn mcp_mail_reads_still_purge_due_bodies() {
 fn read_only_runs_only_the_allowlisted_reads() {
     let (_dir, repo, wa, wb) = repo();
     two_messages(&wa, &wb);
+    let _live = live(&repo);
     let before = untouched(&repo);
     let git_state = |dir: &Path| {
         let out = Command::new("git")
@@ -478,15 +757,18 @@ fn read_only_runs_only_the_allowlisted_reads() {
     let graph = git_state(&wb);
     // Commands that take --json: refused with a JSON envelope.
     for args in [
-        &["--read-only", "list"][..],
-        &["--read-only", "show", "task-1"],
-        &["--read-only", "search", "x"],
-        &["--read-only", "next"],
+        &["--read-only", "next"][..],
+        &["--read-only", "goal", "current"],
+        &["--read-only", "goal", "activate", "task-1"],
+        &["--read-only", "pack", "task-1"],
+        &["--read-only", "index", "status"],
         &["--read-only", "renew"],
         &["--read-only", "msg", "watch"],
         &["--read-only", "msg", "ack", "old"],
         &["--read-only", "migrate", "--rollback"],
-        &["--read-only", "agents", "status"],
+        // A linked host's read-only graph exports; the CLI doesn't, and
+        // writes no bundle (the worktree check below sees none).
+        &["--read-only", "export", "--work"],
     ] {
         let (code, out) = run(&wb, "b", DAY + 1, args);
         assert_eq!(code, 1, "{args:?}: {out}");
@@ -513,6 +795,9 @@ fn read_only_runs_only_the_allowlisted_reads() {
     assert!(git_state(&wb) == graph, "the worktree or HEAD changed");
     // The allowlisted reads still run.
     ok(&wb, "b", DAY + 1, &["--read-only", "status"]);
+    ok(&wb, "b", DAY + 1, &["--read-only", "list"]);
+    ok(&wb, "b", DAY + 1, &["--read-only", "show", "task-1"]);
+    ok(&wb, "b", DAY + 1, &["--read-only", "search", "basic"]);
     ok(&wb, "b", DAY + 1, &["--read-only", "msg", "inbox"]);
     ok(&wb, "b", DAY + 1, &["--read-only", "msg", "thread", "new"]);
     ok(
@@ -522,6 +807,209 @@ fn read_only_runs_only_the_allowlisted_reads() {
         &["--read-only", "msg", "wait", "--timeout", "0"],
     );
     same(&before, &untouched(&repo), "the allowlisted reads");
+}
+
+/// Every file under `dir`, with its length and modification time.
+fn files(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).expect("read dir").flatten() {
+            let meta = e.path().symlink_metadata().expect("metadata");
+            if meta.is_dir() {
+                stack.push(e.path());
+            } else {
+                out.push((e.path(), meta.len(), meta.modified().expect("mtime")));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Sets every folder under `dir` (and `dir`) to `dirs` and every file to
+/// `files`.
+fn chmod_tree(dir: &Path, dirs: u32, files: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    for e in fs::read_dir(dir).expect("read dir").flatten() {
+        let meta = e.path().symlink_metadata().expect("metadata");
+        if meta.is_dir() {
+            chmod_tree(&e.path(), dirs, files);
+        } else if meta.is_file() {
+            fs::set_permissions(e.path(), fs::Permissions::from_mode(files)).expect("chmod");
+        }
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(dirs)).expect("chmod");
+}
+
+/// Writable again on drop, so the scratch folder can be removed.
+struct Writable(Vec<PathBuf>);
+
+impl Drop for Writable {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            chmod_tree(dir, 0o755, 0o644);
+        }
+    }
+}
+
+/// The graph reads `show`, `list`, `search` and `goal next` run under
+/// `--read-only` on a checkout and a store made read-only (READONLYREADS):
+/// each succeeds and nothing under the repository's git folder or the
+/// worktree is created or changed. `search` reads the kept index as it
+/// stands, saying how far behind the graph it is, and never syncs it;
+/// with no index kept, it builds one in memory and keeps none. A write
+/// still refuses with `store.read_only`.
+#[test]
+fn read_only_graph_reads_write_nothing_on_a_read_only_checkout() {
+    let (_dir, repo, wa, wb) = repo();
+    fs::write(
+        wb.join(".mdkg/work/goal-1-ship.md"),
+        "---\nid: goal-1\ntype: goal\ntitle: Ship\nstatus: todo\npriority: 1\n\
+         goal_state: active\ngoal_condition: Done\nscope_refs: [task-1, task-2]\n\
+         created: 2026-10-18\nupdated: 2026-10-18\n---\nGoal.\n",
+    )
+    .expect("goal");
+    sh(&wb, &["add", "."]);
+    sh(&wb, &["commit", "-q", "-m", "goal"]);
+    // A store (a lease on task-2), and wb's kept index, synced.
+    ok(&wa, "a", 0, &["claim", "task-2"]);
+    ok(&wb, "b", 0, &["search", "basic"]);
+    let index = repo.join(".git/mdkg/index");
+    assert_eq!(fs::read_dir(&index).expect("index folder").count(), 1);
+    let _live = live(&repo);
+    // wa keeps no index: its read-only search builds one in memory, and
+    // keeps none.
+    let git = files(&repo.join(".git"));
+    let found = ok(&wa, "a", 1, &["--read-only", "search", "basic"]);
+    assert_eq!(found["data"]["count"], 1, "{found}");
+    assert!(codes(&found).is_empty(), "current, in memory: {found}");
+    assert_eq!(files(&repo.join(".git")), git, "an index was kept");
+    // A node changes after wb's index was synced.
+    let node = wb.join(".mdkg/work/task-1-basic.md");
+    let mut text = fs::read_to_string(&node).expect("node");
+    text.push_str("\nZebra crossing.\n");
+    fs::write(&node, text).expect("node");
+    let _writable = Writable(vec![wb.clone(), repo.join(".git/mdkg")]);
+    chmod_tree(&wb, 0o555, 0o444);
+    chmod_tree(&repo.join(".git/mdkg"), 0o555, 0o444);
+    let before = untouched(&repo);
+    let (git, tree) = (files(&repo.join(".git")), files(&wb));
+    let shown = ok(&wb, "b", 1, &["--read-only", "show", "task-1"]);
+    assert_eq!(shown["data"]["node"]["id"], "task-1", "{shown}");
+    let listed = ok(&wb, "b", 1, &["--read-only", "list"]);
+    assert_eq!(listed["data"]["count"], 3, "{listed}");
+    // The lease is read from the store: task-2 is a's.
+    let next = ok(&wb, "b", 1, &["--read-only", "goal", "next", "goal-1"]);
+    assert_eq!(next["data"]["node"]["id"], "task-1", "{next}");
+    let found = ok(&wb, "b", 1, &["--read-only", "search", "basic"]);
+    assert_eq!(found["data"]["count"], 1, "{found}");
+    assert_eq!(codes(&found), vec!["store.read_only"], "{found}");
+    let message = found["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        message.contains("1 node behind the graph (0 added, 1 changed and 0 removed"),
+        "{found}"
+    );
+    // The changed text isn't in the kept index, which wasn't synced.
+    let stale = ok(&wb, "b", 1, &["--read-only", "search", "zebra"]);
+    assert_eq!(stale["data"]["count"], 0, "{stale}");
+    // A write still refuses, before writing.
+    for args in [
+        &["--read-only", "claim", "task-1"][..],
+        &["--read-only", "goal", "activate", "goal-1"],
+    ] {
+        let (code, out) = run(&wb, "b", 1, args);
+        assert_eq!(code, 1, "{args:?}: {out}");
+        assert_eq!(codes(&out), vec!["store.read_only"], "{args:?}: {out}");
+    }
+    same(&before, &untouched(&repo), "the read-only graph reads");
+    assert_eq!(files(&repo.join(".git")), git, "the git folder changed");
+    assert_eq!(files(&wb), tree, "the worktree changed");
+}
+
+/// With no process holding the store (no `-wal` or `-shm`), a read-only
+/// copy can't read it without writing: `show`, `list` and `search` skip
+/// the coordinator, saying so in a `store.read_only` warning, and still
+/// give the graph, its leases left out (absent, never empty); `goal next`
+/// hands out work, so it refuses without the leases and holds. Nothing
+/// on disk changes, no side file included (RULINGS1118).
+#[test]
+fn a_quiescent_read_only_copy_skips_the_coordinator_for_graph_reads() {
+    let (_dir, repo, wa, wb) = repo();
+    fs::write(
+        wb.join(".mdkg/work/goal-1-ship.md"),
+        "---\nid: goal-1\ntype: goal\ntitle: Ship\nstatus: todo\npriority: 1\n\
+         goal_state: active\ngoal_condition: Done\nscope_refs: [task-1, task-2]\n\
+         created: 2026-10-18\nupdated: 2026-10-18\n---\nGoal.\n",
+    )
+    .expect("goal");
+    sh(&wb, &["add", "."]);
+    sh(&wb, &["commit", "-q", "-m", "goal"]);
+    ok(&wa, "a", 0, &["claim", "task-2"]);
+    ok(&wb, "b", 0, &["search", "basic"]);
+    assert_eq!(side_files(&repo), (false, false), "no process holds it");
+    let _writable = Writable(vec![wb.clone(), repo.join(".git/mdkg")]);
+    chmod_tree(&wb, 0o555, 0o444);
+    chmod_tree(&repo.join(".git/mdkg"), 0o555, 0o444);
+    let bytes = fs::read(store(&repo)).expect("store bytes");
+    let (git, tree) = (files(&repo.join(".git")), files(&wb));
+    let skipped = |out: &Value| {
+        let d = &out["diagnostics"][0];
+        assert_eq!(d["code"], "store.read_only", "{out}");
+        assert_eq!(d["severity"], "warning", "{out}");
+        let message = d["message"].as_str().unwrap_or_default();
+        assert!(message.contains("coordinator was skipped"), "{out}");
+        assert!(message.contains("-wal"), "the reason: {out}");
+    };
+    let shown = ok(&wb, "b", 1, &["--read-only", "show", "task-2"]);
+    skipped(&shown);
+    assert_eq!(shown["data"]["node"]["id"], "task-2", "{shown}");
+    assert!(
+        shown["data"]["node"].get("coordination").is_none(),
+        "a's lease is absent, not empty: {shown}"
+    );
+    let listed = ok(&wb, "b", 1, &["--read-only", "list"]);
+    skipped(&listed);
+    assert_eq!(listed["data"]["count"], 3, "{listed}");
+    let found = ok(&wb, "b", 1, &["--read-only", "search", "basic"]);
+    skipped(&found);
+    assert_eq!(found["data"]["count"], 1, "{found}");
+    let (code, next) = run(&wb, "b", 1, &["--read-only", "goal", "next", "goal-1"]);
+    assert_eq!(code, 1, "{next}");
+    assert_eq!(codes(&next), vec!["store.read_would_create"], "{next}");
+    assert!(next["data"].is_null(), "nothing offered: {next}");
+    assert_eq!(side_files(&repo), (false, false), "a side file was made");
+    assert!(
+        fs::read(store(&repo)).expect("store bytes") == bytes,
+        "the store changed"
+    );
+    assert_eq!(files(&repo.join(".git")), git, "the git folder changed");
+    assert_eq!(files(&wb), tree, "the worktree changed");
+}
+
+/// `agents status` reads under `--read-only` on a live store: the store
+/// and its WAL stay byte-identical, and nothing under the repository's
+/// git folder or the worktree is created or changed, its side-writes
+/// skipped.
+#[test]
+fn read_only_agents_status_writes_nothing_and_creates_nothing() {
+    let (_dir, repo, wa, wb) = repo();
+    two_messages(&wa, &wb);
+    let _live = live(&repo);
+    let before = untouched(&repo);
+    let (git, tree) = (files(&repo.join(".git")), files(&wb));
+    let status = ok(
+        &wb,
+        "b",
+        DAY + 1,
+        &["--read-only", "agents", "status", "--no-probe"],
+    );
+    assert_eq!(status["schema"], "mdkg.agents.status.v1", "{status}");
+    same(&before, &untouched(&repo), "--read-only agents status");
+    assert_eq!(files(&repo.join(".git")), git, "the git folder changed");
+    assert_eq!(files(&wb), tree, "the worktree changed");
 }
 
 /// A store that needs an upgrade is refused under `--read-only` with
@@ -535,6 +1023,7 @@ fn read_only_refuses_a_store_that_needs_an_upgrade() {
         .expect("store")
         .execute("UPDATE meta SET value = '1' WHERE key = 'schema'", [])
         .expect("an older schema");
+    let _live = live(&repo);
     let before = untouched(&repo);
     for args in [
         &["--read-only", "status"][..],
@@ -555,6 +1044,19 @@ fn read_only_refuses_a_store_that_needs_an_upgrade() {
         );
         same(&before, &untouched(&repo), &format!("{args:?}"));
     }
+    // A report skips the store it can't read without upgrading it, saying
+    // why, and still shows the node (RULINGS1118).
+    let shown = ok(&wb, "b", DAY + 1, &["--read-only", "show", "task-1"]);
+    assert_eq!(codes(&shown), vec!["store.read_only"], "{shown}");
+    assert_eq!(shown["diagnostics"][0]["severity"], "warning", "{shown}");
+    assert!(
+        shown["diagnostics"][0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("coordinator was skipped") && m.contains("upgrade")),
+        "{shown}"
+    );
+    assert_eq!(shown["data"]["node"]["id"], "task-1", "{shown}");
+    same(&before, &untouched(&repo), "--read-only show");
 }
 
 /// `msg wait` and `msg thread` with the MCP server's `--defer-mark` purge a
@@ -630,8 +1132,8 @@ fn deferred_wait_and_thread_reads_purge_but_mark_nothing() {
 }
 
 /// A store left with a hot rollback journal by a crash needs recovery,
-/// which is a write: `--read-only` refuses with `store.read_only`, names a
-/// writing command, and leaves the database and journal bytes alone.
+/// which is a write: `--read-only` refuses with `store.read_only`, says to
+/// run without it, and leaves the database and journal bytes alone.
 #[test]
 fn read_only_refuses_a_store_that_needs_crash_recovery() {
     let (_dir, repo, wa, wb) = repo();
@@ -646,6 +1148,7 @@ fn read_only_refuses_a_store_that_needs_crash_recovery() {
         assert_eq!(code, 1, "{args:?}: {out}");
         assert_eq!(codes(&out), vec!["store.read_only"], "{args:?}: {out}");
         let hint = out["diagnostics"][0]["hint"].as_str().unwrap_or_default();
+        assert!(hint.contains("without --read-only"), "{args:?}: {out}");
         assert!(hint.contains("msg inbox"), "{args:?}: {out}");
         assert!(hint.contains(&*wb.to_string_lossy()), "{args:?}: {out}");
         assert!(
@@ -685,6 +1188,93 @@ fn crash(path: &Path) -> (PathBuf, Vec<u8>, Vec<u8>) {
     (journal, database_bytes, journal_bytes)
 }
 
+/// Stats is a pure store read even when an installed build may upgrade
+/// or recover it. The explicit read-only flag still refuses before running.
+#[test]
+fn lease_stats_refuses_an_older_store_without_upgrading_it() {
+    let (_dir, repo, wa, wb) = repo();
+    two_messages(&wa, &wb);
+    rusqlite::Connection::open(store(&repo))
+        .expect("store")
+        .execute("UPDATE meta SET value = '1' WHERE key = 'schema'", [])
+        .expect("an older schema");
+    let _live = live(&repo);
+    let before = untouched(&repo);
+    let backups = || {
+        let mut names: Vec<_> = fs::read_dir(store(&repo).parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let files = backups();
+    for read_only in [true, false] {
+        let mut args = vec!["--allow-store-upgrade"];
+        if read_only {
+            args.push("--read-only");
+        }
+        args.extend(["lease", "stats"]);
+        let (code, out) = run(&wb, "b", DAY + 1, &args);
+        assert_eq!(code, if read_only { 1 } else { 4 }, "{args:?}: {out}");
+        assert_eq!(
+            codes(&out),
+            [if read_only {
+                "store.read_only"
+            } else {
+                "coord.store_failed"
+            }],
+            "{args:?}: {out}"
+        );
+        if !read_only {
+            let hint = out["diagnostics"][0]["hint"].as_str().unwrap_or_default();
+            assert!(hint.contains("renew"), "{out}");
+            assert!(hint.contains(&*wb.to_string_lossy()), "{out}");
+        }
+        same(&before, &untouched(&repo), &format!("{args:?}"));
+        assert_eq!(backups(), files, "no upgrade copies created");
+    }
+}
+
+#[test]
+fn lease_stats_refuses_a_hot_journal_without_recovering_it() {
+    let (_dir, repo, wa, wb) = repo();
+    two_messages(&wa, &wb);
+    let path = store(&repo);
+    let (journal, database_bytes, journal_bytes) = crash(&path);
+    let files = files(path.parent().unwrap());
+    for read_only in [true, false] {
+        let mut args = vec!["--allow-store-upgrade"];
+        if read_only {
+            args.push("--read-only");
+        }
+        args.extend(["lease", "stats"]);
+        let (code, out) = run(&wb, "b", DAY + 1, &args);
+        assert_eq!(code, if read_only { 1 } else { 4 }, "{args:?}: {out}");
+        assert_eq!(
+            codes(&out),
+            [if read_only {
+                "store.read_only"
+            } else {
+                "coord.store_failed"
+            }],
+            "{args:?}: {out}"
+        );
+        if !read_only {
+            let hint = out["diagnostics"][0]["hint"].as_str().unwrap_or_default();
+            assert!(hint.contains("msg inbox"), "{out}");
+            assert!(hint.contains(&*wb.to_string_lossy()), "{out}");
+        }
+        assert!(fs::read(&path).unwrap() == database_bytes, "{args:?}");
+        assert!(fs::read(&journal).unwrap() == journal_bytes, "{args:?}");
+        assert_eq!(
+            self::files(path.parent().unwrap()),
+            files,
+            "no recovery files"
+        );
+    }
+}
+
 /// A graph in a folder inside its checkout: a refusal names that folder
 /// as the --root to write with, not the checkout's top, which has no graph
 /// (#17326). Both the upgrade and the recovery hints.
@@ -716,7 +1306,7 @@ fn refusal_hints_name_a_nested_graph_root() {
         &["--read-only", "msg", "inbox"][..],
         &["--read-only", "msg", "thread", "old"],
     ] {
-        check(args, "msg inbox");
+        check(args, "without --read-only");
         assert!(fs::read(&path).expect("database") == database_bytes);
         assert!(fs::read(&journal).expect("journal") == journal_bytes);
     }
@@ -726,6 +1316,7 @@ fn refusal_hints_name_a_nested_graph_root() {
         .expect("store")
         .execute("UPDATE meta SET value = '1' WHERE key = 'schema'", [])
         .expect("an older schema");
+    let _live = live(&repo);
     let before = untouched(&repo);
     for args in [
         &["--read-only", "status"][..],
@@ -744,4 +1335,74 @@ fn refusal_hints_name_a_nested_graph_root() {
     assert!(hint.contains(&named), "{out}");
     assert!(!hint.contains("--read-only"), "{out}");
     same(&before, &untouched(&repo), "status");
+}
+
+/// `holds --actor`: whether another actor holds a named scope, from the
+/// store as it is. It observes nothing, expires nothing and takes no
+/// lease, so the store's bytes, WAL and event head stay as they were.
+#[test]
+fn holds_for_another_actor_reads_the_store_without_writing() {
+    let (_dir, repo, wa, wb) = repo();
+    let (code, absent) = run(&wb, "b", 0, &["holds", "--actor", "a", "run:turn-1"]);
+    assert_eq!(code, 0, "{absent}");
+    assert_eq!(absent["data"]["holds"], false, "no store: {absent}");
+    assert!(!store(&repo).exists(), "the query made a store");
+
+    ok(&wa, "a", 0, &["claim", "run:turn-1"]);
+    let _live = live(&repo);
+    let before = untouched(&repo);
+    let held = ok(&wb, "b", 1_000, &["holds", "--actor", "a", "run:turn-1"]);
+    assert_eq!(held["data"]["holds"], true, "{held}");
+    let lease = &held["data"]["lease"];
+    assert_eq!(lease["owner"], "a", "{held}");
+    assert_eq!(lease["scope"], "run:turn-1", "{held}");
+    assert!(
+        lease["deadline_ms"].as_u64().is_some_and(|d| d > 1_000),
+        "{held}"
+    );
+    same(&before, &untouched(&repo), "holds --actor");
+
+    let read_only = ok(
+        &wb,
+        "b",
+        1_000,
+        &["--read-only", "holds", "--actor", "a", "run:turn-1"],
+    );
+    assert_eq!(read_only["data"]["holds"], true, "{read_only}");
+    same(&before, &untouched(&repo), "--read-only holds --actor");
+
+    // Another actor, and a scope the lease doesn't name, hold nothing.
+    let other = ok(&wa, "a", 1_000, &["holds", "--actor", "b", "run:turn-1"]);
+    assert_eq!(other["data"]["holds"], false, "{other}");
+    let narrower = ok(&wb, "b", 1_000, &["holds", "--actor", "a", "run:turn-2"]);
+    assert_eq!(narrower["data"]["holds"], false, "{narrower}");
+
+    // Past its deadline the lease holds nothing, and nothing records that
+    // it ended.
+    let late = ok(&wb, "b", DAY, &["holds", "--actor", "a", "run:turn-1"]);
+    assert_eq!(late["data"]["holds"], false, "{late}");
+    same(
+        &before,
+        &untouched(&repo),
+        "holds --actor past the deadline",
+    );
+
+    // The global `--as` never reads as `--actor`: a plain `holds` of a path
+    // still asks as the caller.
+    let plain = ok(&wb, "b", 1_000, &["holds", ".mdkg/config.json"]);
+    assert_eq!(plain["data"]["holds"], false, "{plain}");
+
+    // A path is refused: it asks about a named scope.
+    let (code, path) = run(
+        &wb,
+        "b",
+        1_000,
+        &["holds", "--actor", "a", ".mdkg/config.json"],
+    );
+    assert_ne!(code, 0, "{path}");
+    assert!(
+        codes(&path).iter().any(|c| c.starts_with("usage.")),
+        "{path}"
+    );
+    same(&before, &untouched(&repo), "holds --actor of a path");
 }

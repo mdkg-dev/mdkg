@@ -864,6 +864,47 @@ fn a_path_with_two_open_conflicts_is_resolved_only_by_naming_its_merge() {
     );
 }
 
+#[test]
+fn a_path_with_a_comma_is_resolved_as_one_path() {
+    // P2CLI-GRAPH review 1 F1: each path `graph resolve` is given stays
+    // whole, so a filename holding a comma settles its own conflict and
+    // never one that a piece of its name has.
+    const COMMA: &str = ".mdkg/a,b.txt";
+    const PIECE: &str = ".mdkg/a";
+    let s = Scratch::setup();
+    let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    for path in [COMMA, PIECE] {
+        s.plant(path, "base\n");
+        let (code, v) = s.mdkg(&["graph", "sync", "--json"]);
+        assert_eq!(code, 0, "{v}");
+        s.advance_remote(path, "remote\n");
+        s.plant(path, "local\n");
+        let (code, v) = s.mdkg_timed(&["graph", "sync", "--json"]);
+        assert_eq!(code, 0, "{v}");
+    }
+    let open = |s: &Scratch| -> Vec<String> {
+        let (_, v) = s.mdkg(&["graph", "conflicts", "--json"]);
+        let mut paths: Vec<String> = v["data"]["conflicts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["path"].as_str().map(str::to_owned))
+            .collect();
+        paths.sort();
+        paths
+    };
+    assert_eq!(open(&s), [PIECE, COMMA]);
+    let (code, v) = s.mdkg_timed(&["graph", "resolve", COMMA, "--take", "local", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["paths"], serde_json::json!([COMMA]), "{v}");
+    assert_eq!(v["data"]["cleared"], 1, "{v}");
+    assert_eq!(s.git(&["show", &format!("{GRAPH}:{COMMA}")]), "local");
+    // The piece's conflict is still open, and the graph keeps the remote's.
+    assert_eq!(open(&s), [PIECE]);
+    assert_eq!(s.git(&["show", &format!("{GRAPH}:{PIECE}")]), "remote");
+}
+
 fn node(id: &str, body: &str) -> String {
     format!(
         "---\nid: {id}\ntype: task\ntitle: Fixture\nstatus: todo\npriority: 2\n\
@@ -1063,6 +1104,9 @@ impl Scratch {
             .current_dir(self.repo())
             .env("MDKG_RUN_CLAUDE", fake)
             .env("MDKG_WAIT_POLL_MS", "20")
+            // The sync looks at its settings every second, as these
+            // tests' short turns need (30 s by default).
+            .env("MDKG_SYNC_LOOK_MS", "1000")
             .env("MDKG_RUN_SECURITY", "/usr/bin/false")
             .env_remove("MDKG_RUN_MDKG")
             .envs(env.iter().copied())

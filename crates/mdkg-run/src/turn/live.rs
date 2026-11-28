@@ -5,8 +5,9 @@
 //! - Claude: its `stream-json` lines: `assistant` text and `tool_use`,
 //!   `user` `tool_result`, and the final `result` with its usage.
 //! - Codex: run without `--json`, so its stderr progress, as `status`; its
-//!   `tokens used` footer as `usage`; and its `-o` reply at the end, as
-//!   `text`. It reports no tools (`output.tools` is false).
+//!   stderr header (session, model, effort) and `tokens used` footer as
+//!   `usage`; and its `-o` reply at the end, as `text`. It reports no
+//!   tools (`output.tools` is false).
 //! - OpenCode: its `--format json` events: text parts, tool parts, and
 //!   each step's `tokens` and `cost`, summed.
 //!
@@ -29,13 +30,15 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::journal;
-use crate::Harness;
+use mdkg_session::Harness;
+use mdkg_session::journal;
 
 /// The longest text an event carries; the rest is cut, marked.
 const MAX_TEXT: usize = 64 * 1024;
 /// The longest tool summary.
 const MAX_SUMMARY: usize = 200;
+/// The longest session id, model or effort name a usage event keeps.
+const MAX_ID: usize = 200;
 /// How often the tailer looks at the turn's files.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -67,6 +70,12 @@ pub fn tool_class(harness: Harness, name: &str) -> &'static str {
         "read" | "glob" | "grep" | "ls" | "list" | "webfetch" | "websearch" => "read",
         _ => "other",
     }
+}
+
+/// A cost in dollars to the micro-dollar: a difference of two running
+/// totals carries no float noise.
+fn micro(usd: f64) -> f64 {
+    (usd * 1e6).round() / 1e6
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -103,6 +112,20 @@ fn summary(input: Option<&Value>) -> String {
     String::new()
 }
 
+/// A part summed over OpenCode's steps: none before the first step,
+/// `Some(None)` once a step left it out.
+type Sum<T> = Option<Option<T>>;
+
+/// Adds one step's `n` to `sum`; a step without it makes the sum
+/// incomplete for the rest of the turn.
+fn add<T: std::ops::Add<Output = T> + Copy>(sum: &mut Sum<T>, n: Option<T>) {
+    *sum = Some(match (*sum, n) {
+        (None, n) => n,
+        (Some(Some(a)), Some(b)) => Some(a + b),
+        _ => None,
+    });
+}
+
 /// One normalized event: its type and data.
 pub type Out = (&'static str, Value);
 
@@ -114,23 +137,75 @@ pub struct Parser {
     tools: BTreeMap<String, (&'static str, String)>,
     /// Codex printed `tokens used`; its count is next.
     codex_tokens: bool,
-    /// OpenCode's usage so far, summed over its steps.
-    input: Option<u64>,
-    output: Option<u64>,
-    cache_read: Option<u64>,
-    cost: Option<f64>,
+    /// OpenCode's usage so far, summed over its steps: none before its
+    /// first step, `Some(None)` once a step left the part out (the sum
+    /// is then incomplete, so unknown).
+    input: Sum<u64>,
+    output: Sum<u64>,
+    cache_read: Sum<u64>,
+    cost: Sum<f64>,
+    cache_creation: Sum<u64>,
+    /// Claude's last limit reading this turn, for its usage event.
+    limit: Option<super::limit::Reading>,
+    /// The session the turn resumes and its kept totals, advanced by each
+    /// usage reading: what a running total's share is taken from.
+    seed: super::usage::Seed,
+    /// The session id the harness printed: Codex's header, OpenCode's
+    /// `sessionID` (Claude's is on its result).
+    session: Option<String>,
+    /// The model and effort the harness's own output names.
+    ran: super::usage::Ran,
+    /// Codex's header rules (`--------`) seen: its fields are between the
+    /// first two.
+    codex_rules: u8,
 }
 
 impl Parser {
+    /// A parser for a turn with no session to resume and no totals kept.
     pub fn new(harness: Harness) -> Self {
+        Self::seeded(super::usage::Seed::fresh(harness))
+    }
+
+    /// A parser whose running totals are taken from `seed`.
+    pub fn seeded(seed: super::usage::Seed) -> Self {
         Self {
-            harness,
+            harness: seed.harness,
             tools: BTreeMap::new(),
             codex_tokens: false,
             input: None,
             output: None,
             cache_read: None,
             cost: None,
+            cache_creation: None,
+            limit: None,
+            seed,
+            session: None,
+            ran: super::usage::Ran::default(),
+            codex_rules: 0,
+        }
+    }
+
+    /// The model and effort the harness's output named so far.
+    pub fn ran(&self) -> &super::usage::Ran {
+        &self.ran
+    }
+
+    /// A usage event: `data` with the limit reading, its totals the start
+    /// of the next reading's share.
+    fn usage(&mut self, mut data: Value) -> Out {
+        let (limit, limit_reason) = self.limit();
+        data["limit"] = limit;
+        data["limit_reason"] = limit_reason;
+        self.seed.advance(super::usage::prior_of(&data));
+        ("usage", data)
+    }
+
+    /// A usage event's `limit` and `limit_reason`: the last reading, or
+    /// null and why there's none (never left out).
+    fn limit(&self) -> (Value, Value) {
+        match &self.limit {
+            Some(r) => (serde_json::to_value(r).unwrap_or(Value::Null), Value::Null),
+            None => (Value::Null, super::limit::none_reason(self.harness).into()),
         }
     }
 
@@ -141,7 +216,12 @@ impl Parser {
             return Vec::new();
         }
         match (self.harness, stream) {
-            (Harness::Codex, _) => self.codex(line),
+            (Harness::Codex, Stream::Stderr) => self.codex(line),
+            // Codex's stdout is its reply on a key turn: never its header
+            // or footer, whatever the reply says (as parse.rs reads them).
+            (Harness::Codex, Stream::Stdout) => {
+                vec![("status", json!({"text": cut(line, MAX_TEXT)}))]
+            }
             (_, Stream::Stderr) => vec![("status", json!({"text": cut(line, MAX_TEXT)}))],
             (Harness::Claude, Stream::Stdout) => self.claude(line),
             (Harness::OpenCode, Stream::Stdout) => self.opencode(line),
@@ -215,17 +295,37 @@ impl Parser {
                 }
             }
             Some("result") => {
+                use super::usage::{REPORTED, set};
                 let n = |key: &str| v.pointer(&format!("/usage/{key}")).and_then(Value::as_u64);
-                out.push((
-                    "usage",
-                    json!({
-                        "input_tokens": n("input_tokens"),
-                        "output_tokens": n("output_tokens"),
-                        "cache_read_tokens": n("cache_read_input_tokens"),
-                        "total_tokens": null,
-                        "cost_usd": v.get("total_cost_usd").and_then(Value::as_f64),
-                    }),
-                ));
+                let mut data = super::usage::blank(Harness::Claude);
+                // The tokens are this turn's own; the cost is the session's
+                // running total, so the turn's is its share.
+                for (part, key) in [
+                    ("input_tokens", "input_tokens"),
+                    ("output_tokens", "output_tokens"),
+                    ("cache_read_tokens", "cache_read_input_tokens"),
+                    ("cache_creation_tokens", "cache_creation_input_tokens"),
+                ] {
+                    if let Some(count) = n(key) {
+                        set(&mut data, part, count.into(), REPORTED);
+                    }
+                }
+                let session = v.get("session_id").and_then(Value::as_str);
+                let total = v.get("total_cost_usd").and_then(Value::as_f64);
+                let (cost, why) = self.seed.share(session, total, |p| p.session_cost_usd);
+                set(&mut data, "cost_usd", json!(cost.map(micro)), why);
+                if let Some(total) = total {
+                    set(&mut data, "session_cost_usd", json!(total), REPORTED);
+                }
+                if let Some(session) = session {
+                    set(
+                        &mut data,
+                        "session_id",
+                        json!(cut(session, MAX_ID)),
+                        REPORTED,
+                    );
+                }
+                out.push(self.usage(data));
                 if v.get("is_error").and_then(Value::as_bool) == Some(true) {
                     let what = v.get("subtype").and_then(Value::as_str).unwrap_or("error");
                     out.push((
@@ -233,6 +333,22 @@ impl Parser {
                         json!({"text": format!("Claude ended the turn with {what}")}),
                     ));
                 }
+            }
+            Some("rate_limit_event") => {
+                // Still a native event; its reading goes in the next usage.
+                if let Some(r) = super::limit::claude_event(&v) {
+                    self.limit = Some(r);
+                }
+                out.push(self.native(v));
+            }
+            Some("system") => {
+                // Still a native event; its init names the model.
+                if v.get("subtype").and_then(Value::as_str) == Some("init")
+                    && let Some(model) = v.get("model").and_then(Value::as_str)
+                {
+                    self.ran.model = Some(cut(model, MAX_ID));
+                }
+                out.push(self.native(v));
             }
             _ => out.push(self.native(v)),
         }
@@ -244,16 +360,40 @@ impl Parser {
         if self.codex_tokens {
             self.codex_tokens = false;
             if let Ok(total) = trimmed.replace(',', "").parse::<u64>() {
-                return vec![(
-                    "usage",
-                    json!({"input_tokens": null, "output_tokens": null,
-                        "cache_read_tokens": null, "total_tokens": total, "cost_usd": null}),
-                )];
+                use super::usage::{REPORTED, set};
+                // The count is the session's running total: the turn's is
+                // its share.
+                let mut data = super::usage::blank(Harness::Codex);
+                let session = self.session.clone();
+                let (turn, why) = self
+                    .seed
+                    .share(session.as_deref(), Some(total), |p| p.session_total_tokens);
+                set(&mut data, "total_tokens", json!(turn), why);
+                set(&mut data, "session_total_tokens", json!(total), REPORTED);
+                if let Some(session) = session {
+                    set(&mut data, "session_id", json!(session), REPORTED);
+                }
+                return vec![self.usage(data)];
             }
         }
         if trimmed == "tokens used" {
             self.codex_tokens = true;
             return Vec::new();
+        }
+        // Its header, between the first two rules, names the session, the
+        // model and the effort.
+        if line.starts_with("--------") {
+            self.codex_rules = self.codex_rules.saturating_add(1);
+        } else if self.codex_rules == 1
+            && let Some((key, value)) = line.split_once(':')
+        {
+            let value = Some(cut(value.trim(), MAX_ID)).filter(|v| !v.is_empty());
+            match key {
+                "session id" => self.session = value,
+                "model" => self.ran.model = value,
+                "reasoning effort" => self.ran.effort = value,
+                _ => {}
+            }
         }
         vec![("status", json!({"text": cut(line, MAX_TEXT)}))]
     }
@@ -263,6 +403,9 @@ impl Parser {
             return vec![("status", json!({"text": cut(line, MAX_TEXT)}))];
         };
         let part = v.get("part");
+        if let Some(session) = v.get("sessionID").and_then(Value::as_str) {
+            self.session = Some(cut(session, MAX_ID));
+        }
         let mut out = Vec::new();
         match v.get("type").and_then(Value::as_str) {
             Some("text") => {
@@ -307,11 +450,6 @@ impl Parser {
             }
             Some("step_finish") => {
                 let tokens = part.and_then(|p| p.get("tokens"));
-                let add = |to: &mut Option<u64>, n: Option<u64>| {
-                    if let Some(n) = n {
-                        *to = Some(to.unwrap_or(0) + n);
-                    }
-                };
                 add(
                     &mut self.input,
                     tokens.and_then(|t| t.get("input")).and_then(Value::as_u64),
@@ -326,15 +464,39 @@ impl Parser {
                         .and_then(|t| t.pointer("/cache/read"))
                         .and_then(Value::as_u64),
                 );
-                if let Some(c) = part.and_then(|p| p.get("cost")).and_then(Value::as_f64) {
-                    self.cost = Some(self.cost.unwrap_or(0.0) + c);
+                add(
+                    &mut self.cache_creation,
+                    tokens
+                        .and_then(|t| t.pointer("/cache/write"))
+                        .and_then(Value::as_u64),
+                );
+                add(
+                    &mut self.cost,
+                    part.and_then(|p| p.get("cost")).and_then(Value::as_f64),
+                );
+                // Its steps' counts and costs are this turn's own; a part
+                // some step left out stays null and unknown.
+                use super::usage::{REPORTED, set};
+                let mut data = super::usage::blank(Harness::OpenCode);
+                for (part, value) in [
+                    ("input_tokens", self.input.flatten().map(Value::from)),
+                    ("output_tokens", self.output.flatten().map(Value::from)),
+                    (
+                        "cache_read_tokens",
+                        self.cache_read.flatten().map(Value::from),
+                    ),
+                    (
+                        "cache_creation_tokens",
+                        self.cache_creation.flatten().map(Value::from),
+                    ),
+                    ("cost_usd", self.cost.flatten().map(|c| json!(micro(c)))),
+                    ("session_id", self.session.clone().map(Value::from)),
+                ] {
+                    if let Some(value) = value {
+                        set(&mut data, part, value, REPORTED);
+                    }
                 }
-                out.push((
-                    "usage",
-                    json!({"input_tokens": self.input, "output_tokens": self.output,
-                        "cache_read_tokens": self.cache_read, "total_tokens": null,
-                        "cost_usd": self.cost}),
-                ));
+                out.push(self.usage(data));
             }
             Some("error") => {
                 let text = v
@@ -358,7 +520,7 @@ pub struct Sink {
     pub parser: Parser,
     /// The first journal write that failed; journaling stops there, and
     /// the turn goes on.
-    pub failed: Option<crate::RunError>,
+    pub failed: Option<mdkg_session::RunError>,
 }
 
 impl Sink {
@@ -528,10 +690,219 @@ mod tests {
         assert_eq!(
             out[7].1,
             json!({"input_tokens": 7, "output_tokens": 90, "cache_read_tokens": 1000,
-                "total_tokens": null, "cost_usd": 0.5})
+                "cache_creation_tokens": null, "total_tokens": null, "cost_usd": 0.5,
+                "session_cost_usd": 0.5, "session_total_tokens": null, "session_id": "s",
+                "breakdown": {"input_tokens": "reported", "output_tokens": "reported",
+                    "cache_read_tokens": "reported", "cache_creation_tokens": "unknown",
+                    "total_tokens": "unreported", "cost_usd": "reported",
+                    "session_cost_usd": "reported", "session_total_tokens": "unreported",
+                    "session_id": "reported"},
+                "limit": null, "limit_reason": super::super::limit::CLAUDE_NO_EVENT})
         );
         assert_eq!(out[0].1["harness"], "claude");
         assert_eq!(out[0].1["event"]["subtype"], "init");
+    }
+
+    /// A turn's `rate_limit_event` stays a native event, and its reading
+    /// goes in the usage event: the 2026-11-09 weekly refusal reads weekly,
+    /// 100% used, resetting at 23:00 MST; an allowed turn its used share.
+    #[test]
+    fn a_claude_usage_event_carries_the_turns_limit_reading() {
+        use super::super::limit::tests as fx;
+        let out = replay(
+            Harness::Claude,
+            &[
+                (Stream::Stdout, fx::CLAUDE_WEEKLY_REJECTED),
+                (Stream::Stdout, fx::CLAUDE_WEEKLY_RESULT),
+            ],
+        );
+        assert_eq!(kinds(&out), ["native", "usage", "error"]);
+        let limit = &out[1].1["limit"];
+        assert_eq!(limit["window"], "weekly");
+        assert_eq!(limit["used_pct"], 100.0);
+        assert_eq!(limit["reset_at"], "2026-11-10T06:00:00.000Z");
+        assert_eq!(limit["status"], "rejected");
+        assert_eq!(out[1].1["limit_reason"], Value::Null);
+        let out = replay(
+            Harness::Claude,
+            &[
+                (Stream::Stdout, fx::CLAUDE_ALLOWED_WARNING),
+                (
+                    Stream::Stdout,
+                    r#"{"type":"result","subtype":"success","is_error":false,"result":"done"}"#,
+                ),
+            ],
+        );
+        assert_eq!(out[1].1["limit"]["used_pct"], 29.0);
+        assert_eq!(out[1].1["limit"]["windows"][0]["window"], "five_hour");
+    }
+
+    fn claude_result(session: &str, cost: f64, input: u64) -> String {
+        format!(
+            r#"{{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"{session}","total_cost_usd":{cost},"usage":{{"input_tokens":{input},"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4}}}}"#
+        )
+    }
+
+    /// Claude's `total_cost_usd` is its session's running total: two
+    /// results of one session give the turn's own cost as the difference,
+    /// and a fresh session's is its whole total. Tokens are per turn.
+    #[test]
+    fn claude_costs_are_the_turns_share_of_the_sessions_running_total() {
+        let (a1, a2, b) = (
+            claude_result("sess-a", 1.25, 10),
+            claude_result("sess-a", 2.0, 20),
+            claude_result("sess-b", 0.5, 30),
+        );
+        let out = replay(
+            Harness::Claude,
+            &[
+                (Stream::Stdout, &a1),
+                (Stream::Stdout, &a2),
+                (Stream::Stdout, &b),
+            ],
+        );
+        let usage: Vec<&Value> = out
+            .iter()
+            .filter(|(k, _)| *k == "usage")
+            .map(|(_, d)| d)
+            .collect();
+        assert_eq!(usage.len(), 3);
+        let costs: Vec<&Value> = usage.iter().map(|u| &u["cost_usd"]).collect();
+        assert_eq!(costs, [&json!(1.25), &json!(0.75), &json!(0.5)]);
+        let session: Vec<&Value> = usage.iter().map(|u| &u["session_cost_usd"]).collect();
+        assert_eq!(session, [&json!(1.25), &json!(2.0), &json!(0.5)]);
+        assert_eq!(usage[1]["breakdown"]["cost_usd"], "derived");
+        assert_eq!(usage[2]["breakdown"]["cost_usd"], "reported");
+        assert_eq!(usage[0]["session_id"], usage[1]["session_id"]);
+        assert_ne!(usage[1]["session_id"], usage[2]["session_id"]);
+        assert_eq!(usage[1]["input_tokens"], 20);
+        assert_eq!(usage[1]["cache_creation_tokens"], 4);
+
+        // A turn resuming sess-a, its total kept from the last turn: the
+        // difference. Resuming with none kept: unknown, never the total.
+        let kept = super::super::usage::Prior {
+            session_id: "sess-a".into(),
+            session_cost_usd: Some(2.0),
+            session_total_tokens: None,
+        };
+        let mut p = Parser::seeded(super::super::usage::Seed {
+            harness: Harness::Claude,
+            prior: Some(kept),
+            resumed: Some("sess-a".into()),
+        });
+        let next = p.line(Stream::Stdout, &claude_result("sess-a", 2.5, 1));
+        assert_eq!(next[0].1["cost_usd"], 0.5);
+        let mut p = Parser::seeded(super::super::usage::Seed {
+            harness: Harness::Claude,
+            prior: None,
+            resumed: Some("sess-a".into()),
+        });
+        let next = p.line(Stream::Stdout, &claude_result("sess-a", 2.5, 1));
+        assert_eq!(next[0].1["cost_usd"], Value::Null);
+        assert_eq!(next[0].1["breakdown"]["cost_usd"], "unknown");
+        assert_eq!(next[0].1["session_cost_usd"], 2.5);
+    }
+
+    #[test]
+    fn the_model_and_effort_come_from_claudes_init_and_codexs_header() {
+        let mut p = Parser::new(Harness::Claude);
+        p.line(
+            Stream::Stdout,
+            r#"{"type":"system","subtype":"init","session_id":"s","model":"claude-model-x"}"#,
+        );
+        assert_eq!(p.ran().model.as_deref(), Some("claude-model-x"));
+        assert_eq!(p.ran().effort, None);
+        let mut p = Parser::seeded(super::super::usage::Seed {
+            harness: Harness::Codex,
+            prior: Some(super::super::usage::Prior {
+                session_id: "abc".into(),
+                session_cost_usd: None,
+                session_total_tokens: Some(1_000),
+            }),
+            resumed: Some("abc".into()),
+        });
+        let mut out = Vec::new();
+        for line in [
+            "--------",
+            "model: gpt-model-y",
+            "reasoning effort: high",
+            "session id: abc",
+            "--------",
+            "model: an echoed prompt line",
+            "tokens used",
+            "1,500",
+        ] {
+            out.extend(p.line(Stream::Stderr, line));
+        }
+        assert_eq!(p.ran().model.as_deref(), Some("gpt-model-y"));
+        assert_eq!(p.ran().effort.as_deref(), Some("high"));
+        let usage = &out.last().expect("usage").1;
+        assert_eq!(usage["total_tokens"], 500);
+        assert_eq!(usage["breakdown"]["total_tokens"], "derived");
+        assert_eq!(usage["session_total_tokens"], 1_500);
+    }
+
+    /// A part one of OpenCode's steps leaves out makes its sum incomplete:
+    /// null and unknown, never a partial sum marked reported.
+    #[test]
+    fn an_opencode_part_a_step_leaves_out_is_unknown_for_the_turn() {
+        let out = replay(
+            Harness::OpenCode,
+            &[
+                (
+                    Stream::Stdout,
+                    r#"{"type":"step_finish","sessionID":"ses","part":{"tokens":{"input":5,"output":6,"cache":{"read":7,"write":4}},"cost":0.25}}"#,
+                ),
+                (
+                    Stream::Stdout,
+                    r#"{"type":"step_finish","sessionID":"ses","part":{"tokens":{"input":1,"output":2,"cache":{"read":3}}}}"#,
+                ),
+                (
+                    Stream::Stdout,
+                    r#"{"type":"step_finish","sessionID":"ses","part":{"tokens":{"input":1,"output":1,"cache":{"read":1,"write":1}},"cost":0.25}}"#,
+                ),
+            ],
+        );
+        let first = &out[0].1;
+        assert_eq!(first["cache_creation_tokens"], 4);
+        assert_eq!(first["cost_usd"], 0.25);
+        let last = &out.last().expect("usage").1;
+        assert_eq!(last["input_tokens"], 7);
+        assert_eq!(last["breakdown"]["input_tokens"], "reported");
+        for part in ["cache_creation_tokens", "cost_usd"] {
+            assert_eq!(last[part], Value::Null, "{part}");
+            assert_eq!(last["breakdown"][part], "unknown", "{part}");
+        }
+    }
+
+    /// A key turn's reply, on stdout, can hold rules and header-like lines
+    /// and even reach the parser before stderr's header (the receipt
+    /// replays stdout first): only stderr's header and footer count.
+    #[test]
+    fn codexs_stdout_reply_never_reads_as_its_header_or_footer() {
+        let mut p = Parser::new(Harness::Codex);
+        let mut out = Vec::new();
+        for (stream, line) in [
+            (Stream::Stdout, "--------"),
+            (Stream::Stdout, "session id: forged"),
+            (Stream::Stdout, "model: forged"),
+            (Stream::Stdout, "--------"),
+            (Stream::Stdout, "tokens used"),
+            (Stream::Stdout, "9"),
+            (Stream::Stderr, "--------"),
+            (Stream::Stderr, "model: gpt-model-y"),
+            (Stream::Stderr, "session id: real"),
+            (Stream::Stderr, "--------"),
+            (Stream::Stderr, "tokens used"),
+            (Stream::Stderr, "1,500"),
+        ] {
+            out.extend(p.line(stream, line));
+        }
+        assert_eq!(p.ran().model.as_deref(), Some("gpt-model-y"));
+        let usage: Vec<_> = out.iter().filter(|(k, _)| *k == "usage").collect();
+        assert_eq!(usage.len(), 1, "{out:?}");
+        assert_eq!(usage[0].1["session_id"], "real");
+        assert_eq!(usage[0].1["total_tokens"], 1_500);
     }
 
     #[test]
@@ -565,6 +936,13 @@ mod tests {
             ["status", "status", "status", "status", "usage"]
         );
         assert_eq!(out[4].1["total_tokens"], 7382);
+        assert_eq!(out[4].1["session_total_tokens"], 7382);
+        assert_eq!(out[4].1["session_id"], "abc");
+        assert_eq!(out[4].1["cost_usd"], Value::Null);
+        assert_eq!(out[4].1["breakdown"]["cost_usd"], "unreported");
+        // Present and null, with why.
+        assert_eq!(out[4].1["limit"], Value::Null);
+        assert_eq!(out[4].1["limit_reason"], super::super::limit::CODEX_NONE);
         // Codex reports no tools.
         assert!(!capabilities(Harness::Codex).contains(&"output.tools"));
         assert!(out.iter().all(|(k, _)| !k.starts_with("tool.")));
@@ -625,7 +1003,14 @@ mod tests {
         assert_eq!(
             out[7].1,
             json!({"input_tokens": 6, "output_tokens": 8, "cache_read_tokens": 10,
-                "total_tokens": null, "cost_usd": 0.5})
+                "cache_creation_tokens": null, "total_tokens": null, "cost_usd": 0.5,
+                "session_cost_usd": null, "session_total_tokens": null, "session_id": "ses",
+                "breakdown": {"input_tokens": "reported", "output_tokens": "reported",
+                    "cache_read_tokens": "reported", "cache_creation_tokens": "unknown",
+                    "total_tokens": "unreported", "cost_usd": "reported",
+                    "session_cost_usd": "unreported", "session_total_tokens": "unreported",
+                    "session_id": "reported"},
+                "limit": null, "limit_reason": super::super::limit::OPENCODE_NONE})
         );
         assert_eq!(out[6].1, json!({"text": "opencode reply"}));
     }

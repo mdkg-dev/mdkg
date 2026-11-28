@@ -1,0 +1,12 @@
+[package]
+name = "mdkg-lock"
+version.workspace = true
+description = "Shared memory and traffic control for coding agents. The shared machine test lock and its settings"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true

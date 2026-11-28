@@ -1,0 +1,63 @@
+{
+  "harness": "codex",
+  "event": "start",
+  "native": "UserPromptSubmit",
+  "source": "built from Codex 0.169.0's own hook-input JSON schemas (embedded in the codex 0.169.0 binary: session-start, user-prompt-submit, stop and pre-tool-use .command.input), every required field present; apply_patch's tool_input.command per 0.169's hook contract",
+  "required": [
+    "/hook_event_name",
+    "/cwd",
+    "/session_id"
+  ],
+  "payload": {
+    "session_id": "019b7fa0-0000-7000-8000-000000000001",
+    "transcript_path": "/home/.codex/sessions/2026/11/25/rollout-019b7fa0.jsonl",
+    "cwd": "/work",
+    "model": "gpt-6.2-sol",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "turn_id": "019b7fa0-0000-7000-8000-000000000002",
+    "prompt": "fix the build"
+  },
+  "expect": {
+    "parse": {
+      "input": {
+        "cwd": "/work",
+        "session": "019b7fa0-0000-7000-8000-000000000001",
+        "turn": "019b7fa0-0000-7000-8000-000000000002",
+        "harness_event": "UserPromptSubmit",
+        "start_provenance": null,
+        "stop_active": false,
+        "tool": null,
+        "command": null,
+        "paths": []
+      }
+    },
+    "render": {
+      "silent": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "context": {
+        "stdout": "You have mdkg mail: #7\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "block": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "deny": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "wake": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    }
+  }
+}

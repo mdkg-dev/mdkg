@@ -71,3 +71,7 @@ fi
 echo '{"type":"step_start","sessionID":"ses_fake","part":{}}'
 # A fake-reply file holds the final message (one line), else "opencode reply".
 echo "{\"type\":\"text\",\"sessionID\":\"ses_fake\",\"part\":{\"text\":\"$(cat fake-reply 2>/dev/null || echo opencode reply)\"}}"
+# A fake-usage file holds a step_finish part (its tokens and cost).
+if [ -f fake-usage ]; then
+  echo "{\"type\":\"step_finish\",\"sessionID\":\"ses_fake\",\"part\":$(cat fake-usage)}"
+fi

@@ -13,8 +13,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use mdkg_api::ErrorKind;
 use mdkg_format::Code;
-use mdkg_graph::ErrorKind;
 use serde_json::{Value, json};
 
 use crate::auth::{EnrollKey, Gate};
@@ -445,7 +445,7 @@ impl Enroller {
                 "expires_ms": pending.expires_ms,
             })),
             event: Some(Ephemeral {
-                kind: "mdkg.machine.enroll_requested",
+                kind: mdkg_format::event_type::MACHINE_ENROLL_REQUESTED,
                 data: json!({
                     "machine_id": machine_id,
                     "pending_id": pending.pending_id,

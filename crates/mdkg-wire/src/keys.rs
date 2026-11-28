@@ -268,7 +268,7 @@ fn note_sync(_dir: &Path) {
 /// which is `F_FULLFSYNC` on macOS, where plain `fsync` leaves the drive's
 /// cache unflushed (Terra #8494). A failure names the folder (#8500).
 fn full_sync(f: &File, dir: &Path) -> io::Result<()> {
-    f.sync_all().map_err(|e| {
+    mdkg_format::fs::sync_open_dir(f).map_err(|e| {
         refuse(
             dir,
             &format!("couldn't be synced to make the key folder durable: {e}"),
@@ -635,6 +635,10 @@ fn open_key_dir(
     let lock = open_lock(&kd, mint.is_some())?;
     if let Some(lock) = &lock {
         if mint.is_some() {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "serializes creation of a machine identity key"
+            )]
             lock.lock()?;
         } else {
             lock.lock_shared()?;
@@ -1153,6 +1157,10 @@ mod tests {
             .mode(0o600)
             .open(dir.join(LOCK_FILE))
             .unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "simulates concurrent machine identity key creation"
+        )]
         lock.lock().unwrap();
         let second = std::thread::spawn({
             let dir = dir.clone();

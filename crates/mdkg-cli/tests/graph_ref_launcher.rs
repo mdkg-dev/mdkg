@@ -55,8 +55,12 @@ impl Scratch {
     }
 
     fn git(&self, args: &[&str]) -> String {
+        self.git_in(&self.repo(), args)
+    }
+
+    fn git_in(&self, repo: &Path, args: &[&str]) -> String {
         let out = self
-            .isolated(Command::new("git").arg("-C").arg(self.repo()).args(args))
+            .isolated(Command::new("git").arg("-C").arg(repo).args(args))
             .output()
             .expect("git runs");
         assert!(
@@ -78,8 +82,12 @@ impl Scratch {
     }
 
     fn mdkg(&self, args: &[&str]) -> (i32, Value) {
+        self.mdkg_in(&self.repo(), args)
+    }
+
+    fn mdkg_in(&self, repo: &Path, args: &[&str]) -> (i32, Value) {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
-        self.isolated(&mut cmd).current_dir(self.repo()).args(args);
+        self.isolated(&mut cmd).current_dir(repo).args(args);
         let out = cmd.output().expect("mdkg runs");
         let json: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
             panic!(
@@ -150,15 +158,29 @@ impl Scratch {
 
     /// [`Scratch::ref_mode`], with no code commit unless `commit`.
     fn ref_mode_with(&self, commit: bool) {
-        self.git(&["init", "-q", "-b", "trunk"]);
-        self.git(&["config", "user.name", "Graph Test"]);
-        self.git(&["config", "user.email", "graph@example.invalid"]);
-        if commit {
-            self.code_commit();
-        }
-        self.git(&["config", "mdkg.graph.ref", GRAPH]);
-        let (code, out) = self.mdkg(&["init", "--work", "shared", "--json"]);
-        assert_eq!(code, 0, "{out}");
+        common::template::copy(
+            if commit {
+                "graph-ref-launcher-code"
+            } else {
+                "graph-ref-launcher-unborn"
+            },
+            &[],
+            |repo| {
+                self.git_in(repo, &["init", "-q", "-b", "trunk"]);
+                self.git_in(repo, &["config", "user.name", "Graph Test"]);
+                self.git_in(repo, &["config", "user.email", "graph@example.invalid"]);
+                if commit {
+                    fs::write(repo.join("code.rs"), "fn main() {}\n").expect("code");
+                    self.git_in(repo, &["add", "code.rs"]);
+                    self.git_in(repo, &["commit", "-q", "-m", "code.rs"]);
+                }
+                self.git_in(repo, &["config", "mdkg.graph.ref", GRAPH]);
+                let (code, out) = self.mdkg_in(repo, &["init", "--work", "shared", "--json"]);
+                assert_eq!(code, 0, "{out}");
+                common::template::names_none(repo, &self.0);
+            },
+            &self.repo(),
+        );
     }
 
     fn code_commit(&self) {
@@ -400,6 +422,113 @@ fn agents_up_runs_with_no_main_and_no_graph_worktree() {
     let state = saved_state(&s, "w");
     assert_eq!(state["work_base"]["commit"], trunk.as_str(), "{state}");
     assert_eq!(state["work_base"]["source"], "checkout");
+}
+
+/// `agents prepare` in ref mode, where the checkout has no `.mdkg`: it reads
+/// the graph ref as `agents up` does, makes the same worktree a turn would
+/// use, and runs no turn. A second call verifies it, and a later `up`
+/// runs in it.
+#[test]
+fn agents_prepare_makes_the_worktree_up_uses_with_no_mdkg_in_the_checkout() {
+    let s = Scratch::new();
+    s.ref_mode();
+    worker_with_mail(&s);
+    assert!(!s.repo().join(".mdkg").exists());
+    let (code, out) = s.mdkg(&["--as", "launcher", "agents", "prepare", "w", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let cwd = PathBuf::from(out["data"]["cwd"].as_str().expect("cwd"));
+    assert_eq!(cwd, s.repo().join(".worktrees/w"), "{out}");
+    let branch = Command::new("git")
+        .arg("-C")
+        .arg(&cwd)
+        .args(["symbolic-ref", "--short", "HEAD"])
+        .output()
+        .expect("git");
+    assert_eq!(String::from_utf8_lossy(&branch.stdout).trim(), "agent/w");
+    assert_eq!(saved_state(&s, "w")["spec"]["cwd"], cwd.to_str().unwrap());
+    // No turn ran: the mail still waits, unacked.
+    let (code, inbox) = s.mdkg(&["--as", "w", "msg", "inbox", "--no-mark", "--json"]);
+    assert_eq!(code, 0, "{inbox}");
+    assert_eq!(
+        inbox["data"]["messages"].as_array().map(Vec::len),
+        Some(1),
+        "{inbox}"
+    );
+    let (code, again) = s.mdkg(&["--as", "launcher", "agents", "prepare", "w", "--json"]);
+    assert_eq!(code, 0, "{again}");
+    assert_eq!(again["data"]["cwd"], out["data"]["cwd"]);
+    let events = s.up("w");
+    assert!(replied(&events), "{events:?}");
+    assert_eq!(saved_state(&s, "w")["spec"]["cwd"], cwd.to_str().unwrap());
+    assert!(!s.repo().join(".mdkg").exists());
+}
+
+/// An orchestrator adds a worker from inside its turn in ref mode, then
+/// prepares its worktree from the same live turn. Another turn's actor
+/// is refused, naming the rule.
+#[test]
+fn agents_prepare_from_inside_a_turn_prepares_an_agent_the_turn_coordinates() {
+    let s = Scratch::new();
+    s.ref_mode();
+    let (code, out) = s.in_turn(&[
+        "--as",
+        "lead",
+        "agents",
+        "add",
+        "w",
+        "--harness",
+        "claude",
+        "--role",
+        "worker",
+        "--worktree",
+        "--reports-to",
+        "lead",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!s.repo().join(".mdkg").exists());
+    let common = s.repo().join(".git");
+    let prepare = |actor: &str, mark: &str| -> (i32, Value) {
+        let _turn = mdkg_session::hooks::record_turn_context(
+            &common,
+            mark,
+            &mdkg_session::hooks::TurnContext {
+                actor: actor.into(),
+                harness: mdkg_session::Harness::Claude,
+                session: Some("s".into()),
+                cwd: s.repo(),
+                starting_head: None,
+            },
+        )
+        .expect("live turn");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        s.isolated(&mut cmd)
+            .current_dir(s.repo())
+            .env(mdkg_ops::caller::TURN_MARK, mark)
+            .args(["--as", actor, "agents", "prepare", "w", "--json"]);
+        let out = cmd.output().expect("mdkg runs");
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "no JSON ({e}): {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        (out.status.code().unwrap_or(-1), json)
+    };
+    let (code, out) = prepare("stranger", "turn-stranger");
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(out["diagnostics"][0]["code"], "run.turn_active", "{out}");
+    let message = out["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.contains("neither w's reports_to"), "{out}");
+    assert!(!s.repo().join(".worktrees/w").exists());
+    let (code, out) = prepare("lead", "turn-lead");
+    assert_eq!(code, 0, "{out}");
+    let cwd = PathBuf::from(out["data"]["cwd"].as_str().expect("cwd"));
+    assert_eq!(cwd, s.repo().join(".worktrees/w"), "{out}");
+    assert_eq!(saved_state(&s, "w")["spec"]["cwd"], cwd.to_str().unwrap());
+    assert!(!s.repo().join(".mdkg").exists());
 }
 
 #[test]
@@ -710,5 +839,213 @@ fn follow_merge_is_notes_in_this_release() {
             .expect("still there")
             .get("follow")
             .is_none()
+    );
+}
+
+impl Scratch {
+    /// `mdkg <args>` as if from inside a launcher turn (the turn's mark set).
+    fn in_turn(&self, args: &[&str]) -> (i32, Value) {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        self.isolated(&mut cmd)
+            .current_dir(self.repo())
+            .env(mdkg_ops::caller::TURN_MARK, "fixture-turn")
+            .args(args)
+            .arg("--json");
+        let out = cmd.output().expect("mdkg runs");
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "mdkg {args:?} printed no JSON ({e}): {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        (out.status.code().unwrap_or(-1), json)
+    }
+
+    /// Commit `text` as `.mdkg/agents/<name>.json` straight onto the graph
+    /// ref, as another clone's push would.
+    fn commit_on_graph_ref(&self, name: &str, text: &str) {
+        let index = self.0.join("graph-index");
+        let git = |args: &[&str], stdin: Option<&str>| -> String {
+            use std::io::Write;
+            let mut cmd = Command::new("git");
+            self.isolated(&mut cmd)
+                .arg("-C")
+                .arg(self.repo())
+                .args(args)
+                .env("GIT_INDEX_FILE", &index)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            let mut child = cmd.spawn().expect("git runs");
+            if let Some(text) = stdin {
+                child
+                    .stdin
+                    .take()
+                    .expect("stdin")
+                    .write_all(text.as_bytes())
+                    .expect("write");
+            }
+            let out = child.wait_with_output().expect("git waits");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let blob = git(&["hash-object", "-w", "--stdin"], Some(text));
+        git(&["read-tree", GRAPH], None);
+        let path = format!(".mdkg/agents/{name}.json");
+        git(
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{blob},{path}"),
+            ],
+            None,
+        );
+        let tree = git(&["write-tree"], None);
+        let commit = git(
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                GRAPH,
+                "-m",
+                "outside definition",
+            ],
+            None,
+        );
+        git(&["update-ref", GRAPH, &commit], None);
+        fs::remove_file(&index).ok();
+    }
+}
+
+#[test]
+fn in_turn_definition_writes_compare_against_the_graph_ref() {
+    let s = Scratch::new();
+    s.ref_mode();
+    // A bare add changes no authority field: it publishes.
+    let (code, out) = s.in_turn(&[
+        "agents",
+        "add",
+        "w9",
+        "--harness",
+        "claude",
+        "--role",
+        "worker",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(s.definition("w9").expect("published")["role"], "worker");
+    // So does an ordinary edit.
+    let (code, out) = s.in_turn(&["agents", "edit", "w9", "--model", "sonnet"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(s.definition("w9").expect("still there")["model"], "sonnet");
+    // An authority field is still refused, on add and on edit, and
+    // nothing is published.
+    let tip = s.git(&["rev-parse", GRAPH]);
+    let refused = |args: &[&str]| {
+        let (code, out) = s.in_turn(args);
+        assert_ne!(code, 0, "{out}");
+        assert_eq!(
+            out["diagnostics"][0]["code"], "authority.field_in_turn",
+            "{out}"
+        );
+        assert_eq!(s.git(&["rev-parse", GRAPH]), tip);
+    };
+    refused(&[
+        "agents",
+        "add",
+        "w10",
+        "--harness",
+        "codex",
+        "--role",
+        "worker",
+        "--policy",
+        r#"{"env":{"inherit":true}}"#,
+    ]);
+    refused(&[
+        "agents",
+        "edit",
+        "w9",
+        "--policy",
+        r#"{"env":{"inherit":true}}"#,
+    ]);
+    assert!(s.definition("w10").is_none());
+    // Codex has native sandbox and approvals overrides: an add without
+    // them publishes; setting either is refused.
+    let (code, out) = s.in_turn(&[
+        "agents",
+        "add",
+        "c9",
+        "--harness",
+        "codex",
+        "--role",
+        "worker",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let tip = s.git(&["rev-parse", GRAPH]);
+    for (flag, value) in [("--sandbox", "read-only"), ("--approvals", "on-request")] {
+        let (code, out) = s.in_turn(&["agents", "edit", "c9", flag, value]);
+        assert_ne!(code, 0, "{out}");
+        assert_eq!(
+            out["diagnostics"][0]["code"], "authority.field_in_turn",
+            "{out}"
+        );
+        assert_eq!(s.git(&["rev-parse", GRAPH]), tip);
+    }
+    // No checkout changed.
+    assert!(!s.repo().join(".mdkg").exists());
+    assert!(s.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn an_unreadable_graph_ref_definition_is_reported_as_itself_in_a_turn() {
+    let s = Scratch::new();
+    s.ref_mode();
+    s.commit_on_graph_ref("broken", "{ not json");
+    let tip = s.git(&["rev-parse", GRAPH]);
+    let (code, out) = s.in_turn(&[
+        "agents",
+        "add",
+        "w9",
+        "--harness",
+        "claude",
+        "--role",
+        "worker",
+    ]);
+    assert_ne!(code, 0, "{out}");
+    let codes: Vec<&str> = out["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert!(!codes.is_empty(), "{out}");
+    assert!(!codes.contains(&"authority.field_in_turn"), "{out}");
+    assert_eq!(s.git(&["rev-parse", GRAPH]), tip);
+    assert!(s.definition("w9").is_none());
+    // The turn gets the error a person gets for the same add, the broken
+    // definition named, not a disguised authority refusal.
+    let (code, person) = s.mdkg(&[
+        "agents",
+        "add",
+        "w9",
+        "--harness",
+        "claude",
+        "--role",
+        "worker",
+        "--json",
+    ]);
+    assert_ne!(code, 0, "{person}");
+    assert_eq!(
+        out["diagnostics"][0]["code"],
+        person["diagnostics"][0]["code"]
+    );
+    assert_eq!(
+        out["diagnostics"][0]["code"], "graph.authority_invalid",
+        "{out}"
     );
 }

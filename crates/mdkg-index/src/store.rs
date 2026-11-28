@@ -10,13 +10,14 @@ use mdkg_format::Value as FmValue;
 use mdkg_format::hash::Digest;
 use mdkg_graph::index::edge_targets;
 use mdkg_graph::{Index, IndexNode};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The index's schema. It's also in the file name, so builds with other
 /// schemas keep their own files instead of rebuilding each other's.
-pub const SCHEMA_VERSION: i64 = 1;
+/// Version 2 added the `source` column.
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// How long a writer waits for another process's sync to finish.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -58,10 +59,18 @@ CREATE TABLE derived (
     PRIMARY KEY (provider, qid)
 );
 CREATE VIRTUAL TABLE fts USING fts5(
-    id, title, fields, body,
+    id, title, fields, body, source,
     tokenize = 'unicode61 remove_diacritics 2'
 );
 ";
+
+/// The text each pointer node's source keys name, by qid, as the index's
+/// `source` column holds it: read by the caller, from the cache or the
+/// local repository only, never the network. A node that isn't here (no
+/// source keys, or a target that can't be read) has an empty column.
+/// The text is data: the index never reads links, refs or frontmatter
+/// from it.
+pub type SourceTexts = HashMap<String, String>;
 
 #[derive(Debug)]
 pub enum IndexError {
@@ -103,8 +112,9 @@ impl IndexError {
     }
 }
 
-/// What a sync changed.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
+/// What a sync changed; for an index read as it stands
+/// ([`Db::read_as_is`]), what a sync would change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SyncStats {
     /// Nodes in the index after the sync.
     pub nodes: usize,
@@ -117,7 +127,7 @@ pub struct SyncStats {
 }
 
 /// What `index status` reports.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IndexInfo {
     pub schema: i64,
     pub nodes: usize,
@@ -132,6 +142,83 @@ pub struct Db {
     path: Option<PathBuf>,
     /// Set when opening dropped a damaged file or an old schema.
     reset: bool,
+    /// The file as a read-only open found it ([`Db::open_read_only`]).
+    opened: Option<FileId>,
+}
+
+/// What tells an index file's contents apart without reading them: its
+/// device, inode, length and modification time. A sync or a checkpoint
+/// that writes the file changes its length or time; a file put in its
+/// place changes its inode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileId {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// The file at `path`'s [`FileId`], `None` when there's no file there (or
+/// an empty one, which holds no index).
+fn file_id(path: &Path) -> std::io::Result<Option<FileId>> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return Ok(None);
+    }
+    Ok(Some(FileId {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    }))
+}
+
+/// `path` with `end` (`-wal`, `-shm`) after it.
+fn side_file(path: &Path, end: &str) -> PathBuf {
+    let mut side = path.as_os_str().to_owned();
+    side.push(end);
+    PathBuf::from(side)
+}
+
+/// The URI that opens `path` read-only and immutable: SQLite then takes no
+/// lock and reads no journal, so it creates nothing beside the file.
+fn immutable_uri(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut uri = String::from("file:");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            uri.push(char::from(b));
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    uri
+}
+
+/// The schema fingerprint the index at `conn` records, when its
+/// `user_version` is this build's.
+fn stored_schema(conn: &Connection) -> Result<Option<String>, rusqlite::Error> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version != SCHEMA_VERSION {
+        return Ok(None);
+    }
+    Ok(conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+            r.get(0)
+        })
+        .optional()
+        .unwrap_or(None))
+}
+
+/// This build's schema fingerprint.
+fn schema_fingerprint() -> String {
+    Digest::of_bytes(SCHEMA.as_bytes()).to_string()
 }
 
 /// The index file's name for a graph root: one file per worktree (and per
@@ -203,9 +290,61 @@ impl Db {
             conn,
             path: Some(path.to_path_buf()),
             reset: false,
+            opened: None,
         };
         db.ensure_schema()?;
         Ok(db)
+    }
+
+    /// Opens the index file at `path` to read it as it stands, writing
+    /// nothing (`--read-only`): no file, folder or side file is created,
+    /// no schema replaced and nothing synced. `None` when it has nothing to
+    /// read that way: no file (or an empty one), another schema's, or one
+    /// with a `-wal` or `-shm` beside it, which a process has open (or
+    /// crashed with open), so the file alone may lack its last commits,
+    /// and SQLite would write to read them. The file is opened immutable,
+    /// so SQLite takes no lock and makes no side file;
+    /// [`Db::unchanged`] then says whether it stayed exactly the file
+    /// opened, so a read a sync or checkpoint overlapped isn't trusted.
+    pub fn open_read_only(path: &Path) -> Result<Option<Self>, IndexError> {
+        let Some(found) = file_id(path)? else {
+            return Ok(None);
+        };
+        for end in ["-wal", "-shm"] {
+            if std::fs::symlink_metadata(side_file(path, end)).is_ok() {
+                return Ok(None);
+            }
+        }
+        let conn = Connection::open_with_flags(
+            immutable_uri(path),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        if stored_schema(&conn)?.as_deref() != Some(schema_fingerprint().as_str()) {
+            return Ok(None);
+        }
+        Ok(Some(Db {
+            conn,
+            path: Some(path.to_path_buf()),
+            reset: false,
+            opened: Some(found),
+        }))
+    }
+
+    /// Whether a [`Db::open_read_only`] index is still exactly the file it
+    /// opened: same file, length and modification time, so nothing wrote
+    /// it while it was read. Always true for any other index.
+    pub fn unchanged(&self) -> bool {
+        match (&self.opened, &self.path) {
+            (Some(opened), Some(path)) => {
+                file_id(path).ok().flatten().as_ref() == Some(opened)
+                    && ["-wal", "-shm"]
+                        .iter()
+                        .all(|end| std::fs::symlink_metadata(side_file(path, end)).is_err())
+            }
+            _ => true,
+        }
     }
 
     /// An index in memory, for a graph with nowhere to keep a file.
@@ -214,6 +353,7 @@ impl Db {
             conn: Connection::open_in_memory()?,
             path: None,
             reset: false,
+            opened: None,
         };
         db.ensure_schema()?;
         Ok(db)
@@ -232,20 +372,11 @@ impl Db {
     /// changed without a version bump), lose every table first.
     fn ensure_schema(&mut self) -> Result<(), IndexError> {
         self.conn.pragma_update(None, "foreign_keys", "ON")?;
-        let fingerprint = Digest::of_bytes(SCHEMA.as_bytes()).to_string();
+        let fingerprint = schema_fingerprint();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        let stored: Option<String> = if version == SCHEMA_VERSION {
-            tx.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
-                r.get(0)
-            })
-            .optional()
-            .unwrap_or(None)
-        } else {
-            None
-        };
+        let stored = stored_schema(&tx)?;
         if stored.as_deref() != Some(fingerprint.as_str()) {
             let tables = |virtual_only: bool| -> Result<Vec<String>, rusqlite::Error> {
                 let mut stmt = tx.prepare(
@@ -281,11 +412,12 @@ impl Db {
         path: &Path,
         root: &Path,
         index: &Index,
+        sources: &SourceTexts,
         mut read: impl FnMut(&Db) -> Result<T, IndexError>,
     ) -> Result<(Self, SyncStats, T), IndexError> {
         let mut attempt = || -> Result<(Self, SyncStats, T), IndexError> {
             let mut db = Self::open(path)?;
-            let (stats, value) = db.sync_then(root, index, &mut read)?;
+            let (stats, value) = db.sync_then(root, index, sources, &mut read)?;
             Ok((db, stats, value))
         };
         match attempt() {
@@ -304,8 +436,10 @@ impl Db {
         path: &Path,
         root: &Path,
         index: &Index,
+        sources: &SourceTexts,
     ) -> Result<(Self, SyncStats), IndexError> {
-        Self::open_synced_then(path, root, index, |_| Ok(())).map(|(db, stats, ())| (db, stats))
+        Self::open_synced_then(path, root, index, sources, |_| Ok(()))
+            .map(|(db, stats, ())| (db, stats))
     }
 
     /// Runs `f` in one write transaction: committed when it succeeds,
@@ -327,20 +461,22 @@ impl Db {
     }
 
     /// Brings the index up to date with `index`, the graph as just read
-    /// from `root`, then runs `read` in the same transaction: what `read`
-    /// sees is exactly `index`'s graph, whatever another process syncs or
-    /// rebuilds meanwhile. A node's row is replaced when its file's hash
-    /// or what the index keeps of it changed; rows for nodes that are gone
-    /// are removed.
+    /// from `root`, and `sources`, its pointer nodes' text, then runs
+    /// `read` in the same transaction: what `read` sees is exactly
+    /// `index`'s graph, whatever another process syncs or rebuilds
+    /// meanwhile. A node's row is replaced when its file's hash, its
+    /// source text or what the index keeps of it changed; rows for nodes
+    /// that are gone are removed.
     pub fn sync_then<T>(
         &mut self,
         root: &Path,
         index: &Index,
+        sources: &SourceTexts,
         read: impl FnOnce(&Db) -> Result<T, IndexError>,
     ) -> Result<(SyncStats, T), IndexError> {
         let reset = self.reset;
         let done = self.write_tx(|db| {
-            let mut stats = db.sync_rows(root, index)?;
+            let mut stats = db.sync_rows(root, index, sources)?;
             stats.rebuilt = reset;
             Ok((stats, read(db)?))
         })?;
@@ -349,32 +485,70 @@ impl Db {
     }
 
     /// [`Db::sync_then`] with nothing to read.
-    pub fn sync(&mut self, root: &Path, index: &Index) -> Result<SyncStats, IndexError> {
-        self.sync_then(root, index, |_| Ok(()))
+    pub fn sync(
+        &mut self,
+        root: &Path,
+        index: &Index,
+        sources: &SourceTexts,
+    ) -> Result<SyncStats, IndexError> {
+        self.sync_then(root, index, sources, |_| Ok(()))
             .map(|(stats, ())| stats)
     }
 
     /// Empties the index and adds every node again, in one transaction, so
     /// no reader ever sees it empty.
-    pub fn rebuild(&mut self, root: &Path, index: &Index) -> Result<SyncStats, IndexError> {
+    pub fn rebuild(
+        &mut self,
+        root: &Path,
+        index: &Index,
+        sources: &SourceTexts,
+    ) -> Result<SyncStats, IndexError> {
         let mut stats = self.write_tx(|db| {
             db.conn.execute_batch(
                 "DELETE FROM derived; DELETE FROM edges; DELETE FROM fts; DELETE FROM nodes;",
             )?;
-            db.sync_rows(root, index)
+            db.sync_rows(root, index, sources)
         })?;
         stats.rebuilt = true;
         self.reset = false;
         Ok(stats)
     }
 
-    /// The sync itself, inside the caller's transaction.
-    fn sync_rows(&self, root: &Path, index: &Index) -> Result<SyncStats, IndexError> {
-        let tx = &self.conn;
+    /// Reads the index as it stands, without syncing it: what a sync with
+    /// `index`, the graph as just read from `root`, and `sources` would
+    /// change (`nodes` counting the rows the file holds now), and `read`'s
+    /// answer from it. Nothing is written, so a [`Db::open_read_only`]
+    /// index can be read.
+    pub fn read_as_is<T>(
+        &self,
+        root: &Path,
+        index: &Index,
+        sources: &SourceTexts,
+        read: impl FnOnce(&Db) -> Result<T, IndexError>,
+    ) -> Result<(SyncStats, T), IndexError> {
+        let mut stats = self.plan(root, index, sources)?.stats;
+        stats.nodes = self
+            .conn
+            .query_row("SELECT count(*) FROM nodes", [], |r| r.get::<_, i64>(0))?
+            as usize;
+        Ok((stats, read(self)?))
+    }
+
+    /// What a sync with `index` and `sources` changes, worked out from the
+    /// rows the index holds, writing nothing: the rows to remove, the ones
+    /// to add, the unchanged ones whose file stamp moved, and the counts
+    /// (all but `nodes`).
+    fn plan<'a>(
+        &self,
+        root: &Path,
+        index: &'a Index,
+        sources: &'a SourceTexts,
+    ) -> Result<Plan<'a>, IndexError> {
         let mut existing: HashMap<String, Existing> = HashMap::new();
         {
-            let mut stmt =
-                tx.prepare("SELECT path, rowid, row_hash, file_hash, file_stamp FROM nodes")?;
+            let mut stmt = self
+                .conn
+                .prepare("SELECT path, rowid, row_hash, file_hash, file_stamp FROM nodes")?;
             let found = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -391,41 +565,52 @@ impl Db {
                 existing.insert(path, entry);
             }
         }
-        let rows: Vec<Row> = index
-            .nodes
-            .iter()
-            .map(|n| Row::of(root, index, n, existing.get(&n.path)))
-            .collect();
-        let mut stats = SyncStats::default();
-        let mut stale: Vec<i64> = Vec::new();
-        let mut fresh: Vec<&Row> = Vec::new();
-        // Unchanged rows whose file was touched: the new stamp is kept, so
-        // the next sync doesn't hash the file again.
-        let mut restamp: Vec<(i64, &str)> = Vec::new();
-        for row in &rows {
+        let mut plan = Plan::default();
+        for n in &index.nodes {
+            let source = sources.get(&n.qid).map_or("", String::as_str);
+            let row = Row::of(root, index, n, source, existing.get(&n.path));
             match existing.remove(&row.node.path) {
                 Some(e) if e.row_hash == row.row_hash => {
-                    stats.unchanged += 1;
+                    plan.stats.unchanged += 1;
+                    // The file was touched: the new stamp is kept, so the
+                    // next sync doesn't hash it again.
                     if e.file_stamp != row.file_stamp {
-                        restamp.push((e.rowid, &row.file_stamp));
+                        plan.restamp.push((e.rowid, row.file_stamp));
                     }
                 }
                 Some(e) => {
-                    stale.push(e.rowid);
-                    fresh.push(row);
-                    stats.updated += 1;
+                    plan.stale.push(e.rowid);
+                    plan.fresh.push(row);
+                    plan.stats.updated += 1;
                 }
                 None => {
-                    fresh.push(row);
-                    stats.added += 1;
+                    plan.fresh.push(row);
+                    plan.stats.added += 1;
                 }
             }
         }
-        stats.removed = existing.len();
-        stale.extend(existing.into_values().map(|e| e.rowid));
+        plan.stats.removed = existing.len();
+        plan.stale.extend(existing.into_values().map(|e| e.rowid));
+        Ok(plan)
+    }
+
+    /// The sync itself, inside the caller's transaction.
+    fn sync_rows(
+        &self,
+        root: &Path,
+        index: &Index,
+        sources: &SourceTexts,
+    ) -> Result<SyncStats, IndexError> {
+        let tx = &self.conn;
+        let Plan {
+            mut stats,
+            stale,
+            fresh,
+            restamp,
+        } = self.plan(root, index, sources)?;
         {
             let mut stamp = tx.prepare("UPDATE nodes SET file_stamp = ?2 WHERE rowid = ?1")?;
-            for (rowid, s) in restamp {
+            for (rowid, s) in &restamp {
                 stamp.execute(params![rowid, s])?;
             }
         }
@@ -447,7 +632,8 @@ impl Db {
             let mut ins_edge =
                 tx.prepare("INSERT INTO edges (src, kind, dst) VALUES (?1, ?2, ?3)")?;
             let mut ins_fts = tx.prepare(
-                "INSERT INTO fts (rowid, id, title, fields, body) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO fts (rowid, id, title, fields, body, source) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             for row in fresh {
                 let n = row.node;
@@ -471,7 +657,9 @@ impl Db {
                 for (kind, dst) in &row.edges {
                     ins_edge.execute(params![rowid, kind, dst])?;
                 }
-                ins_fts.execute(params![rowid, n.id, n.title, row.fields, n.body])?;
+                ins_fts.execute(params![
+                    rowid, n.id, n.title, row.fields, n.body, row.source
+                ])?;
             }
         }
         stats.nodes =
@@ -500,6 +688,18 @@ impl Db {
             })
             .optional()?)
     }
+}
+
+/// What a sync changes ([`Db::plan`]).
+#[derive(Default)]
+struct Plan<'a> {
+    stats: SyncStats,
+    /// The rows to remove: changed or gone.
+    stale: Vec<i64>,
+    /// The rows to add: new or changed.
+    fresh: Vec<Row<'a>>,
+    /// Unchanged rows whose file's stamp moved, with the new stamp.
+    restamp: Vec<(i64, String)>,
 }
 
 /// A node's row as the index holds it.
@@ -531,6 +731,8 @@ struct Row<'a> {
     node: &'a IndexNode,
     /// Every frontmatter value but the title, as searchable text.
     fields: String,
+    /// The text the node's source keys name; empty with none.
+    source: &'a str,
     tags: String,
     owners: String,
     edges: Vec<(&'static str, String)>,
@@ -543,7 +745,13 @@ struct Row<'a> {
 }
 
 impl<'a> Row<'a> {
-    fn of(root: &Path, index: &Index, node: &'a IndexNode, before: Option<&Existing>) -> Self {
+    fn of(
+        root: &Path,
+        index: &Index,
+        node: &'a IndexNode,
+        source: &'a str,
+        before: Option<&Existing>,
+    ) -> Self {
         let file = root.join(&node.path);
         let file_stamp = stamp(&file);
         // The build just read this file. One whose stamp can't be read is
@@ -585,6 +793,7 @@ impl<'a> Row<'a> {
             &owners,
             &fields,
             &node.body,
+            source,
             &file_hash,
         ] {
             h.write(part.as_bytes());
@@ -600,6 +809,7 @@ impl<'a> Row<'a> {
         Row {
             node,
             fields,
+            source,
             tags,
             owners,
             edges,

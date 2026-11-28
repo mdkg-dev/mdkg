@@ -4,8 +4,8 @@
 
 use std::borrow::Cow;
 
+use mdkg_api::ErrorKind;
 use mdkg_format::{Code, Diagnostic};
-use mdkg_graph::ErrorKind;
 use serde_json::{Map, Value, json};
 
 use crate::http::Response;
@@ -279,7 +279,7 @@ mod tests {
                     continue;
                 };
                 let after = after.trim_start();
-                let after = after.strip_prefix("mdkg_graph::").unwrap_or(after);
+                let after = after.strip_prefix("mdkg_api::").unwrap_or(after);
                 if let Some(kind) = after.strip_prefix("ErrorKind::") {
                     out.push((code, ident(kind), file.clone()));
                 }
@@ -314,7 +314,6 @@ mod tests {
             ("ApiMachinePending", 409),
             ("ApiMachineRevoked", 409),
             ("ApiOriginRefused", 400),
-            ("ApiPersonSignatureRequired", 409),
             ("ApiPersonUnknown", 409),
             ("ApiRateLimited", 429),
             ("ApiReplayed", 409),

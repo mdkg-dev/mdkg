@@ -36,8 +36,9 @@ use mdkg_format::settings::{self, Input, Layer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::RunError;
-use crate::profile::{AgentCommand, Harness, Role};
+use crate::profile::AgentCommand;
+use mdkg_session::RunError;
+use mdkg_session::{Harness, Role};
 
 pub const SCHEMA: &str = "mdkg.run.wrapper.v1";
 /// The exit status a wrapper refuses a turn with.
@@ -111,7 +112,7 @@ pub fn load(root: &Path) -> Result<Loaded, RunError> {
             "run.wrapper in the committed config is ignored: set it in your user config".into(),
         );
     }
-    let definitions = crate::orchestration::agent::layer_inputs(root).unwrap_or_default();
+    let definitions = mdkg_session::orchestration::agent::layer_inputs(root).unwrap_or_default();
     if definitions.iter().any(|input| {
         input
             .value
@@ -202,11 +203,11 @@ fn check(
         )));
     }
     let mut inside = Vec::new();
-    if let Ok(common) = mdkg_coord_sqlite::git::common_dir(root) {
+    if let Ok(common) = mdkg_git::common_dir(root) {
         inside.push(fs::canonicalize(&common).unwrap_or(common));
     }
     inside.extend(
-        mdkg_coord_sqlite::git::worktrees(root)
+        mdkg_git::worktrees(root)
             .unwrap_or_default()
             .into_iter()
             .map(|w| fs::canonicalize(&w).unwrap_or(w)),
@@ -411,7 +412,7 @@ impl Prepared {
                 scratch_actor: t.common.as_ref().and_then(|c| {
                     at(
                         c.join("mdkg/scratch")
-                            .join(crate::state::file_name(&t.agent)),
+                            .join(mdkg_session::state::file_name(&t.agent)),
                         access,
                     )
                 }),
@@ -515,7 +516,10 @@ fn harness_config(harness: Harness, set: &[(String, String)]) -> Option<PathBuf>
 mod tests {
     use super::*;
 
-    const ENV: &[(&str, &str)] = &[("MDKG_RUN_TURN", "t"), ("CODEX_HOME", "/tmp/codex-home")];
+    const ENV: &[(&str, &str)] = &[
+        (mdkg_ops::caller::TURN_MARK, "t"),
+        ("CODEX_HOME", "/tmp/codex-home"),
+    ];
 
     fn env() -> Vec<(String, String)> {
         ENV.iter()
@@ -566,7 +570,11 @@ mod tests {
         // Names only, the key's too; never a value.
         assert_eq!(
             spec.env_keys,
-            ["ANTHROPIC_API_KEY", "CODEX_HOME", "MDKG_RUN_TURN"]
+            [
+                "ANTHROPIC_API_KEY",
+                "CODEX_HOME",
+                mdkg_ops::caller::TURN_MARK
+            ]
         );
         assert_eq!(spec.timeout_secs, Some(900));
         let value = serde_json::to_value(&spec).unwrap();

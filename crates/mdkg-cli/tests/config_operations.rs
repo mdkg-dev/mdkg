@@ -61,7 +61,9 @@ fn all_scopes_preview_validate_publish_and_reload_with_their_origin() {
                     .resolve_replacing(candidate, &[], None)
                     .and_then(|resolved| resolved.config())
                     .map(|_| ())
-                    .map_err(|e| mdkg_run::RunError::usage(e.code().as_str(), e.diagnostic.message))
+                    .map_err(|e| {
+                        mdkg_session::RunError::usage(e.code().as_str(), e.diagnostic.message)
+                    })
             })
             .expect("apply");
         let resolved = f.capture().resolve(&[], None).expect("reload");
@@ -100,7 +102,7 @@ fn typed_validation_rejects_before_even_creating_the_user_directory() {
                 .resolve_replacing(candidate, &[], None)
                 .and_then(|resolved| resolved.config())
                 .map(|_| ())
-                .map_err(|e| mdkg_run::RunError::usage(e.code().as_str(), e.diagnostic.message))
+                .map_err(|e| mdkg_session::RunError::usage(e.code().as_str(), e.diagnostic.message))
         })
         .expect_err("typed refusal");
     assert!(!failure.published);

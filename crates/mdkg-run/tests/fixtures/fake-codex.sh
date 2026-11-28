@@ -87,6 +87,9 @@ mkdir -p "$FAKE_DIR/fake-codex-home/sessions/2026/10/21"
   echo "approval: $(cat fake-approval 2>/dev/null || echo "$approval")"
   echo "sandbox: $(cat fake-sandbox 2>/dev/null || echo "$sandbox")"
   echo "session id: $session"
+  # A fake-usage file holds the footer's token count, and the header then
+  # names a model and effort.
+  [ -f fake-usage ] && { echo "model: fake-codex-model"; echo "reasoning effort: high"; }
   echo "--------"
   echo "user"
   echo "sandbox: danger-full-access"
@@ -122,3 +125,4 @@ reply='{"summary": "codex reply", "findings": []}'
 # A fake-reply file holds the final message instead.
 [ -f fake-reply ] && reply=$(cat fake-reply)
 if [ -n "$out" ]; then echo "$reply" > "$out"; else echo "$reply"; fi
+if [ -f fake-usage ]; then printf 'tokens used\n%s\n' "$(cat fake-usage)" >&2; fi

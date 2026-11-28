@@ -1,0 +1,146 @@
+//! `mdkg context`: its arguments and text. The operations (show the
+//! session context, pin a node into it, unpin one) are `mdkg_api::context`.
+
+use clap::Subcommand;
+use mdkg_api::context::{ChangeData, Pin, ShowData};
+
+use crate::output;
+
+#[derive(Debug, Subcommand)]
+pub enum ContextCommand {
+    /// Show the session context: the rulings and working practices in
+    /// force, as AGENTS.md's session-context block holds them.
+    ///
+    /// The pins are the project config's `context.session`, in order; a
+    /// config without it shows nothing. Reads the graph's files only.
+    #[command(after_help = examples!("context show", "context show --read-only --json"))]
+    Show {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pin a committed node of this graph into the session context, with
+    /// exactly one lifetime.
+    ///
+    /// Committed as `config set` commits the config; AGENTS.md's
+    /// session-context block is rewritten. A pin by a person stands as
+    /// their ruling: their coordinator records it, outside every agent's
+    /// turn, with their words (--ruling). A pin with no lifetime, a past
+    /// --until, a node of another graph or not committed, a stale node, or
+    /// one that takes the render over its size limit is refused, and
+    /// nothing is written.
+    #[command(after_help = examples!(
+        "context pin <id> --by human:alice --permanent --ruling \"<their words>\"",
+        "context pin <id> --by orchestrator --until 2026-11-25"
+    ))]
+    Pin {
+        /// The node's id (or a unique id prefix).
+        id: String,
+        /// Who pins it: a person (`human:<name>`) or an agent.
+        #[arg(long)]
+        by: String,
+        /// The last day it's in force (YYYY-MM-DD, UTC).
+        #[arg(long)]
+        until: Option<String>,
+        /// In force until it's unpinned.
+        #[arg(long)]
+        permanent: bool,
+        /// With --by human:<name>: their words, as they gave them.
+        #[arg(long)]
+        ruling: Option<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a pin from the session context, and rewrite AGENTS.md's
+    /// block.
+    ///
+    /// A pin by a person is their ruling: their coordinator removes it,
+    /// outside every agent's turn, with their words (--ruling).
+    #[command(after_help = examples!(
+        "context unpin <id>",
+        "context unpin <id> --ruling \"<their words>\""
+    ))]
+    Unpin {
+        /// The pinned node's id (or a prefix only one pin's id has).
+        id: String,
+        /// For a pin by a person: their words, as they gave them.
+        #[arg(long)]
+        ruling: Option<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+impl ContextCommand {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Show { .. } => "context.show",
+            Self::Pin { .. } => "context.pin",
+            Self::Unpin { .. } => "context.unpin",
+        }
+    }
+
+    pub fn json(&self) -> bool {
+        match self {
+            Self::Show { json } | Self::Pin { json, .. } | Self::Unpin { json, .. } => *json,
+        }
+    }
+
+    /// Pin and unpin write the committed config, in a folder as `config
+    /// set` does.
+    pub fn writes(&self) -> bool {
+        !matches!(self, Self::Show { .. })
+    }
+}
+
+/// Runs a `context` command through the registry's operation.
+pub(crate) fn run_moved(
+    op: &'static mdkg_api::OpSpec,
+    matches: &clap::ArgMatches,
+    global: crate::dispatch::Global<'_>,
+    command: &ContextCommand,
+) -> u8 {
+    use crate::dispatch::run_decoded as run;
+    match command {
+        ContextCommand::Show { .. } => run(op, matches, global, print_show),
+        ContextCommand::Pin { .. } | ContextCommand::Unpin { .. } => {
+            run(op, matches, global, print_change)
+        }
+    }
+}
+
+/// The render, byte for byte as AGENTS.md's block holds it.
+fn print_show(d: &ShowData) {
+    print!("{}", d.text);
+}
+
+fn print_change(d: &ChangeData) {
+    let what = match d.config.as_ref().and_then(|c| c.commit.as_ref()) {
+        Some(commit) => format!("committed {commit}"),
+        None => "unchanged".to_owned(),
+    };
+    match &d.pin {
+        Some(pin) => println!("{} {}: {what}", pin.id, lifetime(pin)),
+        None => println!("no pin: {what}"),
+    }
+    if let Some(a) = &d.agents_md {
+        match &a.reason {
+            Some(why) => println!(
+                "{} {}: {}",
+                output::shown_path(&a.path),
+                a.action,
+                output::shown_path(why)
+            ),
+            None => println!("{} {}", output::shown_path(&a.path), a.action),
+        }
+    }
+}
+
+fn lifetime(pin: &Pin) -> String {
+    match &pin.until {
+        Some(until) => format!("until {until}"),
+        None => "permanent".to_owned(),
+    }
+}

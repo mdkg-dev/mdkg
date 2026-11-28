@@ -623,6 +623,7 @@ fn a_format_07_retry_under_the_lease_commits_at_most_once_more() {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/base"),
         &repo,
     );
+    common::claimable_work_template(&repo, "task");
     let path = repo.join(".mdkg/config.json");
     let mut config: Value =
         serde_json::from_str(&fs::read_to_string(&path).expect("config")).expect("json");
@@ -660,17 +661,16 @@ fn a_format_07_retry_under_the_lease_commits_at_most_once_more() {
     sh(&wt, &["commit", "-q", "-m", "the task"]);
     ok(&wt, "agent1", &["claim", &id]);
     let restore = refuse_writes(&repo, "commit");
-    let (code, out) = run(&wt, "agent1", &["done", &id, "--checkpoint"]);
+    let reason = "Wave kf60 landed.\nGate passed.";
+    let args = ["done", &id, "--checkpoint", "--reason", reason];
+    let (code, out) = run(&wt, "agent1", &args);
     assert_ne!(code, 0, "{out}");
     restore();
+    let list = ok(&wt, "agent1", &["entry", "list", &id]);
+    assert!(list["data"].get("done_reason").is_none(), "{list}");
     let before = commits(&wt);
     let checkpoints = fs::read_dir(wt.join(".mdkg/work")).expect("work").count();
-    let (code, again) = run_env(
-        &wt,
-        "agent1",
-        &["done", &id, "--checkpoint"],
-        &[("MDKG_NOW_MS", hours_later(1))],
-    );
+    let (code, again) = run_env(&wt, "agent1", &args, &[("MDKG_NOW_MS", hours_later(1))]);
     // The lease is still held: the full command reruns, which may make
     // one more commit (and checkpoint), never more, and records it.
     assert_eq!(code, 0, "{again}");
@@ -684,6 +684,32 @@ fn a_format_07_retry_under_the_lease_commits_at_most_once_more() {
         Some(1),
         "{again}"
     );
+    let list = ok(&wt, "agent1", &["entry", "list", &id]);
+    assert_eq!(list["data"]["done_reason"], reason);
+    let list_all = ok(&wt, "agent1", &["entry", "list", "--all"]);
+    assert_eq!(list_all["data"]["nodes"][0]["node"], id);
+    assert_eq!(list_all["data"]["nodes"][0]["done_reason"], reason);
+    let filtered = ok(
+        &wt,
+        "agent1",
+        &["entry", "list", "--all", "--kind", "finding"],
+    );
+    assert_eq!(filtered["data"]["nodes"], serde_json::json!([]));
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .arg("--root")
+        .arg(&wt)
+        .args(["--as", "agent1", "entry", "list", &id])
+        .output()
+        .expect("run mdkg");
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Wave kf60 landed.\\u{a}Gate passed."),
+        "{out:?}"
+    );
+    let already_done = ok(&wt, "agent1", &["done", &id, "--reason", "Replacement"]);
+    assert_eq!(already_done["data"]["already_done"], true);
+    let listed_again = ok(&wt, "agent1", &["entry", "list", &id]);
+    assert_eq!(listed_again["data"]["done_reason"], reason);
 }
 
 #[test]

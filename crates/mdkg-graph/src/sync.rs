@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 use crate::committed::{self, DefinitionCheck};
 use crate::graphref::{Destination, Error, GraphRef};
 use crate::refwrite::{self, GraphLock, LockKind, LockMode, RefWriter};
-use guard::{Scanner, git, git_ok, short};
+use guard::{Scanner, git_ok, local, short};
 use net::{Net, Pushed};
 
 /// How many fetch-merge-push rounds a sync makes before it gives up on a
@@ -54,12 +54,6 @@ pub(crate) fn printable(s: &str) -> String {
             }
         })
         .collect()
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 fn graph_dir(common: &Path) -> Result<PathBuf, Error> {
@@ -94,6 +88,10 @@ pub fn lock(common: &Path) -> Result<SyncLock, Error> {
         .write(true)
         .open(dir.join("sync.lock"))
         .map_err(io)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "serializes a graph sync transaction"
+    )]
     file.lock().map_err(io)?;
     Ok(SyncLock { _file: file })
 }
@@ -405,7 +403,7 @@ pub fn validate_tip(
 
 /// The merge base of two commits, if they share history.
 fn merge_base(common: &Path, a: &str, b: &str) -> Result<Option<String>, Error> {
-    let out = git(common, &["merge-base", a, b])?;
+    let out = local(common, &["merge-base", a, b])?;
     Ok(out
         .status
         .success()
@@ -497,7 +495,7 @@ pub fn conflicts(common: &Path, tip: Option<&str>) -> Result<Vec<Conflict>, Erro
     let mut out = Vec::new();
     let mut shallow: Option<bool> = None;
     for c in conflicts_file(common)? {
-        let exists = git(
+        let exists = local(
             common,
             &["cat-file", "-e", &format!("{}^{{commit}}", c.merge)],
         )?
@@ -650,11 +648,9 @@ pub struct Outcome {
 }
 
 fn is_ancestor(common: &Path, a: &str, b: &str) -> Result<bool, Error> {
-    let out = git(common, &["merge-base", "--is-ancestor", a, b])?;
-    match out.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(Error::new(
+    let out = local(common, &mdkg_git::history::ancestor_args(a, b))?;
+    mdkg_git::history::ancestor_status(out.status.code()).ok_or_else(|| {
+        Error::new(
             "graph.git",
             format!(
                 "can't compare {} and {}: {}",
@@ -662,12 +658,12 @@ fn is_ancestor(common: &Path, a: &str, b: &str) -> Result<bool, Error> {
                 short(b),
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
-        )),
-    }
+        )
+    })
 }
 
 fn rev(common: &Path, name: &str) -> Result<Option<String>, Error> {
-    let out = git(
+    let out = local(
         common,
         &[
             "rev-parse",
@@ -688,7 +684,7 @@ fn failed(common: &Path, state: &mut State, e: Error) -> Error {
     state.last_error = Some(Failure {
         code: e.code.to_owned(),
         message: e.message.clone(),
-        time: now(),
+        time: mdkg_format::time::now_ms() / 1000,
         bin: Some(BIN.as_str().to_owned()),
     });
     state.attempts = state.attempts.saturating_add(1);
@@ -925,7 +921,7 @@ pub fn run(
                             .map_err(|e| failed(common, &mut state, e))?,
                     );
                 }
-                let base = git(common, &["merge-base", &l, old])?;
+                let base = local(common, &["merge-base", &l, old])?;
                 let base = base
                     .status
                     .success()
@@ -1038,7 +1034,7 @@ pub fn run(
             rewritten = None;
         }
         let done = |state: &mut State, pushed: bool, ahead: bool, remote_tip: Option<String>| {
-            state.last_ok = Some(now());
+            state.last_ok = Some(mdkg_format::time::now_ms() / 1000);
             state.last_error = None;
             state.attempts = 0;
             if options.who == Who::Person && (pushed || !ahead || !may_push) {
@@ -1104,7 +1100,7 @@ pub fn run(
         let prior = state.refused.replace(Failure {
             code: UNRECORDED.to_owned(),
             message: "a graph push started and its outcome wasn't recorded".to_owned(),
-            time: now(),
+            time: mdkg_format::time::now_ms() / 1000,
             bin: Some(BIN.as_str().to_owned()),
         });
         if let Err(e) = state.save(common) {
@@ -1128,11 +1124,12 @@ pub fn run(
                         e.code,
                         printable(&e.message)
                     ),
-                    time: now(),
+                    time: mdkg_format::time::now_ms() / 1000,
                     bin: Some(BIN.as_str().to_owned()),
                 });
             }
         }
+        backoff_after_push(&pushed, attempt, || state.save(common), backoff)?;
         match pushed {
             Ok(Pushed::Accepted) => {
                 state.accepted = Some(m.clone());
@@ -1140,10 +1137,7 @@ pub fn run(
                 state.recreate = false;
                 return done(&mut state, true, false, Some(m.clone()));
             }
-            Ok(Pushed::Stale) => {
-                state.save(common)?;
-                backoff(attempt);
-            }
+            Ok(Pushed::Stale) => {}
             Ok(Pushed::Refused(why)) => {
                 let e = Error::new(
                     "graph.push_refused",
@@ -1156,7 +1150,7 @@ pub fn run(
                 state.refused = Some(Failure {
                     code: e.code.to_owned(),
                     message: printable(&why),
-                    time: now(),
+                    time: mdkg_format::time::now_ms() / 1000,
                     bin: Some(BIN.as_str().to_owned()),
                 });
                 return Err(failed(common, &mut state, e));
@@ -1178,7 +1172,7 @@ pub fn run(
 /// numeric suffix when that exists), before an accepted rewrite replaces
 /// the local graph's history. Returns the ref.
 fn keep_backup(common: &Path, remote: &str, tip: &str) -> Result<String, Error> {
-    let stamp = now();
+    let stamp = mdkg_format::time::now_ms() / 1000;
     for n in 0..100u32 {
         let name = if n == 0 {
             format!("refs/mdkg/backup/{remote}/{stamp}")
@@ -1216,6 +1210,23 @@ fn keep_backup(common: &Path, remote: &str, tip: &str) -> Result<String, Error> 
     ))
 }
 
+/// Persist a stale push even on the last attempt. Only delay when there
+/// is another attempt to make.
+fn backoff_after_push(
+    pushed: &Result<Pushed, Error>,
+    attempt: u32,
+    save_stale: impl FnOnce() -> Result<(), Error>,
+    sleep: impl FnOnce(u32),
+) -> Result<(), Error> {
+    if matches!(pushed, Ok(Pushed::Stale)) {
+        save_stale()?;
+        if attempt < ATTEMPTS {
+            sleep(attempt);
+        }
+    }
+    Ok(())
+}
+
 /// 0.2 s · 2^attempt with jitter, at most 5 s.
 fn backoff(attempt: u32) {
     let base = 200u64.saturating_mul(1 << attempt.min(5)).min(5_000);
@@ -1235,12 +1246,30 @@ fn prefixes(repo: &Path, commit: &str, folder: &str) -> Result<Vec<String>, Erro
     crate::graphref::graph_paths_dir(&config, folder)
 }
 
-/// One `ls-tree` entry: `(mode, oid)`.
+/// One `ls-tree` entry: `(mode, oid)`. A path with no pathspec magic (no
+/// glob character, no leading `:`) means the same taken literally, which
+/// mdkg-git answers in-process.
 fn entry(common: &Path, commit: &str, path: &str) -> Result<Option<(String, String)>, Error> {
-    let out = git_ok(
-        common,
-        &["ls-tree", "-z", "--full-tree", commit, "--", path],
-    )?;
+    let literal = !path.starts_with(':') && !path.contains(['*', '?', '[', '\\']);
+    let out = if literal {
+        git_ok(
+            common,
+            &[
+                "--literal-pathspecs",
+                "ls-tree",
+                "-z",
+                "--full-tree",
+                commit,
+                "--",
+                path,
+            ],
+        )?
+    } else {
+        git_ok(
+            common,
+            &["ls-tree", "-z", "--full-tree", commit, "--", path],
+        )?
+    };
     for e in out.split(|b| *b == 0).filter(|e| !e.is_empty()) {
         let e = String::from_utf8_lossy(e);
         let Some((meta, name)) = e.split_once('\t') else {
@@ -1281,12 +1310,15 @@ fn changed_since(
     {
         let out = git_ok(
             common,
+            // Two trees: no commit id to print, so `--no-commit-id` changes
+            // nothing but lets mdkg-git answer it in-process.
             &[
                 "diff-tree",
                 "-r",
                 "-z",
                 "--no-renames",
                 "--name-only",
+                "--no-commit-id",
                 base,
                 to,
             ],
@@ -1335,7 +1367,7 @@ fn merge(
     let base = match base {
         Some(b) => b.to_owned(),
         None => {
-            let out = git(common, &["merge-base", l, r])?;
+            let out = local(common, &["merge-base", l, r])?;
             if !out.status.success() {
                 return Err(Error::new(
                     "graph.sync_invalid",
@@ -1348,7 +1380,7 @@ fn merge(
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         }
     };
-    let out = git(
+    let out = local(
         common,
         &[
             "merge-tree",
@@ -1435,7 +1467,7 @@ fn merge(
             return Err(Error::new(code, format!("commit-tree: {}", err.trim())));
         }
         let commit = String::from_utf8_lossy(&commit.stdout).trim().to_owned();
-        let time = now();
+        let time = mdkg_format::time::now_ms() / 1000;
         let found = found
             .into_iter()
             .map(|(path, local, remote)| Conflict {
@@ -1687,6 +1719,34 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn stale_graph_pushes_sleep_only_between_attempts() {
+        use super::{ATTEMPTS, Pushed, backoff_after_push};
+
+        let mut delays = Vec::new();
+        let mut saves = 0;
+        let mut after_push = |result, attempt| {
+            backoff_after_push(
+                &Ok(result),
+                attempt,
+                || {
+                    saves += 1;
+                    Ok(())
+                },
+                |attempt| delays.push(attempt),
+            )
+            .unwrap();
+        };
+
+        for attempt in 1..=ATTEMPTS {
+            after_push(Pushed::Stale, attempt);
+        }
+        after_push(Pushed::Accepted, 1);
+        after_push(Pushed::Refused("hook refused".into()), 1);
+        assert_eq!(delays, (1..ATTEMPTS).collect::<Vec<_>>());
+        assert_eq!(saves, ATTEMPTS);
+    }
+
+    #[test]
     fn a_saved_failure_names_the_binary_running_now() {
         let running = mdkg_format::program::name();
         let f = |bin: Option<&str>, message: &str| Failure {
@@ -1911,5 +1971,126 @@ mod tests {
         );
         t.ahead(t0 + secs(500));
         assert_eq!(tick(&mut t, t0 + secs(620), "r", Some(&d)), Some(Due::Push));
+    }
+
+    /// A repository with no user or system config, its worktree and
+    /// common folder.
+    struct Repo(std::path::PathBuf);
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    impl Repo {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "mdkg-backup-{tag}-{}-{}",
+                std::process::id(),
+                mdkg_format::Uuid7::now()
+            ));
+            std::fs::create_dir_all(&dir).expect("dir");
+            let repo = Self(dir.canonicalize().expect("canonical"));
+            repo.git(&["init", "-q"]);
+            repo
+        }
+        fn common(&self) -> std::path::PathBuf {
+            self.0.join(".git")
+        }
+        fn out(&self, args: &[&str]) -> std::process::Output {
+            let mut cmd = std::process::Command::new("git");
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("GIT_") {
+                    cmd.env_remove(key);
+                }
+            }
+            cmd.current_dir(&self.0)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "Backup Test")
+                .env("GIT_AUTHOR_EMAIL", "backup@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Backup Test")
+                .env("GIT_COMMITTER_EMAIL", "backup@example.invalid")
+                .env("GIT_AUTHOR_DATE", "1700000000 +0000")
+                .env("GIT_COMMITTER_DATE", "1700000000 +0000")
+                .args(["-c", "core.hooksPath=/dev/null"])
+                .args(args)
+                .output()
+                .expect("git")
+        }
+        fn git(&self, args: &[&str]) -> String {
+            let out = self.out(args);
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).expect("utf8").trim().into()
+        }
+        fn commit(&self, message: &str) -> String {
+            let tree = self.git(&["write-tree"]);
+            self.git(&["commit-tree", &tree, "-m", message])
+        }
+    }
+
+    /// GITSPAWNS review 1 F5: a merge's entry and changed-path reads are
+    /// answered in-process, as git answers them; a path with pathspec
+    /// magic is still git's.
+    #[test]
+    fn a_merge_s_entry_and_changed_paths_read_as_git_does_without_git() {
+        let repo = Repo::new("reads");
+        let write = |path: &str, text: &str| {
+            let path = repo.0.join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            std::fs::write(path, text).expect("write");
+        };
+        write(".mdkg/a.md", "one\n");
+        write(".mdkg/sub/b.md", "two\n");
+        write(".mdkg/glob*.md", "glob\n");
+        repo.git(&["add", "-A"]);
+        let base = repo.commit("base");
+        write(".mdkg/a.md", "changed\n");
+        std::fs::remove_file(repo.0.join(".mdkg/sub/b.md")).expect("remove");
+        write(".mdkg/new.md", "new\n");
+        repo.git(&["add", "-A"]);
+        let tree = repo.git(&["write-tree"]);
+        let to = repo.git(&["commit-tree", &tree, "-p", &base, "-m", "to"]);
+        let common = repo.common();
+        let git_entry = |commit: &str, path: &str| {
+            let out = repo.git(&["ls-tree", "--full-tree", commit, "--", path]);
+            out.split_once('\t')
+                .filter(|(_, name)| *name == path)
+                .and_then(|(meta, _)| {
+                    let f: Vec<&str> = meta.split_whitespace().collect();
+                    (f[1] == "blob").then(|| (f[0].to_owned(), f[2].to_owned()))
+                })
+        };
+        let before = mdkg_git::git_runs();
+        for (commit, path) in [
+            (&base, ".mdkg/a.md"),
+            (&base, ".mdkg/sub/b.md"),
+            (&to, ".mdkg/sub/b.md"),
+            (&to, ".mdkg/sub"),
+            (&to, ".mdkg/none.md"),
+        ] {
+            assert_eq!(
+                super::entry(&common, commit, path).expect("entry"),
+                git_entry(commit, path),
+                "{path}"
+            );
+        }
+        let changed = super::changed_since(&common, &base, &to).expect("changed");
+        assert_eq!(mdkg_git::git_runs(), before, "no git process");
+        let theirs: std::collections::BTreeSet<String> = repo
+            .git(&["diff-tree", "-r", "--no-renames", "--name-only", &base, &to])
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(changed, theirs);
+        // Pathspec magic: git reads it, as before.
+        assert_eq!(
+            super::entry(&common, &base, ".mdkg/glob*.md").expect("entry"),
+            git_entry(&base, ".mdkg/glob*.md")
+        );
+        assert!(mdkg_git::git_runs() > before, "git read the glob");
     }
 }

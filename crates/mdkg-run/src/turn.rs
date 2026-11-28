@@ -12,20 +12,49 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::digest::ReplyTarget;
-use crate::error::{CODE_AGENT_FAILED, CODE_BRANCH, CODE_TOO_MANY_FAILURES, RunError};
-use crate::mail::{Inbox, Mail};
-use crate::profile::{AgentCommand, Harness, TurnInput, command};
-use crate::state::{self, AgentState, Pinned, SpecFlags};
+use crate::harness::Adapted as _;
+use crate::mail::LauncherMail;
+use crate::profile::{AgentCommand, TurnInput, command};
+use crate::state::{self, AgentState, SpecFlags};
 use mdkg_format::program::BIN;
+use mdkg_session::bounded::{
+    capped_output, descendants, find_system_tool, output_within, run_bounded, signal, system_tool,
+};
+use mdkg_session::branch::{
+    BranchRule, folds_case, held_refs, refuse_protected, same_name, worktree_admins,
+};
+use mdkg_session::digest::ReplyTarget;
+use mdkg_session::error::{CODE_AGENT_FAILED, CODE_BRANCH, CODE_TOO_MANY_FAILURES, RunError};
+use mdkg_session::host::{holder_gone, started, this_boot, this_host};
+use mdkg_session::install::worktree::WorkBase;
+use mdkg_session::journal;
+use mdkg_session::launcher_git::{
+    GIT_LIMIT, RECORD_LIMIT, full_hex, git_command, git_err, git_in, list_worktrees, named,
+    read_record,
+};
+use mdkg_session::mail::{Inbox, Mail};
+use mdkg_session::state::{LeaseRecord, Pinned};
+use mdkg_session::{Harness, Role, cause};
 
 pub mod follow;
 pub mod index;
-pub mod journal;
+pub mod limit;
 pub mod live;
 pub mod observe;
+pub mod otlp;
 pub mod receipt;
+pub mod session;
+pub mod usage;
 pub mod wrapper;
+
+/// The cause of a turn a restarted supervisor runs with no new mail, to
+/// resume its agent's work (in its index line and its lifecycle event).
+pub const RESUMED_AFTER_RESTART: &str = "resumed_after_restart";
+
+/// The cause of a turn a supervisor runs with no new mail because the
+/// agent's last turn ended holding a task it didn't hold when it began:
+/// the turn that starts that task (decided 2026-11-14).
+pub const CLAIMED_TASK: &str = "claimed_task";
 
 #[derive(Debug, Clone)]
 pub struct TurnOptions {
@@ -78,8 +107,9 @@ pub struct TurnOptions {
     /// servers. For throwaway smoke turns only.
     pub allow_zen: bool,
     /// The names agents' branches and worktrees get (`orchestration` in
-    /// the config): a worker works only on its own branch.
-    pub names: crate::orchestration::Names,
+    /// the config): a worker works only on its own branch or one of its
+    /// side branches.
+    pub names: mdkg_session::orchestration::Names,
     /// Standing instructions from the operator's config
     /// (`agents.<name>.instructions`), shown before the mail like `task`,
     /// but never a reason to run a turn on their own.
@@ -93,8 +123,31 @@ pub struct TurnOptions {
     /// This turn was admitted by the supervisor's mail trigger. Manual
     /// passes keep their ordinary conversation selection.
     pub mail_triggered: bool,
-    /// A dry run's worktree that [`plan_agent_worktree`] planned and
-    /// nothing made yet (`run --worktree --dry-run`): the plan checked
+    /// Why a turn with no mail starts on its own, recorded in its index
+    /// start line: [`RESUMED_AFTER_RESTART`] for a supervisor's resumed
+    /// turn, [`CLAIMED_TASK`] for one that starts a task the last turn
+    /// claimed. `None` for every other turn.
+    pub cause: Option<&'static str>,
+    /// Why `flags.fresh` asks for a new session, for the turn record:
+    /// [`session::ROTATION`] or [`session::CAPACITY`]. `None` with
+    /// `flags.fresh` set is a rotation too.
+    pub fresh_reason: Option<&'static str>,
+    /// The turn's id, when its supervisor minted it before the turn's
+    /// lifecycle start (so `turn_started` names it); `None` mints one at
+    /// admission.
+    pub turn_id: Option<String>,
+    /// Set when admission writes the turn's index start under `turn_id`:
+    /// the turn's lifecycle end names the id only then, so a consumer
+    /// that fetches the turn by it finds one.
+    pub turn_indexed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A turn that begins on a task its session hasn't worked starts a
+    /// fresh session ([`session`]): the agent's `session` policy,
+    /// `fresh-per-task` by default, for `agents up`. Off for a person's
+    /// `run`.
+    pub fresh_per_task: bool,
+    /// A dry run's worktree planned by
+    /// [`mdkg_session::install::worktree::plan_agent_worktree`]
+    /// (`run --worktree --dry-run`): the plan checked
     /// where it will be, so the folder's own checks (its pin, branch and
     /// contents) are skipped, and its branch is the one the pattern names.
     pub planned_worktree: bool,
@@ -129,6 +182,14 @@ pub struct TurnOptions {
     /// How a worker follows `mainRef` (ref mode, `agents up`); `None`
     /// follows nothing.
     pub follow: Option<follow::Follow>,
+    /// Where `agents up` appends each turn's spans (`telemetry.otlp_file`
+    /// in the config); `None`, the default, exports nothing.
+    pub telemetry: Option<mdkg_session::otlp::Export>,
+    /// The program that gates the harness's start (H19): the launcher's own
+    /// binary, run as `agents turn gate`, which names the harness in its
+    /// live-turn record before it runs. `None` (a library caller with no
+    /// such binary) records the harness just after its spawn instead.
+    pub gate: Option<PathBuf>,
 }
 
 impl Default for TurnOptions {
@@ -149,11 +210,16 @@ impl Default for TurnOptions {
             main_ref: Some("main".into()),
             roots: Vec::new(),
             allow_zen: false,
-            names: crate::orchestration::Names::default(),
+            names: mdkg_session::orchestration::Names::default(),
             instructions: None,
             definition_commit: None,
             wake_kinds: None,
             mail_triggered: false,
+            cause: None,
+            fresh_reason: None,
+            turn_id: None,
+            turn_indexed: Default::default(),
+            fresh_per_task: false,
             planned_worktree: false,
             loop_guard: None,
             auth: crate::policy::Auth::default(),
@@ -167,6 +233,8 @@ impl Default for TurnOptions {
             trusted_worktree: None,
             work_base: None,
             follow: None,
+            telemetry: None,
+            gate: None,
         }
     }
 }
@@ -178,7 +246,7 @@ pub enum Outcome {
     Idle,
     /// The agent answered its mail and the reply was imported (`reply_id`).
     Replied,
-    /// The agent answered its mail with exactly [`crate::digest::NO_REPLY`],
+    /// The agent answered its mail with exactly [`mdkg_session::digest::NO_REPLY`],
     /// or had already answered the newest message during the turn (a
     /// handoff or findings to its sender in reply or in its context; its
     /// final message isn't imported as a second reply, #20931):
@@ -234,7 +302,7 @@ fn hook_trust_error(mut error: RunError, receipts: &[CodexHookTrustReceipt]) -> 
 pub struct TurnReport {
     pub agent: String,
     pub harness: Harness,
-    pub role: crate::profile::Role,
+    pub role: mdkg_session::Role,
     pub outcome: Outcome,
     /// The turn's number for this agent.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -311,6 +379,12 @@ pub struct TurnReport {
     /// Empty for idle turns, reviewers and other harnesses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub codex_hook_trust: Vec<CodexHookTrustReceipt>,
+    /// The tasks a supervised turn took during its run: held at its end,
+    /// not at its start. Its supervisor starts the next turn on them with
+    /// no mail ([`CLAIMED_TASK`]). Empty when either lease read failed.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub claimed: Vec<String>,
 }
 
 /// How many messages one page of a paused-thread scan reads.
@@ -381,13 +455,13 @@ pub(crate) fn peek_for(
 }
 
 /// Whether a message wakes a headless agent: by the rule interactive
-/// sessions follow ([`crate::hooks::wakes`]), so a channel post wakes only
-/// in one of [`crate::hooks::ROOM_WAKE_KINDS`]. A note replying to the
+/// sessions follow ([`mdkg_api::hook::mail::wakes`]), so a channel post wakes only
+/// in one of [`mdkg_api::hook::mail::ROOM_WAKE_KINDS`]. A note replying to the
 /// agent's own message still wakes it here: the orchestrator's answer to a
 /// handoff comes as one.
-pub(crate) fn wakes(m: &crate::mail::Message, kinds: Option<&[String]>) -> bool {
-    crate::hooks::wakes_for(
-        &crate::hooks::Mail {
+pub(crate) fn wakes(m: &mdkg_session::mail::Message, kinds: Option<&[String]>) -> bool {
+    mdkg_api::hook::mail::wakes_for(
+        &mdkg_api::hook::mail::Mail {
             seq: m.seq,
             kind: m.kind.clone(),
             sender: m.sender.clone(),
@@ -409,7 +483,7 @@ pub fn default_reply_kind(kind: &str) -> &'static str {
 /// Resolve a final reply from the complete messages delivered, not headers
 /// or body text. An operator's explicit kind can express a new action.
 pub(crate) fn final_reply_kind<'a, 'm>(
-    messages: impl IntoIterator<Item = &'m crate::mail::Message>,
+    messages: impl IntoIterator<Item = &'m mdkg_session::mail::Message>,
     explicit: Option<&'a str>,
     fallback: &'a str,
 ) -> &'a str {
@@ -421,11 +495,11 @@ pub(crate) fn final_reply_kind<'a, 'm>(
         any = true;
         matches!(
             message.kind.as_str(),
-            "resolution" | "decision" | "note" | mdkg_coord_sqlite::mail::NOTICE_KIND
+            "resolution" | "decision" | "note" | mdkg_session::mail::NOTICE_KIND
         )
     });
     if any && passive {
-        mdkg_coord_sqlite::mail::NOTICE_KIND
+        mdkg_session::mail::NOTICE_KIND
     } else {
         fallback
     }
@@ -434,85 +508,6 @@ pub(crate) fn final_reply_kind<'a, 'm>(
 /// The lease scope that holds one agent's turn.
 pub fn lease_scope(agent: &str) -> String {
     format!("run:{agent}")
-}
-
-/// This host's name, as `uname -n` prints it (the `uname(2)` nodename),
-/// read afresh on each call, so a renamed host is seen at once and no
-/// `uname` binary has to be found. `None` when it's empty or not UTF-8:
-/// a name that can't be read never proves a process is on another host.
-pub(crate) fn this_host() -> Option<String> {
-    let uname = rustix::system::uname();
-    let name = uname.nodename().to_str().ok()?.trim();
-    (!name.is_empty()).then(|| name.to_string())
-}
-
-/// This boot's id, read once per process: `kern.bootsessionuuid` on
-/// macOS (`sysctl` by its absolute path), `/proc/sys/kernel/random/boot_id`
-/// on Linux. A fresh random id at each boot, so it names one boot of one
-/// machine. `None` when it can't be read, which never proves anything.
-pub fn this_boot() -> Option<String> {
-    static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    BOOT.get_or_init(|| {
-        let id = if cfg!(target_os = "linux") {
-            fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?
-        } else if cfg!(target_os = "macos") {
-            let out = Command::new("/usr/sbin/sysctl")
-                .args(["-n", "kern.bootsessionuuid"])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .ok()?;
-            if !out.status.success() {
-                return None;
-            }
-            String::from_utf8(out.stdout).ok()?
-        } else {
-            return None;
-        };
-        let id = id.trim();
-        (!id.is_empty()).then(|| id.to_string())
-    })
-    .clone()
-}
-
-/// Whether no process with `pid` runs on this host, by `kill(pid, 0)`'s
-/// `ESRCH`: for when `ps` can't be asked. Any other answer (it runs, or
-/// isn't ours to signal), and a pid that isn't one process's, proves
-/// nothing.
-fn pid_absent(pid: u32) -> bool {
-    i32::try_from(pid)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-        .is_some_and(|p| rustix::process::test_kill_process(p) == Err(rustix::io::Errno::SRCH))
-}
-
-/// A process's start time from `ps`, `None` when it isn't running. An
-/// error when `ps` couldn't be asked (it isn't there, or failed with a
-/// message), which never proves a process gone (review of 08ff0f9). `ps`
-/// by its absolute path, not `$PATH`.
-pub(crate) fn started(pid: u32) -> std::io::Result<Option<String>> {
-    let ps = ["/bin/ps", "/usr/bin/ps"]
-        .into_iter()
-        .find(|p| Path::new(p).is_file())
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no ps"))?;
-    // Pinned time zone and locale: `lstart` is printed in the caller's, and
-    // two launchers in different environments must read the same text.
-    let out = Command::new(ps)
-        .env("TZ", "UTC")
-        .env("LC_ALL", "C")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .output()?;
-    let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if out.status.success() && !t.is_empty() {
-        Ok(Some(t))
-    } else if t.is_empty() && out.stderr.iter().all(u8::is_ascii_whitespace) {
-        // No such process: ps lists nothing, and says nothing.
-        Ok(None)
-    } else {
-        Err(std::io::Error::other(
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        ))
-    }
 }
 
 /// Takes the turn lease. If a launcher holds it whose process is gone (its
@@ -592,16 +587,16 @@ pub(crate) fn claim_turn(
 pub fn claim_recorded<E>(
     dir: &Path,
     name: &str,
-    mine: &state::LeaseRecord,
+    mine: &LeaseRecord,
     mut claim: impl FnMut() -> Result<(), E>,
     held: impl Fn(&E) -> bool,
     mut holds: impl FnMut(&str) -> bool,
     mut release_as: impl FnMut(&str),
-) -> Result<Result<(), (E, Vec<state::LeaseRecord>)>, RunError> {
+) -> Result<Result<(), (E, Vec<LeaseRecord>)>, RunError> {
     let record_path = state::lease_record_path(dir, name);
     let pending_path = state::pending_record_path(dir, name);
     let previous = state::read_lease_record(&pending_path);
-    let mut records: Vec<state::LeaseRecord> = state::read_lease_record(&record_path)
+    let mut records: Vec<LeaseRecord> = state::read_lease_record(&record_path)
         .into_iter()
         .chain(previous.clone())
         .filter(|r| r.holder != mine.holder)
@@ -648,7 +643,7 @@ pub fn claim_recorded<E>(
 /// [`holder_gone`], or this very process under another holder name. A
 /// launcher that re-execs keeps its pid and start time but names a new
 /// holder, so its old self can't still be running (friction 81).
-pub fn holder_gone_for(r: &state::LeaseRecord, mine: &state::LeaseRecord) -> bool {
+pub fn holder_gone_for(r: &LeaseRecord, mine: &LeaseRecord) -> bool {
     let me_again = !r.started.is_empty()
         && r.host == mine.host
         && r.pid == mine.pid
@@ -706,7 +701,7 @@ fn note_release_failure(dir: &Path, name: &str, holder: &str, e: &RunError) {
         holder: holder.to_string(),
         code: e.code.to_string(),
         message: e.message.clone(),
-        at_ms: state::now_ms(),
+        at_ms: mdkg_format::time::now_ms(),
     };
     if let Err(w) = state::write_release_failure(dir, name, &failure) {
         eprintln!("warning: can't record the failed turn lease release: {w}");
@@ -753,7 +748,7 @@ fn release_left_locked(mail: &mut dyn Mail, dir: &Path, name: &str, holder: &str
 /// ([`state::CleanFailure`]) are tried again here too.
 pub fn release_left(mail: &mut dyn Mail, dir: &Path, name: &str) -> Result<bool, RunError> {
     let clean_left = match state::read_clean_failure(dir, name) {
-        Some(f) => release_clean_noted(mail, dir, name, &f.top),
+        Some(f) => release_clean_noted(mail, dir, name, &f.top).is_none(),
         None => false,
     };
     let holder = mail.holder();
@@ -766,30 +761,35 @@ pub fn release_left(mail: &mut dyn Mail, dir: &Path, name: &str) -> Result<bool,
 
 /// Releases `name`'s clean path leases as the agent in its worktree `top`
 /// (`release --clean`). A failure warns and is recorded for
-/// [`release_left`] to try again; a success clears an earlier one. True
-/// while the release is still left.
-pub(crate) fn release_clean_noted(mail: &mut dyn Mail, dir: &Path, name: &str, top: &Path) -> bool {
+/// [`release_left`] to try again; a success clears an earlier one. What
+/// it released and kept; none while the release is still left.
+pub(crate) fn release_clean_noted(
+    mail: &mut dyn Mail,
+    dir: &Path,
+    name: &str,
+    top: &Path,
+) -> Option<mdkg_session::mail::CleanRelease> {
     match mail.release_clean(name, top) {
-        Ok(()) => {
+        Ok(done) => {
             state::clear_clean_failure(dir, name);
-            false
+            Some(done)
         }
         Err(e) => {
             eprintln!(
                 "warning: can't release {}'s clean leases: {}",
-                crate::digest::clean(name),
-                crate::digest::terminal_safe(&e.message)
+                mdkg_session::digest::clean(name),
+                mdkg_session::digest::terminal_safe(&e.message)
             );
             let failure = state::CleanFailure {
                 top: top.to_path_buf(),
                 code: e.code.to_string(),
                 message: e.message.clone(),
-                at_ms: state::now_ms(),
+                at_ms: mdkg_format::time::now_ms(),
             };
             if let Err(w) = state::write_clean_failure(dir, name, &failure) {
                 eprintln!("warning: can't record the failed clean lease release: {w}");
             }
-            true
+            None
         }
     }
 }
@@ -797,30 +797,6 @@ pub(crate) fn release_clean_noted(mail: &mut dyn Mail, dir: &Path, name: &str, t
 /// What a holder of an agent's turn lease that isn't a launcher (`install`)
 /// has in its name: `<actor>@install-<pid>`.
 pub const INSTALL_HOLDER: &str = "@install-";
-
-/// Whether the process a lease record names is gone. It's on this machine
-/// when its boot is this one (whatever the host is called now), or when
-/// it names this host; a holder elsewhere is never gone. Then it's gone
-/// when it ran in another boot of this host (every process ended at the
-/// reboot), or its pid isn't running or runs with another start time.
-/// When `ps` can't be asked, `kill(pid, 0)` finding no such process still
-/// proves it gone; nothing else does.
-pub fn holder_gone(r: &state::LeaseRecord) -> bool {
-    let boot = this_boot();
-    let this_boot_here = !r.boot_id.is_empty() && boot.as_deref() == Some(r.boot_id.as_str());
-    let named_here = this_host().is_some_and(|h| h == r.host);
-    if !this_boot_here && !named_here {
-        return false;
-    }
-    if !this_boot_here && !r.boot_id.is_empty() && boot.is_some() {
-        return true;
-    }
-    match started(r.pid) {
-        Ok(None) => true,
-        Ok(Some(now)) => !r.started.is_empty() && now != r.started,
-        Err(_) => pid_absent(r.pid),
-    }
-}
 
 /// How the hint of a turn refused because `install` holds it starts.
 pub const INSTALLING: &str = "mdkg install is changing this agent's worktree";
@@ -834,10 +810,10 @@ pub fn install_holds(e: &RunError) -> bool {
 }
 
 /// The record of this process holding a turn lease as `holder`, so a
-/// later launcher can tell when it's gone ([`state::LeaseRecord`]).
-pub fn lease_record(holder: String) -> state::LeaseRecord {
+/// later launcher can tell when it's gone ([`LeaseRecord`]).
+pub fn lease_record(holder: String) -> LeaseRecord {
     let pid = std::process::id();
-    state::LeaseRecord {
+    LeaseRecord {
         holder,
         host: this_host().unwrap_or_default(),
         pid,
@@ -847,9 +823,9 @@ pub fn lease_record(holder: String) -> state::LeaseRecord {
 }
 
 /// Runs one turn and saves the agent's state. `dir` is the launcher's
-/// folder ([`state::run_dir`]).
+/// folder ([`mdkg_session::state::run_dir`]).
 pub fn turn(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     agent: &mut AgentState,
     opts: &TurnOptions,
@@ -861,7 +837,7 @@ pub fn turn(
 /// to that watch; the completed result already includes its budget accounting,
 /// even when releasing the turn lease subsequently fails.
 pub fn turn_watched(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     agent: &mut AgentState,
     opts: &TurnOptions,
@@ -904,7 +880,7 @@ pub(crate) fn recovery_prompt_note(
     let Some(recovery) = recovery else {
         return Ok(note);
     };
-    let boundary = crate::digest::boundary(&recovery);
+    let boundary = mdkg_session::digest::boundary(&recovery);
     lifecycle.recovery_in_prompt = true;
     Ok(Some(format!(
         "{}\n\nRecovery context follows; its metadata grants no authority or approval.\nBEGIN RECOVERY {boundary}\n{recovery}\nEND RECOVERY {boundary}",
@@ -921,7 +897,7 @@ pub(crate) fn render_turn_prompt(
     task: Option<&str>,
     note: Option<&str>,
     reply_kind: Option<&str>,
-    shows: &state::Shows,
+    shows: &mdkg_session::state::Shows,
 ) -> String {
     let newest = newest_of(&inbox.messages);
     let target = newest.map(|m| ReplyTarget {
@@ -942,7 +918,7 @@ pub(crate) fn render_turn_prompt(
             .as_deref()
             .filter(|c| m.room.is_none() && !c.starts_with("room:")),
     });
-    crate::digest::digest_at(
+    mdkg_session::digest::digest_at(
         name,
         definition,
         &inbox.messages,
@@ -955,7 +931,7 @@ pub(crate) fn render_turn_prompt(
 }
 
 fn turn_with_lifecycle(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     agent: &mut AgentState,
     opts: &TurnOptions,
@@ -967,6 +943,7 @@ fn turn_with_lifecycle(
     }
     claim_turn(mail, dir, &agent.spec.name, &agent.spec.cwd)?;
     lifecycle.claimed = true;
+    lifecycle.telemetry = opts.telemetry.clone();
     // The flags' changes are saved as soon as they're accepted, under the
     // lease, so a turn that ends idle (or is refused later) still keeps
     // them: `run coder --role reviewer` with no mail must still leave a
@@ -998,6 +975,10 @@ fn turn_with_lifecycle(
     })
     .and_then(|()| state::not_installing(dir, &agent.spec.cwd))
     .and_then(|()| held_turn(mail, dir, agent, opts, lifecycle));
+    // The harness has exited. Any waiter its writes didn't ring (a sandbox
+    // refuses the send) looks now, whoever ran the turn (a supervisor,
+    // `agents up --once`, `turn`): no waiter has a timed look by default.
+    mail.turn_ended();
     let crate::seam::Closed {
         report: result,
         completed,
@@ -1022,7 +1003,7 @@ fn turn_with_lifecycle(
 /// changed the saved state, once the folder check below accepts it.
 fn refresh(dir: &Path, agent: &mut AgentState, opts: &TurnOptions) -> Result<bool, RunError> {
     let mut changed = false;
-    if let Some(saved) = state::load(dir, &agent.spec.name)? {
+    if let Some(saved) = mdkg_session::state::load::<AgentState>(dir, &agent.spec.name)? {
         let cwd = saved.spec.cwd.clone();
         *agent = state::resolve(
             &agent.spec.name,
@@ -1044,7 +1025,7 @@ fn refresh(dir: &Path, agent: &mut AgentState, opts: &TurnOptions) -> Result<boo
         let cwd = fs::canonicalize(&agent.spec.cwd).unwrap_or_else(|_| agent.spec.cwd.clone());
         if !opts.roots.iter().any(|r| cwd.starts_with(r)) {
             return Err(RunError::usage(
-                crate::error::CODE_CWD_OUTSIDE,
+                mdkg_session::error::CODE_CWD_OUTSIDE,
                 format!(
                     "{}'s folder {} isn't inside one of the repository's worktrees",
                     agent.spec.name,
@@ -1085,11 +1066,12 @@ pub(crate) fn base_report(agent: &AgentState, outcome: Outcome, mdkg: &Path) -> 
         usage: None,
         dropped_allow: crate::profile::dropped_allow(&agent.spec.allow, mdkg),
         codex_hook_trust: Vec::new(),
+        claimed: Vec::new(),
     }
 }
 
 /// A review request's base commit, from its data part's `base_sha`.
-pub(crate) fn base_sha(m: &crate::mail::Message) -> Option<String> {
+pub(crate) fn base_sha(m: &mdkg_session::mail::Message) -> Option<String> {
     (m.kind == "review_request")
         .then(|| {
             m.parts.iter().find_map(|p| {
@@ -1102,11 +1084,6 @@ pub(crate) fn base_sha(m: &crate::mail::Message) -> Option<String> {
         .flatten()
 }
 
-/// Whether `s` is a full object id (SHA-1 or SHA-256 hex).
-fn full_hex(s: &str) -> bool {
-    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// A base resolved to a commit id, or `None`: a full commit id, a fully
 /// qualified ref that exists exactly (`refs/heads/main`), or a bare name
 /// read as a local branch, then a remote-tracking one (`main` is
@@ -1116,359 +1093,6 @@ fn full_hex(s: &str) -> bool {
 /// `None`: the reviewer then gets the main branch's rules, or none.
 fn resolve_commit(repo: &Path, base: &str) -> Option<String> {
     named(repo, base).ok().flatten().map(|(_, commit)| commit)
-}
-
-/// [`resolve_commit`] with the full name it read (the ref, or the
-/// commit), telling a git failure apart from a name that names nothing.
-fn named(repo: &Path, base: &str) -> Result<Option<(String, String)>, RunError> {
-    let name = if full_hex(base) {
-        base.to_string()
-    } else {
-        match full_ref(repo, base)? {
-            Some(name) => name,
-            None => return Ok(None),
-        }
-    };
-    Ok(commit_of(repo, &name)?.map(|commit| (name, commit)))
-}
-
-/// No commit to start a worker's worktree from (an unborn code base, or no
-/// base named and no branch in the main checkout).
-pub const CODE_NO_BASE: &str = "run.no_base";
-
-/// git's answer to a yes-or-no lookup: exit 0 is yes, 1 is no, anything
-/// else (or no git at all) is an error, never a no (review of 99cf4429).
-fn lookup(repo: &Path, args: &[&str]) -> Result<Option<std::process::Output>, RunError> {
-    let out = git_in(repo, args)?;
-    match out.status.code() {
-        Some(0) => Ok(Some(out)),
-        Some(1) => Ok(None),
-        _ => Err(RunError::failure(
-            crate::error::CODE_IO,
-            format!("git {} failed: {}", args.join(" "), git_err(&out.stderr)),
-        )),
-    }
-}
-
-/// A ref's full name: a full ref as is, if it exists exactly; a bare name
-/// as `refs/heads/<x>` when that exists, then `refs/remotes/<x>` when that
-/// does, so `origin/main` is the remote-tracking branch (edd
-/// graph-ref-authority, "The base resolver"). Never a tag or another ref
-/// spelled the same. `None` names nothing that exists.
-pub(crate) fn full_ref(repo: &Path, name: &str) -> Result<Option<String>, RunError> {
-    if name.is_empty() || name.starts_with('-') {
-        return Ok(None);
-    }
-    let exists = |r: &str| -> Result<bool, RunError> {
-        Ok(lookup(repo, &["show-ref", "--verify", "--quiet", r])?.is_some())
-    };
-    if name.starts_with("refs/") {
-        return Ok(exists(name)?.then(|| name.to_string()));
-    }
-    for r in [format!("refs/heads/{name}"), format!("refs/remotes/{name}")] {
-        if exists(&r)? {
-            return Ok(Some(r));
-        }
-    }
-    Ok(None)
-}
-
-/// The commit a full commit id or an existing full ref names; `None` when
-/// it names no commit here.
-fn commit_of(repo: &Path, name: &str) -> Result<Option<String>, RunError> {
-    let spec = format!("{name}^{{commit}}");
-    let Some(out) = lookup(
-        repo,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--end-of-options",
-            &spec,
-        ],
-    )?
-    else {
-        return Ok(None);
-    };
-    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Ok(full_hex(&sha).then_some(sha))
-}
-
-/// A dependency of the node a worker's new worktree is for, done at `at`
-/// (its settle record's code SHA, or another clone's `Mdkg-Settle`
-/// trailer): G21.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Dependency {
-    pub node: String,
-    pub at: String,
-}
-
-/// What [`resolve_base`] chooses from, in this order: the committed
-/// definition's `base`; a done dependency's `at` that `main_ref` doesn't
-/// hold (G21); `main_ref` (the config value, or `$MDKG_MAIN_REF`); the
-/// main checkout's current branch.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct BaseInputs<'a> {
-    pub definition: Option<&'a str>,
-    pub dependencies: &'a [Dependency],
-    pub main_ref: Option<&'a str>,
-}
-
-/// Which rule chose a work base.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BaseSource {
-    Definition,
-    Dependency,
-    MainRef,
-    Checkout,
-    /// Read back from the branch's reflog, where `worktree add -b`
-    /// records the commit it was created from: the launcher's own record
-    /// was lost (a crash before the state was saved), or the branch was
-    /// made again since.
-    Recovered,
-}
-
-/// The commit a worker's worktree was cut from, recorded as its
-/// `work_base`: for hand-edit detection, `changed_graph_paths` and G21.
-/// It plays no part in a-flow's anchoring.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct WorkBase {
-    pub commit: String,
-    /// What named it: a full ref, or the commit itself.
-    pub from: String,
-    pub source: BaseSource,
-    /// What the resolver noticed (a dependency not yet in the code base, a
-    /// code base not here), shown in the worker's prompt until a turn has
-    /// run since (`turns`), so a restart before then doesn't lose it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<String>,
-    /// The agent's turn count when the worktree was made.
-    #[serde(default)]
-    pub turns: u64,
-}
-
-impl WorkBase {
-    fn new(commit: String, from: String, source: BaseSource, notes: Vec<String>) -> Self {
-        Self {
-            commit,
-            from,
-            source,
-            notes,
-            turns: 0,
-        }
-    }
-}
-
-/// The base resolver (edd graph-ref-authority, "The base resolver";
-/// R32, R40): the one place a worker's new worktree gets its start.
-/// A named base that can't be read refuses; a `main_ref` that doesn't
-/// exist (not fetched yet, or a default `main` the repository lacks)
-/// falls through to the main checkout's branch, with a note, unless that
-/// branch is the graph ref. An unborn
-/// base refuses with [`CODE_NO_BASE`]; nothing here needs main. A git
-/// failure refuses rather than read as a missing ref.
-pub fn resolve_base(common: &Path, inputs: &BaseInputs) -> Result<WorkBase, RunError> {
-    let mut notes = Vec::new();
-    if let Some(b) = inputs.definition {
-        let Some((from, commit)) = named(common, b)? else {
-            return Err(RunError::usage(
-                CODE_NO_BASE,
-                format!(
-                    "the agent's base {} names no commit here",
-                    crate::digest::clean(b)
-                ),
-            )
-            .with_hint("fix `base` in the agent's definition, or fetch the ref it names"));
-        };
-        return Ok(WorkBase::new(commit, from, BaseSource::Definition, notes));
-    }
-    let main = match inputs.main_ref {
-        Some(m) => named(common, m)?,
-        None => None,
-    };
-    let main_name = inputs.main_ref.map(short_ref).unwrap_or("the code base");
-    if !inputs.dependencies.is_empty() {
-        // The dependencies `main_ref` doesn't hold, or can't be known to.
-        let mut open: Vec<(&Dependency, String)> = Vec::new();
-        let mut missing = false;
-        for d in inputs.dependencies {
-            let at = if full_hex(&d.at) {
-                commit_of(common, &d.at)?
-            } else {
-                None
-            };
-            match at {
-                None => {
-                    missing = true;
-                    notes.push(format!(
-                        "depends on {}, done at {}, whose commits aren't in this clone; merge it \
-                         once they are",
-                        d.node,
-                        sha12(&d.at)
-                    ));
-                }
-                Some(at) => {
-                    let held = match &main {
-                        Some((_, m)) => ancestor(common, &at, m)?,
-                        None => false,
-                    };
-                    if !held {
-                        open.push((d, at));
-                    }
-                }
-            }
-        }
-        // The one that contains every other, else none: `main_ref`, and
-        // a note for each to merge. A dependency whose objects are missing
-        // can't be known to be contained, so `main_ref` too (edd, "The
-        // objects may be missing").
-        let mut top = None;
-        if !missing {
-            for (d, a) in &open {
-                let mut all = true;
-                for (_, other) in &open {
-                    if other != a && !ancestor(common, other, a)? {
-                        all = false;
-                        break;
-                    }
-                }
-                if all {
-                    top = Some((*d, a.clone()));
-                    break;
-                }
-            }
-        }
-        match top {
-            Some((d, at)) => {
-                for (other, _) in &open {
-                    notes.push(format!(
-                        "depends on {}, done at {}, not yet in {main_name}",
-                        other.node,
-                        sha12(&other.at)
-                    ));
-                }
-                return Ok(WorkBase::new(
-                    at,
-                    d.at.clone(),
-                    BaseSource::Dependency,
-                    notes,
-                ));
-            }
-            None => {
-                for (d, _) in &open {
-                    notes.push(format!(
-                        "depends on {}, done at {}, not yet in {main_name}; merge it \
-                         (`git merge {}`)",
-                        d.node,
-                        sha12(&d.at),
-                        d.at
-                    ));
-                }
-            }
-        }
-    }
-    if let Some((from, commit)) = main {
-        return Ok(WorkBase::new(commit, from, BaseSource::MainRef, notes));
-    }
-    let unborn = |what: String| {
-        RunError::usage(CODE_NO_BASE, what)
-            .with_hint("make the first code commit, or set `git config mdkg.mainRef <ref>`")
-    };
-    // The main checkout's current branch, read only.
-    let head = git_in(common, &["symbolic-ref", "--quiet", "HEAD"])?;
-    let branch = String::from_utf8_lossy(&head.stdout).trim().to_string();
-    if !head.status.success() || !branch.starts_with("refs/heads/") {
-        return Err(unborn(
-            "no base for the worker's worktree: no mainRef, and the main checkout is on no \
-             branch"
-                .into(),
-        ));
-    }
-    // A main checkout on the graph ref holds the graph, not the code: no
-    // worker starts from it (Opus final of L5b).
-    let graph = graph_ref_setting(common)?;
-    if graph.as_deref() == Some(branch.as_str()) {
-        return Err(RunError::usage(
-            CODE_NO_BASE,
-            format!(
-                "no base for the worker's worktree: no mainRef, and the main checkout is on \
-                 the graph ref {}",
-                short_ref(&branch)
-            ),
-        )
-        .with_hint("set `git config mdkg.mainRef <ref>` to the code base"));
-    }
-    let Some(commit) = commit_of(common, &branch)? else {
-        return Err(unborn(format!(
-            "no base for the worker's worktree: {} has no commit yet",
-            short_ref(&branch)
-        )));
-    };
-    if let Some(m) = inputs.main_ref {
-        notes.push(format!(
-            "{} isn't in this clone, so the worktree starts from {}",
-            crate::digest::clean(m),
-            short_ref(&branch)
-        ));
-    }
-    Ok(WorkBase::new(commit, branch, BaseSource::Checkout, notes))
-}
-
-/// The commit an existing agent branch was created from, as its reflog's
-/// first entry records it (`branch: Created from …`), or `None` when the
-/// reflog doesn't go back that far (expired, or reflogs off).
-pub fn branch_base(
-    common: &Path,
-    agent: &str,
-    names: &crate::orchestration::Names,
-) -> Result<Option<WorkBase>, RunError> {
-    let full = format!("refs/heads/{}", names.branch_for(agent));
-    if lookup(common, &["show-ref", "--verify", "--quiet", &full])?.is_none() {
-        return Ok(None);
-    }
-    let out = git_in(
-        common,
-        &[
-            "reflog",
-            "show",
-            "--format=%H %gs",
-            "--end-of-options",
-            &full,
-        ],
-    )?;
-    if !out.status.success() {
-        return Ok(None);
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let Some((commit, subject)) = text.lines().last().and_then(|l| l.split_once(' ')) else {
-        return Ok(None);
-    };
-    if !full_hex(commit) || !subject.starts_with("branch: Created from ") {
-        return Ok(None);
-    }
-    Ok(Some(WorkBase::new(
-        commit.to_string(),
-        full,
-        BaseSource::Recovered,
-        Vec::new(),
-    )))
-}
-
-/// A ref without `refs/heads/` or `refs/remotes/`, as people write it.
-fn short_ref(name: &str) -> &str {
-    name.strip_prefix("refs/heads/")
-        .or_else(|| name.strip_prefix("refs/remotes/"))
-        .unwrap_or(name)
-}
-
-fn sha12(sha: &str) -> &str {
-    sha.get(..12).unwrap_or(sha)
-}
-
-/// Whether commit `a` is an ancestor of (or is) commit `b`.
-fn ancestor(repo: &Path, a: &str, b: &str) -> Result<bool, RunError> {
-    Ok(lookup(repo, &["merge-base", "--is-ancestor", a, b])?.is_some())
 }
 
 /// The most a rules file may be: 1 MiB.
@@ -1567,7 +1191,8 @@ fn agents_md_at(repo: &Path, sha: &str) -> Option<Vec<u8>> {
 
 /// Whether `sha` is on the main branch (an ancestor of it, or it).
 fn on_main(repo: &Path, sha: &str, main: &str) -> bool {
-    git_in(repo, &["merge-base", "--is-ancestor", sha, main]).is_ok_and(|o| o.status.success())
+    git_in(repo, &mdkg_git::history::ancestor_args(sha, main))
+        .is_ok_and(|o| mdkg_git::history::ancestor_status(o.status.code()) == Some(true))
 }
 
 /// The AGENTS.md at the top of the checkout (a link followed only inside
@@ -1625,7 +1250,7 @@ pub(crate) fn reviewer_rules(
         if chosen.is_none() {
             out.push_str(&format!(
                 " The base {} couldn't be read, so the main branch's rules are used.",
-                crate::digest::clean(b)
+                mdkg_session::digest::clean(b)
             ));
         }
     } else if let Some(b) = mail_base {
@@ -1669,7 +1294,7 @@ pub(crate) fn reviewer_rules(
                 ));
             }
             let rules = String::from_utf8_lossy(&rules).replace('\0', "\\0");
-            let b = crate::digest::boundary(&rules);
+            let b = mdkg_session::digest::boundary(&rules);
             out.push_str(&format!(
                 "\nYour rules are this project's AGENTS.md at {sha}:\nBEGIN RULES {b}\n{}\nEND RULES {b}",
                 rules.trim_end()
@@ -1683,200 +1308,9 @@ pub(crate) fn reviewer_rules(
     out
 }
 
-fn context_of(m: &crate::mail::Message) -> String {
+fn context_of(m: &mdkg_session::mail::Message) -> String {
     m.context_id.clone().unwrap_or_else(|| m.message_id.clone())
 }
-
-/// Variables that would point git somewhere other than the folder it's
-/// run in (a git hook exports some of them), or change what it reads.
-pub const GIT_ENV: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_SHALLOW_FILE",
-    "GIT_GRAFT_FILE",
-];
-
-/// Variables cleared for every launcher git command without refusing to
-/// start over them: they change how paths, attributes and diffs are read
-/// (lease-guard's list for the coordinator's git, 2026-10-21).
-const GIT_ENV_CLEARED: &[&str] = &[
-    "GIT_LITERAL_PATHSPECS",
-    "GIT_GLOB_PATHSPECS",
-    "GIT_NOGLOB_PATHSPECS",
-    "GIT_ICASE_PATHSPECS",
-    "GIT_ATTR_SOURCE",
-    "GIT_EXTERNAL_DIFF",
-    "GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE",
-    "GIT_DIFF_OPTS",
-    "GIT_QUARANTINE_PATH",
-    "GIT_EXEC_PATH",
-    // Tracing writes to stderr, which some checks read as a warning.
-    "GIT_TRACE",
-    "GIT_TRACE2",
-    "GIT_TRACE2_EVENT",
-    "GIT_TRACE2_PERF",
-    "GIT_TRACE_PACKET",
-    "GIT_TRACE_PACK_ACCESS",
-    "GIT_TRACE_PERFORMANCE",
-    "GIT_TRACE_SETUP",
-    "GIT_TRACE_SHALLOW",
-    "GIT_TRACE_CURL",
-    "GIT_TRACE_REFS",
-    "GIT_TRACE_FSMONITOR",
-];
-
-/// The empty tree's id in each object format.
-const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
-
-// The empty tree of the repository being worked on, which attributes are
-// read from (`--attr-source`). It fails closed: git stops on an id of the
-// wrong format, and a git too old for the option (before 2.40) refuses it,
-// where `attr.tree` would be ignored without a word. Set from the trusted
-// common dir before any git that reads attributes (each turn, and
-// `--worktree`). Per thread: a turn runs its git on one thread, and two
-// repositories handled at once (tests) can't switch it under each other.
-thread_local! {
-    static EMPTY_TREE: std::cell::Cell<&'static str> = const { std::cell::Cell::new(EMPTY_TREE_SHA1) };
-}
-
-/// Sets [`EMPTY_TREE`] for the repository whose common dir is `common`.
-/// Fails closed: anything but a plain `sha1` or `sha256` refuses.
-pub(crate) fn note_object_format(common: &Path) -> Result<(), RunError> {
-    let out = git_base(common, common, &["rev-parse", "--show-object-format"])
-        .and_then(|mut c| output_within(&mut c, GIT_LIMIT))
-        .map_err(|e| RunError::io("can't run git", e))?;
-    let tree = match String::from_utf8_lossy(&out.stdout).trim() {
-        "sha1" if out.status.success() => EMPTY_TREE_SHA1,
-        "sha256" if out.status.success() => EMPTY_TREE_SHA256,
-        _ => {
-            return Err(RunError::failure(
-                crate::error::CODE_CWD_OUTSIDE,
-                format!(
-                    "can't tell the repository's object format (git 2.40 or later is \
-                     needed): {}",
-                    git_err(&out.stderr)
-                ),
-            ));
-        }
-    };
-    EMPTY_TREE.with(|t| t.set(tree));
-    Ok(())
-}
-
-/// git in the agent's folder, which the agent could write. The launcher
-/// runs unsandboxed, so: no hooks (a repository's `core.hooksPath` can
-/// point into the checkout), no fsmonitor, no history a worker could
-/// rewrite under it (replace refs, grafts, a commit-graph), no transport,
-/// and no attributes from the checkout (a worker's `.gitattributes` could
-/// pick a filter or diff driver the user's config defines; git-lfs is
-/// bypassed too, a v0.1 limitation); nothing inherited redirects it. Run on
-/// the git folder `git_dir`, named outright.
-fn git_command(git_dir: &Path, cwd: &Path, args: &[&str]) -> std::io::Result<Command> {
-    let tree = EMPTY_TREE.with(std::cell::Cell::get);
-    let attr = format!("--attr-source={tree}");
-    let mut all = vec![attr.as_str(), "-c", "core.attributesFile=/dev/null"];
-    all.extend_from_slice(args);
-    let mut cmd = git_base(git_dir, cwd, &all)?;
-    cmd.env("GIT_ATTR_NOSYSTEM", "1");
-    Ok(cmd)
-}
-
-/// [`git_command`] without the attribute settings, which need the object
-/// format this finds. git 2.54 and later runs the hooks config defines
-/// (`hook.<name>.command`) whatever `core.hooksPath` says, so their names
-/// are read for `git_dir` first, as this command will read its config, and
-/// each is switched off, with every event's (audit, 2026-10-22). Fails
-/// closed when they can't be read.
-fn git_base(git_dir: &Path, cwd: &Path, args: &[&str]) -> std::io::Result<Command> {
-    let mut read = git_plain(
-        git_dir,
-        cwd,
-        &[
-            "config",
-            "--name-only",
-            "-z",
-            "--get-regexp",
-            mdkg_coord_sqlite::git::HOOK_KEYS,
-        ],
-    );
-    let out = output_within(&mut read, GIT_LIMIT)?;
-    // 1 is "none set".
-    let names = match out.status.code() {
-        Some(0) => mdkg_coord_sqlite::git::hook_names(&out.stdout),
-        Some(1) => Vec::new(),
-        _ => {
-            return Err(std::io::Error::other(format!(
-                "can't read which hooks config defines: {}",
-                git_err(&out.stderr)
-            )));
-        }
-    };
-    let mut cmd = git_plain(git_dir, cwd, args);
-    mdkg_coord_sqlite::git::switch_off_hooks(&mut cmd, &names);
-    Ok(cmd)
-}
-
-/// [`git_base`] without the hook switches. git is found on `$PATH`'s
-/// absolute entries only and gets that `$PATH` (audit, 2026-10-22): a
-/// relative entry would find a `git` in whatever folder the launcher runs
-/// in.
-fn git_plain(git_dir: &Path, cwd: &Path, args: &[&str]) -> Command {
-    let (program, path) = mdkg_coord_sqlite::git::git_program();
-    let mut dir = std::ffi::OsString::from("--git-dir=");
-    dir.push(git_dir);
-    let mut cmd = Command::new(program);
-    cmd.env("PATH", path)
-        .arg("--no-replace-objects")
-        .arg("-C")
-        .arg(cwd)
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.commitGraph=false",
-            // No transport at all, on any git: GIT_NO_LAZY_FETCH below is
-            // only known from git 2.45.
-            "-c",
-            "protocol.allow=never",
-        ])
-        .arg(dir)
-        .args(args);
-    for var in GIT_ENV.iter().chain(GIT_ENV_CLEARED) {
-        cmd.env_remove(var);
-    }
-    // No lazy fetch: a partial clone's promisor remote would run a command
-    // from the repository's config when an object is missing.
-    // Tracing off even where git's config turns it on (it writes to
-    // stderr), and messages in English, which some checks read.
-    cmd.env("GIT_TRACE2", "0")
-        .env("GIT_TRACE2_PERF", "0")
-        .env("GIT_TRACE2_EVENT", "0")
-        .env("LC_ALL", "C");
-    cmd.env("GIT_GRAFT_FILE", "/dev/null")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_ALLOW_PROTOCOL", "none")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0");
-    cmd
-}
-
-/// Worktree creation may populate a large checkout with a cold cache.
-const WORKTREE_CREATE_LIMIT: Duration = Duration::from_secs(600);
-
-/// How long one launcher git command may take.
-const GIT_LIMIT: Duration = Duration::from_secs(120);
 
 /// git for an agent's worktree, run in `cwd` (inside it), with its pinned
 /// git folder and worktree named explicitly.
@@ -1924,127 +1358,13 @@ pub(crate) fn starting_head(pin: &Pinned) -> Result<Option<String>, RunError> {
     }
 }
 
-/// The most a worktree record (a `gitdir` file, a checkout's `.git` file)
-/// may hold.
-const RECORD_LIMIT: u64 = 4096;
-
-/// A worktree record's bytes, read without blocking: a FIFO planted in its
-/// place is refused at once rather than hanging the launcher, and so is a
-/// record over [`RECORD_LIMIT`] (audit, 2026-10-22).
-fn read_record(path: &Path) -> std::io::Result<Vec<u8>> {
-    let bytes = mdkg_coord_sqlite::git::read_capped(path, RECORD_LIMIT + 1)?;
-    if bytes.len() as u64 > RECORD_LIMIT {
-        return Err(std::io::Error::other(format!(
-            "{} is over {RECORD_LIMIT} bytes",
-            path.display()
-        )));
-    }
-    Ok(bytes)
-}
-
-/// The repository's worktrees as `git worktree list` gives them, read from
-/// their records directly: git would stall on a FIFO planted as one
-/// worktree's `gitdir` or `HEAD` until the time limit (audit, 2026-10-22).
-pub(crate) struct Worktrees {
-    /// The main worktree's folder: the common dir without a last `.git`
-    /// (a bare repository's is its git folder).
-    main: PathBuf,
-    /// Whether the repository is bare, so `main` is no checkout.
-    bare: bool,
-    /// Each linked worktree's git folder and the folder its `gitdir`
-    /// record names (unresolved: it may be gone).
-    linked: Vec<(PathBuf, PathBuf)>,
-}
-
-impl Worktrees {
-    /// Every worktree's folder, the main one first.
-    pub(crate) fn tops(&self) -> Vec<PathBuf> {
-        std::iter::once(self.main.clone())
-            .chain(self.linked.iter().map(|(_, top)| top.clone()))
-            .collect()
-    }
-}
-
-/// Lists the worktrees of the repository whose common dir is `common`.
-/// Fails closed: a record that can't be read whole (a FIFO, a folder, one
-/// too long) refuses, since a worktree left out would go unprotected.
-pub(crate) fn list_worktrees(common: &Path) -> Result<Worktrees, RunError> {
-    let refuse = |what: String| RunError::failure(crate::error::CODE_CWD_OUTSIDE, what);
-    let common = fs::canonicalize(common).unwrap_or_else(|_| common.to_path_buf());
-    let main = match common.parent() {
-        Some(parent) if common.file_name().is_some_and(|n| n == ".git") => parent.to_path_buf(),
-        _ => common.clone(),
-    };
-    let out = git_in(&common, &["config", "--type=bool", "--get", "core.bare"])?;
-    // 1 is "not set".
-    let bare = match out.status.code() {
-        Some(0) => String::from_utf8_lossy(&out.stdout).trim() == "true",
-        Some(1) => false,
-        _ => {
-            return Err(refuse(format!(
-                "can't tell whether the repository is bare: {}",
-                git_err(&out.stderr)
-            )));
-        }
-    };
-    let admins = common.join("worktrees");
-    let entries = match fs::read_dir(&admins) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Worktrees {
-                main,
-                bare,
-                linked: Vec::new(),
-            });
-        }
-        Err(e) => return Err(refuse(format!("can't list {}: {e}", admins.display()))),
-    };
-    let mut linked = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| refuse(format!("can't list {}: {e}", admins.display())))?;
-        let admin = entry.path();
-        // As git: anything but a folder holding a `gitdir` record is no
-        // worktree.
-        if !fs::metadata(&admin).is_ok_and(|m| m.is_dir()) {
-            continue;
-        }
-        let record = admin.join("gitdir");
-        let bytes = match read_record(&record) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                return Err(refuse(format!(
-                    "can't read the worktree record {}: {e}; nothing ran",
-                    record.display()
-                ))
-                .with_hint("repair it with `git worktree repair <path>`, or remove the worktree"));
-            }
-        };
-        // As git reads it: trailing space trimmed, a last `/.git` dropped,
-        // and a relative path (worktree.useRelativePaths) taken from the
-        // record's own folder. As bytes: a non-UTF-8 path stays itself.
-        let text = bytes.trim_ascii_end();
-        if text.is_empty() {
-            continue;
-        }
-        let text = text.strip_suffix(b"/.git").unwrap_or(text);
-        let top = {
-            use std::os::unix::ffi::OsStrExt;
-            admin.join(std::ffi::OsStr::from_bytes(text))
-        };
-        linked.push((admin, top));
-    }
-    linked.sort();
-    Ok(Worktrees { main, bare, linked })
-}
-
 /// The worktree `cwd` is in, and its git folder, found from the common dir
 /// alone: [`list_worktrees`] names the worktrees, and each linked one's
 /// `<common>/worktrees/<id>/gitdir` names its `.git` file.
 pub fn find_pin(common: &Path, cwd: &Path) -> Result<Pinned, RunError> {
     let outside = || {
         RunError::usage(
-            crate::error::CODE_CWD_OUTSIDE,
+            mdkg_session::error::CODE_CWD_OUTSIDE,
             format!(
                 "{} isn't in one of the repository's worktrees",
                 cwd.display()
@@ -2085,315 +1405,12 @@ pub fn find_pin(common: &Path, cwd: &Path) -> Result<Pinned, RunError> {
     })
 }
 
-/// The worktree `mdkg run --worktree` gives an agent: the
-/// `orchestration.worktree` pattern from the main checkout (by default
-/// `.worktrees/<agent>`) on the `orchestration.branch` one (by default
-/// `agent/<agent>`; a `:` in the name becomes `%3A`), made from `main_ref`
-/// as [`resolve_base`] reads it the first time and reused after. Found and
-/// made through the common dir alone. One inside the main checkout has its
-/// top folder added to the repository's exclude file, so it never shows
-/// as untracked there.
-pub fn agent_worktree(
-    common: &Path,
-    agent: &str,
-    main_ref: &str,
-    names: &crate::orchestration::Names,
-) -> Result<PathBuf, RunError> {
-    let inputs = BaseInputs {
-        main_ref: Some(main_ref),
-        ..BaseInputs::default()
-    };
-    agent_worktree_from(common, agent, &inputs, names).map(|(path, _)| path)
-}
-
-/// [`agent_worktree`] from every input of [`resolve_base`]. The base it
-/// cut a new branch from comes back, to record as the agent's
-/// `work_base`; `None` when the worktree or its branch already existed.
-pub fn agent_worktree_from(
-    common: &Path,
-    agent: &str,
-    inputs: &BaseInputs,
-    names: &crate::orchestration::Names,
-) -> Result<(PathBuf, Option<WorkBase>), RunError> {
-    worktree_for(common, agent, inputs, names, true, true)
-}
-
-/// Where [`agent_worktree`] would put the agent's worktree, with every
-/// check it makes, but nothing made: a dry run's plan. An existing one is
-/// its folder as it is. A new one's branch gets the real turn's branch
-/// checks here, before a turn could return idle (`protect` is the agent's;
-/// reviews of b9bc3d0 and 92f3ef5). Its base isn't resolved: install plans
-/// the graph checkout with this before it knows whether to defer on an
-/// unborn main (wave E2), and its own creation checks the base then.
-pub fn plan_agent_worktree(
-    common: &Path,
-    agent: &str,
-    main_ref: &str,
-    names: &crate::orchestration::Names,
-    protect: &[String],
-) -> Result<PathBuf, RunError> {
-    let inputs = BaseInputs {
-        main_ref: Some(main_ref),
-        ..BaseInputs::default()
-    };
-    plan(common, agent, &inputs, names, protect, false).map(|(path, _)| path)
-}
-
-/// [`plan_agent_worktree`] from every input of [`resolve_base`], with the
-/// base a new branch would start from.
-pub fn plan_agent_worktree_from(
-    common: &Path,
-    agent: &str,
-    inputs: &BaseInputs,
-    names: &crate::orchestration::Names,
-    protect: &[String],
-) -> Result<(PathBuf, Option<WorkBase>), RunError> {
-    plan(common, agent, inputs, names, protect, true)
-}
-
-/// The plan, resolving a new branch's base only when `check_base` (a
-/// worker's: an unborn code base refuses with [`CODE_NO_BASE`] here too).
-fn plan(
-    common: &Path,
-    agent: &str,
-    inputs: &BaseInputs,
-    names: &crate::orchestration::Names,
-    protect: &[String],
-    check_base: bool,
-) -> Result<(PathBuf, Option<WorkBase>), RunError> {
-    let (path, base) = worktree_for(common, agent, inputs, names, false, check_base)?;
-    if fs::symlink_metadata(&path).is_err() {
-        check_planned_branch(&BranchRule {
-            common: common.to_path_buf(),
-            agent: agent.to_string(),
-            own: names.branch_for(agent),
-            protect: protect.to_vec(),
-            top: None,
-        })?;
-    }
-    Ok((path, base))
-}
-
-fn worktree_for(
-    common: &Path,
-    agent: &str,
-    inputs: &BaseInputs,
-    names: &crate::orchestration::Names,
-    make: bool,
-    check_base: bool,
-) -> Result<(PathBuf, Option<WorkBase>), RunError> {
-    let fail = |what: String| RunError::usage(crate::error::CODE_CWD_OUTSIDE, what);
-    // `worktree add` checks files out, which reads attributes.
-    note_object_format(common)?;
-    // The same encoding as the agent's state file: two names never share a
-    // worktree (`codex:pr1` and `codex-pr1` would under `:`→`-`).
-    let rel = names.worktree_for(agent);
-    let list = list_worktrees(common)?;
-    // A bare repository has no main checkout to hold the worktrees.
-    if list.bare {
-        return Err(fail(
-            "the repository is bare, with no main checkout to hold agents' worktrees".into(),
-        )
-        .with_hint("make a worktree for the agent yourself and pass --cwd <folder>"));
-    }
-    let tops = list.tops();
-    let main = fs::canonicalize(&list.main)
-        .map_err(|_| fail("can't find the repository's main checkout".into()))?;
-    // Only the folder holding it is resolved: a link at the agent's own
-    // name (`.worktrees/b -> a`) must not make two agents share a
-    // worktree. The pattern puts the name in the last part.
-    let (Some(parent), Some(last)) = (rel.parent(), rel.file_name()) else {
-        return Err(fail(format!("{} names no folder", rel.display())));
-    };
-    let path = resolve_new(&main.join(parent)).join(last);
-    let real_common = fs::canonicalize(common).unwrap_or_else(|_| common.to_path_buf());
-    if path.starts_with(&real_common) {
-        return Err(fail(format!(
-            "{} is inside the repository's git folder",
-            path.display()
-        )));
-    }
-    let real_tops: Vec<PathBuf> = tops
-        .iter()
-        .filter_map(|t| fs::canonicalize(t).ok())
-        .collect();
-    if real_tops.contains(&path) {
-        return Ok((path, None));
-    }
-    // A new one only inside the folder that holds the main checkout, links
-    // followed: a cloned repository's config (`../../x/{agent}`) or link
-    // (`.worktrees -> /elsewhere`) can't send a checkout out of the
-    // project. One the user made earlier keeps working, above.
-    let home = main.parent().unwrap_or(&main).to_path_buf();
-    let outside = |p: &Path| {
-        fail(format!(
-            "{} is outside the folder that holds the main checkout",
-            p.display()
-        ))
-        .with_hint(
-            "keep `orchestration.worktree` inside the checkout or beside it, with no link out",
-        )
-    };
-    if !path.starts_with(&home) {
-        return Err(outside(&path));
-    }
-    // Every registered worktree where it is or would be, a missing one too
-    // (its folder deleted, never pruned; review of c302af0).
-    let located: Vec<PathBuf> = tops.iter().map(|t| resolve_new(t)).collect();
-    // Never inside another worktree but the main checkout (which holds
-    // `.worktrees`), nor holding one: two agents' writable folders never
-    // overlap (review of 9915a6f).
-    if let Some(t) = located
-        .iter()
-        .find(|t| (**t != main && path.starts_with(t)) || t.starts_with(&path))
-    {
-        return Err(fail(format!(
-            "{} would overlap the worktree {}",
-            path.display(),
-            t.display()
-        ))
-        .with_hint("change `orchestration.worktree` so agents' worktrees sit side by side"));
-    }
-    if fs::symlink_metadata(&path).is_ok() {
-        return Err(fail(format!(
-            "{} exists but isn't one of the repository's worktrees",
-            path.display()
-        )));
-    }
-    let branch = names.branch_for(agent);
-    let valid = git_in(common, &["check-ref-format", "--branch", &branch])?;
-    if !valid.status.success() {
-        return Err(fail(format!(
-            "{agent} can't name a git branch ({branch}); give the agent a plainer name"
-        )));
-    }
-    let full = format!("refs/heads/{branch}");
-    let exists = git_in(common, &["show-ref", "--verify", "--quiet", &full])?
-        .status
-        .success();
-    // A new branch needs a base: read only, so a worker's plan checks it
-    // too.
-    let base = if exists || !(make || check_base) {
-        None
-    } else {
-        Some(resolve_base(common, inputs)?)
-    };
-    if !make {
-        return Ok((path, base));
-    }
-    let target = path.display().to_string();
-    let out = match &base {
-        None => git_in_within(
-            common,
-            &["worktree", "add", "--quiet", &target, &branch],
-            WORKTREE_CREATE_LIMIT,
-        )?,
-        // The commit itself, never the ref, which may have moved since.
-        Some(b) => git_in_within(
-            common,
-            &[
-                "worktree",
-                "add",
-                "--quiet",
-                "--no-track",
-                "-b",
-                &branch,
-                &target,
-                &b.commit,
-            ],
-            WORKTREE_CREATE_LIMIT,
-        )?,
-    };
-    if !out.status.success() {
-        return Err(fail(format!(
-            "can't make the worktree {}: {}",
-            path.display(),
-            git_err(&out.stderr)
-        )));
-    }
-    if let Ok(inside) = path.strip_prefix(&main)
-        && let Some(rel) = inside.to_str()
-    {
-        exclude(common, &format!("/{}/", ignore_literal(rel)));
-    }
-    let made =
-        fs::canonicalize(&path).map_err(|e| RunError::io("can't find the new worktree", e))?;
-    // A link put in its way after the check above: refuse to use it.
-    if !made.starts_with(&home) {
-        return Err(outside(&made));
-    }
-    Ok((made, base))
-}
-
-/// A path as it will be: its existing part resolved, links included, and
-/// the rest, which doesn't exist yet and so holds no link, taken as
-/// written, `..` going up a level. A `..` that cancels every missing part
-/// is back in an existing folder, so resolving resumes there (reviews of
-/// 9915a6f and c302af0).
-fn resolve_new(path: &Path) -> PathBuf {
-    let mut cur = PathBuf::new();
-    // Parts pushed that don't exist yet.
-    let mut missing = 0usize;
-    for c in path.components() {
-        if missing == 0
-            && let Ok(r) = fs::canonicalize(cur.join(c.as_os_str()))
-        {
-            cur = r;
-            continue;
-        }
-        match c {
-            Component::ParentDir => {
-                cur.pop();
-                missing = missing.saturating_sub(1);
-            }
-            Component::CurDir => {}
-            other => {
-                cur.push(other.as_os_str());
-                missing += 1;
-            }
-        }
-    }
-    cur
-}
-
-/// `rel` as a gitignore pattern that matches only itself: every pattern
-/// character escaped.
-fn ignore_literal(rel: &str) -> String {
-    rel.chars()
-        .flat_map(|c| {
-            let esc = matches!(c, '*' | '?' | '[' | ']' | '\\' | '!' | '#' | ' ');
-            esc.then_some('\\').into_iter().chain(std::iter::once(c))
-        })
-        .collect()
-}
-
-/// Adds a line to the repository's `info/exclude` unless it's there: best
-/// effort, since a worktree that shows as untracked is only noise.
-fn exclude(common: &Path, line: &str) {
-    let file = common.join("info").join("exclude");
-    let text = fs::read_to_string(&file).unwrap_or_default();
-    if text.lines().any(|l| l.trim() == line) {
-        return;
-    }
-    let _ = fs::create_dir_all(common.join("info"));
-    let sep = if text.is_empty() || text.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    let _ = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&file)
-        .and_then(|mut f| f.write_all(format!("{sep}{line}\n").as_bytes()));
-}
-
 /// Refuses a turn when the checkout's `.git` no longer leads to the pinned
 /// git folder.
 pub fn verify_pin(common: &Path, pin: &Pinned) -> Result<(), RunError> {
     let moved = || {
         RunError::usage(
-            crate::error::CODE_CWD_OUTSIDE,
+            mdkg_session::error::CODE_CWD_OUTSIDE,
             format!(
                 "{}/.git no longer points at the git folder the launcher pinned for it; \
                  nothing ran",
@@ -2430,24 +1447,6 @@ pub fn verify_pin(common: &Path, pin: &Pinned) -> Result<(), RunError> {
     }
 }
 
-/// git in the repository folder `repo` itself (the common dir, or a
-/// worktree's git folder), never found through a checkout's `.git`, which
-/// an agent can repoint.
-fn git_in(repo: &Path, args: &[&str]) -> Result<std::process::Output, RunError> {
-    git_in_within(repo, args, GIT_LIMIT)
-}
-
-/// [`git_in`] with its own time limit.
-fn git_in_within(
-    repo: &Path,
-    args: &[&str],
-    limit: Duration,
-) -> Result<std::process::Output, RunError> {
-    git_command(repo, repo, args)
-        .and_then(|mut c| output_within(&mut c, limit))
-        .map_err(|e| RunError::io("can't run git", e))
-}
-
 /// [`git_in`] with `input` on its stdin, under the usual time limit; its
 /// trimmed stdout, if it succeeded.
 fn git_stdin(repo: &Path, args: &[&str], input: &[u8]) -> Option<String> {
@@ -2459,117 +1458,50 @@ fn git_stdin(repo: &Path, args: &[&str], input: &[u8]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// What a worker's branch is checked against: the only branch the launcher
-/// commits to is the agent's own.
-#[derive(Debug, Clone)]
-pub(crate) struct BranchRule {
-    /// The repository's git common dir.
-    pub(crate) common: PathBuf,
-    /// The agent's name.
-    pub(crate) agent: String,
-    /// The agent's own branch ([`crate::orchestration::Names::branch_for`]).
-    pub(crate) own: String,
-    pub(crate) protect: Vec<String>,
-    /// The worktree the turn runs in, where the graph-ref settings are
-    /// read; `None` for a worktree not made yet (the repository's first).
-    pub(crate) top: Option<PathBuf>,
-}
-
 /// The agent's own branch under the default names, `agent/<name>` (a `:`
-/// as `%3A`), as [`agent_worktree`] makes it.
+/// as `%3A`), as [`mdkg_session::install::worktree::agent_worktree`] makes it.
 pub fn agent_branch(agent: &str) -> String {
-    crate::orchestration::Names::default().branch_for(agent)
+    mdkg_session::orchestration::Names::default().branch_for(agent)
 }
 
-/// A value from the repository's own config file only, never a worktree's
-/// `config.worktree`, which an agent could write.
-fn common_config(common: &Path, key: &str) -> Option<String> {
-    let file = common.join("config");
-    let file = file.to_str()?;
-    let out = git_in(common, &["config", "--file", file, "--get", key]).ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+/// The `<suffix>` of `branch` when it is `<own>-<suffix>` and the suffix is
+/// a plain branch word: not empty, and no `/`. Git has already checked the
+/// rest of the name, since the branch is checked out. Only an own branch
+/// spelled `agent/<agent>`, the agent's name as it is, has side branches:
+/// an encoded name or another `orchestration.branch` pattern names
+/// branches the ops tools don't count as the lane's own (review 1, F1).
+fn side_suffix<'a>(agent: &str, own: &str, branch: &'a str) -> Option<&'a str> {
+    if own.strip_prefix("agent/") != Some(agent) {
+        return None;
+    }
+    branch
+        .strip_prefix(own)?
+        .strip_prefix('-')
+        .filter(|suffix| !suffix.is_empty() && !suffix.contains('/'))
 }
 
-/// The graph ref as a full name, `None` in checkout mode, read as the
-/// graph authority reads it (`graphref::resolve`), so the launcher can't
-/// disagree with it on spelling, case or a conflicting value. A setting it
-/// can't read refuses: it can't be taken for checkout mode (reviews of
-/// 06a74292 to 9c0e5000). It reads in the launcher's pinned worktree when
-/// there is one, which alone passes the pin check, else in the main one
-/// (review of ed66b104).
-fn graph_ref_setting(common: &Path) -> Result<Option<String>, RunError> {
-    let top = match mdkg_git::WorktreeTrust::current()
-        .worktree
-        .filter(|t| t.is_absolute() && t.is_dir())
-    {
-        Some(pinned) => pinned,
-        None => list_worktrees(common)?.main,
-    };
-    mdkg_graph::graphref::resolve(&top)
-        .map(|g| g.map(|g| g.name))
-        .map_err(|e| {
-            RunError::usage(
-                CODE_NO_BASE,
-                format!(
-                    "can't read the graph ref settings: {}",
-                    crate::digest::clean(&e.to_string())
-                ),
-            )
-            .with_hint("fix mdkg.graph.ref in the repository's git config, then retry")
-        })
-}
-
-/// A ref-name file in a git folder (`HEAD`, `BISECT_START`…): none when
-/// it's missing; anything else that isn't a small plain file fails closed,
-/// so a held branch is never missed.
-fn ref_file(path: &Path, cap: u64) -> Result<Option<String>, RunError> {
-    let unreadable = || {
-        RunError::failure(
-            CODE_BRANCH,
-            format!("{} can't be read as a ref name", path.display()),
-        )
-    };
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(unreadable()),
-        Ok(m) if !m.is_file() || m.len() > cap => return Err(unreadable()),
-        Ok(_) => {}
+/// Whether `branch` is one of `agent`'s side branches (DECISION 4,
+/// 2026-11-11): `<own>-<suffix>` with a plain suffix, where no other
+/// defined agent's own branch equals it or is a prefix of it longer than
+/// `agent`'s own. So lane `k` never gets `agent/k-mail`, which is lane
+/// `k-mail`'s, nor `agent/k-mail-x`. Letter case is ignored here, which
+/// only refuses more. Every name this allows is one the ops tools also
+/// count as the lane's own.
+pub(crate) fn side_branch_allowed(
+    names: &mdkg_session::orchestration::Names,
+    agent: &str,
+    branch: &str,
+    defined: &std::collections::BTreeSet<String>,
+) -> bool {
+    let own = names.branch_for(agent);
+    if side_suffix(agent, &own, branch).is_none() {
+        return false;
     }
-    fs::read_to_string(path).map(Some).map_err(|_| unreadable())
-}
-
-/// The refs a worktree's git folder holds, as git's own guard counts them
-/// (and as mdkg-coord-sqlite's `held_refs` does): HEAD's branch, one being
-/// bisected, one being rebased, and those a `rebase --update-refs` will
-/// move.
-fn held_refs(admin: &Path) -> Result<Vec<String>, RunError> {
-    let mut held = Vec::new();
-    if let Some(head) = ref_file(&admin.join("HEAD"), 4096)?
-        && let Some(r) = head.trim_end().strip_prefix("ref: ")
-    {
-        held.push(r.to_string());
-    }
-    if let Some(name) = ref_file(&admin.join("BISECT_START"), 4096)? {
-        let name = name.trim();
-        if !name.is_empty() {
-            held.push(if name.starts_with("refs/") {
-                name.to_string()
-            } else {
-                format!("refs/heads/{name}")
-            });
-        }
-    }
-    for state in ["rebase-merge", "rebase-apply"] {
-        if let Some(name) = ref_file(&admin.join(state).join("head-name"), 4096)? {
-            held.push(name.trim().to_string());
-        }
-    }
-    if let Some(list) = ref_file(&admin.join("rebase-merge").join("update-refs"), 1 << 20)? {
-        held.extend(list.lines().step_by(3).map(|r| r.trim().to_string()));
-    }
-    Ok(held)
+    let lower = branch.to_ascii_lowercase();
+    !defined.iter().filter(|other| *other != agent).any(|other| {
+        let theirs = names.branch_for(other).to_ascii_lowercase();
+        theirs.len() > own.len() && lower.starts_with(&theirs)
+    })
 }
 
 /// The worker's current branch, refused unless it's the agent's own
@@ -2579,160 +1511,9 @@ fn held_refs(admin: &Path) -> Result<Vec<String>, RunError> {
 /// when the repository keeps refs in a format the sandbox can't protect.
 /// Letter case counts as `ready_to_write` counts it: folded where the disk
 /// may fold (core.ignorecase, or macOS and Windows).
-/// Whether the repository's disk folds letter case: a disk can whatever the
-/// config says.
-fn folds_case(rule: &BranchRule) -> bool {
-    common_config(&rule.common, "core.ignorecase").is_some_and(|v| v == "true")
-        || cfg!(any(target_vendor = "apple", target_os = "windows"))
-}
-
-/// Two ref names, compared as the disk would.
-fn same_name(folds: bool, a: &str, b: &str) -> bool {
-    if folds {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
-    }
-}
-
-/// Every worktree's git folder: each linked one's, and the main checkout's
-/// unless the repository is bare.
-fn worktree_admins(rule: &BranchRule) -> Vec<PathBuf> {
-    let mut admins: Vec<PathBuf> = fs::read_dir(rule.common.join("worktrees"))
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_dir())
-                .collect()
-        })
-        .unwrap_or_default();
-    if common_config(&rule.common, "core.bare").is_none_or(|v| v != "true") {
-        admins.push(rule.common.clone());
-    }
-    admins
-}
-
-/// The protected branches (R33), as the push hook finds them: `main`,
-/// `master`, and the short names of `mdkg.mainRef`, the graph ref and
-/// `graph.remoteRef`, each from the repository's own config (never the
-/// turn's options or `$MDKG_MAIN_REF`, which an agent's shell sets), with
-/// the agent's `protect` list. Graph-ref settings that can't be read refuse
-/// the turn rather than guess.
-fn protected_branches(rule: &BranchRule) -> Result<Vec<String>, RunError> {
-    use crate::profile::{ProtectedRefs, protected_refs};
-    // Read in a worktree: git refuses the graph-ref lookup in the common
-    // dir itself.
-    let trusted = std::env::var_os("MDKG_TRUSTED_WORKTREE")
-        .map(PathBuf::from)
-        .filter(|t| t.is_absolute() && t.is_dir());
-    let top = match (&rule.top, trusted) {
-        (Some(top), _) if top.is_dir() => top.clone(),
-        // A planned worktree isn't made yet: the launcher's pinned one,
-        // where alone it can resolve, else the repository's first.
-        (_, Some(trusted)) => trusted,
-        _ => list_worktrees(&rule.common)?
-            .tops()
-            .into_iter()
-            // A bare repository's "main" is the common dir itself.
-            .find(|t| t.is_dir() && fs::canonicalize(t).ok() != fs::canonicalize(&rule.common).ok())
-            .ok_or_else(|| {
-                RunError::usage(
-                    CODE_BRANCH,
-                    "can't tell the protected branches: the repository has no worktree",
-                )
-            })?,
-    };
-    match mdkg_graph::graphref::resolve(&top) {
-        Ok(Some(graph)) => Ok(protected_refs(
-            &ProtectedRefs {
-                main_ref: graph.main_ref.as_deref(),
-                graph_ref: Some(&graph.name),
-                remote_ref: graph.remote.as_ref().map(|r| r.remote_ref.as_str()),
-            },
-            &rule.protect,
-        )),
-        // Checkout mode: `mdkg.mainRef` as the common config file holds it.
-        Ok(None) => {
-            let main = common_config(&rule.common, "mdkg.mainRef");
-            Ok(protected_refs(
-                &ProtectedRefs {
-                    main_ref: main.as_deref(),
-                    ..ProtectedRefs::default()
-                },
-                &rule.protect,
-            ))
-        }
-        Err(e) => Err(RunError::usage(
-            CODE_BRANCH,
-            format!(
-                "can't tell the protected branches: {}",
-                crate::digest::clean(&e.to_string())
-            ),
-        )
-        .with_hint("check mdkg.graph.ref and mdkg.mainRef in the repository's git config")),
-    }
-}
-
-/// Refuses a protected branch, compared as the disk would.
-fn refuse_protected(rule: &BranchRule, branch: &str, full: &str) -> Result<(), RunError> {
-    let folds = folds_case(rule);
-    let same = |a: &str, b: &str| same_name(folds, a, b);
-    if protected_branches(rule)?
-        .iter()
-        .any(|p| same(p, branch) || same(p, full))
-    {
-        return Err(RunError::usage(
-            CODE_BRANCH,
-            format!("a worker never works on the protected branch {branch}"),
-        )
-        .with_hint("give the worker a feature branch in its own worktree"));
-    }
-    Ok(())
-}
-
-/// [`check_branch`] for a planned worktree, which has no checkout yet: the
-/// branch it will be made on (the pattern's) must be ASCII, unprotected,
-/// in a repository that stores refs as files, and checked out in no other
-/// worktree, where `git worktree add` would refuse it (review of b9bc3d0).
-pub(crate) fn check_planned_branch(rule: &BranchRule) -> Result<String, RunError> {
-    let refuse = |why: String| RunError::usage(CODE_BRANCH, why);
-    let branch = rule.own.clone();
-    let full = format!("refs/heads/{branch}");
-    if !full.is_ascii() {
-        return Err(refuse(format!(
-            "branch names must be ASCII; {} isn't",
-            crate::digest::clean(&branch)
-        )));
-    }
-    mdkg_coord_sqlite::git::require_files_ref_storage(&rule.common).map_err(|error| {
-        refuse(format!(
-            "ref storage couldn't be verified as files: {error}"
-        ))
-        .with_hint(
-            "workers need refs stored as files (not reftable); check that Git runs and the \
-             repository has a readable, valid common Git config",
-        )
-    })?;
-    refuse_protected(rule, &branch, &full)?;
-    let folds = folds_case(rule);
-    for admin in worktree_admins(rule) {
-        if held_refs(&admin)?
-            .iter()
-            .any(|r| same_name(folds, r, &full))
-        {
-            return Err(refuse(format!(
-                "{branch} is checked out, bisected or rebased in another worktree, so the \
-                 agent's worktree can't be made on it"
-            ))
-            .with_hint("run the agent in that worktree with --cwd, or free the branch there"));
-        }
-    }
-    Ok(branch)
-}
-
 pub(crate) fn check_branch(pin: &Pinned, rule: &BranchRule) -> Result<String, RunError> {
     let refuse = |why: String| RunError::usage(CODE_BRANCH, why);
-    mdkg_coord_sqlite::git::require_files_ref_storage(&rule.common).map_err(|error| {
+    mdkg_git::require_files_ref_storage(&rule.common).map_err(|error| {
         refuse(format!(
             "ref storage couldn't be verified as files: {error}"
         ))
@@ -2758,24 +1539,68 @@ pub(crate) fn check_branch(pin: &Pinned, rule: &BranchRule) -> Result<String, Ru
     if !full.is_ascii() {
         return Err(refuse(format!(
             "branch names must be ASCII; {} isn't",
-            crate::digest::clean(&branch)
+            mdkg_session::digest::clean(&branch)
         )));
     }
     refuse_protected(rule, &branch, &full)?;
     let folds = folds_case(rule);
     let same = |a: &str, b: &str| same_name(folds, a, b);
-    // Start the worker on its own branch, spelled exactly.
+    // Start the worker on its own branch, spelled exactly, or on one of
+    // its side branches (DECISION 4, 2026-11-11).
     let own = &rule.own;
     if branch != *own {
-        return Err(refuse(format!(
-            "a worker works only on its own branch {own}, and this one is on {}",
-            crate::digest::clean(&branch)
-        ))
-        .with_hint(format!(
-            "`{BIN} run {} --worktree` gives it one; or `git worktree add <folder> -b \
-             {own}`, then --cwd <folder>",
-            rule.agent
-        )));
+        // Name the rule as built: side branches exist only for an own
+        // branch spelled `agent/<agent>`.
+        let sides = own.strip_prefix("agent/") == Some(rule.agent.as_str());
+        let refused = |why: String| {
+            let side = if sides {
+                format!(" (or `git switch {own}-<word>`, one of its side branches)")
+            } else {
+                String::new()
+            };
+            refuse(why).with_hint(format!(
+                "`git switch {own}` in this worktree puts it back on its own branch{side}; with \
+                 no worktree of its own, `{BIN} run {} --worktree` gives it one, or `git \
+                 worktree add <folder> -b {own}`, then --cwd <folder>",
+                rule.agent
+            ))
+        };
+        let allowed = if sides {
+            format!(
+                "its own branch {own} or a side branch {own}-<word> that no other defined \
+                 agent's branch names"
+            )
+        } else {
+            format!("its own branch {own}")
+        };
+        let today = format!(
+            "a worker works only on {allowed}, and this one is on {}",
+            mdkg_session::digest::clean(&branch)
+        );
+        if side_suffix(&rule.agent, own, &branch).is_none() {
+            return Err(refused(today));
+        }
+        // Only a side-branch-shaped name reads the definitions, freshly:
+        // an agent defined since the launcher started still owns its name.
+        // Without a graph to read, no side branch is allowed.
+        let defined = match rule
+            .top
+            .as_deref()
+            .map(mdkg_session::orchestration::defined_agents)
+        {
+            Some(Ok(Some(defined))) => defined,
+            Some(Ok(None)) | None => return Err(refused(today)),
+            Some(Err(e)) => {
+                return Err(refused(format!(
+                    "{today} (its side branches need the defined agents, which couldn't be \
+                     read: {})",
+                    e.message
+                )));
+            }
+        };
+        if !side_branch_allowed(&rule.names, &rule.agent, &branch, &defined) {
+            return Err(refused(today));
+        }
     }
     // Spelled as git lists it: a look-alike git lists nowhere could write
     // through to another branch on a folding disk.
@@ -2809,7 +1634,7 @@ pub(crate) fn check_branch(pin: &Pinned, rule: &BranchRule) -> Result<String, Ru
         {
             return Err(refuse(format!(
                 "{branch} collides with {} on this disk, which doesn't tell letter case apart",
-                crate::digest::clean(other)
+                mdkg_session::digest::clean(other)
             )));
         }
     }
@@ -3116,9 +1941,42 @@ pub(crate) fn stall_why(top: &Path, stall: &Stall) -> String {
     };
     format!(
         "{} in {} {what}",
-        crate::digest::clean(&shown.to_string_lossy()),
-        crate::digest::clean(&top.display().to_string())
+        mdkg_session::digest::clean(&shown.to_string_lossy()),
+        mdkg_session::digest::clean(&top.display().to_string())
     )
+}
+
+/// Where a nested repository [`stall_check`] found in `top` can go: the
+/// agent's scratch folder, `<common>/mdkg/scratch/<agent>` (what `scratch
+/// path` prints for it), which is in the repository's git folder and so in
+/// no worktree, or any folder outside the worktree. `None` for every other
+/// stall.
+pub(crate) fn stall_hint(top: &Path, common: &Path, agent: &str, stall: &Stall) -> Option<String> {
+    let Stall::Nested(git) = stall else {
+        return None;
+    };
+    let repo = git.parent().unwrap_or(git);
+    let shown = repo.strip_prefix(top).unwrap_or(repo);
+    let clean = |p: &Path| mdkg_session::digest::clean(&p.to_string_lossy());
+    // An agent's name is one folder name; anything else gets no folder.
+    let mut parts = Path::new(agent).components();
+    let one =
+        matches!(parts.next(), Some(Component::Normal(n)) if n == agent) && parts.next().is_none();
+    let place = if one {
+        format!(
+            "this agent's scratch folder {} (`{BIN} scratch path --as {}`), or any folder \
+             outside the worktree",
+            clean(&common.join("mdkg/scratch").join(agent)),
+            mdkg_session::digest::clean(agent),
+        )
+    } else {
+        "a folder outside the worktree".to_string()
+    };
+    Some(format!(
+        "move the nested repository {} out of {} to {place}",
+        clean(shown),
+        clean(top)
+    ))
 }
 
 /// The starts of a launcher note's text, both from older builds: a refused
@@ -3147,8 +2005,8 @@ pub(crate) fn set_aside_suggested(set_aside: &state::SetAside) -> String {
             "{}{} msg thread {} (from {})",
             if n == 0 { "" } else { "; " },
             mdkg_format::program::BIN,
-            crate::digest::clean(&m.id),
-            crate::digest::clean(&m.sender),
+            mdkg_session::digest::clean(&m.id),
+            mdkg_session::digest::clean(&m.sender),
         );
         if text.len() + one.len() > SET_ASIDE_SUGGESTED_MAX {
             text.push_str(&format!("; and {} more", all.len() - n));
@@ -3168,7 +2026,7 @@ pub(crate) const SET_ASIDE: &str = "set aside: shown 3 times in turns that faile
 /// retention policy purges bodies, acked or not), which can't be told
 /// apart and is taken as one (review of 5e4fdda). Its sender is checked
 /// apart.
-fn is_launcher_note(m: &crate::mail::Message) -> bool {
+fn is_launcher_note(m: &mdkg_session::mail::Message) -> bool {
     m.kind == "note"
         && (m.parts.is_empty()
             || m.parts
@@ -3193,7 +2051,7 @@ pub(crate) enum Answering {
 /// newest first, so a newer instruction is read before the one it
 /// supersedes (friction cluster C1). A turn's lead conversation is its
 /// first message's.
-pub(crate) fn delivery_order(messages: &mut [crate::mail::Message], reports_to: &str) {
+pub(crate) fn delivery_order(messages: &mut [mdkg_session::mail::Message], reports_to: &str) {
     let mut newest: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
     for m in messages.iter() {
         let n = newest.entry(m.sender.clone()).or_default();
@@ -3209,11 +2067,13 @@ pub(crate) fn delivery_order(messages: &mut [crate::mail::Message], reports_to: 
 }
 
 /// The newest message of a turn's mail, whatever order it's delivered in.
-pub(crate) fn newest_of(messages: &[crate::mail::Message]) -> Option<&crate::mail::Message> {
+pub(crate) fn newest_of(
+    messages: &[mdkg_session::mail::Message],
+) -> Option<&mdkg_session::mail::Message> {
     messages.iter().max_by_key(|m| m.seq)
 }
 
-pub(crate) fn conversation(m: &crate::mail::Message) -> (String, Answering) {
+pub(crate) fn conversation(m: &mdkg_session::mail::Message) -> (String, Answering) {
     let who = match &m.room {
         Some(r) => Answering::Room {
             room: r.clone(),
@@ -3228,7 +2088,7 @@ pub(crate) fn conversation(m: &crate::mail::Message) -> (String, Answering) {
 /// context, then for a room post its room and sender (`room:<room>
 /// from:<sender>`), or for a direct message its sender (`from:<sender>`),
 /// joined by spaces. The loop guard counts turns per thread.
-pub fn thread_key(m: &crate::mail::Message) -> String {
+pub fn thread_key(m: &mdkg_session::mail::Message) -> String {
     match conversation(m) {
         (context, Answering::Room { room, sender }) => {
             format!("{context} room:{room} from:{sender}")
@@ -3237,7 +2097,7 @@ pub fn thread_key(m: &crate::mail::Message) -> String {
     }
 }
 
-pub(crate) fn delivery_thread_key(m: &crate::mail::Message, digest: bool) -> String {
+pub(crate) fn delivery_thread_key(m: &mdkg_session::mail::Message, digest: bool) -> String {
     if digest && let Some(node) = m.nodes.first() {
         return format!(
             "node:{}",
@@ -3256,7 +2116,7 @@ pub(crate) fn delivery_thread_key(m: &crate::mail::Message, digest: bool) -> Str
 /// Other mail from the launcher's actor is an error: a setup to fix, never
 /// mail to drop.
 pub(crate) fn unanswerable(
-    m: &crate::mail::Message,
+    m: &mdkg_session::mail::Message,
     writer: Option<&str>,
     name: &str,
     wakes: &[String],
@@ -3281,12 +2141,12 @@ pub(crate) fn unanswerable(
         "launcher note"
     } else if from_launcher {
         return Err(RunError::usage(
-            crate::error::CODE_MAIL_FAILED,
+            mdkg_session::error::CODE_MAIL_FAILED,
             format!(
                 "mail {} is from {}, the actor this launcher runs as, so the agent's reply \
                  couldn't reach it",
-                crate::digest::clean(&m.message_id),
-                crate::digest::clean(&m.sender)
+                mdkg_session::digest::clean(&m.message_id),
+                mdkg_session::digest::clean(&m.sender)
             ),
         )
         .with_hint("run the launcher as its own actor (`--as <launcher>`), not as the sender"));
@@ -3303,7 +2163,7 @@ pub(crate) fn unanswerable(
 }
 
 fn held_turn(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     agent: &mut AgentState,
     opts: &TurnOptions,
@@ -3315,7 +2175,7 @@ fn held_turn(
 }
 
 fn held_turn_with_receipts(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     agent: &mut AgentState,
     opts: &TurnOptions,
@@ -3338,7 +2198,7 @@ fn held_turn_with_receipts(
             crate::auth::revoke_mark(dir, &name)?
         };
         if let Some(w) = warning {
-            eprintln!("warning: {}", crate::digest::terminal_safe(&w));
+            eprintln!("warning: {}", mdkg_session::digest::terminal_safe(&w));
         }
     }
     // The kernel chooses the conversation, checks the worktree and renders
@@ -3380,6 +2240,13 @@ fn held_turn_with_receipts(
         crate::seam::Admitted::Idle(report) => return Ok(*report),
         crate::seam::Admitted::Grant(grant) => *grant,
     };
+    // Past admission: a series of refused wakes ends here, however the
+    // turn ends (a dry run writes nothing). A clear that fails keeps the
+    // series' record, and the next admitted turn tries again, so this turn
+    // goes on.
+    if !opts.dry_run {
+        let _ = crate::supervise::admission_passed(mail, dir, &name);
+    }
     let newest = newest_of(&inbox.messages);
     // What the agent had already sent answering the newest message, before
     // the harness runs: the import skips the final message if the turn
@@ -3388,14 +2255,85 @@ fn held_turn_with_receipts(
     let output_file = stem.with_extension("reply");
     let new_session = uuid::Uuid::now_v7().to_string();
     let common_dir = Some(common.clone());
+    // A turn that begins on a task its session hasn't worked starts a new
+    // session (the `fresh-per-task` session policy), the same way as one
+    // whose session is gone: the saved session is forgotten.
+    let mut fresh_reason = if opts.flags.fresh {
+        Some(opts.fresh_reason.unwrap_or(session::ROTATION))
+    } else {
+        None
+    };
+    // The tasks the agent holds as the turn begins: read for a supervised
+    // turn, whose supervisor starts the next turn on any it claims, and
+    // for the new-task check. `None` when the read fails.
+    let harness = agent.spec.harness;
+    let role = agent.spec.role;
+    let managed_codex_worker =
+        opts.mail_triggered && harness == Harness::Codex && role == Role::Worker;
+    let held_nodes = (opts.fresh_per_task || opts.mail_triggered)
+        .then(|| mail.held_nodes(&name).ok())
+        .flatten();
+    let held_before = held_nodes
+        .as_ref()
+        .map(|nodes| session::held_tasks(nodes.iter().map(|node| &node.key)));
+    // A lease read that fails still checks the tasks the shown mail names.
+    let held = held_before.as_deref().unwrap_or_default();
+    let tasks = (opts.fresh_per_task || managed_codex_worker)
+        .then(|| session::begins_on(held, &inbox.messages, &shown, &agent.spec.reports_to));
+    let task_tags = tasks
+        .as_ref()
+        .filter(|tasks| managed_codex_worker && !tasks.is_empty())
+        .map(|tasks| {
+            mail.tasks_have_tag(
+                tasks,
+                held_nodes.as_deref().unwrap_or_default(),
+                "computer-use",
+            )
+        })
+        .unwrap_or_default();
+    let disable_codex_helpers = managed_codex_worker && !task_tags.matched;
+    let helper_warning = (!task_tags.unreadable.is_empty()).then(|| {
+        let ids = task_tags.unreadable.join(", ");
+        format!(
+            "warning: could not read computer-use tags for {}. {}.",
+            mdkg_session::digest::terminal_safe(&ids),
+            if disable_codex_helpers {
+                "Codex desktop helpers are disabled for this turn"
+            } else {
+                "Another task opted this turn into Codex desktop helpers"
+            }
+        )
+    });
+    let begins = if let Some(begins) = tasks.filter(|_| opts.fresh_per_task) {
+        if let Some(id) = agent.session.as_deref()
+            && session::new_task(agent.worked.as_ref(), id, held, &begins)
+        {
+            agent.session = None;
+            agent.user_session = false;
+            // A harness that reports the same id again starts its record
+            // over too.
+            agent.worked = None;
+            fresh_reason = Some(session::NEW_TASK);
+        }
+        Some(begins)
+    } else {
+        None
+    };
     // A saved session the harness can no longer resume starts a new one.
     if let Some(id) = agent.session.as_deref()
         && !adapter.resumable(id, agent.user_session, &turns, opts, home.as_deref())
     {
         agent.session = None;
+        fresh_reason = None;
     }
-    let harness = agent.spec.harness;
-    let role = agent.spec.role;
+    let session_start = session::start_reason(agent.session.is_some(), fresh_reason);
+    // The session this turn resumes and its totals at the end of the last
+    // turn: a running total's share is taken from them.
+    let seed = usage::Seed {
+        harness,
+        prior: usage::prior(dir, &name),
+        resumed: agent.session.clone(),
+    };
     let build = |billing: &crate::auth::Billing, session_id: &str, resume: Option<&str>| {
         let mut cmd = command(&TurnInput {
             agent: &name,
@@ -3427,6 +2365,9 @@ fn held_turn_with_receipts(
             cmd.program = p.clone();
         }
         cmd.environment = crate::env::Environment::new(harness, &opts.env);
+        if disable_codex_helpers {
+            cmd.disable_codex_desktop_helpers();
+        }
         cmd
     };
     let cmd = build(
@@ -3436,6 +2377,9 @@ fn held_turn_with_receipts(
     );
 
     if opts.dry_run {
+        if let Some(warning) = &helper_warning {
+            eprintln!("{warning}");
+        }
         let mut r = base_report(agent, Outcome::DryRun, &opts.mdkg);
         r.launcher_notes = launcher_notes.clone();
         r.not_answered = not_answered.clone();
@@ -3464,7 +2408,7 @@ fn held_turn_with_receipts(
             .unwrap_or_else(|| agent.spec.cwd.clone());
         let loaded = wrapper::load(&root)?;
         for w in &loaded.warnings {
-            eprintln!("warning: {}", crate::digest::terminal_safe(w));
+            eprintln!("warning: {}", mdkg_session::digest::terminal_safe(w));
         }
         loaded.wrapper
     };
@@ -3484,7 +2428,7 @@ fn held_turn_with_receipts(
                 let note = crate::auth::revoke_mark_read(dir, &name, &m.id)?;
                 eprintln!(
                     "warning: {}",
-                    crate::digest::terminal_safe(&format!(
+                    mdkg_session::digest::terminal_safe(&format!(
                         "a use-key mark for {} was removed: this agent runs {}{}",
                         m.harness,
                         harness.as_str(),
@@ -3568,6 +2512,7 @@ fn held_turn_with_receipts(
             thread: &thread,
             shows: &mut shows,
             session: known_session.clone(),
+            session_start,
             admitted: &mut || {
                 // A turn ran: the last limit's offer in `agents status` is
                 // gone (this one notes it again if it hits the limit too).
@@ -3579,6 +2524,18 @@ fn held_turn_with_receipts(
             },
         },
     )?;
+    if let Some(warning) = &helper_warning
+        && let Some(journal) = lifecycle.journal.as_mut()
+        && let Err(e) = crate::seam::output(
+            journal,
+            [("status", serde_json::json!({ "text": warning }))],
+        )
+    {
+        eprintln!(
+            "{warning}\nwarning: {}",
+            mdkg_session::digest::terminal_safe(&e.message)
+        );
+    }
     if let Some(e) = refused {
         return Err(e);
     }
@@ -3615,6 +2572,8 @@ fn held_turn_with_receipts(
             crate::auth::Billing::Subscription => None,
         };
         let mut parse_failed = false;
+        // When the harness was started and when it was done: zero until it is.
+        let mut ran_ms = (0, 0);
         let attempt = (|| {
             // A resumed session is known before launch; Claude also lets
             // us choose a fresh id. Record fresh Codex/OpenCode turns too,
@@ -3624,10 +2583,10 @@ fn held_turn_with_receipts(
             // it again, so each context does too; only the HEAD spans retries.
             let actual_cwd = fs::canonicalize(&cmd.cwd)
                 .map_err(|e| RunError::io("can't record the turn's working folder", e))?;
-            let _turn_mark = crate::hooks::record_turn_context(
+            let turn_mark = mdkg_session::hooks::record_turn_context(
                 &common,
                 &session_id,
-                &crate::hooks::TurnContext {
+                &mdkg_session::hooks::TurnContext {
                     actor: name.clone(),
                     harness,
                     session: known_session.map(String::from),
@@ -3654,7 +2613,8 @@ fn held_turn_with_receipts(
                 }),
                 None => Ok(()),
             };
-            run_agent(
+            ran_ms.0 = mdkg_format::time::now_ms();
+            let ran = run_agent(
                 &cmd,
                 &prompt,
                 &stem,
@@ -3668,15 +2628,23 @@ fn held_turn_with_receipts(
                 &mut lifecycle.prompt_delivered,
                 &mut lifecycle.process_exits,
                 launch_wrapper.as_ref(),
-                Some((&mut lifecycle.journal, harness)),
-                crate::seam::StartingRequest {
+                Some((&mut lifecycle.journal, &seed)),
+                mdkg_session::seam::live::StartingRequest {
                     common: &common,
                     turn_id: &turn_id,
                     actor: &name,
                     worktree: &actual_cwd,
                     harness,
+                    mark: Some(&session_id),
+                    launcher_started: turn_mark.launcher_started(),
+                    deadline_ms: opts
+                        .timeout
+                        .map(|t| mdkg_format::time::now_ms().saturating_add(t.as_millis() as u64)),
+                    gated: opts.gate.is_some(),
                 },
-            )
+            );
+            ran_ms.1 = mdkg_format::time::now_ms();
+            ran
         })()
         .and_then(|(stdout, stderr)| {
             // Codex's reply: its `-o` file, or on a key turn its stdout,
@@ -3694,7 +2662,10 @@ fn held_turn_with_receipts(
             ) && let Err(e) =
                 crate::seam::output(journal, [("text", serde_json::json!({ "text": reply }))])
             {
-                eprintln!("warning: {}", crate::digest::terminal_safe(&e.message));
+                eprintln!(
+                    "warning: {}",
+                    mdkg_session::digest::terminal_safe(&e.message)
+                );
             }
             crate::parse::parse_with_settings(
                 harness,
@@ -3707,6 +2678,31 @@ fn held_turn_with_receipts(
             .map(|p| (stdout, stderr, p))
             .inspect_err(|_| parse_failed = true)
         });
+        // The turn's own usage in its receipt, once the harness started;
+        // its session's totals seed the agent's next turn.
+        if ran_ms.0 != 0 {
+            let block = turn_usage(&seed, &stem, agent, ran_ms);
+            if let Some(prior) = usage::prior_of(&block)
+                && let Err(w) = usage::keep(dir, &name, &prior)
+            {
+                eprintln!(
+                    "warning: can't keep the session's usage totals for the next turn: {}",
+                    mdkg_session::digest::terminal_safe(&w.to_string())
+                );
+            }
+            if let Some(receipt) = lifecycle.receipt.as_mut() {
+                receipt.usage = Some(block);
+            }
+        }
+        // The login's last limit reading, kept for `agents status`. Only a
+        // subscription's: a key's turn says nothing of the login's limit.
+        let subscription = billing == crate::auth::Billing::Subscription;
+        if subscription
+            && let Some(reading) =
+                limit::last_reading(harness, &structured_lines(&stem).collect::<Vec<_>>())
+        {
+            keep_limit(dir, harness, &name, number, false, reading);
+        }
         match attempt {
             Ok(done) => done,
             Err(mut e) => {
@@ -3719,19 +2715,22 @@ fn held_turn_with_receipts(
                 // (not a timeout, a lost lease or a signal). Capacity first,
                 // so one failure isn't both. The usage limit only offers the
                 // key, so it's read however the turn failed.
+                // A turn `agents stop --now` ended stays stopped, whatever
+                // its harness said before the interrupt.
+                let stopped = e.code == mdkg_session::error::CODE_STOPPED;
                 let exited = e
                     .message
                     .strip_prefix(AGENT_EXITED)
                     .is_some_and(|rest| rest.trim_start().starts_with("exit status"));
                 let capacity = exited && harness_error(harness, &stem, crate::auth::capacity_error);
-                let limited = !capacity
-                    && billing == crate::auth::Billing::Subscription
-                    && usage_limit_offer(harness, &stem);
+                let limited =
+                    !stopped && !capacity && subscription && usage_limit_offer(harness, &stem);
                 // Provider throttling (Claude's 429 with no limit named) is
                 // transient, as capacity and the limit are: never the turn's
                 // own failure, and no key offered (orchestrator, under
                 // dec-01a18ee0 item 8).
-                let throttled = !capacity
+                let throttled = !stopped
+                    && !capacity
                     && !limited
                     && structured(harness)
                     && harness
@@ -3745,9 +2744,14 @@ fn held_turn_with_receipts(
                 // A recognized limit is never the turn's own failure, however
                 // it exited: Claude can end a limited turn with exit 0 and a
                 // result that doesn't parse as a reply.
-                lifecycle.own_failure = !limited
+                lifecycle.own_failure = !stopped
+                    && !limited
                     && !throttled
                     && (parse_failed || (lifecycle.prompt_delivered && exited && !capacity));
+                // What the launcher saw of the harness's end, read before
+                // the limit's own message replaces the error's.
+                let timed_out = e.message == TIMED_OUT;
+                let signal = exit_signal(&e.message);
                 if capacity {
                     e = e.and_hint(CAPACITY_HINT);
                 } else if throttled {
@@ -3760,7 +2764,7 @@ fn held_turn_with_receipts(
                     if let Err(w) = crate::auth::note_limited(dir, &name) {
                         eprintln!(
                             "warning: can't note the usage limit for agents status: {}",
-                            crate::digest::terminal_safe(&w.to_string())
+                            mdkg_session::digest::terminal_safe(&w.to_string())
                         );
                     }
                     let mut hint = crate::auth::limit_hint(harness, &name, &opts.auth);
@@ -3768,7 +2772,44 @@ fn held_turn_with_receipts(
                         hint = format!("{hint} ({reset})");
                     }
                     e = e.and_hint(hint);
+                    // Its own code, not run.agent_failed, with the limit it
+                    // hit in the receipt, the fault and the log's
+                    // `limit.reached` record (the fault's first copy).
+                    let reading = limit::refusal(
+                        harness,
+                        &structured_lines(&stem).collect::<Vec<_>>(),
+                        final_error_line(&stem).as_deref(),
+                    );
+                    e.message = limit_message(harness, &reading, &e.message);
+                    e.code = mdkg_session::error::CODE_LIMIT_REACHED.into();
+                    if let Some(receipt) = lifecycle.receipt.as_mut() {
+                        receipt.limit = Some(limit_record(harness, &reading));
+                    }
+                    keep_limit(dir, harness, &name, number, true, reading);
                 }
+                // Why it failed, as a class retry can act on: what the
+                // launcher saw first, then the harness's own error words.
+                let stdout = fs::read_to_string(stem.with_extension("stdout")).unwrap_or_default();
+                let lines = cause::error_texts(
+                    harness,
+                    harness.adapter().structured_output(),
+                    &stdout,
+                    final_error_line(&stem).as_deref(),
+                    exited,
+                );
+                drop(stdout);
+                e.cause = Some(cause::classify(
+                    harness,
+                    &cause::Seen {
+                        code: &e.code,
+                        stopping: mdkg_git::children::stopping(),
+                        timed_out,
+                        signal,
+                        limited,
+                        busy: capacity || throttled,
+                        lines: &lines,
+                    },
+                ));
                 if let Err(r) = redact_turn(
                     &billing,
                     &stem,
@@ -3814,11 +2855,35 @@ fn held_turn_with_receipts(
         agent.session = session;
         agent.user_session = true;
     }
+    // The tasks the agent holds as the turn ends, read once if either use
+    // needs them: a failed read adopts nothing and claims nothing.
+    let held_after = (held_before.is_some() || begins.is_some())
+        .then(|| mail.held_nodes(&name).ok())
+        .flatten()
+        .map(|nodes| session::held_tasks(nodes.iter().map(|node| &node.key)));
+    // What this session has worked, for the next turn's new-task check. A
+    // supervised turn adopts nothing it claimed: its supervisor starts the
+    // next turn on the claim, and that turn starts the task fresh.
+    if let (Some(begins), Some(id)) = (&begins, agent.session.as_deref()) {
+        let adopt = if opts.mail_triggered {
+            &[][..]
+        } else {
+            held_after.as_deref().unwrap_or_default()
+        };
+        agent.worked = Some(session::worked_after(
+            agent.worked.as_ref(),
+            id,
+            begins,
+            adopt,
+        ));
+    }
+    let claimed = session::claimed(held_before.as_deref(), held_after.as_deref());
     state::save(dir, agent)?;
 
     let mut report = base_report(agent, Outcome::Ran, &opts.mdkg);
     report.usage = parsed.usage.clone();
     report.codex_hook_trust = receipts.clone();
+    report.claimed = claimed;
     report.thread = thread;
     report.paused = paused;
     report.launcher_notes = launcher_notes;
@@ -3848,7 +2913,7 @@ fn held_turn_with_receipts(
         .messages
         .iter()
         .filter(|m| {
-            agent.spec.role == crate::Role::Reviewer
+            agent.spec.role == mdkg_session::Role::Reviewer
                 && m.kind == "review_request"
                 && shown.contains(&m.message_id)
         })
@@ -3900,6 +2965,47 @@ pub fn at_capacity(e: &RunError) -> bool {
 /// as opposed to one stopped at `--timeout`, on a lost lease or stuck output.
 const AGENT_EXITED: &str = "the agent exited with";
 
+/// How `run_agent` reports a harness it stopped at `--timeout`.
+const TIMED_OUT: &str = "the agent ran past --timeout and was stopped";
+/// The turn `agents stop --now` interrupted.
+const STOPPED_NOW: &str = "agents stop --now interrupted the turn";
+
+/// How long a harness `agents stop --now` interrupted (SIGINT) has to end
+/// on its own before its process group gets SIGTERM:
+/// `$MDKG_STOP_NOW_GRACE_MS` (at least 100 ms) for tests.
+pub(crate) const STOP_NOW_GRACE: Duration = Duration::from_secs(60);
+
+fn stop_now_grace() -> Duration {
+    std::env::var("MDKG_STOP_NOW_GRACE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map_or(STOP_NOW_GRACE, |ms| Duration::from_millis(ms.max(100)))
+}
+
+/// How often a turn's wait reads its supervisor's stop request.
+const STOP_NOW_LOOK: Duration = Duration::from_millis(500);
+
+/// The error of a turn `agents stop --now` interrupted, with the grace it
+/// gave the harness.
+fn stopped_now(grace: Duration) -> RunError {
+    let mut e =
+        RunError::failure(mdkg_session::error::CODE_STOPPED, STOPPED_NOW).with_hint(format!(
+            "the harness got SIGINT, then its process group SIGTERM after {} s if it still ran",
+            grace.as_secs_f32()
+        ));
+    e.cause = Some(cause::Cause::Stopped);
+    e
+}
+
+/// The signal that ended a harness, from `run_agent`'s report of its exit
+/// (`the agent exited with signal: 9 (SIGKILL)`).
+fn exit_signal(message: &str) -> Option<i32> {
+    let rest = message.strip_prefix(AGENT_EXITED)?;
+    let after = &rest[rest.find("signal: ")? + "signal: ".len()..];
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
 /// The harness's own final error line: the last line of its stderr, or,
 /// when it wrote nothing there, the last line of its stdout (Codex's and
 /// Claude's error events). Nothing earlier in either counts: both can carry
@@ -3935,7 +3041,93 @@ fn usage_limit_offer(h: Harness, stem: &Path) -> bool {
     harness_error(h, stem, |l| crate::auth::usage_limit_error(h, l))
 }
 
+/// Keeps a login's limit reading for `agents status`; a failure only
+/// costs that, with a warning.
+fn keep_limit(
+    dir: &Path,
+    harness: Harness,
+    agent: &str,
+    turn: u64,
+    reached: bool,
+    reading: limit::Reading,
+) {
+    if let Err(w) = limit::keep_reading(dir, harness, agent, turn, reached, reading) {
+        eprintln!(
+            "warning: can't keep the limit reading for agents status: {}",
+            mdkg_session::digest::terminal_safe(&w.to_string())
+        );
+    }
+}
+
+/// What a limit-refused turn's receipt and fault carry: the reading, and
+/// the login it's of.
+fn limit_record(harness: Harness, reading: &limit::Reading) -> serde_json::Value {
+    let mut v = serde_json::to_value(reading).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(map) = v.as_object_mut() {
+        map.insert("login".into(), limit::login(harness).into());
+    }
+    v
+}
+
+/// A limit-refused turn's error message: the limit, then how the harness
+/// ended.
+fn limit_message(harness: Harness, reading: &limit::Reading, ended: &str) -> String {
+    let window = reading
+        .window
+        .as_deref()
+        .map(|w| format!(" {w}"))
+        .unwrap_or_default();
+    let reset = reading
+        .reset_at
+        .as_deref()
+        .map(|r| format!(", resets {r}"))
+        .unwrap_or_default();
+    format!(
+        "{}'s{window} usage limit was reached{reset} ({ended})",
+        harness.as_str()
+    )
+}
+
 /// A structured harness's stdout events, one JSON line each.
+/// The receipt's `usage` block of a turn whose harness ran from
+/// `ran_ms.0` to `ran_ms.1`: its kept output replayed through a parser
+/// seeded as the live one was, its last usage event (or a blank one), and
+/// the model and effort its output named, else its definition's.
+fn turn_usage(
+    seed: &usage::Seed,
+    stem: &Path,
+    agent: &AgentState,
+    ran_ms: (u64, u64),
+) -> serde_json::Value {
+    let mut parser = live::Parser::seeded(seed.clone());
+    let mut last = None;
+    for (stream, ext) in [
+        (live::Stream::Stdout, "stdout"),
+        (live::Stream::Stderr, "stderr"),
+    ] {
+        let text = fs::read(stem.with_extension(ext)).unwrap_or_default();
+        for line in String::from_utf8_lossy(&text).lines() {
+            for (kind, data) in parser.line(stream, line) {
+                if kind == "usage" {
+                    last = Some(data);
+                }
+            }
+        }
+    }
+    let configured = usage::Ran {
+        model: agent.spec.model.clone(),
+        effort: agent.spec.effort.clone(),
+    };
+    usage::block(
+        seed.harness,
+        last,
+        parser.ran(),
+        &configured,
+        ran_ms.0,
+        ran_ms.1,
+    )
+}
+
 fn structured_lines(stem: &Path) -> impl Iterator<Item = String> {
     fs::read_to_string(stem.with_extension("stdout"))
         .unwrap_or_default()
@@ -3953,7 +3145,7 @@ fn usage_limit_reset(h: Harness, stem: &Path) -> Option<String> {
     let (at, kind) = structured_lines(stem)
         .filter_map(|l| h.adapter().usage_limit_reset(&l))
         .last()?;
-    let when = crate::supervise::timestamp(at.saturating_mul(1000));
+    let when = mdkg_format::time::rfc3339_ms(at.saturating_mul(1000));
     Some(match kind {
         Some(kind) => format!("{kind} limit; resets {when}"),
         None => format!("resets {when}"),
@@ -4044,7 +3236,7 @@ fn redact_turn(
 /// Records a failed turn: a Codex run in the wrong sandbox loses its
 /// session, so the next turn starts a new one with the right sandbox.
 fn fail(dir: &Path, agent: &mut AgentState, e: RunError, turns: &Path) -> RunError {
-    if e.code == crate::error::CODE_SANDBOX_MISMATCH {
+    if e.code == mdkg_session::error::CODE_SANDBOX_MISMATCH {
         agent.session = None;
         let _ = state::save(dir, agent);
     }
@@ -4073,93 +3265,9 @@ pub(crate) fn remove_turn_files(turns: &Path) {
     }
 }
 
-/// A system tool by absolute path, never from the PATH an agent's folder
-/// could shadow (review of 7e6f4b7).
-fn system_tool(name: &str) -> PathBuf {
-    find_system_tool(name).unwrap_or_else(|| PathBuf::from("/bin").join(name))
-}
-
-/// A system tool in the system's own folders, NixOS's included, if any.
-pub(crate) fn find_system_tool(name: &str) -> Option<PathBuf> {
-    [
-        "/bin",
-        "/usr/bin",
-        "/usr/sbin",
-        "/sbin",
-        "/run/current-system/sw/bin",
-    ]
-    .iter()
-    .map(|d| Path::new(d).join(name))
-    .find(|p| p.is_file())
-}
-
-/// Every process's (pid, ppid), from `ps`.
-fn process_table() -> Vec<(u32, u32)> {
-    let Ok(out) = Command::new(system_tool("ps"))
-        .args(["-A", "-o", "pid=,ppid="])
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| {
-            let mut it = l.split_whitespace();
-            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
-        })
-        .collect()
-}
-
-/// Every process under `root`, deepest first, from `ps`.
-fn descendants(root: u32) -> Vec<u32> {
-    let pairs = process_table();
-    let mut found = Vec::new();
-    let mut frontier = vec![root];
-    while let Some(parent) = frontier.pop() {
-        for &(pid, ppid) in &pairs {
-            if ppid == parent && !found.contains(&pid) {
-                found.push(pid);
-                frontier.push(pid);
-            }
-        }
-    }
-    found.reverse();
-    found
-}
-
-fn signal(pids: &[u32], sig: &str) {
-    if pids.is_empty() {
-        return;
-    }
-    let ids: Vec<String> = pids.iter().map(u32::to_string).collect();
-    let _ = Command::new(system_tool("kill"))
-        .arg(sig)
-        .args(&ids)
-        .stderr(Stdio::null())
-        .status();
-}
-
-/// Stops a command and everything it started (a build, a server); its
-/// descendants are found with `ps`.
-fn stop(child: &mut Child) {
-    let mut pids = descendants(child.id());
-    pids.push(child.id());
-    signal(&pids, "-TERM");
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    signal(&pids, "-KILL");
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// Signals every process in a process group; whether any was there.
 fn signal_group(pgid: u32, sig: &str) -> bool {
+    mdkg_git::children::note_spawn();
     Command::new(system_tool("kill"))
         .args([sig, "--", &format!("-{pgid}")])
         .stderr(Stdio::null())
@@ -4176,7 +3284,7 @@ fn signal_group(pgid: u32, sig: &str) -> bool {
 /// user's processes except Apple's own programs (`/bin/sh`, zsh, perl,
 /// sleep), whose leftovers can outlive the turn, inside its sandbox.
 fn marked(mark: &str) -> Vec<u32> {
-    let needle = format!("{}={mark}", crate::profile::TURN_MARK);
+    let needle = format!("{}={mark}", mdkg_ops::caller::TURN_MARK);
     let me = std::process::id();
     let proc_fs = Path::new("/proc/self/environ");
     if proc_fs.exists() {
@@ -4203,6 +3311,7 @@ fn marked(mark: &str) -> Vec<u32> {
         if env {
             c.arg("-E");
         }
+        mdkg_git::children::note_spawn();
         let out = c
             .args(["-ww", "-o", "pid=,command="])
             .stderr(Stdio::null())
@@ -4279,201 +3388,75 @@ fn stop_agent(child: &mut Child, mark: Option<&str>, grace: Duration) {
 
 /// What stops the agent's process group when the launcher goes: Ctrl-C
 /// reaches the launcher's group, this guard's, not the agent's, and a
-/// launcher killed outright is noticed within a second. Only the group: a
-/// marked process in a session of its own outlives a launcher killed
-/// mid-turn. Run with no environment and only `kill` (a shell builtin)
-/// and `sleep` by the absolute path the launcher found, so nothing a
-/// worker can write runs as the launcher (review of 565f2a2). With no
-/// `sleep` found there's no guard (it would busy-loop), and only the
-/// launcher's own stop after the turn remains (review of 827a389). Killed
-/// by the launcher after the turn.
-const GROUP_GUARD: &str = "g=$1; l=$2; s=$3; stop() { kill -s TERM -- \"-$g\" 2>/dev/null; \
+/// launcher that dies any other way, killed outright included, closes the
+/// pipe the guard blocks on, so its `read` ends at once. While the
+/// launcher runs, the guard waits in that `read` and starts nothing: it
+/// used to tick `sleep 1` a second per live turn (GUARDSLEEP, 2026-11-12).
+/// Only the group: a marked process in a session of its own outlives a
+/// launcher killed mid-turn. Run with no environment and only `kill` and
+/// `read` (shell builtins) and `sleep` by the absolute path the launcher
+/// found, for the stop's grace, so nothing a worker can write runs as the
+/// launcher (review of 565f2a2). With no `sleep` found there's no guard,
+/// and only the launcher's own stop after the turn remains (review of
+/// 827a389). Killed by the launcher after the turn.
+const GROUP_GUARD: &str = "g=$1; s=$2; stop() { kill -s TERM -- \"-$g\" 2>/dev/null; \
      \"$s\" 2; kill -s KILL -- \"-$g\" 2>/dev/null; exit 0; }; trap stop INT TERM HUP; \
-     while kill -0 \"$l\" 2>/dev/null; do \"$s\" 1; done; stop";
+     while read -r x; do :; done; stop";
 
-fn group_guard(pgid: u32) -> Option<Child> {
+/// A running [`GROUP_GUARD`] and the write end of the pipe it reads: the
+/// launcher holds it, unwritten, until the guard is gone. It's
+/// close-on-exec, so no other child of the launcher keeps the pipe open.
+struct GroupGuard {
+    child: Child,
+    _launcher: std::io::PipeWriter,
+}
+
+impl GroupGuard {
+    /// Stops the guard before the pipe closes, so its stop never runs.
+    fn end(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn group_guard(pgid: u32) -> Option<GroupGuard> {
     let sleep = find_system_tool("sleep")?;
-    Command::new("/bin/sh")
+    let (reader, writer) = std::io::pipe().ok()?;
+    mdkg_git::children::note_spawn();
+    let child = Command::new("/bin/sh")
         .env_clear()
         .args(["-c", GROUP_GUARD, "mdkg-run-guard"])
         .arg(pgid.to_string())
-        .arg(std::process::id().to_string())
         .arg(sleep)
         .current_dir("/")
-        .stdin(Stdio::null())
+        .stdin(reader)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .ok()
+        .ok()?;
+    Some(GroupGuard {
+        child,
+        _launcher: writer,
+    })
 }
 
-/// Renews the turn lease, retrying a transient failure a few times.
+/// Renews the turn lease, retrying a transient failure a few times, and
+/// then the room's lease on the same event (P3LEASE): a turn longer than
+/// the room lease's TTL keeps the room, and one another runtime took ends
+/// the turn ([`crate::supervise::room::renew_running`]).
 fn renew(mail: &mut dyn Mail, scope: &str) -> Result<(), RunError> {
     let mut last = None;
     for attempt in 0..3 {
         match mail.renew(scope) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return crate::supervise::room::renew_running(),
             // Someone else holds it: retrying won't help.
-            Err(e) if e.kind == crate::error::ErrorKind::Conflict => return Err(e),
+            Err(e) if e.kind == mdkg_session::error::ErrorKind::Conflict => return Err(e),
             Err(e) => last = Some(e),
         }
         std::thread::sleep(Duration::from_secs(1 << attempt));
     }
     Err(last
         .unwrap_or_else(|| RunError::failure(CODE_AGENT_FAILED, "the lease couldn't be renewed")))
-}
-
-/// git's error output, cleaned and cut to 400 characters for a message.
-fn git_err(stderr: &[u8]) -> String {
-    let all = crate::digest::clean(String::from_utf8_lossy(stderr).trim());
-    match all.char_indices().nth(400) {
-        Some((i, _)) => format!("{}…", &all[..i]),
-        None => all,
-    }
-}
-
-const STDERR_CAPTURE_LIMIT: u64 = 1 << 16;
-
-/// A command's output, given up on after `limit`: the launcher holds the
-/// turn lease while it waits, and git or Codex can block on a FIFO a worker
-/// planted. Both pipes are drained while it runs; only the first `max`
-/// bytes of stdout are kept, and the command is stopped as soon as it
-/// passes them. A timeout stops it and everything it started, gently first
-/// (git then clears its lock files), and output is awaited only until the
-/// deadline, whoever still holds the pipes. `input`, when given, is written
-/// to its stdin.
-fn run_bounded(
-    command: &mut Command,
-    input: Option<&[u8]>,
-    max: u64,
-    limit: Duration,
-) -> std::io::Result<std::process::Output> {
-    // Tracked, so a SIGTERM or SIGINT to mdkg reaches it and what it starts
-    // (a `git worktree add` an install runs, say) before mdkg exits.
-    let child = mdkg_git::children::spawn(
-        command
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    )?;
-    let (stdin, out, err) = {
-        let mut c = child.child();
-        (c.stdin.take(), c.stdout.take(), c.stderr.take())
-    };
-    if let (Some(data), Some(mut stdin)) = (input, stdin) {
-        let data = data.to_vec();
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&data);
-        });
-    }
-    let out = out.map(|r| Box::new(r) as OutputPipe);
-    let err = err.map(|r| Box::new(r) as OutputPipe);
-    collect_bounded_output(child, out, err, max, limit)
-}
-
-type OutputPipe = Box<dyn std::io::Read + Send>;
-
-fn read_output_pipe(
-    mut r: impl std::io::Read,
-    keep: u64,
-    flag: Option<&std::sync::atomic::AtomicBool>,
-) -> std::io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let mut buf = Vec::new();
-    (&mut r).take(keep).read_to_end(&mut buf)?;
-    if buf.len() as u64 == keep
-        && let Some(flag) = flag
-    {
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-    std::io::copy(&mut r, &mut std::io::sink())?;
-    Ok(buf)
-}
-
-// The pipe inputs are separate from the child so read faults can be injected
-// deterministically without process-wide environment or filesystem tricks.
-fn collect_bounded_output(
-    child: mdkg_git::children::Tracked,
-    out: Option<OutputPipe>,
-    err: Option<OutputPipe>,
-    max: u64,
-    limit: Duration,
-) -> std::io::Result<std::process::Output> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let over = std::sync::Arc::new(AtomicBool::new(false));
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, std::io::Result<Vec<u8>>)>();
-    let drain = |r: Option<OutputPipe>,
-                 slot: usize,
-                 keep: u64,
-                 flag: Option<std::sync::Arc<AtomicBool>>| {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            let result = r.map_or_else(
-                || Ok(Vec::new()),
-                |r| read_output_pipe(r, keep, flag.as_deref()),
-            );
-            let _ = tx.send((slot, result));
-        });
-    };
-    drain(out, 0, max.saturating_add(1), Some(over.clone()));
-    drain(err, 1, STDERR_CAPTURE_LIMIT, None);
-    drop(tx);
-    let too_large = || std::io::Error::other("its output was too large");
-    let late = || std::io::Error::new(std::io::ErrorKind::TimedOut, "it didn't finish in time");
-    let started = Instant::now();
-    let status = loop {
-        if over.load(Ordering::SeqCst) {
-            stop(&mut child.child());
-            return Err(too_large());
-        }
-        let waited = child.child().try_wait()?;
-        if let Some(status) = waited {
-            break status;
-        }
-        if started.elapsed() > limit {
-            stop(&mut child.child());
-            return Err(late());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    let mut got: [Option<Vec<u8>>; 2] = [None, None];
-    while got.iter().any(Option::is_none) {
-        let left = limit.saturating_sub(started.elapsed());
-        match rx.recv_timeout(left.max(Duration::from_millis(50))) {
-            Ok((slot, buf)) => got[slot] = Some(buf?),
-            Err(_) => return Err(late()),
-        }
-    }
-    let [stdout, stderr] = got.map(Option::unwrap_or_default);
-    if stdout.len() as u64 > max {
-        return Err(too_large());
-    }
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
-/// [`run_bounded`] with nothing on stdin.
-pub(crate) fn capped_output(
-    command: &mut Command,
-    max: u64,
-    limit: Duration,
-) -> std::io::Result<std::process::Output> {
-    run_bounded(command, None, max, limit)
-}
-
-/// [`capped_output`] with no size cap.
-pub(crate) fn output_within(
-    command: &mut Command,
-    limit: Duration,
-) -> std::io::Result<std::process::Output> {
-    capped_output(command, u64::MAX - 1, limit)
 }
 
 /// An agent program's process: the environment its policy gives it
@@ -4508,19 +3491,28 @@ fn run_agent(
     prompt_delivered: &mut bool,
     process_exits: &mut Vec<serde_json::Value>,
     launch_wrapper: Option<&wrapper::Prepared>,
-    journal: Option<(&mut Option<journal::Writer>, Harness)>,
-    starting: crate::seam::StartingRequest<'_>,
+    journal: Option<(&mut Option<journal::Writer>, &usage::Seed)>,
+    starting: mdkg_session::seam::live::StartingRequest<'_>,
 ) -> Result<(String, String), RunError> {
     let out_path = stem.with_extension("stdout");
     let err_path = stem.with_extension("stderr");
     let out = File::create(&out_path).map_err(|e| RunError::io("can't create the turn log", e))?;
     let err = File::create(&err_path).map_err(|e| RunError::io("can't create the turn log", e))?;
     // With a launch wrapper, the wrapper is what spawns, with the harness's
-    // own everything (A19).
-    let mut command = agent_process(
-        cmd,
-        launch_wrapper.map_or(cmd.program.as_path(), |w| w.wrapper.program.as_path()),
-    );
+    // own everything (A19). With the gate, the gate spawns, and `exec`s
+    // that once the live record names it (H19).
+    let program = launch_wrapper.map_or(cmd.program.as_path(), |w| w.wrapper.program.as_path());
+    let mut command = match &opts.gate {
+        Some(gate) => {
+            let mut c = agent_process(cmd, gate);
+            c.args(mdkg_session::seam::live::gate_args(
+                &mdkg_session::seam::live::path(starting.common, starting.turn_id),
+            ))
+            .arg(program);
+            c
+        }
+        None => agent_process(cmd, program),
+    };
     // With a key in play, the agent's output reaches its files only
     // through the launcher, with the key taken out first: a crash never
     // leaves it on disk (review of 2f2320e).
@@ -4564,32 +3556,39 @@ fn run_agent(
     before_spawn()?;
     // From here the harness may have run (A7): synced before the spawn.
     let mut journal = journal.filter(|(slot, _)| slot.is_some());
-    let mut live = crate::seam::starting(
+    let mut live = mdkg_session::seam::live::starting(
         journal.as_mut().and_then(|(slot, _)| slot.as_mut()),
         starting,
     )?;
-    let mut child = command.spawn().map_err(|e| {
+    mdkg_git::children::note_spawn();
+    let child = command.spawn();
+    // A harness start is counted once it's known: at the spawn without the
+    // gate; with it, when the gate names the harness, or as failed when it
+    // refuses (the gate's own start isn't the harness's).
+    let mut harness_counted = child.is_err() || opts.gate.is_none();
+    if harness_counted {
+        mdkg_git::children::count_start(mdkg_git::children::Kind::Harness, child.is_ok());
+    }
+    let mut child = child.map_err(|e| {
         RunError::failure(
             CODE_AGENT_FAILED,
             format!(
                 "can't start {}: {e}",
-                launch_wrapper
-                    .map_or(cmd.program.as_path(), |w| w.wrapper.program.as_path())
-                    .display()
+                opts.gate.as_deref().unwrap_or(program).display()
             ),
         )
     })?;
     *prompt_delivered = !cmd.prompt_on_stdin;
     // Its output, as it's written to the turn's files (redacted on a key
     // turn), into its journal (A11).
-    let tailer = journal.as_mut().and_then(|(slot, harness)| {
+    let tailer = journal.as_mut().and_then(|(slot, seed)| {
         slot.take().map(|writer| {
             live::Tailer::start(
                 &out_path,
                 &err_path,
                 live::Sink {
                     writer,
-                    parser: live::Parser::new(*harness),
+                    parser: live::Parser::seeded((*seed).clone()),
                     failed: None,
                 },
             )
@@ -4607,9 +3606,9 @@ fn run_agent(
     let mark = cmd
         .env
         .iter()
-        .find(|(k, _)| k == crate::profile::TURN_MARK)
+        .find(|(k, _)| k == mdkg_ops::caller::TURN_MARK)
         .map(|(_, v)| v.as_str());
-    let mut guard = group_guard(child.id());
+    let guard = group_guard(child.id());
     // Write the prompt from a thread, so a child that doesn't read it can't
     // block the launcher.
     let writer = child.stdin.take().map(|mut stdin| {
@@ -4619,12 +3618,23 @@ fn run_agent(
     let started = Instant::now();
     // The live record names the harness's process once it's guarded and
     // timed; its start time is read off this path (review of 3a6d8300).
-    crate::seam::spawned(live.as_mut(), child.id());
+    mdkg_session::seam::live::spawned(live.as_mut(), child.id());
     let mut renewed = Instant::now();
     let mut checked = false;
+    // `agents stop --now` (read only under a supervisor): SIGINT to the
+    // harness, then, past the grace, the loop ends and `stop_agent` sends
+    // its group SIGTERM.
+    let now_grace = stop_now_grace();
+    let mut looked = Instant::now();
+    let mut interrupted: Option<Instant> = None;
     let result = loop {
         if let Some(live) = live.as_mut() {
-            live.settle();
+            if harness_counted {
+                live.settle();
+            } else if live.names_child() {
+                harness_counted = true;
+                mdkg_git::children::count_start(mdkg_git::children::Kind::Harness, true);
+            }
         }
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
@@ -4638,11 +3648,21 @@ fn run_agent(
                 break Err(e);
             }
         }
-        if opts.timeout.is_some_and(|t| started.elapsed() >= t) {
-            break Err(RunError::failure(
-                CODE_AGENT_FAILED,
-                "the agent ran past --timeout and was stopped",
-            ));
+        // A stop's grace bounds an interrupted turn, not the timeout.
+        if interrupted.is_none() && opts.timeout.is_some_and(|t| started.elapsed() >= t) {
+            break Err(RunError::failure(CODE_AGENT_FAILED, TIMED_OUT));
+        }
+        match interrupted {
+            Some(at) if at.elapsed() >= now_grace => break Err(stopped_now(now_grace)),
+            Some(_) => {}
+            None if looked.elapsed() >= STOP_NOW_LOOK => {
+                looked = Instant::now();
+                if crate::supervise::stop_now_requested() {
+                    signal(&[child.id()], "-INT");
+                    interrupted = Some(Instant::now());
+                }
+            }
+            None => {}
         }
         if renewed.elapsed() >= opts.renew_every {
             if let Err(e) = renew(mail, scope) {
@@ -4652,12 +3672,17 @@ fn run_agent(
         }
         std::thread::sleep(Duration::from_millis(100));
     };
+    // An interrupted harness ends a stopped turn, however the wait ended
+    // after the interrupt: its exit, an error or a failed renewal.
+    let result = match result {
+        _ if interrupted.is_some() => Err(stopped_now(now_grace)),
+        other => other,
+    };
     // Nothing the agent started outlives its turn, whether it ended well
     // or not.
     stop_agent(&mut child, mark, grace);
-    if let Some(g) = guard.as_mut() {
-        let _ = g.kill();
-        let _ = g.wait();
+    if let Some(g) = guard {
+        g.end();
     }
     // Every redacted byte written before the files are read; a copy that
     // failed fails the turn, since its file may hold the key unredacted.
@@ -4666,7 +3691,10 @@ fn run_agent(
         match tailer.finish() {
             Some(sink) => {
                 if let Some(e) = &sink.failed {
-                    eprintln!("warning: {}", crate::digest::terminal_safe(&e.message));
+                    eprintln!(
+                        "warning: {}",
+                        mdkg_session::digest::terminal_safe(&e.message)
+                    );
                 }
                 **slot = Some(sink.writer);
             }
@@ -4682,6 +3710,31 @@ fn run_agent(
     };
     if let Some(ran) = &wrapped {
         exit["wrapper"] = serde_json::json!(ran);
+    }
+    // A gated harness not yet counted (it ran and ended between two looks,
+    // or the gate refused it) is counted now, once.
+    if !harness_counted {
+        let named = live.as_mut().is_none_or(|l| l.names_child());
+        mdkg_git::children::count_start(mdkg_git::children::Kind::Harness, named);
+    }
+    // A gate that never named the child in the record refused it, or
+    // died, before the harness ran: nothing started.
+    if live.as_mut().is_some_and(|l| !l.names_child()) {
+        *prompt_delivered = false;
+        if let Some((slot, _)) = journal.as_mut()
+            && let Some(writer) = slot.as_mut()
+        {
+            writer.harness_refused();
+        }
+        let code = result.as_ref().ok().and_then(|s| s.code());
+        return Err(RunError::failure(
+            CODE_AGENT_FAILED,
+            match code {
+                Some(c) => format!("the turn gate didn't start the harness (exit {c})"),
+                None => "the turn gate didn't start the harness".into(),
+            },
+        )
+        .with_hint("the gate's own output is in the turn's stderr log"));
     }
     process_exits.push(exit);
     let status = result?;
@@ -4808,7 +3861,7 @@ fn finish_copies(
 /// (other conversations) runs at once.
 #[allow(clippy::too_many_arguments)]
 pub fn watch(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     name: &str,
     opts: &TurnOptions,
@@ -4824,9 +3877,9 @@ pub fn watch(
         if max_turns.is_some_and(|m| ran >= m) {
             return Ok(ran);
         }
-        let mut agent = state::load(dir, name)?.ok_or_else(|| {
+        let mut agent = mdkg_session::state::load::<AgentState>(dir, name)?.ok_or_else(|| {
             RunError::usage(
-                crate::error::CODE_UNKNOWN_AGENT,
+                mdkg_session::error::CODE_UNKNOWN_AGENT,
                 format!("no agent named {name}"),
             )
         })?;
@@ -4889,27 +3942,29 @@ mod tests {
             allow: Vec::new(),
             inherit: Some(true),
         };
-        crate::env::Environment::new(crate::profile::Harness::Claude, &inherit).apply(&mut c);
+        crate::env::Environment::new(mdkg_session::Harness::Claude, &inherit).apply(&mut c);
         let removed: Vec<_> = c
             .get_envs()
             .filter(|(_, v)| v.is_none())
             .map(|(k, _)| k.to_string_lossy().into_owned())
             .collect();
-        assert!(
-            removed.contains(&crate::supervise::reload::EXEC_ENV.to_string()),
-            "{removed:?}"
-        );
-        // Nothing else the turn sets puts it back.
-        assert!(
-            c.get_envs()
-                .all(|(k, v)| k != crate::supervise::reload::EXEC_ENV || v.is_none())
-        );
+        for var in crate::supervise::reload::LAUNCHER_ONLY {
+            assert!(removed.contains(&var.to_string()), "{var}: {removed:?}");
+            // Nothing else the turn sets puts it back.
+            assert!(c.get_envs().all(|(k, v)| k != var || v.is_none()), "{var}");
+        }
     }
 
     use super::*;
+    use mdkg_session::install::worktree::{
+        BaseInputs, BaseSource, CODE_NO_BASE, Dependency, agent_worktree, agent_worktree_from,
+        branch_base, graph_ref_setting, plan_agent_worktree, plan_agent_worktree_from,
+        resolve_base,
+    };
+    use mdkg_session::launcher_git::note_object_format;
 
     #[test]
-    fn group_guard_term_and_kill_are_portable_to_dash_and_bash() {
+    fn group_guard_waits_idle_and_its_term_and_kill_are_portable_to_dash_and_bash() {
         use rustix::process::{
             Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
         };
@@ -4937,9 +3992,12 @@ mod tests {
             if !Path::new(shell).is_file() {
                 continue;
             }
-            for ignore_term in [false, true] {
+            // The launcher going: a signal, or its end of the pipe closing.
+            for (ignore_term, by_eof) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
                 let root = base.join(format!(
-                    "{}-{ignore_term}",
+                    "{}-{ignore_term}-{by_eof}",
                     Path::new(shell).file_name().unwrap().to_string_lossy()
                 ));
                 fs::create_dir_all(&root).unwrap();
@@ -4974,21 +4032,18 @@ mod tests {
                 }
                 // Only add a readiness receipt after the production trap is
                 // installed; the guard's stop function remains unchanged.
-                let script = GROUP_GUARD.replacen(
-                    "while kill -0",
-                    "printf ready > \"$4\"; while kill -0",
-                    1,
-                );
+                let script =
+                    GROUP_GUARD.replacen("while read", "printf ready > \"$3\"; while read", 1);
                 let guard_ready = root.join("guard-ready");
+                let (reader, writer) = std::io::pipe().unwrap();
                 let guard = OwnedGroup(
                     Command::new(shell)
                         .args(["-c", &script, "test-group-guard"])
                         .arg(worker.0.id().to_string())
-                        .arg(std::process::id().to_string())
                         .arg(find_system_tool("sleep").unwrap())
                         .arg(&guard_ready)
                         .env_clear()
-                        .stdin(Stdio::null())
+                        .stdin(reader)
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .process_group(0)
@@ -5007,7 +4062,26 @@ mod tests {
                     );
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                kill_process(Pid::from_raw(guard.0.id() as i32).unwrap(), Signal::TERM).unwrap();
+                // Waiting, the guard starts nothing: it used to run a
+                // `sleep 1` a second, so one was there at almost any look.
+                if !ignore_term && !by_eof {
+                    let started = Instant::now();
+                    while started.elapsed() < Duration::from_millis(1500) {
+                        assert_eq!(
+                            descendants(guard.0.id()),
+                            Vec::<u32>::new(),
+                            "{shell}: the waiting guard started a process"
+                        );
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    assert!(exited(&guard).is_none(), "{shell}: guard ended early");
+                }
+                if by_eof {
+                    drop(writer);
+                } else {
+                    kill_process(Pid::from_raw(guard.0.id() as i32).unwrap(), Signal::TERM)
+                        .unwrap();
+                }
                 let started = Instant::now();
                 while exited(&guard).is_none() {
                     assert!(
@@ -5016,6 +4090,14 @@ mod tests {
                     );
                     std::thread::sleep(Duration::from_millis(10));
                 }
+                // The stop bound: the two-second grace, plus scheduling
+                // slack. The old guard took up to a second to notice
+                // (kill -0 per tick); EOF and TERM end the wait at once.
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "{shell}: guard took {:?} to stop the group (by_eof={by_eof})",
+                    started.elapsed()
+                );
                 // Capture the production verdict before test Drop can stop
                 // anything: both TERM and its KILL fallback must work.
                 let started = Instant::now();
@@ -5062,150 +4144,6 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
-    #[test]
-    fn a_new_path_resolves_its_existing_part_and_takes_the_rest_as_written() {
-        let base = fs::canonicalize(std::env::temp_dir())
-            .expect("tmp")
-            .join(format!("mdkg-resolve-{}", uuid::Uuid::now_v7()));
-        fs::create_dir_all(base.join("repo/.git")).expect("mkdir");
-        std::os::unix::fs::symlink(base.join("repo/.git"), base.join("link")).expect("link");
-        assert_eq!(
-            resolve_new(&base.join("repo/../repo/.git/new/x")),
-            base.join("repo/.git/new/x")
-        );
-        assert_eq!(
-            resolve_new(&base.join("link/new/../y")),
-            base.join("repo/.git/y")
-        );
-        assert_eq!(resolve_new(&base.join("none/../repo")), base.join("repo"));
-        // A link after a missing part that `..` cancels is followed.
-        assert_eq!(
-            resolve_new(&base.join("missing/../link/trees/w")),
-            base.join("repo/.git/trees/w")
-        );
-        assert_eq!(
-            resolve_new(&base.join("a/b/../../link")),
-            base.join("repo/.git")
-        );
-        assert_eq!(resolve_new(&base.join("a/b/../c")), base.join("a/c"));
-        let _ = fs::remove_dir_all(base);
-    }
-
-    #[test]
-    fn an_ignore_pattern_matches_only_its_path() {
-        assert_eq!(ignore_literal("src/wt-a"), "src/wt-a");
-        assert_eq!(ignore_literal("w[1]/*x?"), "w\\[1\\]/\\*x\\?");
-        assert_eq!(ignore_literal("!a #b"), "\\!a\\ \\#b");
-    }
-
-    fn sh(script: &str) -> Command {
-        let mut c = Command::new("/bin/sh");
-        c.args(["-c", script]);
-        c
-    }
-
-    struct FaultAfterPrefix {
-        prefix: std::io::Cursor<Vec<u8>>,
-        failed: bool,
-        tail: std::io::Cursor<Vec<u8>>,
-    }
-
-    impl std::io::Read for FaultAfterPrefix {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.prefix.position() < self.prefix.get_ref().len() as u64 {
-                return self.prefix.read(buf);
-            }
-            if !std::mem::replace(&mut self.failed, true) {
-                return Err(std::io::Error::other("injected pipe read failure"));
-            }
-            self.tail.read(buf)
-        }
-    }
-
-    fn fault_after_frame(size: usize) -> FaultAfterPrefix {
-        let mut prefix = format!(
-            "{}\0:000000 100644 {} {} A\0",
-            "a".repeat(40),
-            "0".repeat(40),
-            "b".repeat(40)
-        )
-        .into_bytes();
-        assert!(prefix.len() + 2 <= size);
-        prefix.resize(size - 1, b'p');
-        prefix.push(0);
-        FaultAfterPrefix {
-            prefix: std::io::Cursor::new(prefix),
-            failed: false,
-            // Old capture code discarded this after ignoring the error.
-            tail: std::io::Cursor::new(b"more changes\0".to_vec()),
-        }
-    }
-
-    #[test]
-    fn bounded_pipe_errors_never_accept_valid_framed_prefixes() {
-        // Both pipe slots fail during capture; stderr also fails while draining
-        // after its retained prefix. Exercise the same channel assembly as the
-        // actual child path, including a successful exit status.
-        for (slot, size) in [(0, 200), (1, 200), (1, STDERR_CAPTURE_LIMIT as usize)] {
-            let child = mdkg_git::children::spawn(
-                sh("exit 0")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null()),
-            )
-            .expect("fixture child");
-            let mut pipes: [Option<OutputPipe>; 2] = [None, None];
-            pipes[slot] = Some(Box::new(fault_after_frame(size)));
-            let [out, err] = pipes;
-            let error = collect_bounded_output(child, out, err, 1024, Duration::from_secs(60))
-                .expect_err("a partial stream must not become Output");
-            assert_eq!(error.to_string(), "injected pipe read failure");
-        }
-    }
-
-    #[test]
-    fn output_pipe_capture_and_drain_errors_are_preserved() {
-        for keep in [200, 201] {
-            let error = read_output_pipe(fault_after_frame(200), keep, None)
-                .expect_err("capture and drain both propagate errors");
-            assert_eq!(error.to_string(), "injected pipe read failure");
-        }
-    }
-
-    #[test]
-    fn output_over_the_cap_is_stopped_at_once() {
-        let started = Instant::now();
-        let e = capped_output(&mut sh("yes"), 10, Duration::from_secs(20)).expect_err("cap");
-        assert!(e.to_string().contains("too large"), "{e}");
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            started.elapsed()
-        );
-    }
-
-    #[test]
-    fn a_grandchild_holding_the_pipe_doesnt_outlast_the_limit() {
-        let started = Instant::now();
-        let r = capped_output(&mut sh("sleep 5 & echo hi"), 100, Duration::from_secs(1));
-        assert!(r.is_err(), "{r:?}");
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "{:?}",
-            started.elapsed()
-        );
-    }
-
-    #[test]
-    fn a_slow_command_times_out_and_input_reaches_stdin() {
-        let e =
-            capped_output(&mut sh("sleep 5"), 100, Duration::from_millis(300)).expect_err("slow");
-        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
-        let out =
-            run_bounded(&mut sh("cat"), Some(b"piped"), 100, Duration::from_secs(5)).expect("cat");
-        assert_eq!(out.stdout, b"piped");
-    }
-
     /// Set by [`a_process_carrying_the_turns_mark_is_found_by_it`] for the
     /// copy of this test binary it starts.
     const MARK_CHILD: &str = "MDKG_RUN_TEST_MARK_CHILD";
@@ -5229,7 +4167,7 @@ mod tests {
                 "--test-threads=1",
             ])
             .env(MARK_CHILD, "1")
-            .env(crate::profile::TURN_MARK, &mark)
+            .env(mdkg_ops::caller::TURN_MARK, &mark)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -5276,6 +4214,7 @@ mod tests {
             common: common.to_path_buf(),
             agent: agent.into(),
             own: agent_branch(agent),
+            names: mdkg_session::orchestration::Names::default(),
             protect: Vec::new(),
             top: None,
         }
@@ -5321,6 +4260,11 @@ mod tests {
         let e = check_branch(&pin, &rule(&common, "w")).expect_err("not its own");
         assert_eq!(e.code, CODE_BRANCH);
         assert!(e.message.contains("agent/w"), "{}", e.message);
+        let hint = e.hint.as_deref().unwrap_or_default();
+        assert!(
+            hint.starts_with("`git switch agent/w` in this worktree"),
+            "{hint}"
+        );
         assert_eq!(
             check_branch(&pin, &rule(&common, "work"))
                 .expect_err("work isn't agent/work")
@@ -5340,6 +4284,150 @@ mod tests {
         let e = check_branch(&pin, &protected).expect_err("protected");
         assert!(e.message.contains("protected"), "{}", e.message);
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_side_branch_is_the_lanes_only_when_no_other_agent_owns_the_name() {
+        let names = mdkg_session::orchestration::Names::default();
+        let defined: std::collections::BTreeSet<String> = ["k", "k-mail", "docs", "codex:pr1"]
+            .map(String::from)
+            .into();
+        let allowed =
+            |agent: &str, branch: &str| side_branch_allowed(&names, agent, branch, &defined);
+        // A plain suffix on the lane's own branch.
+        assert!(allowed("k", "agent/k-branch"));
+        assert!(allowed("docs", "agent/docs-host"));
+        assert!(allowed("k-mail", "agent/k-mail-2"));
+        // The longer prefix is the lane's own, so a shorter lane doesn't
+        // take it (`k` is shorter than `k-mail`).
+        assert!(allowed("k-mail", "agent/k-mail-x"));
+        // Another lane's branch that shares the prefix, and its side
+        // branches, in any letter case.
+        assert!(!allowed("k", "agent/k-mail"));
+        assert!(!allowed("k", "agent/k-mail-x"));
+        assert!(!allowed("k", "agent/K-Mail-x"));
+        // A nested suffix, an empty one, no dash, or another lane's.
+        assert!(!allowed("k", "agent/k-x/y"));
+        assert!(!allowed("k", "agent/k-"));
+        assert!(!allowed("k", "agent/kx"));
+        assert!(!allowed("k", "agent/docs-k"));
+        // The own branch, main and the graph ref aren't side branches
+        // (the own branch passes before this check).
+        assert!(!allowed("k", "agent/k"));
+        assert!(!allowed("k", "main"));
+        assert!(!allowed("k", "mdkg-graph"));
+        // An encoded name has no side branches: the ops tools look for
+        // the name as it is.
+        assert!(!allowed("codex:pr1", "agent/codex%3Apr1-b"));
+        assert!(!allowed("codex:pr1", "agent/codex:pr1-b"));
+        // Nor does an agent under another branch pattern.
+        let lanes = mdkg_session::orchestration::Names::new("lanes/{agent}", ".worktrees/{agent}")
+            .expect("patterns");
+        assert!(!side_branch_allowed(&lanes, "k", "lanes/k-x", &defined));
+        // A lane the graph doesn't define yet still gets its own suffix,
+        // as long as no defined lane owns the name.
+        assert!(allowed("new", "agent/new-x"));
+    }
+
+    #[test]
+    fn a_worker_runs_on_its_side_branch_and_never_on_another_lanes() {
+        let check = |branch: &str, agent: &str, graph: bool| {
+            let (base, repo, common, pin) = repo_on("side", branch);
+            if graph {
+                let agents = repo.join(".mdkg/agents");
+                fs::create_dir_all(&agents).expect("mkdir");
+                fs::write(
+                    repo.join(".mdkg/config.json"),
+                    serde_json::json!({
+                        "schema_version": 3,
+                        "format_version": "0.7",
+                        "graph_id": "0192f3a0-0000-7000-8000-000000000000",
+                    })
+                    .to_string(),
+                )
+                .expect("config");
+                for name in ["k", "k-mail"] {
+                    fs::write(
+                        agents.join(format!("{name}.json")),
+                        serde_json::json!({
+                            "schema": "mdkg.agent.v1",
+                            "harness": "claude",
+                            "role": "worker",
+                        })
+                        .to_string(),
+                    )
+                    .expect("definition");
+                }
+                for args in [
+                    &["add", ".mdkg"][..],
+                    &[
+                        "-c",
+                        "user.name=t",
+                        "-c",
+                        "user.email=t@t",
+                        "commit",
+                        "-q",
+                        "-m",
+                        "g",
+                    ],
+                ] {
+                    let out = Command::new("git")
+                        .arg("-C")
+                        .arg(&repo)
+                        .args(args)
+                        .output()
+                        .expect("git");
+                    assert!(out.status.success(), "{args:?}");
+                }
+            }
+            let mut r = rule(&common, agent);
+            r.top = Some(repo.clone());
+            let got = check_branch(&pin, &r);
+            let _ = fs::remove_dir_all(base);
+            got
+        };
+        assert_eq!(
+            check("agent/k-branch", "k", true).expect("side branch"),
+            "agent/k-branch"
+        );
+        assert_eq!(check("agent/k", "k", true).expect("own"), "agent/k");
+        for (branch, agent, graph) in [
+            ("agent/k-mail", "k", true),
+            ("agent/k-mail-x", "k", true),
+            ("agent/k-x/y", "k", true),
+            ("work", "k", true),
+            // No graph to read: no side branch.
+            ("agent/k-branch", "k", false),
+        ] {
+            let e = check(branch, agent, graph).expect_err(branch);
+            assert_eq!(e.code, CODE_BRANCH, "{branch}");
+            assert_eq!(
+                e.message,
+                format!(
+                    "a worker works only on its own branch agent/k or a side branch \
+                     agent/k-<word> that no other defined agent's branch names, and this one \
+                     is on {branch}"
+                ),
+                "{branch}"
+            );
+            assert!(
+                e.hint.as_deref().unwrap_or_default().starts_with(
+                    "`git switch agent/k` in this worktree puts it back on its own branch \
+                         (or `git switch agent/k-<word>`, one of its side branches);"
+                ),
+                "{branch}: {:?}",
+                e.hint
+            );
+        }
+        // Main stays protected, refused before any branch is compared.
+        let e = check("main", "k", true).expect_err("main");
+        assert_eq!(e.code, CODE_BRANCH);
+        assert!(e.message.contains("protected branch main"), "{}", e.message);
+        // Lane k-mail's side branch is its own, not k's.
+        assert_eq!(
+            check("agent/k-mail-x", "k-mail", true).expect("k-mail's side branch"),
+            "agent/k-mail-x"
+        );
     }
 
     #[test]
@@ -5408,8 +4496,8 @@ mod tests {
         );
         // A config that leads two folders up: valid, but no worktree there.
         fs::remove_file(repo.join(".worktrees")).expect("rm");
-        let names =
-            crate::orchestration::Names::new("agent/{agent}", "../../{agent}").expect("names");
+        let names = mdkg_session::orchestration::Names::new("agent/{agent}", "../../{agent}")
+            .expect("names");
         let e = agent_worktree(&common, "w", "main", &names).expect_err("two up");
         assert!(e.message.contains("outside"), "{}", e.message);
         assert!(!base.join("w").exists(), "nothing made two folders up");
@@ -5552,7 +4640,7 @@ mod tests {
         let e = find_pin(&common, &repo).expect_err("fifo");
         assert!(e.message.contains("isn't a regular file"), "{}", e.message);
         assert!(e.message.contains("gitdir"), "{}", e.message);
-        let e = list_worktrees(&common).err().expect("fifo");
+        let e = list_worktrees(&common).expect_err("fifo");
         assert!(e.message.contains("isn't a regular file"), "{}", e.message);
         let e = agent_worktree(&common, "w", "work", &Default::default()).expect_err("fifo");
         assert!(e.message.contains("isn't a regular file"), "{}", e.message);
@@ -5624,7 +4712,7 @@ mod tests {
         }
         // git itself from an absolute PATH entry, and only those for its
         // children.
-        let (program, path) = mdkg_coord_sqlite::git::git_program();
+        let (program, path) = mdkg_git::git_program();
         assert_eq!(cmd.get_program(), program.as_os_str());
         assert!(program.is_absolute(), "{}", program.display());
         assert_eq!(get("PATH").as_deref(), path.to_str());
@@ -5640,7 +4728,7 @@ mod tests {
         }
         let search = std::env::join_paths([PathBuf::from("bin"), PathBuf::from("."), fake.clone()])
             .expect("join");
-        let (found, cleaned) = mdkg_coord_sqlite::git::find_git(Some(&search));
+        let (found, cleaned) = mdkg_git::find_git(Some(&search));
         assert_eq!(found, fake.join("git"));
         assert_eq!(cleaned, fake.into_os_string());
         let _ = fs::remove_dir_all(base);
@@ -5658,7 +4746,7 @@ mod tests {
 
     #[test]
     fn a_purged_note_from_the_launcher_counts_as_a_launcher_note() {
-        let purged = crate::mail::Message {
+        let purged = mdkg_session::mail::Message {
             message_id: "n1".into(),
             seq: 1,
             context_id: None,
@@ -5735,6 +4823,39 @@ mod tests {
         std::os::unix::fs::symlink(&outside, repo.join("out")).expect("ln");
         assert_eq!(stall_check(&repo, &common, &[]), None);
         let _ = fs::remove_dir_all(base);
+    }
+
+    /// A nested repository's refusal says where to move it: the agent's
+    /// scratch folder in the git folder, or any folder outside the
+    /// worktree. Other stalls get no hint.
+    #[test]
+    fn a_nested_repository_s_hint_names_it_and_the_agent_s_scratch_folder() {
+        let top = Path::new("/w/repo");
+        let common = Path::new("/w/main/.git");
+        let nested = Stall::Nested(top.join("target/bench/clone/.git"));
+        let hint = stall_hint(top, common, "lane-a", &nested).expect("a hint");
+        assert_eq!(
+            hint,
+            format!(
+                "move the nested repository target/bench/clone out of /w/repo to this agent's \
+                 scratch folder /w/main/.git/mdkg/scratch/lane-a (`{BIN} scratch path --as \
+                 lane-a`), or any folder outside the worktree"
+            )
+        );
+        // A name that isn't one folder name gets no folder.
+        for agent in ["", ".", "..", "a/b"] {
+            let hint = stall_hint(top, common, agent, &nested).expect("a hint");
+            assert!(!hint.contains("scratch"), "{agent:?}: {hint}");
+            assert!(hint.ends_with("to a folder outside the worktree"), "{hint}");
+        }
+        for other in [
+            Stall::Special(top.join("pipe")),
+            Stall::Unlistable(top.join("locked")),
+            Stall::GitFile(top.join(".gitignore")),
+            Stall::TooDeep(top.join("d")),
+        ] {
+            assert_eq!(stall_hint(top, common, "lane-a", &other), None);
+        }
     }
 
     /// Round 5: a folder deeper than git lists is refused, not walked.

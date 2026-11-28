@@ -166,3 +166,44 @@ fn the_hint_names_the_typed_command_and_stops_at_the_terminator() {
     }
     assert_eq!(hint(&["frob", "--json"]), format!("run `{bin} --help`"));
 }
+
+/// 0.7.5 removed the 0.6.0 spellings: each is an unknown command now, with
+/// the usual usage error and its help hint, and the envelope names no
+/// command's schema.
+#[test]
+fn the_removed_0_6_0_spellings_are_unknown_commands() {
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_mdkg"));
+    let bin = exe.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    for (args, help) in [
+        (&["task", "start", "task-1"][..], "--help"),
+        (
+            &["task", "update", "task-1", "--status", "done"][..],
+            "--help",
+        ),
+        (&["task", "done", "task-1"][..], "--help"),
+        (&["checkpoint", "new", "Notes"][..], "--help"),
+        (&["goal", "claim", "task-1"][..], "goal --help"),
+    ] {
+        let mut typed = args.to_vec();
+        typed.push("--json");
+        let (code, out, err) = run(&typed);
+        assert_eq!(code, 1, "{args:?}: {out}{err}");
+        let v: Value = serde_json::from_str(&out).expect("one envelope");
+        assert_eq!(v["ok"], false, "{args:?}: {v}");
+        assert_eq!(v["schema"], "mdkg.cli.v1", "{args:?}: {v}");
+        let d = &v["diagnostics"][0];
+        assert_eq!(d["code"], "usage.invalid_arguments", "{args:?}: {v}");
+        assert!(
+            d["message"]
+                .as_str()
+                .is_some_and(|m| m == "unknown command"),
+            "{args:?}: {v}"
+        );
+        assert_eq!(d["hint"], format!("run `{bin} {help}`"), "{args:?}: {v}");
+        // Text mode says the same on stderr.
+        let (code, out, err) = run(args);
+        assert_eq!(code, 1, "{args:?}: {out}{err}");
+        assert!(err.contains("usage.invalid_arguments"), "{args:?}: {err}");
+        assert!(err.contains("unknown command"), "{args:?}: {err}");
+    }
+}

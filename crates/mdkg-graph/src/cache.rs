@@ -212,6 +212,22 @@ pub struct Cache {
     common: PathBuf,
     root: PathBuf,
     refresh_limit: u64,
+    /// Opened by [`Cache::open_read_only`]: its folders are found, never
+    /// made or re-moded.
+    read_only: bool,
+}
+
+/// The prefix of a [`Cache::materialize`]d folder's name, which
+/// [`discard_materialized`] checks before it removes one.
+pub const MATERIALIZED_PREFIX: &str = "mdkg-read-only-graph-";
+
+/// A verified cache at one graph-ref tip, protected by its shared lock.
+#[derive(Debug)]
+pub struct Current {
+    pub cache: Cache,
+    pub manifest: Manifest,
+    pub graph_ref: String,
+    pub lock: GraphLock,
 }
 
 impl Cache {
@@ -225,6 +241,149 @@ impl Cache {
             common,
             root,
             refresh_limit: MAX_REFRESH_BYTES,
+            read_only: false,
+        })
+    }
+
+    /// [`Cache::open`] for a read that writes nothing in the clone
+    /// (`--read-only`): the graph folder and the cache are found where
+    /// they are, never created, re-moded or synced, and its reads
+    /// ([`Cache::manifest`], [`Cache::session_record`], [`Cache::verify`])
+    /// write nothing. It's never refreshed or written: those need the
+    /// exclusive lock, which a read-only reader never takes.
+    pub fn open_read_only(repo: &Path) -> Result<Self> {
+        let repo = repo.canonicalize()?;
+        let common = mdkg_git::common_dir(&repo)?;
+        let root = common.join("mdkg").join("graph").join("cache");
+        Ok(Self {
+            repo,
+            common,
+            root,
+            refresh_limit: MAX_REFRESH_BYTES,
+            read_only: true,
+        })
+    }
+
+    /// How many graph files under `paths` differ between the cache's
+    /// commit `from` and `to` (the graph ref's tip), for a reader that
+    /// reads a stale cache as it stands.
+    pub fn behind(&self, from: &str, to: &str, paths: &[String]) -> Result<usize> {
+        Ok(self.changed(from, to, paths)?.len())
+    }
+
+    /// The graph files under `paths` at `commit`, written into `into`, a
+    /// folder this makes (it mustn't exist yet) outside the clone, whose name starts
+    /// with [`MATERIALIZED_PREFIX`], as a cache rooted there: for a read
+    /// that may write nothing in the clone and finds no cache. Only `into`
+    /// is written: no manifest, lock or record in the clone's git folder.
+    /// Remove it with [`discard_materialized`].
+    pub fn materialize(&self, commit: &str, paths: &[String], into: &Path) -> Result<Cache> {
+        if !into
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with(MATERIALIZED_PREFIX))
+        {
+            return Err(invalid(format!(
+                "{} isn't a folder for a materialized graph",
+                into.display()
+            )));
+        }
+        let mut paths = paths.to_vec();
+        paths.sort();
+        let wanted = self.listing(commit, &paths)?;
+        let scratch = Cache {
+            root: into.to_path_buf(),
+            ..self.clone()
+        };
+        // Only the new leaf is made, private: the temporary folder it's in
+        // may be reached through a link (macOS's /tmp), which a check of
+        // every folder above would refuse.
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            fs::DirBuilder::new().mode(0o700).create(into)?;
+        }
+        let blobs = wanted
+            .iter()
+            .map(|(path, (mode, oid, _))| (path.clone(), oid.clone(), mode.clone()))
+            .collect();
+        scratch.write_blobs(&mut Manifest::default(), blobs)?;
+        // Its graph reads keep the clone's local work.
+        crate::store_work::materialized_from(into, &self.common);
+        Ok(scratch)
+    }
+
+    /// The cache folder a graph read may use as it is, with the shared
+    /// graph lock that keeps it so while the read holds it, found with no
+    /// git process and no environment read (a read path starts no process:
+    /// the architecture boundary rule). `common` is the clone's git common
+    /// folder.
+    ///
+    /// `None` whenever anything needs the full binding instead, which reads
+    /// with git and catches the cache up: no graph ref named in the common
+    /// config, a migration part-way through, a writer holding the lock, a
+    /// graph ref that isn't a plain loose or packed ref (symbolic, or a
+    /// reftable), a cache at another commit, a session or intent left
+    /// over, a cache that differs from its manifest, or anything here that
+    /// can't be read. The identity and config checks the binding made when
+    /// it brought the cache to this commit hold for the same commit.
+    pub fn current(common: &Path) -> Option<Current> {
+        Self::current_with(common, false)
+    }
+
+    /// [`Cache::current`] for a read that writes nothing in the clone (a
+    /// read-only graph's binding, `--read-only`): the shared lock is taken
+    /// only on a lock file a writer already made, opened read-only
+    /// ([`GraphLock::try_shared_read_only`]), and the graph folder and the
+    /// intent journal are found, never created, re-moded or synced. `None`
+    /// also while a writer holds the lock: the reader reads the graph
+    /// ref's tip instead of waiting.
+    pub fn current_read_only(common: &Path) -> Option<Current> {
+        Self::current_with(common, true)
+    }
+
+    fn current_with(common: &Path, read_only: bool) -> Option<Current> {
+        let own = |key| mdkg_git::own_config_value(common, key).ok().flatten();
+        let name = crate::graphref::graph_ref_name(&own("mdkg.graph.ref")?).ok()?;
+        if own("mdkg.graph.migrating").is_some_and(|s| !s.trim().is_empty()) {
+            return None;
+        }
+        // Locked before the tip is read: no writer moves it while held.
+        let lock = if read_only {
+            match GraphLock::try_shared_read_only(common).ok()? {
+                refwrite::SharedRead::Held(lock) => lock,
+                refwrite::SharedRead::NoLockFile | refwrite::SharedRead::Busy => return None,
+            }
+        } else {
+            GraphLock::try_shared(common, refwrite::LockMode::Local).ok()??
+        };
+        let tip = ref_tip(common, &name)?;
+        let graph = if read_only {
+            common.join("mdkg").join("graph")
+        } else {
+            refwrite::graph_dir(common).ok()?
+        };
+        let cache = Self {
+            repo: common.to_path_buf(),
+            common: common.to_path_buf(),
+            root: graph.join("cache"),
+            refresh_limit: MAX_REFRESH_BYTES,
+            read_only,
+        };
+        let manifest = cache.manifest().ok()??;
+        let at_tip = manifest.commit == tip;
+        let pending = if read_only {
+            crate::intent::pending_count_read_only(common).ok()?
+        } else {
+            crate::intent::Journal::open(common)
+                .and_then(|j| j.pending())
+                .ok()?
+                .len()
+        };
+        let idle = cache.session_record().ok()?.is_none() && pending == 0;
+        (at_tip && idle && cache.verify().ok()?).then_some(Current {
+            cache,
+            manifest,
+            graph_ref: name,
+            lock,
         })
     }
 
@@ -241,6 +400,9 @@ impl Cache {
     }
 
     fn graph(&self) -> Result<PathBuf> {
+        if self.read_only {
+            return Ok(self.common.join("mdkg").join("graph"));
+        }
         Ok(refwrite::graph_dir(&self.common)?)
     }
 
@@ -304,7 +466,7 @@ impl Cache {
     fn remove_record(&self) -> Result<()> {
         let dir = self.graph()?;
         match fs::remove_file(dir.join("session.json")) {
-            Ok(()) => Ok(File::open(&dir)?.sync_all()?),
+            Ok(()) => Ok(mdkg_format::fs::sync_dir(&dir)?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.into()),
         }
@@ -343,7 +505,12 @@ impl Cache {
                 Some(stat) if same_stat(stat, &meta) => {}
                 Some(stat) => match read_in(&self.root, &path)? {
                     Some((bytes, meta)) => {
-                        if self.oid(&bytes)? != stat.oid || git_mode(&meta) != stat.mode {
+                        // Hashed in process: a read path starts no git.
+                        let oid = match mdkg_git::blob_id(&bytes, &stat.oid) {
+                            Some(oid) => oid,
+                            None => self.oid(&bytes)?,
+                        };
+                        if oid != stat.oid || git_mode(&meta) != stat.mode {
                             drift.push(Drift {
                                 path,
                                 kind: DriftKind::Modified,
@@ -484,10 +651,10 @@ impl Cache {
             crate::intent::write_durably(&parent, &file_name, &bytes)?;
             sync_up(&parent, &partial)?;
         }
-        File::open(&partial)?.sync_all()?;
+        mdkg_format::fs::sync_dir(&partial)?;
         fs::rename(&partial, &folder)?;
-        File::open(&base)?.sync_all()?;
-        File::open(&graph)?.sync_all()?;
+        mdkg_format::fs::sync_dir(&base)?;
+        mdkg_format::fs::sync_dir(&graph)?;
         Ok(Some(folder))
     }
 
@@ -549,9 +716,9 @@ impl Cache {
                 for folder in record.kept.iter().chain(&record.unclassified) {
                     let folder = Path::new(folder);
                     if fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
-                        File::open(folder)?.sync_all()?;
+                        mdkg_format::fs::sync_dir(folder)?;
                         if let Some(parent) = folder.parent() {
-                            File::open(parent)?.sync_all()?;
+                            mdkg_format::fs::sync_dir(parent)?;
                         }
                     }
                 }
@@ -833,7 +1000,7 @@ impl Cache {
             } else {
                 fs::rename(&path, base.join(format!("orphan-{inner}")))?;
             }
-            File::open(&base)?.sync_all()?;
+            mdkg_format::fs::sync_dir(&base)?;
         }
         // Every orphan still present is reported, so one renamed by a
         // refresh that then failed is never lost from the report (Terra
@@ -1150,7 +1317,14 @@ impl Cache {
         Ok(String::from_utf8_lossy(&out).trim().to_owned())
     }
 
+    /// `git <args>`'s output, answered in-process where
+    /// [`mdkg_git::plumbing::answer`] answers it, else run by git.
     fn git(&self, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+        if let Some(out) = mdkg_git::plumbing::answer(&self.common, args, input)?
+            && out.success()
+        {
+            return Ok(out.stdout);
+        }
         let out = mdkg_git::command(&self.repo).args(args).run(input)?;
         if !out.status.success() {
             return Err(refwrite::Error::Git {
@@ -1676,7 +1850,7 @@ fn check_rel(path: &str) -> Result<()> {
 
 /// Checks that `root` and every folder between it and `rel` is a real
 /// folder, never a link.
-fn confined(root: &Path, rel: &str) -> Result<()> {
+pub(crate) fn confined(root: &Path, rel: &str) -> Result<()> {
     check_rel(rel)?;
     let mut at = root.to_path_buf();
     let meta = fs::symlink_metadata(&at)?;
@@ -1701,10 +1875,42 @@ fn confined(root: &Path, rel: &str) -> Result<()> {
     Ok(())
 }
 
+/// `name`'s commit as git stores a plain ref, read with no git process:
+/// its loose file in `common`, else its line in `packed-refs`. `None` for
+/// anything else (a reftable, a symbolic or malformed ref, none at all),
+/// which the full binding reads with git.
+/// The commit the graph ref `name` (a full ref name) points at, read from
+/// the common folder's loose or packed ref with no git process: `None`
+/// for a symbolic ref, a reftable, or one that can't be read, which a
+/// caller reads with git instead.
+pub fn graph_ref_tip(common: &Path, name: &str) -> Option<String> {
+    ref_tip(common, name)
+}
+
+fn ref_tip(common: &Path, name: &str) -> Option<String> {
+    let oid = |s: &str| {
+        (s.len() == 40 || s.len() == 64)
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    if fs::symlink_metadata(common.join("reftable")).is_ok() {
+        return None;
+    }
+    if let Some((bytes, _)) = read_regular(&common.join(name), 4096).ok()? {
+        let s = std::str::from_utf8(&bytes).ok()?.trim_end_matches('\n');
+        return oid(s).then(|| s.to_owned());
+    }
+    let (packed, _) = read_regular(&common.join("packed-refs"), 256 << 20).ok()??;
+    std::str::from_utf8(&packed).ok()?.lines().find_map(|line| {
+        let (id, rest) = line.split_once(' ')?;
+        (rest == name && oid(id)).then(|| id.to_owned())
+    })
+}
+
 /// A regular file's whole content and stat, read through one descriptor
 /// opened with `O_NOFOLLOW`. `None` when absent. A link, folder or other
 /// non-file is an error, never followed; so is a file over `cap`.
-fn read_regular(path: &Path, cap: u64) -> Result<Option<(Vec<u8>, fs::Metadata)>> {
+pub(crate) fn read_regular(path: &Path, cap: u64) -> Result<Option<(Vec<u8>, fs::Metadata)>> {
     Ok(read_regular_file(path, cap)?.map(|(b, m, _)| (b, m)))
 }
 
@@ -1845,7 +2051,7 @@ fn kept_copy_matches(folder: &Path, path: &str, bytes: &[u8], mode: &str) -> boo
 }
 
 /// Creates `dir` (and its missing parents) as real folders.
-fn ensure_dir(dir: &Path) -> Result<()> {
+pub(crate) fn ensure_dir(dir: &Path) -> Result<()> {
     match fs::symlink_metadata(dir) {
         Ok(m) if m.is_dir() => Ok(()),
         Ok(_) => Err(cache_edit(format!("{} isn't a folder", dir.display()))),
@@ -1878,14 +2084,14 @@ fn ensure_dir(dir: &Path) -> Result<()> {
 /// real folders; a link or file where a folder belongs is refused.
 /// The points in [`place`] where the caller acts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Placed {
+pub(crate) enum Placed {
     /// The temporary file was just created by this call.
     Created,
     /// The file is written; the rename comes next.
     BeforeRename,
 }
 
-fn place(
+pub(crate) fn place(
     root: &Path,
     rel: &str,
     bytes: &[u8],
@@ -1939,7 +2145,7 @@ fn place(
         .and_then(|()| step(Placed::BeforeRename));
     let result = result.and_then(|()| {
         fs::rename(&temp, &target)?;
-        File::open(&dir)?.sync_all()?;
+        mdkg_format::fs::sync_dir(&dir)?;
         Ok(())
     });
     if result.is_err() && created {
@@ -1954,6 +2160,21 @@ fn place(
 fn remove_entry(root: &Path, rel: &str) -> Result<()> {
     confined(root, rel)?;
     remove_entry_any(&root.join(rel))
+}
+
+/// Removes a folder [`Cache::materialize`] made; refuses any other.
+pub fn discard_materialized(root: &Path) -> Result<()> {
+    if !root
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(MATERIALIZED_PREFIX))
+    {
+        return Err(invalid(format!(
+            "{} isn't a materialized graph folder",
+            root.display()
+        )));
+    }
+    crate::store_work::forget_materialized(root);
+    remove_entry_any(root)
 }
 
 fn remove_entry_any(path: &Path) -> Result<()> {
@@ -1973,7 +2194,7 @@ fn sync_parent(root: &Path, rel: &str) -> Result<()> {
     let dir = root.join(rel);
     let dir = dir.parent().unwrap_or(root);
     if dir.is_dir() {
-        File::open(dir)?.sync_all()?;
+        mdkg_format::fs::sync_dir(dir)?;
     }
     Ok(())
 }
@@ -1982,7 +2203,7 @@ fn sync_parent(root: &Path, rel: &str) -> Result<()> {
 fn sync_up(dir: &Path, base: &Path) -> Result<()> {
     let mut at = Some(dir);
     while let Some(d) = at {
-        File::open(d)?.sync_all()?;
+        mdkg_format::fs::sync_dir(d)?;
         if d == base {
             break;
         }
@@ -2229,20 +2450,9 @@ fn parse_manifest(v: &Value) -> Option<Manifest> {
 
 /// `YYYYMMDDTHHMMSSZ`, now.
 fn utc_now() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+    let secs = i64::try_from(mdkg_format::time::now_ms() / 1000).unwrap_or(i64::MAX);
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Howard Hinnant's civil_from_days.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
+    let (y, m, d) = mdkg_format::time::civil_from_days(days);
     format!(
         "{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z",
         rem / 3600,

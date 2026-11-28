@@ -54,13 +54,19 @@ fn real_graph_timings() {
     let read = t.elapsed();
 
     let t = Instant::now();
-    let (mut db, stats) = Db::open_synced(&path, &root, &graph).expect("cold build");
+    let (mut db, stats) =
+        Db::open_synced(&path, &root, &graph, &mdkg_index::SourceTexts::new()).expect("cold build");
     let cold = t.elapsed();
     assert_eq!(stats.added, graph.nodes.len());
 
-    let warm = median(5, || db.sync(&root, &graph).expect("warm sync"));
+    let warm = median(5, || {
+        db.sync(&root, &graph, &mdkg_index::SourceTexts::new())
+            .expect("warm sync")
+    });
     let reopen = median(5, || {
-        Db::open_synced(&path, &root, &graph).expect("reopen").1
+        Db::open_synced(&path, &root, &graph, &mdkg_index::SourceTexts::new())
+            .expect("reopen")
+            .1
     });
 
     let queries = [

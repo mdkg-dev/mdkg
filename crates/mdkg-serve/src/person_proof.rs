@@ -18,8 +18,8 @@
 
 use std::sync::Arc;
 
+use mdkg_api::ErrorKind;
 use mdkg_format::Code;
-use mdkg_graph::ErrorKind;
 use mdkg_ops::wire::{MachineState, PersonKey, PersonKeyKind};
 use mdkg_wire::person::{Possession, proves_possession};
 use serde_json::{Value, json};

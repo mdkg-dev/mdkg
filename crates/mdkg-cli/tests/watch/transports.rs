@@ -7,7 +7,8 @@
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 
-use mdkg_ops::registry::{Method, OpSpec, find};
+use mdkg_api::find;
+use mdkg_ops::registry::{Method, OpSpec};
 use mdkg_wire::client_conn::ClientConnection;
 use mdkg_wire::sign::Outgoing;
 
@@ -101,6 +102,7 @@ impl shared_cases::Transport for Mcp {
         let tool = spec(op)
             .mcp
             .first()
+            .map(|tool| tool.name)
             .unwrap_or_else(|| panic!("{op} has no MCP tool"));
         let mut command = Command::new(env!("CARGO_BIN_EXE_mdkg"));
         self.0

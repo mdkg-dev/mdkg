@@ -114,7 +114,7 @@ pub fn discover(root: &Path, config: &Config) -> Result<Documents, GraphError> {
 
 /// `index.limits` for one more file of `size` bytes, after `files` files
 /// of `bytes` bytes.
-fn check_limits(
+pub(crate) fn check_limits(
     limits: &crate::config::Limits,
     file: &Path,
     size: u64,

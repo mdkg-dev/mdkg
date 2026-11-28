@@ -27,10 +27,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use crate::RunError;
-use crate::install::at::{self, Links, Tree};
-use crate::mail::{FaultSent, Mail};
+use crate::mail::LauncherMail;
 use crate::state;
+use mdkg_session::RunError;
+use mdkg_session::install::at::{self, Links, Tree};
+use mdkg_session::mail::{FaultSent, Mail};
 
 /// A fault's data part.
 pub const SCHEMA: &str = "mdkg.run.fault.v1";
@@ -70,10 +71,33 @@ pub struct Worktree {
 }
 
 impl Worktree {
-    /// `top`'s state from a bounded `git status`; `None` when it can't be
-    /// read.
+    /// `top`'s state from the kernel's checkout read (the paths `git status
+    /// --untracked-files=all` lists, read in process under the kernel's
+    /// budget, ignored paths neither kept nor charged, as the stop audit
+    /// reads them); `None` when it can't be read.
     pub fn of(top: &Path) -> Option<Self> {
-        let changed = crate::hooks::changed_paths(top).ok()?.len() as u64;
+        use mdkg_git::walk::Class;
+        let checkout = mdkg_git::children::without_spawn(|| mdkg_git::checked_worktree(top))
+            .ok()?
+            .ok()?;
+        let found = mdkg_git::walk::changes(
+            &checkout,
+            mdkg_git::Conversion::Changed,
+            &[Class::Untracked, Class::Nested],
+            &mdkg_git::Budget::DEFAULT,
+        )
+        .ok()?;
+        let mut paths: Vec<&std::path::PathBuf> = found
+            .tracked
+            .staged
+            .iter()
+            .chain(&found.tracked.unstaged)
+            .chain(&found.untracked)
+            .chain(&found.nested)
+            .collect();
+        paths.sort();
+        paths.dedup();
+        let changed = paths.len() as u64;
         Some(Self {
             path: top.display().to_string(),
             dirty: changed > 0,
@@ -104,6 +128,10 @@ pub struct Fault {
     /// Its recipients: the agent's `reports_to`, and for some sources the
     /// agent too.
     pub to: Vec<String>,
+    /// A `run.limit_reached` turn's limit, from its receipt: its login,
+    /// window, used_pct, reset_at. The store records it as `limit.reached`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<Value>,
 }
 
 /// The occurrence's id: a UUID (version 8, the RFC 9562 custom layout)
@@ -156,6 +184,7 @@ impl Fault {
             clears: clears.into(),
             suggested,
             to,
+            limit: None,
         }
     }
 
@@ -177,7 +206,7 @@ impl Fault {
         };
         let suggested = if code == "run.turn_interrupted" {
             format!("{BIN} agents resume {name}")
-        } else if code == crate::error::CODE_LOGIN_REQUIRED {
+        } else if code == mdkg_session::error::CODE_LOGIN_REQUIRED {
             // The sign-in step, named for the harness: the fault's message
             // is the code's summary only.
             let harness = agent.spec.harness;
@@ -203,7 +232,7 @@ impl Fault {
             "{} fault for {}: {}\nDetails are in this message's data part ({SCHEMA}).",
             self.code, self.agent, self.message
         );
-        json!([
+        let mut parts = json!([
             {"kind": "text", "text": text},
             {"kind": "data", "mediaType": "application/json", "data": {
                 "schema": SCHEMA,
@@ -220,7 +249,11 @@ impl Fault {
                 "clears": self.clears,
                 "suggested": self.suggested,
             }}
-        ])
+        ]);
+        if let Some(limit) = &self.limit {
+            parts[1]["data"]["limit"] = limit.clone();
+        }
+        parts
     }
 }
 
@@ -230,25 +263,29 @@ fn folder(dir: &Path, agent: &str, create: bool) -> std::io::Result<at::Folder> 
     let root = run.folder(Path::new(""), false, Links::Never)?;
     let tree = run.subtree(Path::new(FOLDER), create)?;
     let faults = tree.folder(Path::new(""), false, Links::Never)?;
-    let agent = tree.folder(Path::new(&state::file_name(agent)), create, Links::Never)?;
+    let agent = tree.folder(
+        Path::new(&mdkg_session::state::file_name(agent)),
+        create,
+        Links::Never,
+    )?;
     if create {
-        rustix::fs::fsync(&root.fd)?;
-        rustix::fs::fsync(&faults.fd)?;
+        mdkg_format::fs::fsync_dir_fd(&root.fd)?;
+        mdkg_format::fs::fsync_dir_fd(&faults.fd)?;
     }
     Ok(agent)
 }
 
 fn check(fault: &Fault) -> Result<(), RunError> {
-    state::check_name(&fault.agent)?;
+    mdkg_session::state::check_name(&fault.agent)?;
     uuid::Uuid::parse_str(&fault.fault_id)
-        .map_err(|_| RunError::usage(crate::error::CODE_MAIL_FAILED, "invalid fault id"))?;
+        .map_err(|_| RunError::usage(mdkg_session::error::CODE_MAIL_FAILED, "invalid fault id"))?;
     Ok(())
 }
 
 /// Where `agent`'s pending fault `fault_id` is kept.
 pub fn pending_path(dir: &Path, agent: &str, fault_id: &str) -> PathBuf {
     dir.join(FOLDER)
-        .join(state::file_name(agent))
+        .join(mdkg_session::state::file_name(agent))
         .join(format!("{fault_id}.json"))
 }
 
@@ -271,7 +308,7 @@ pub fn write_pending(dir: &Path, fault: &Fault) -> Result<(), RunError> {
                 &folder.fd,
                 OsStr::new(&format!("{}.json", fault.fault_id)),
             )?;
-            rustix::fs::fsync(&folder.fd)?;
+            mdkg_format::fs::fsync_dir_fd(&folder.fd)?;
             Ok(())
         })();
         if result.is_err() {
@@ -285,7 +322,7 @@ pub fn write_pending(dir: &Path, fault: &Fault) -> Result<(), RunError> {
 /// Deletes a pending fault once it is in the mail store; one already gone
 /// is fine.
 pub fn remove_pending(dir: &Path, agent: &str, fault_id: &str) -> Result<(), RunError> {
-    state::check_name(agent)?;
+    mdkg_session::state::check_name(agent)?;
     let remove = || -> std::io::Result<()> {
         let folder = match folder(dir, agent, false) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -295,7 +332,7 @@ pub fn remove_pending(dir: &Path, agent: &str, fault_id: &str) -> Result<(), Run
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             other => other?,
         }
-        rustix::fs::fsync(&folder.fd)?;
+        mdkg_format::fs::fsync_dir_fd(&folder.fd)?;
         Ok(())
     };
     remove().map_err(|e| RunError::io("can't delete a sent fault's pending file", e))
@@ -304,7 +341,7 @@ pub fn remove_pending(dir: &Path, agent: &str, fault_id: &str) -> Result<(), Run
 /// `agent`'s pending faults, by file name. A file that can't be read or
 /// isn't a fault of this agent is an error: never skipped as sent.
 pub fn pending(dir: &Path, agent: &str) -> Result<Vec<Fault>, RunError> {
-    state::check_name(agent)?;
+    mdkg_session::state::check_name(agent)?;
     let read = || -> std::io::Result<Vec<Fault>> {
         let folder = match folder(dir, agent, false) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -350,7 +387,7 @@ pub struct Delivered {
     pub file_error: Option<RunError>,
 }
 
-fn send(mail: &mut dyn Mail, dir: &Path, fault: &Fault, written: bool) -> Delivered {
+fn send(mail: &mut dyn LauncherMail, dir: &Path, fault: &Fault, written: bool) -> Delivered {
     let mut done = Delivered {
         fault_id: fault.fault_id.clone(),
         code: fault.code.clone(),
@@ -374,7 +411,7 @@ fn send(mail: &mut dyn Mail, dir: &Path, fault: &Fault, written: bool) -> Delive
 /// Delivers a fault durably (A26): the pending file first, then the send,
 /// then the file's deletion. A file that can't be written doesn't stop the
 /// send (R42); a send that fails keeps the file (R35).
-pub fn deliver(mail: &mut dyn Mail, dir: &Path, fault: &Fault) -> Delivered {
+pub fn deliver(mail: &mut dyn LauncherMail, dir: &Path, fault: &Fault) -> Delivered {
     let written = write_pending(dir, fault);
     let mut done = send(mail, dir, fault, written.is_ok());
     if let Err(e) = written {
@@ -385,7 +422,11 @@ pub fn deliver(mail: &mut dyn Mail, dir: &Path, fault: &Fault) -> Delivered {
 
 /// Sends `agent`'s pending faults again, under the same ids: at every loop
 /// boundary and when `agents up` starts (R35).
-pub fn resend(mail: &mut dyn Mail, dir: &Path, agent: &str) -> Result<Vec<Delivered>, RunError> {
+pub fn resend(
+    mail: &mut dyn LauncherMail,
+    dir: &Path,
+    agent: &str,
+) -> Result<Vec<Delivered>, RunError> {
     Ok(pending(dir, agent)?
         .iter()
         .map(|fault| send(mail, dir, fault, true))
@@ -399,6 +440,8 @@ pub struct Ended {
     /// `None` for a turn that ended without an error.
     pub error: Option<String>,
     pub nodes: Vec<String>,
+    /// A `run.limit_reached` turn's limit ([`receipt_limit`]).
+    pub limit: Option<Value>,
 }
 
 /// The nodes a receipt's activity holds: those its turn claimed and still
@@ -420,6 +463,14 @@ pub fn receipt_nodes(data: &Value) -> Vec<String> {
     nodes
 }
 
+/// The limit a receipt's `run.limit_reached` turn hit, as its result
+/// names it.
+pub fn receipt_limit(data: &Value) -> Option<Value> {
+    (data["result"]["code"] == mdkg_session::error::CODE_LIMIT_REACHED)
+        .then(|| data["result"]["limit"].clone())
+        .filter(Value::is_object)
+}
+
 /// How a retained receipt's turn ended, from its JSON line.
 pub fn ended(body: &str) -> Option<Ended> {
     let line = body.lines().find(|l| l.starts_with('{'))?;
@@ -436,13 +487,14 @@ pub fn ended(body: &str) -> Option<Ended> {
         turn_id: data["turn_id"].as_str()?.to_string(),
         error,
         nodes: receipt_nodes(&data),
+        limit: receipt_limit(&data),
     })
 }
 
 /// The agent's last turns, oldest first, from its retained receipts: at
 /// most [`REDERIVE_RECEIPTS`], read without following links.
 fn receipts(dir: &Path, agent: &str) -> std::io::Result<Vec<Ended>> {
-    let rel = state::file_name(agent);
+    let rel = mdkg_session::state::file_name(agent);
     let folder = match Tree::open(dir).and_then(|run| run.subtree(Path::new("receipts"), false)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         other => other?,
@@ -483,7 +535,7 @@ fn receipts(dir: &Path, agent: &str) -> std::io::Result<Vec<Ended>> {
 /// open (a newer one supersedes it), so only that one is derived: a loop
 /// boundary costs one send per open code, not one per failed turn.
 pub fn rederive(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     agent: &state::AgentState,
 ) -> Result<Vec<Delivered>, RunError> {
@@ -506,6 +558,7 @@ pub fn rederive(
             let code = e.error.as_deref().filter(|code| latest(i, code))?;
             let mut fault = Fault::turn_error(agent, &agent.spec.reports_to, &e.turn_id, code);
             fault.nodes = e.nodes.clone();
+            fault.limit = e.limit.clone();
             Some(deliver(mail, dir, &fault))
         })
         .collect())
@@ -547,7 +600,7 @@ pub struct Boundary {
 
 /// Runs a loop boundary's fault work for `agent`, in one call: at every
 /// supervisor loop boundary and when `agents up` starts.
-pub fn boundary(mail: &mut dyn Mail, dir: &Path, agent: &state::AgentState) -> Boundary {
+pub fn boundary(mail: &mut dyn LauncherMail, dir: &Path, agent: &state::AgentState) -> Boundary {
     let mut done = Boundary::default();
     match resend(mail, dir, &agent.spec.name) {
         Ok(resent) => done.resent = resent,
@@ -615,7 +668,7 @@ pub fn set_aside_receipts(
 pub const LOGIN_CODE: &str = "run.not_logged_in";
 
 /// What clears a login fault: that harness's check reporting logged in.
-pub fn clears_login(harness: crate::profile::Harness) -> String {
+pub fn clears_login(harness: mdkg_session::Harness) -> String {
     format!("the {} login check reports logged in", harness.as_str())
 }
 
@@ -652,7 +705,7 @@ impl LoginSeen {
 /// clear's `fault.clear` record starts the next spell's id, even when its
 /// recipient acked the fault by hand.
 pub fn login(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     agent: &state::AgentState,
     login: &crate::auth::Login,
@@ -690,7 +743,7 @@ pub const CLEARS_SUPERVISOR: &str =
 /// non-zero or gives up, or when the next start finds its lock and
 /// heartbeat dead. Its occurrence is the supervisor.
 pub fn supervisor_exited(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     agent: &state::AgentState,
     supervisor_id: &str,
@@ -734,7 +787,7 @@ pub const CLEARS_LOOP: &str = "no thread of the agent stays paused";
 /// spell keeps one id (the store's copy stands) and the next spell gets a
 /// new one. It names no thread: `agents status` lists them.
 pub fn loop_paused(
-    mail: &mut dyn Mail,
+    mail: &mut dyn LauncherMail,
     dir: &Path,
     agent: &state::AgentState,
 ) -> Result<Delivered, RunError> {
@@ -759,6 +812,60 @@ pub fn loop_resumed(mail: &mut dyn Mail, dir: &Path, agent: &str) -> Result<Vec<
     clear(mail, dir, agent, CLEARS_LOOP)
 }
 
+/// What clears an admission refusal's fault.
+pub const CLEARS_REFUSED: &str = "a turn of the agent is admitted";
+
+/// Whether `code` refuses a turn at admission until someone fixes the
+/// agent's checkout, so every wake would be refused the same way: a
+/// worker's branch moved, protected or detached, or its folder outside
+/// any checkout a worker may use.
+pub fn admission_refusal(code: &str) -> bool {
+    matches!(
+        code,
+        mdkg_session::error::CODE_BRANCH | mdkg_session::error::CODE_CWD_OUTSIDE
+    )
+}
+
+/// Reports that a wake of `agent` was refused at admission with `code`:
+/// one fault to `reports_to` per series of refused wakes. The call site
+/// sends it at the series' first wake only; its occurrence is the number
+/// of the code's cleared occurrences, so a resend keeps the store's copy
+/// and the next series gets a new id. It carries the refusal's own hint as
+/// what to do.
+pub fn admission_refused(
+    mail: &mut dyn LauncherMail,
+    dir: &Path,
+    agent: &state::AgentState,
+    code: &str,
+    hint: Option<&str>,
+) -> Result<Delivered, RunError> {
+    let name = &agent.spec.name;
+    let spells = mail.fault_clears(name, code)?;
+    let suggested = match hint {
+        Some(hint) => format!("{hint}; then `{BIN} agents status {name}`"),
+        None => format!("{BIN} agents status {name}"),
+    };
+    let mut fault = Fault::new(
+        name,
+        code,
+        &format!("admission\n{spells}"),
+        vec![agent.spec.reports_to.clone()],
+        CLEARS_REFUSED,
+        suggested,
+    );
+    fault.worktree = Worktree::of(&agent.spec.cwd);
+    Ok(deliver(mail, dir, &fault))
+}
+
+/// Clears `agent`'s admission-refusal fault once a turn is admitted.
+pub fn admission_admitted(
+    mail: &mut dyn Mail,
+    dir: &Path,
+    agent: &str,
+) -> Result<Vec<String>, RunError> {
+    clear(mail, dir, agent, CLEARS_REFUSED)
+}
+
 /// One agent's pending faults: how many, or why they can't be read.
 pub type PendingCount = (String, Result<usize, RunError>);
 
@@ -773,7 +880,7 @@ pub fn pending_all(dir: &Path) -> Result<Vec<PendingCount>, RunError> {
         .filter_map(|e| e.ok())
         .filter_map(|e| e.file_name().into_string().ok())
         .map(|n| n.replace("%3A", ":"))
-        .filter(|n| state::check_name(n).is_ok())
+        .filter(|n| mdkg_session::state::check_name(n).is_ok())
         .collect();
     names.sort();
     Ok(names
@@ -861,7 +968,7 @@ mod tests {
         /// Every fault sent, as sent.
         sent: Vec<Fault>,
         /// Unacked receipts, and the ids the agent doesn't hold.
-        receipts: Vec<crate::mail::Message>,
+        receipts: Vec<mdkg_session::mail::Message>,
         not_held: Vec<String>,
         /// Every ack: its ids and outcome.
         acks: Vec<(Vec<String>, String)>,
@@ -870,19 +977,6 @@ mod tests {
         cleared: u64,
     }
     impl Mail for Faults {
-        fn fault_send(&mut self, fault: &Fault) -> Result<FaultSent, RunError> {
-            self.sends += 1;
-            if self.fail {
-                return Err(RunError::failure("run.mail_failed", "store unavailable"));
-            }
-            self.sent.push(fault.clone());
-            let id = message_id(&fault.fault_id, 0);
-            if self.stored.contains(&id) {
-                return Ok(FaultSent::Stood(id));
-            }
-            self.stored.push(id.clone());
-            Ok(FaultSent::Sent(id))
-        }
         fn fault_clear(&mut self, agent: &str, condition: &str) -> Result<Vec<String>, RunError> {
             if self.fail {
                 return Err(RunError::failure("run.mail_failed", "store busy"));
@@ -897,15 +991,20 @@ mod tests {
             }
             Ok(self.cleared)
         }
-        fn receipts(&mut self, _: &str, limit: usize) -> Result<crate::Inbox, RunError> {
+        fn receipts(
+            &mut self,
+            _: &str,
+            limit: usize,
+        ) -> Result<mdkg_session::mail::Inbox, RunError> {
             let messages: Vec<_> = self.receipts.iter().take(limit).cloned().collect();
-            Ok(crate::Inbox {
+            Ok(mdkg_session::mail::Inbox {
+                lease_requests: Vec::new(),
                 cursor: messages.iter().map(|m| m.seq).max(),
                 more: self.receipts.len() > limit,
                 messages,
             })
         }
-        fn inbox(&mut self, _: &str, _: usize) -> Result<crate::Inbox, RunError> {
+        fn inbox(&mut self, _: &str, _: usize) -> Result<mdkg_session::mail::Inbox, RunError> {
             unreachable!()
         }
         fn wait(
@@ -913,10 +1012,10 @@ mod tests {
             _: &str,
             _: Option<u64>,
             _: u64,
-        ) -> Result<Option<crate::Inbox>, RunError> {
+        ) -> Result<Option<mdkg_session::mail::Inbox>, RunError> {
             unreachable!()
         }
-        fn import(&mut self, _: &crate::mail::Import<'_>) -> Result<String, RunError> {
+        fn import(&mut self, _: &mdkg_session::mail::Import<'_>) -> Result<String, RunError> {
             unreachable!()
         }
         fn ack(&mut self, _: &str, ids: &[String], outcome: &str) -> Result<(), RunError> {
@@ -942,8 +1041,23 @@ mod tests {
         fn holds(&mut self, _: &str, _: &str, _: Option<&str>) -> Result<bool, RunError> {
             unreachable!()
         }
-        fn note(&mut self, _: &crate::mail::Note<'_>) -> Result<String, RunError> {
+        fn note(&mut self, _: &mdkg_session::mail::Note<'_>) -> Result<String, RunError> {
             unreachable!()
+        }
+    }
+    impl LauncherMail for Faults {
+        fn fault_send(&mut self, fault: &Fault) -> Result<FaultSent, RunError> {
+            self.sends += 1;
+            if self.fail {
+                return Err(RunError::failure("run.mail_failed", "store unavailable"));
+            }
+            self.sent.push(fault.clone());
+            let id = message_id(&fault.fault_id, 0);
+            if self.stored.contains(&id) {
+                return Ok(FaultSent::Stood(id));
+            }
+            self.stored.push(id.clone());
+            Ok(FaultSent::Sent(id))
         }
     }
 
@@ -1101,8 +1215,8 @@ mod tests {
         assert!(pending(&scratch.0, "lane").unwrap().is_empty());
     }
 
-    fn message(id: &str, kind: &str, sender: &str) -> crate::mail::Message {
-        crate::mail::Message {
+    fn message(id: &str, kind: &str, sender: &str) -> mdkg_session::mail::Message {
+        mdkg_session::mail::Message {
             message_id: id.into(),
             seq: 1,
             context_id: None,
@@ -1331,5 +1445,87 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].fault_id, turn.fault_id);
         assert!(mail.sent.iter().all(|f| f.code != LOOP_CODE));
+    }
+
+    fn refused(code: &str) -> Result<crate::turn::TurnReport, RunError> {
+        Err(RunError::usage(code, "not its own branch").with_hint("switch it back"))
+    }
+
+    /// Feeds one supervised wake's result to the admission check.
+    fn wake(mail: &mut Faults, dir: &Path, agent: &state::AgentState, code: &str) {
+        crate::supervise::note_admission(mail, dir, agent, &refused(code), &|_, _| ());
+    }
+
+    #[test]
+    fn a_refused_series_is_recorded_only_once_its_fault_is_delivered() {
+        let scratch = Scratch::new();
+        let lane = agent("lane", "boss", "codex");
+        let branch = mdkg_session::error::CODE_BRANCH;
+        // The store can't count the code's cleared spells: no fault, and
+        // no record either, so the next wake starts the series again.
+        let mut mail = Faults {
+            fail: true,
+            ..Faults::default()
+        };
+        wake(&mut mail, &scratch.0, &lane, branch);
+        assert!(mail.sent.is_empty());
+        assert!(state::read_refusal(&scratch.0, "lane").is_none());
+        mail.fail = false;
+        wake(&mut mail, &scratch.0, &lane, branch);
+        wake(&mut mail, &scratch.0, &lane, branch);
+        assert_eq!(mail.sent.len(), 1, "one fault per series");
+        assert_eq!(mail.sent[0].to, vec!["boss".to_string()]);
+        assert!(mail.sent[0].suggested.starts_with("switch it back; then"));
+        let r = state::read_refusal(&scratch.0, "lane").expect("recorded");
+        assert_eq!((r.code.as_str(), r.count), (branch, 2));
+        // A turn past admission ends the series: the fault's clear first,
+        // and a clear that fails keeps the record for the next one.
+        mail.fail = true;
+        assert!(crate::supervise::admission_passed(&mut mail, &scratch.0, "lane").is_err());
+        assert!(state::read_refusal(&scratch.0, "lane").is_some());
+        mail.fail = false;
+        crate::supervise::admission_passed(&mut mail, &scratch.0, "lane").unwrap();
+        assert!(state::read_refusal(&scratch.0, "lane").is_none());
+        assert_eq!(
+            mail.clears,
+            vec![("lane".to_string(), CLEARS_REFUSED.to_string())]
+        );
+        // Nothing recorded: no clear at all.
+        crate::supervise::admission_passed(&mut mail, &scratch.0, "lane").unwrap();
+        assert_eq!(mail.clears.len(), 1);
+        // The next series is a new occurrence, under a new id.
+        wake(&mut mail, &scratch.0, &lane, branch);
+        assert_eq!(mail.sent.len(), 2);
+        assert_ne!(mail.sent[0].fault_id, mail.sent[1].fault_id);
+    }
+
+    #[test]
+    fn a_refusal_with_another_code_ends_the_previous_series_fault() {
+        let scratch = Scratch::new();
+        let lane = agent("lane", "boss", "claude");
+        let mut mail = Faults::default();
+        let (branch, outside) = (
+            mdkg_session::error::CODE_BRANCH,
+            mdkg_session::error::CODE_CWD_OUTSIDE,
+        );
+        wake(&mut mail, &scratch.0, &lane, branch);
+        wake(&mut mail, &scratch.0, &lane, outside);
+        wake(&mut mail, &scratch.0, &lane, branch);
+        let codes: Vec<&str> = mail.sent.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(codes, vec![branch, outside, branch]);
+        assert_ne!(mail.sent[0].fault_id, mail.sent[2].fault_id);
+        assert_eq!(
+            mail.stored.len(),
+            3,
+            "each series' fault is sent, none deduplicated"
+        );
+        assert_eq!(mail.clears.len(), 2);
+        let r = state::read_refusal(&scratch.0, "lane").expect("recorded");
+        assert_eq!((r.code.as_str(), r.count), (branch, 1));
+        // Any other error isn't a refusal at admission and changes nothing.
+        let other = Err(RunError::failure("run.agent_failed", "x"));
+        crate::supervise::note_admission(&mut mail, &scratch.0, &lane, &other, &|_, _| ());
+        assert_eq!(mail.sent.len(), 3);
+        assert_eq!(state::read_refusal(&scratch.0, "lane").unwrap().count, 1);
     }
 }

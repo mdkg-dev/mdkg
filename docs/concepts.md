@@ -5,9 +5,12 @@ also markdown, local by default or committed with shared work; coordination
 lives in a local store. This page explains the few ideas
 everything else builds on. The examples are real output from a fresh
 repository with a little code in it (`src/parser.rs`), where Ada plans an
-importer, and, for migration, a small 0.6 graph. Ids and times will differ
-in yours; `info` lines and some hints are left out, and long lines are cut
-short with `…`.
+importer, and, for migration, a small 0.6 graph. Ada's repository was
+made with `mdkg init --work shared`, so its work nodes are committed files
+under `.mdkg/work/`; under the default local work they live under
+`.git/mdkg/work/root/` instead ([below](#where-work-lives-local-or-shared)).
+Ids and times will differ in yours; `info` lines and some hints are left
+out, and long lines are cut short with `…`.
 
 ## Two planes
 
@@ -19,9 +22,14 @@ mdkg splits what it keeps by how long it lasts.
 | Where | Markdown with frontmatter: design in `.mdkg/` and git; work beside the store by default, or in git with shared work | A SQLite file in the repository's git folder (`.git/mdkg/`), never committed |
 | Changes | File edits; committed knowledge goes through commits and reviews | By the minute |
 
-There's no server or daemon: every command opens the files and the store
-itself. Search indexes aren't a plane: they're a cache rebuilt from the
-files, never committed ([Search](#search-and-the-derived-index)).
+The `mdkg` CLI opens the files and store directly when a command needs
+them, so nothing has to run in the background or be hosted. Start
+[`mdkg serve`](serve.md) for a local HTTP API, or have your agent harness
+start `mdkg mcp` for MCP over standard input and output. Both servers are
+optional.
+
+Search indexes are a cache rebuilt from the files and kept out of Git
+([Search](#search-and-the-derived-index)).
 
 ### Where work lives: local or shared
 
@@ -40,10 +48,11 @@ values refuse. Existing graphs without either setting keep their git storage.
 ```console
 $ mdkg init --work local --graph-only
 $ mdkg new task "Local task" --status todo
-created task-01a173c3-6eaf-73a7-bcd2-4f8ffdbd73a1 (.git/mdkg/work/root/task-local-task.md)
+created task-01a173c3-6eaf-73a7-bcd2-4f8ffdbd73a1 (local work at .git/mdkg/work/root/task-local-task.md)
 ```
 
-Every command reads both places as one graph.
+In ref mode the path printed is absolute. Every command reads both places
+as one graph.
 
 With local work, work refers to design, never the other way around. A
 private task names the committed epic, goal or decision it serves (its
@@ -59,18 +68,24 @@ holds it.
 
 Every node has an id: its type, then a UUID.
 
+Ada gives each task its body from a file (`--body-file`, or `-` for
+standard input): `header.md` and `reader.md` each hold an `# Overview`
+heading and a sentence. A task made without one still holds the template's
+placeholders, and `mdkg claim` refuses it (`claim.template_body`, exit 5)
+until a real body replaces them.
+
 ```console
 $ mdkg new goal "Ship the importer"
 created goal-01a173c2-bb84-775d-acd0-c6947a52038a (.mdkg/work/goal-ship-the-importer.md)
-$ mdkg new task "Parse the CSV header" --status todo --parent importer
+$ mdkg new task "Parse the CSV header" --status todo --parent importer --body-file header.md
 created task-01a173c2-bbe6-7550-b12d-9f33d09ccfbe (.mdkg/work/task-parse-the-csv-header.md)
-$ mdkg new task "Write the CSV reader" --status todo --parent importer --blocked-by "csv header"
+$ mdkg new task "Write the CSV reader" --status todo --parent importer --blocked-by "csv header" --body-file reader.md
 created task-01a173c2-bc3f-718a-af20-3adfa30a85b3 (.mdkg/work/task-write-the-csv-reader.md)
 $ mdkg list
 count: 3
-goal-01a173c2-bb84-775d-acd0-c6947a52038a | goal | todo/p9 | Ship the importer
-task-01a173c2-bbe6-7550-b12d-9f33d09ccfbe | task | todo/p9 | Parse the CSV header
-task-01a173c2-bc3f-718a-af20-3adfa30a85b3 | task | todo/p9 | Write the CSV reader
+goal-01a173c2-bb84-775d-acd0-c6947a52038a | todo/p9 | Ship the importer
+task-01a173c2-bbe6-7550-b12d-9f33d09ccfbe | todo/p9 | Parse the CSV header
+task-01a173c2-bc3f-718a-af20-3adfa30a85b3 | todo/p9 | Write the CSV reader
 ```
 
 The UUID is a UUIDv7: its first 48 bits are the time it was made, and the
@@ -84,8 +99,10 @@ everywhere it's mentioned.
 
 ### File names
 
-A node's file is named after its type and title,
-`.mdkg/work/task-write-the-csv-reader.md`. The id lives only inside the
+A node's file is named after its type and title:
+`.mdkg/work/task-write-the-csv-reader.md` here, with shared work, or
+`.git/mdkg/work/root/task-write-the-csv-reader.md` under the default local
+work (`mdkg show` prints a node's `path`). The id lives only inside the
 file (here with its empty keys left out):
 
 ```markdown
@@ -156,9 +173,9 @@ one:
 ```console
 $ mdkg list
 count: 3
-task-01a09810-4c03-7c78-b939-6123eade2b25 (task-3) | task | todo/p2 | Import the old data
-task-01a09d36-a804-7497-ac85-094a3552b4cb (task-4) | task | todo/p2 | Map the old fields
-task-01a0a25d-0405-75fa-a9e9-f50a93143568 (task-5) | task | todo/p2 | Check the import
+task-01a09810-4c03-7c78-b939-6123eade2b25 (task-3) | todo/p2 | Import the old data
+task-01a09d36-a804-7497-ac85-094a3552b4cb (task-4) | todo/p2 | Map the old fields
+task-01a0a25d-0405-75fa-a9e9-f50a93143568 (task-5) | todo/p2 | Check the import
 $ mdkg show Import
 error node.ambiguous: that handle names 2 nodes
   hint: matches: task-01a09810-4c03-7c78-b939-6123eade2b25 (task-3)  Import the old data; task-01a0a25d-0405-75fa-a9e9-f50a93143568 (task-5)  Check the import; give more of the id, or the full id; a legacy id like task-3 works too
@@ -238,13 +255,23 @@ src/parser.rs: error coord.lease_held: src/parser.rs is held by another lease un
   holder: ada
 $ mdkg status
 acting as ada; settling on main
-lease lease-0 .mdkg/work/task-parse-the-csv-header.md by ada until 2026-10-25T17:51:52Z (2h 0m left)
-lease lease-1 src/parser.rs by ada until 2026-10-25T17:51:53Z (2h 0m left)
+lease lease-0 .mdkg/work/task-parse-the-csv-header.md by ada until 2026-10-25T17:51:52Z (2h 0m left); age 0 min
+lease lease-1 src/parser.rs by ada until 2026-10-25T17:51:53Z (2h 0m left); age 0 min, clean
 nothing waiting to merge
 ```
 
-Bob's claim exits with code 5: someone else holds it. A lease lasts two
-hours; `mdkg renew` extends yours, and an expired one blocks nobody.
+Under the default local work, a node's lease is named by its UUID rather
+than a path: `claimed node:01a173c2-bbe6-7550-b12d-9f33d09ccfbe (task-…:
+Parse the CSV header) as ada …`, and `status` lists it the same way. Each
+lease line ends with its age, then, when mdkg can tell, whether its paths
+are `clean`, have `uncommitted changes`, or are committed and clean.
+
+Bob's claim exits with code 5: someone else holds it. An ordinary lease
+lasts two hours by default; `mdkg renew` extends yours, and an expired one
+blocks nobody. Paths the config shares can have several holders, and a
+lease taken in a session lasts until the session releases it or ends
+(both below). A lease coordinates claims: it doesn't stop an editor or a
+process from writing the file.
 
 Some files every branch adds a line to, such as a lockfile, a changelog
 or generated schemas, are better checked at merge time than held by one
@@ -329,10 +356,15 @@ fast-forward, merge or pull) and that has nothing left uncommitted
 (ignored files, hidden index entries and submodules count as open work),
 with no wait for the first quarter. It lists each path lease it kept and
 why: `uncommitted`, `not_committed` (no commit of hers since the claim)
-or `unknown`. Nothing releases a lease at commit by itself. It runs only
+or `unknown`. It runs only
 in her own worktree (her actor is its folder's name), on this
 repository's own store: a lease held through a lease authority keeps its
-term until she releases it by path. `mdkg status` and `mdkg
+term until she releases it by path. Without mdkg's git hooks, nothing
+releases a lease at commit by itself. With them installed (`mdkg install
+--enable hooks:git`, see [git hooks](git-graph.md#git-hooks)), git's
+`post-commit` runs the `lease.committed` rule, which releases the path
+leases that commit settled as `release --committed` does, and prints
+`mdkg released the leases this commit settled: <paths>`. `mdkg status` and `mdkg
 holds` show each lease's age and whether its paths are clean (`clean`)
 and committed (`committed`). `mdkg status` marks a clean lease past that first quarter `idle`
 when no turn of its owner's (`run:<owner>`) is running, since nobody is
@@ -353,6 +385,26 @@ released role:reviewer (lease-4)
 warning coord.authority_remote: only this repository's own leases were released; the lease authority still holds yours there
   hint: release those by path: `mdkg release <path>`
 ```
+
+A launcher that runs an agent in a session (`mdkg session`) sets
+`MDKG_SESSION` for the session's processes, and a node or path they
+claim is held by that session: it has no term, and it lasts until the
+session releases it or ends. Several sessions may act as one actor (a
+lane's task sessions), so a session's lease answers to its session, not
+only to its actor. Only that session releases it, renews it, claims it
+again or writes under it (`node edit`, `done`, `batch` and the other
+recorded writes), and only it moves itself to `done`, to `waiting` for
+review or back to `starting`, the moves that release, park or reclaim
+its leases. Another session of the same actor is refused with
+`coord.held_by_session`, before anything is recorded, and its `renew`,
+`release --all`, `--clean` and `--committed` leave that lease alone (the
+release ones warn, with the same code). The caller's session is the one
+its process runs in (`MDKG_SESSION`), never one a request names, and a
+request to `mdkg serve` runs in none, whatever serve's own environment
+holds. A command run in no session, such as a person, a coordinator or
+the agent service acting as the actor, keeps the actor's rule and may
+release it. A lease no session holds keeps the actor's rule for every
+caller.
 
 ### Statuses, done and settlement
 
@@ -396,8 +448,8 @@ the store held at that point. `mdkg anchor` writes one for you to commit
 
 ```console
 $ mdkg anchor
-checkpoint 9: Records 1 to 8 (8) by ada, bob. Kinds: lease.claim 3, main.observe 2, changeset.commit 1, log.genesis 1, work.status 1. …
 anchored store c41df1afb5e26f5068d3b79a30990a10 at seq 9 (sha256:3c80779a5838f08a002cd02ebacd27c2259a20b2a457bfffab838ee4d16097b1) in .mdkg/anchors/c41df1afb5e26f5068d3b79a30990a10.json; commit it
+checkpoint 9: records 1 to 8; actors: named 2 (full list: --json)
 ```
 
 `mdkg export --work` writes the whole log as a bundle (one record per
@@ -438,6 +490,15 @@ up for each of them.
   fresh session can re-read what it acked with `msg thread <id>`. Then
   only its record stays. Set it to 0 to purge a body at that ack.
 
+  Mail to a mailbox nobody here answers to is still stored, with a
+  `msg.recipient_unknown` warning, since no one may read that mailbox yet.
+  A recipient is known when it's an agent the committed graph defines, or a
+  name a definition gives as its `reports_to`. Also known: a role held now
+  (and that role's plain name), an actor holding a lease or a turn now, a
+  sender of mail in this store, or a person (`human:<name>`). A channel post
+  isn't checked. Set `coordination.messages.unknown_recipient` to `refuse`
+  to refuse such a send, with nothing stored. The default is `warn`.
+
   A sender replaces its own unacked mail with `--supersedes <id>` or a
   `--slot <name>` (the MCP `channel_post` tool takes `supersedes` and
   `slot`). mdkg acks the old message's unacked copies to the new message's
@@ -457,12 +518,81 @@ up for each of them.
   can supersede a message (`msg.not_sender`). A slot replaces the sender's
   earlier unacked mail with that slot and the same first `--node`.
 
-  Conversation ids in `contextId` are opaque data. In 0.7.1, new channels
-  keep the shipped default-context spelling, and existing ids stay unchanged,
-  as API v1 A21's legacy-names table requires. Read a channel with
+  Conversation ids in `contextId` are opaque data. A channel's is
+  `room:<name>` (`msg thread --channel importer --json` gives
+  `"contextId": "room:importer"`), and existing ids stay unchanged, as API
+  v1 A21's legacy-names table requires. Read a channel with
   `msg thread --channel <name>` rather than constructing or translating an id.
   The `channel_commands_and_hidden_aliases_preserve_the_same_data` case in
   [`tests/msg.rs`](../crates/mdkg-cli/tests/msg.rs) checks this preservation.
+
+  Some name prefixes are reserved, in any case. `human:<name>` and
+  `role:<name>` are mailboxes, not actors; `run:<name>` is a turn, never a
+  mailbox; an `mdkg:` actor is mdkg's own sender. From
+  0.7.5, `graph:` names an actor in another graph: mail relayed in from one
+  keeps its sender as `graph:<graph_id>/<actor>`. No actor, mailbox, role,
+  turn, agent or channel member here can start with `graph:`: a write that
+  names one is refused (`msg.reserved_actor` for an actor, as `--as
+  graph:foo claim` or `msg send` is, and `msg.bad_id` for the rest). A
+  read isn't: `mdkg --as graph:foo msg inbox` prints `no mail for
+  graph:foo` and exits 0. A store
+  that already holds such a name keeps its mail readable and ackable, but
+  nothing new is sent to it, and `mdkg doctor` warns and names it
+  (`graph_names`).
+
+  `mdkg msg relay-in` stores one such message. Whoever carries mail between
+  graphs runs it: the operator, or the sending graph's orchestrator in its
+  own turn. It names the source graph's id and the message's id there, the
+  sender as that graph knows it, one local mailbox, the kind and a text
+  file:
+
+  ```sh
+  mdkg msg relay-in --source-graph <graph_id> --source-id <message_id> \
+    --from orchestrator --to orchestrator --kind question --text-file body.txt \
+    [--reply-to <local message id>] [--refs <ref>]...
+  ```
+
+  The message is stored from `graph:<graph_id>/<actor>`, with a data part
+  of media type `application/vnd.mdkg.relayed+json` recording the source
+  graph, the source message id, the kind it was sent as and the local actor
+  that relayed it. Message records (`msg list`, `msg thread`, `msg inbox`)
+  show that record as `relayed`, only on a message whose sender has the
+  `graph:` form, which no local name can have; `msg watch` events carry
+  the sender and the part. Its id is `relay:` and a digest of the source
+  graph and message id, so relaying the same message again returns the
+  first one and stores nothing (`data.duplicate`), whoever relays it and
+  whatever body it carries. No local send may use a `relay:` id or
+  conversation. `--refs <ref>` (repeatable) records what the message
+  refers to in its own graph, kept as given in the record's `refs` and
+  never resolved here. A relayed sender is a `--from` filter like any
+  other: `msg inbox --from graph:<graph_id>/<actor>`.
+
+  It is refused inside a turn this graph's launcher started
+  (`run.turn_active`), so no local agent can make mail look foreign;
+  a turn in another graph is allowed. It also refuses this graph's own id
+  or a malformed one (`msg.bad_id`), `decision` mail (`msg.bad_kind`), a
+  `human:*` sender (`msg.human_actor`) and a `--to` that isn't a local
+  mailbox (`msg.bad_id`). `receipt` and `fault` arrive as `note`, with the
+  original kind in the record. `--reply-to <id>` joins the local
+  conversation of a message `--to` sent or received. From then on the
+  message is ordinary mail: it wakes its recipient by the usual rule.
+
+  A reply goes back to the sender's address, `graph:<graph_id>/<actor>`:
+  `msg send --to` and `msg import --to` (so a supervisor's final reply)
+  take exactly that form, with the lowercase `graph:` and graph id, and
+  refuse any other `graph:` name and this graph's own id (`msg.bad_id`).
+  Decision mail never goes to one (`msg.bad_kind`). Such mail is stored
+  like any other and delivered to no one here, since no local name can
+  start with `graph:`. Whoever carries mail between graphs reads it as a
+  person, outside an agent's turn, with
+  `msg inbox --mailbox graph:<graph_id>/<actor>` (or
+  `msg list --to graph:<graph_id>/<actor>`). It relays each message to the
+  other graph with `msg relay-in` there, then acks it here with
+  `msg ack <id> --mailbox graph:<graph_id>/<actor>`. An agent can't read or
+  ack that mailbox (`api.actor_not_allowed`), so no agent can drop mail
+  that is waiting to go out. `msg relay-in` isn't served over HTTP and has
+  no MCP tool; `mdkg version --json` lists `msg.relay_in` in its
+  `capabilities` once a build has it.
 - **Agent definitions** are committed `.mdkg/agents/<name>.json` files
   (`mdkg.agent.v1`), managed with `mdkg agents add`, `edit` and `rm`.
   Deprecated inline `.mdkg/config.json` entries remain readable.
@@ -482,11 +612,23 @@ up for each of them.
   wait for mail with `msg wait`; registered interactive Codex sessions use
   the [mail receiver](agents.md#interactive-codex-mail-receiver).
 - **The turn policy** decides how an agent is woken. By default one turn
-  reads up to 20 unread messages of one conversation and replies once. Of
-  the mail a turn loads, the oldest conversation from the agent's
-  `reports_to` goes first, then the oldest of any other; `reports_to` mail
-  behind a full page of others waits for a later turn. The
-  agent resumes its last session; and a loop guard pauses a thread after 10
+  reads up to 20 unread messages of one conversation and replies once. The
+  mail a turn loads is delivered from the agent's `reports_to` first, then
+  from each other sender in order of its newest message, and each sender's
+  mail newest first. A turn started for mail (without digest delivery)
+  answers the conversation of
+  the first message in that order that wakes the agent: direct mail of any
+  kind but a `receipt` or `notice`, or a channel post of a waking kind
+  (`question`, `handoff`, `decision`, `findings`, `review_request`,
+  `resolution`), or, when the definition sets `wake_kinds`, only those
+  kinds. So `reports_to` mail that doesn't wake, such as a channel `note`,
+  doesn't lead, and the turn can answer another sender's question first;
+  the rest stays unacked for a later turn, as does `reports_to` mail behind
+  a full page of others.
+  A new task starts a fresh session (`session: fresh-per-task`; set
+  `session: resume` to resume the last one); a transient failure retries
+  with backoff, after 60, 300 and 900 seconds, then every 1800 (`retry:
+  none` turns that off); and a loop guard pauses a thread after 10
   automatic turns in an hour, until the hour rolls over or you clear that
   thread with `mdkg agents resume <agent> --thread "<thread>"`.
 - **Durable progress** preserves watch counts, mail cursors and admitted
@@ -534,14 +676,29 @@ mdkg msg watch --from-start --types 'mdkg.message.*' --channel dev --json
 The existing numeric `cursor` stays a mail position for `msg inbox --after`
 and `msg thread --after`. An `event_cursor` is opaque and resumes the event
 stream only. Without `--after`, a watch starts at the current head; use
-`--from-start` to replay the log. `--types`, `--channel` and `--mailbox` narrow
-what is sent. The default is every actor's events in the coordinator's single
-trust domain.
+`--from-start` to replay the log. `--types`, `--channel`, `--mailbox` and
+`--agent <name>` (queue items for that agent or claimed by it, review rounds
+it reviews or requested, and its mail) narrow what is sent. The default is
+every actor's events in the coordinator's single trust domain. `--watch
+<name>` keeps the watch's position in the store under that name, for your
+actor and that selection, so a watch opened again with the same name
+resumes after the last event it handled, with the events that came while
+it was down.
+
+`mdkg events wait` (new in 0.7.5) takes the same selection (`--types`,
+`--channel`, `--mailbox`, `--agent`) and waits for the first event after a
+cursor (`--after`; `start` for the whole history), then returns it with
+its `cursor`. With no event by `--timeout` seconds (600 by default) it
+answers none. Its help calls 600 the most, but at 0.7.5 the CLI takes a
+longer one as given (`--timeout 601` is accepted and waits 601 seconds),
+while the MCP tool cuts a longer wait to 600.
 
 Events carry stable ids and resource paths. Deduplicate by `id`, skip types
 you do not know, and re-read their `subjects`. Payloads describe the change at
 that record; a message body purged since then is shown as purged. Body parts
-and raw imported records remain untrusted data. Idle streams send heartbeats.
+and raw imported records remain untrusted data. An idle stream sends a
+heartbeat only when asked (`--heartbeat-secs`), and otherwise takes no
+timed wake.
 SIGINT or SIGTERM closes the stream cleanly with exit 0; a second signal ends
 it at once.
 
@@ -562,7 +719,7 @@ titles, fields and bodies. Every word must match the start of a word:
 ```console
 $ mdkg search "csv reader"
 count: 1
-task-01a173c2-bc3f-718a-af20-3adfa30a85b3 | task | todo/p9 | Write the CSV reader | .mdkg/work/task-write-the-csv-reader.md
+task-01a173c2-bc3f-718a-af20-3adfa30a85b3 | todo/p9 | Write the CSV reader
 ```
 
 The index behind it is a SQLite file in the git folder, one per worktree.

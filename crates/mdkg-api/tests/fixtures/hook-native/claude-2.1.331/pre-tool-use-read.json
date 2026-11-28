@@ -1,0 +1,72 @@
+{
+  "harness": "claude",
+  "event": "edit",
+  "native": "PreToolUse",
+  "source": "recorded live from Claude Code 2.1.331 (claude -p --restricted, per-run --settings hooks) on 2026-11-25; paths normalized to /work and /home",
+  "required": [
+    "/session_id",
+    "/cwd",
+    "/hook_event_name",
+    "/tool_name"
+  ],
+  "tool_unknown": true,
+  "payload": {
+    "session_id": "999aacd4-192e-42bd-bc01-a8a93d15fb4d",
+    "transcript_path": "/home/.claude/projects/-work/999aacd4-192e-42bd-bc01-a8a93d15fb4d.jsonl",
+    "cwd": "/work",
+    "scratchpad_dir": "/tmp/claude/-work/999aacd4-192e-42bd-bc01-a8a93d15fb4d/scratchpad",
+    "prompt_id": "0d2b8f13-b874-4cbf-9f78-5b9d81db77fa",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Read",
+    "tool_input": {
+      "file_path": "/work/n.ipynb"
+    },
+    "tool_use_id": "toolu_01UpVsq2SLFNimLRW8AByYZN"
+  },
+  "expect": {
+    "parse": {
+      "input": {
+        "cwd": "/work",
+        "session": "999aacd4-192e-42bd-bc01-a8a93d15fb4d",
+        "turn": null,
+        "harness_event": null,
+        "start_provenance": null,
+        "stop_active": false,
+        "tool": "Read",
+        "command": null,
+        "paths": []
+      }
+    },
+    "render": {
+      "silent": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "context": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "block": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "deny": {
+        "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Claim src/a.rs: `mdkg claim src/a.rs`\"}}\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "wake": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    }
+  }
+}

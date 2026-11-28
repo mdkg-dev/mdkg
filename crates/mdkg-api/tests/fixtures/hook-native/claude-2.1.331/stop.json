@@ -1,0 +1,70 @@
+{
+  "harness": "claude",
+  "event": "stop",
+  "native": "Stop",
+  "source": "recorded live from Claude Code 2.1.331 (claude -p --restricted, per-run --settings hooks) on 2026-11-25; paths normalized to /work and /home",
+  "required": [
+    "/session_id",
+    "/cwd",
+    "/hook_event_name",
+    "/stop_hook_active"
+  ],
+  "payload": {
+    "session_id": "5237f393-ffd9-44ba-b593-b148a3579305",
+    "transcript_path": "/home/.claude/projects/-work/5237f393-ffd9-44ba-b593-b148a3579305.jsonl",
+    "cwd": "/work",
+    "scratchpad_dir": "/tmp/claude/-work/5237f393-ffd9-44ba-b593-b148a3579305/scratchpad",
+    "prompt_id": "b335615c-98d6-451e-9b19-172f0c3d712e",
+    "permission_mode": "default",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "Stop",
+    "stop_hook_active": false,
+    "last_assistant_message": "DONE",
+    "background_tasks": [],
+    "session_crons": []
+  },
+  "expect": {
+    "parse": {
+      "input": {
+        "cwd": "/work",
+        "session": "5237f393-ffd9-44ba-b593-b148a3579305",
+        "turn": null,
+        "harness_event": "Stop",
+        "start_provenance": null,
+        "stop_active": false,
+        "tool": null,
+        "command": null,
+        "paths": []
+      }
+    },
+    "render": {
+      "silent": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "context": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "block": {
+        "stdout": "{\"decision\":\"block\",\"reason\":\"Claim src/a.rs before stopping.\"}\n",
+        "stderr": "",
+        "exit": 0
+      },
+      "deny": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      },
+      "wake": {
+        "stdout": "",
+        "stderr": "",
+        "exit": 0
+      }
+    }
+  }
+}

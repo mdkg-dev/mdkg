@@ -33,9 +33,11 @@ What the launcher adds is the role and the coordinator:
   worker's real git commit in a linked worktree and preservation of staged
   work across all three harnesses.
 - A **reviewer** reads only (Codex in `read-only` mode); its final message
-  is imported as its reply. Its one ledger write is its own verdict on a
-  requirement, through the `req_verdict` MCP tool, which an open review
-  round naming it must allow ([review receipts](review-receipts.md)). Its checkout is the author's, so its settings
+  is imported as its reply. Its only ledger writes are in its own name:
+  its verdict on a requirement (the `req_verdict` MCP tool), a finding
+  (`review_finding`) and completing its own review round
+  (`review_complete`). Each works only while an open review round on
+  the node names it ([review receipts](review-receipts.md)). Its checkout is the author's, so its settings
   aren't loaded: Claude reads only your user settings (no project
   `.claude/settings*.json` hooks or permissions, `.mcp.json` or
   `CLAUDE.md`), and OpenCode skips the project's config. Codex can't load
@@ -46,12 +48,11 @@ What the launcher adds is the role and the coordinator:
 - Both get the launcher's `mdkg` MCP server, acting as the agent, opened on
   the launcher's graph root.
 
-At 0.7.1 a Codex reviewer's `read-only` sandbox also makes the coordinator
-store read-only. Its mid-turn MCP question, ack or findings post fails with
-`coord.store_failed`, and a mid-turn question is lost. Put questions and
-findings in the reviewer's final message instead: the launcher imports that
-message as the reviewer's reply. A write path for reviewer mail is planned
-for 0.7.2.
+A Codex reviewer's `read-only` sandbox covers the shell commands it runs,
+not the `mdkg` MCP server, so its MCP ledger writes (`req_verdict`,
+`review_finding`, `review_complete`) reach the coordinator in its own name.
+Its questions and findings for people still go in its final message: the
+launcher imports that message as the reviewer's reply.
 
 Log each harness in as a standalone CLI first (`claude` and `/login`,
 `codex login`, `opencode auth login`): the agent uses that login. Codex
@@ -175,7 +176,10 @@ in unsettled node changesets.
 If the managed graph checkout has an index lock, the wrong branch, tracked
 changes or index flags that hide changes, mdkg freezes its graph writes.
 `mdkg doctor` and `mdkg status` report the observed state and recovery
-commands; mdkg does not delete files, reset Git or restore backups for you.
+commands. The one repair mdkg makes itself is of a graph writer that crashed
+between its write and its commit: the next graph write puts the files that
+writer journaled back to `HEAD`, when they are the checkout's only changes.
+Otherwise mdkg does not delete files, reset Git or restore backups for you.
 Inspect and preserve the reported changes before applying the guidance.
 If an older build or an interrupted definition edit left tracked changes,
 commit the wanted changes or follow the reported restore guidance. Release
@@ -188,9 +192,21 @@ exercise these gates and diagnostics. The [sync fixtures](../crates/mdkg-cli/tes
 cover the guarded fast-forward implementation.
 
 The guards that stay: a worker never works on the main branch or a
-protected one, only on its own branch, never in the main checkout or the
-launcher's, and never in a worktree holding another. A turn is refused when
-the agent's worktree holds a nested repository (a submodule's is fine), a
+protected one, only on its own branch or one of its side branches, never
+in the main checkout or the launcher's, and never in a worktree holding
+another. A side branch is the worker's own branch, a `-` and a plain
+word with no `/`, such as `agent/k-fix`, so a worker can carry a second
+piece of work without switching back and forth. Only an own branch
+spelled `agent/<agent>`, with the agent's name as it is, has side
+branches: a name the branch has to encode, or another
+`orchestration.branch` pattern, has none. A name that another
+defined agent's own branch equals, or begins with when that branch is
+longer than the worker's, is never a side branch: agent `k` can't use
+`agent/k-mail` or `agent/k-mail-fix` while an agent `k-mail` is defined
+(letter case ignored). The defined agents are read from the graph when
+the turn starts; with no graph to read, a worker has no side branches.
+Leases belong to the worker, whichever of its branches it is on. A turn
+is refused when the agent's worktree holds a nested repository (a submodule's is fine), a
 FIFO or device file, or a folder that can't be listed: git would stall on
 it. Use mdkg for tasks, leases and mail, and ask the configured `reports_to`
 actor for decisions or missing context, including when a needed action is
@@ -214,16 +230,20 @@ undo preserves other edits to `.gitignore`. If a saved undo copy is lost,
 restore the exact pre-install bytes and rerun a writing install to recreate
 it (up to 16 MiB); dry runs repair nothing. See
 [doctor and undo](git-graph.md#doctor-and-undo) for recovery choices and
-[install residuals](git-graph.md#limits-at-071) before migrating an old graph
+the install residuals in the limits section of
+[Git and the graph ref](git-graph.md) before migrating an old graph
 checkout.
 
-In 0.7.1, install's read-only ignore check is conservative: a negation in
-`.gitignore` or `info/exclude` can refuse a new projection even when the
-real install's later positive rule in that same file would override it.
-The diagnostic names the matching rule; adjust that rule before retrying.
-Real installs and dry runs check before graph preparation or projection
-publication. A preview that preserves the full ignore-file ordering is
-deferred to 0.7.2. The [graph setup fixtures](../crates/mdkg-cli/tests/graph_setups.rs)
+Install's read-only ignore check is conservative: it asks git's own
+`check-ignore` about each planned file, with the lines install would add
+in a private probe file read as `core.excludesFile`, which git ranks
+below `.gitignore` and `info/exclude`. So a negation in `.gitignore` or
+`info/exclude` can refuse a new projection even when the real install's
+later positive rule in that same file would override it. The diagnostic
+names the matching rule; adjust that rule before retrying. Real installs
+and dry runs check before graph preparation or projection publication. A
+preview that keeps each file's own line order is not yet built. The
+[graph setup fixtures](../crates/mdkg-cli/tests/graph_setups.rs)
 cover these refusals and the state they preserve.
 
 When an existing graph checkout would fast-forward across a change to
@@ -237,8 +257,8 @@ previously installed hooks: even a plain install keeps their opt-in,
 including when a config edit temporarily omits their projection. Only an
 explicit `--disable hooks:<name>` excludes that hook from this check.
 This keeps the ignore check and the hook write on the same checkout
-contents. Dry runs make the same refusal; checking prospective checkout
-contents is deferred to 0.7.2.
+contents. Dry runs make the same refusal; checking the contents the
+fast-forward would bring, instead of refusing, is not yet built.
 
 `mdkg init` enables no projections; the agents' files are projections you
 enable (`mdkg install --enable agents-md,mcp:claude,…`), listed in
@@ -278,9 +298,13 @@ cover both roles on fresh and resumed launches; the
 [fake OpenCode turn test](../crates/mdkg-run/tests/turn.rs) checks the config
 that reaches a worker.
 
-An explicit `--allow` adds your own Claude rule; mdkg supplies no default
-worker grants. To give a worker mdkg commands, prefer its mdkg MCP server.
-To allow the binary itself, name each subcommand, as in `Bash(mdkg validate *)`.
+Your own Claude rules come from the definition's `allow` field, an array
+of rule strings such as `["Bash(npm test *)"]`; mdkg supplies no default
+worker grants. No `agents add`, `edit` or `up` flag sets it: write it in
+the definition file, or in a complete definition you pass with `agents
+edit <name> --file <path>`. `agents edit <name> --unset allow` removes it.
+To give a worker mdkg commands, prefer its mdkg MCP server. To allow the
+binary itself, name each subcommand, as in `Bash(mdkg validate *)`.
 
 Some explicit rules are never passed on, since they could admit mdkg's
 `abandon` or `auth` past a direct command refusal:
@@ -290,7 +314,8 @@ Some explicit rules are never passed on, since they could admit mdkg's
 - `Bash` alone, or a pattern as the command (`Bash(*)`);
 - a command the rule reader can't read (an unbalanced quote, a backslash,
   a letter outside ASCII, `$'…'`, a backtick, `X=1 mdkg`);
-- several rules in one `--allow`.
+- several rules in one `allow` entry (a `(`, `)` or `,` inside its
+  parentheses, as in `Read,Bash(…)`): give each rule its own entry.
 
 The binary named by `--binary` counts as mdkg by its file name, in any
 case. The turn and `agents status` name each dropped rule and say what to
@@ -408,12 +433,19 @@ harness's sandbox off says so through the agent's `sandbox` and
 `approvals` overrides, set by the operator; mdkg never infers it.
 
 Codex workers in linked worktrees receive native `--add-dir` options for
-their own verified Git administration folder and the clone's `objects`,
-`refs` and `logs` folders. The common Git directory itself is never added:
+their own verified Git administration folder, the clone's `objects`,
+`refs` and `logs` folders, and two files by their exact paths:
+`packed-refs` and `packed-refs.lock`, which git locks and rewrites when it
+deletes a ref (as it does after every commit). A file that exists is
+added on every platform. A missing one, which git creates (the lock almost
+always is), is added only on macOS, whose sandbox takes a path that doesn't
+exist yet; elsewhere it isn't, since a missing writable root might fail
+the turn's sandbox setup. Neither is added when a symlink or a folder
+stands in its place. The common Git directory itself is never added:
 its config, hooks, coordinator store and other lanes' administration folders
 remain outside these roots. Workers in the main checkout get no added roots;
-config, packed-refs, garbage collection and other rare Git writes escalate
-under the operator's authority. These parent `exec` options
+config, garbage collection and other rare Git writes escalate under the
+operator's authority. These parent `exec` options
 precede `resume` on resumed turns too; they add to the user's writable
 roots without reading or replacing that configuration. Reviewers receive
 no added roots. A sandbox that still refuses a Git write needs escalation
@@ -494,7 +526,9 @@ retained unread mail and a successful worker launch with a fake OpenCode.
 - **The fallback key is within reach.** With `auth.api_key_fallback` on,
   treat the Keychain key as reachable by workers. Keep it off unless you
   need it.
-- **Isolation needs a sandbox,** which 0.7.0 doesn't provide.
+- **Isolation needs a sandbox,** which mdkg doesn't provide. The
+  [launch wrapper](#the-launch-wrapper-runwrapper) (`run.wrapper`) runs each
+  turn's harness under an outside isolation layer you supply.
 
 ## Delegated approvals
 
@@ -628,8 +662,9 @@ the two lists add up:
 launcher's environment when the turn starts, and an entry with `=` in it
 is refused (unquoted, in case it holds a secret). A name ending in `*` is
 a prefix, which never admits a credential-shaped name (one holding
-`TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `AUTH` or `API_KEY`,
-or ending in `_KEY`); name such a variable exactly to pass it. Provider
+`TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `AUTH`, `API_KEY`
+or `_KEY_`, or ending in `_KEY`, in any case); name such a variable
+exactly to pass it. Provider
 keys, host-session variables and the launcher's own pins are refused:
 nothing passes them.
 
@@ -708,6 +743,34 @@ Claude the hint also names the limit and when it resets. The turn's
 hint and `agents status` say `subscription limit reached; mdkg agents
 use-key <agent> bills your API key for its next turn`. A turn is never
 re-run within itself.
+
+Such a turn's receipt error is `run.limit_reached`, not
+`run.agent_failed`, and its fault names the limit: the login, window
+(`five_hour`, `weekly`, or the harness's own name), `used_pct` and
+`reset_at`, each null when the harness didn't say. The fault's first copy
+also appends a `limit.reached` record to the coordination log. Every
+turn's `usage` event carries the same `limit` reading, or `limit: null`
+with a `limit_reason` when the harness reports none: Claude reports one
+with its `rate_limit_event`; Codex (run without `--json`) and OpenCode
+report none. The launcher keeps each login's last reading, and
+`agents status` shows it (`limits` in `--json`), one per harness the
+agents use, null with a reason before any is kept. The reading comes only
+from the turn's output, never from a harness's credentials or files.
+
+Every failed turn's receipt (`result.cause`) and its `turn_ended`
+lifecycle event (`cause`, in `agents events`) name its class, so a
+supervisor or a person can act by cause: `cap` (the usage limit or a
+quota), `context` (past the model's context limit), `oom` (out of memory,
+or a harness killed by SIGKILL that nothing of mdkg's sent), `network`,
+`provider_5xx` (a server error, overload, capacity or throttling),
+`timeout` (the turn's `timeout`, or a request that timed out), `tool` (a
+tool call refused), `auth` (not signed in, or credentials refused),
+`stopped` (a stop or a signal to mdkg) or `unknown`. The class comes
+first from what the launcher saw itself, then from the harness's own
+final error by a table per harness (Claude's error result, Codex's final
+error line, OpenCode's error event), never from transcript text, and it
+is a word, never a message. `network`, `provider_5xx` and `timeout` are
+the transient ones.
 
 A Claude error result with HTTP 429 that names no limit (no limit wording,
 no rejected `rate_limit_event`) is the provider throttling requests, not
@@ -804,16 +867,19 @@ For real isolation, run agents in a sandbox or a separate account.
 
 ## Harness memory
 
-Each harness keeps its own memory features: Claude Code's CLAUDE.md files
-and auto memory, Codex's `AGENTS.md` files and memories, OpenCode's rules.
-mdkg leaves them on and doesn't read or write them for you.
+mdkg works with each harness's memory on or off. The choice is yours in
+each harness's settings.
 
-The canonical copy is mdkg's graph. A fact that has to outlast one
-harness's session, or reach an agent on another harness, goes in a node:
-a decision in a `dec-*` node, progress in the task's body, a finding in
-the task that it affects. A harness's own memory is a working copy.
-Another harness doesn't find it by itself, and a fresh session or a new
-machine may not have it.
+Keep durable project knowledge in the mdkg graph so agents can find it
+across sessions and harnesses. Record decisions in `dec-*` nodes and put
+progress and findings in the tasks they affect.
+
+For rulings and working practices agents need at session start, use
+`mdkg context pin` to select committed graph nodes and `mdkg context show`
+to see the current session context. With the `agents-md` projection enabled,
+pinning and unpinning also update the session context block in your checkout's
+`AGENTS.md` unless you're working directly in the shared graph checkout. See
+[Session context](#session-context).
 
 The rule: a harness finds only its own memory and instruction files, not
 another harness's. Each harness's private files are its own: `CLAUDE.md`,
@@ -843,6 +909,74 @@ or `CLAUDE.local.md`. What mdkg sets on each turn it launches:
 - **Codex:** nothing. It reads `AGENTS.override.md`, `AGENTS.md` and only
   the fallback names that your own Codex config lists, never `CLAUDE.md`
   by default.
+
+## Session context
+
+The rulings and working practices every session starts with are an
+explicit, ordered list of pinned committed nodes in the project config's
+`context.session`, never "all accepted decisions" and never the local
+ledger. With no `context.session` there's nothing: `context show` prints
+nothing, and AGENTS.md is left byte for byte.
+
+```json
+"context": {"session": {
+  "max_bytes": 8192,
+  "pins": [
+    {"id": "dec-…", "by": "human:alice", "since": "2026-11-24", "permanent": true},
+    {"id": "dec-…", "by": "human:alice", "since": "2026-11-24", "until": "2026-11-25"},
+    {"id": "rule-…", "by": "orchestrator", "since": "2026-11-20", "permanent": true}
+  ]}}
+```
+
+- `mdkg context pin <id> --by <who> --until <date>` (or `--permanent`)
+  pins a committed node of this graph. Every pin needs exactly one explicit
+  lifetime. Use `--until` for a temporary pin that stays in force through
+  the specified UTC date, or `--permanent` for a standing pin. The pin is
+  committed as `config set` commits the config.
+- A pin `--by human:<name>` stands as that person's ruling, so it's
+  recorded as `entry decide --for` records one: by their coordinator (an
+  agent the committed definitions report to), outside every agent's
+  turn, with their words (`--ruling "<their words>"`, kept in the
+  commit's message). An agent's own practice pins `--by` itself.
+- `mdkg context unpin <id>` removes one; a person's pin is removed as
+  it was pinned, by their coordinator with `--ruling`, outside every
+  turn. Unpinning a pin already gone changes nothing and rewrites the
+  block, so a retry finishes a change.
+- The pins change only through `context pin` and `unpin`: `config set`
+  and `config unset` refuse `context`, `context.session` and
+  `context.session.pins` (`context.pins_by_command`), and keep
+  `context.session.max_bytes` and `context.session.command` settable.
+- `mdkg context show` (also the `context_show` MCP tool, `GET
+  /v1/graphs/{graph_id}/context`, and the `context.show` operation in
+  process) prints the render: Rulings (pins `by` a `human:*`) and
+  Working practices (the rest), one line each: since, node id, `until
+  <date>` or `permanent`, title. It reads the committed graph from git's
+  objects in-process (the graph ref's tip, or the graph checkout's
+  HEAD; never an uncommitted edit or a linked folder), opens no store,
+  starts no process and works with `--read-only`. Pin and unpin are
+  local: they have no HTTP route.
+- An expired pin isn't rendered. A pin whose node is missing, a decision
+  not accepted, or superseded renders as a stale-pin line, and `doctor`
+  fails until it's unpinned, in either graph mode.
+- `max_bytes` (default 8192, at least 1024) bounds the render. A pin that
+  would go over it is refused; a read over it leaves whole lines out,
+  says how many, and stays within it (`context show --json` lists every
+  pin and its state).
+- Refusals (no lifetime, a past date, over the limit, a node of another
+  graph, not committed or stale, a person's pin not recorded as their
+  ruling, a broken AGENTS.md block) are decided before anything is
+  opened, and write nothing: no commit, no file, no coordinator store.
+
+When the `agents-md` projection is on, `pin` and `unpin` also rewrite the
+`mdkg:context:start` block of AGENTS.md in the checkout they're
+run from, as `install` writes its own block: from the newest committed
+config, under a lock in the checkout's git folder, so of two changes the
+block ends at the later one's. The rest of the file is kept byte for byte,
+a second run changes nothing, and you commit it with your work. In the
+shared graph checkout the block is left alone. Each line shows its
+lifetime, so a line past its date is visibly stale until the next pin or
+unpin rewrites the block; `doctor` warns about an expired pin and about a
+block that isn't the render.
 
 ## Inspecting configuration
 
@@ -890,11 +1024,13 @@ If the selected root has no `.mdkg` directory, the command shows defaults and
 user settings only. It warns about an ancestor project rather than importing
 it; an incomplete or unreadable `.mdkg` directory is an error.
 
-This display does not validate every setting for execution. In 0.7.0,
+This display does not validate every setting for execution. At 0.7.5,
 `agents up` and `agents status` apply user and machine-local overrides to
 named `.mdkg/agents/<name>.json` definitions and orchestration settings.
 Optional `agents.defaults` and overrides for names without a definition file
-are ignored; project defaults still apply. Projections remain project-only.
+are ignored; project defaults still apply. `config show` warns about them
+in words that still name 0.7.0 ("not applied in 0.7.0"); the limit holds
+in 0.7.5. Projections remain project-only.
 An agent's authority fields (`role`, `reports_to`, `protect`, `placement`,
 `follow`, `cwd`, `worktree`, `base`, and since 0.7.2 its `policy.env`)
 come only from the committed graph: a user or machine-local layer that
@@ -955,8 +1091,8 @@ A read-shaped command can maintain local state:
 - `search`, `pack --query` and `index status` sync the derived cache in
   `<git common dir>/mdkg/index/`; `index rebuild` rebuilds it deliberately.
   When that cache can't be written, these reads build it in memory for the
-  command and warn. At 0.7.1 `list` and `show` build their graph in memory
-  instead of updating this derived cache, but when a coordinator store exists
+  command and warn. `list` and `show` build their graph in memory and never
+  create or update this derived cache, but when a coordinator store exists
   they still open it read/write, as other coordinator-backed reads do.
 - `msg inbox`, `msg wait` and `msg thread` mark the messages they list as
   **shown**, not acked, and delete bodies whose retention is over. Pass
@@ -982,16 +1118,23 @@ For a viewer who must not change mail state, use the CLI's `--no-mark` and
 don't ack. A person who wants mail across mailboxes (every open fault or
 review request, say) reads `msg list --as human:<name> --kind ...`: it
 opens the store read-only, so it acks, marks and purges nothing, and it
-is refused inside an agent's turn. See [mail across
+is refused inside an agent's turn. An agent finds a message it sent (its
+own handoff, say) with `msg list --mine --kind handoff`, or the MCP
+`mail_sent` tool, newest first and inside its turn. See [mail across
 mailboxes](api.md#mail-across-mailboxes-072).
 
 A reader that delivers only some of what it read marks exactly those
 messages with `msg inbox --mark-shown <seq>/<digest>/<id>,...` (each as
-the `--no-mark` listing showed it), and lists nothing. A turn's lead read
-uses it: `msg inbox --from <reports_to> --no-mark --limit 1` finds the
-oldest mail from the agent's `reports_to` anywhere in its mailbox, and
-marking only what the turn delivers keeps `ack --through` from acking the
-mail it passed.
+the `--no-mark` listing showed it), and lists nothing. A digest turn
+uses it: it reads every page of its unacked mail with `msg inbox
+--no-mark` (`--after <cursor>` from the second page on) and marks only
+the messages it delivers, which keeps `ack --through` from acking the
+mail it passed. A batch turn reads with `msg inbox --limit <n>`, and
+`--after <cursor>` for a later page. No read filters by sender. A batch
+turn orders the mail it loaded in memory and picks its one conversation
+from it; a digest turn picks none and sends what it read from every page,
+grouped, as far as its budget allows (see [mail
+order](#waking-agents-agents-up-and-the-turn-policy)).
 
 ### Reading with `--read-only`
 
@@ -1000,20 +1143,57 @@ coordinator store, for a live view or any reader that must not change it:
 
 ```sh
 mdkg --read-only status --json
+mdkg --read-only show <id> --json
+mdkg --read-only search <words> --json
+mdkg --read-only goal next <goal> --json
+mdkg --read-only context show
 mdkg --read-only msg inbox --as <actor> --json
 mdkg --read-only msg thread <id> --json
 ```
 
 - The store is opened read-only: never created, upgraded, recovered from a
   crash or checkpointed, and the blob digest cache beside it is only read.
-  SQLite may still create an empty WAL file or update its shared-memory
-  index (`coord.sqlite-shm`); neither holds store content.
+  It reads a live store, one an mdkg process (a supervisor, `serve` or an
+  MCP server) holds open, so its `coord.sqlite-wal` and `coord.sqlite-shm`
+  files exist. The read creates no file there; SQLite only updates its
+  reader marks in the existing `-shm`, which holds no store content. A
+  writer committing at the same time never waits on the read, and each
+  read sees whole commits.
+- A store no process holds has no side files (the last one to close it
+  removes them), and SQLite can't read it without creating them. The read
+  is refused with `store.read_would_create` (exit 1) and nothing is read
+  or created: run it while mdkg is running in the repository, or without
+  `--read-only`. If the last holder closes the store between the check and
+  the open, the read goes on, leaves the new side files in place and
+  reports each as a `store.side_file_created` warning.
+- `show`, `list` and `search` are reports: on a store they
+  can't read without writing (one no process holds, or one that needs an
+  upgrade or crash recovery) they skip the coordinator instead, with a
+  `store.read_only` warning that says why ("the coordinator was skipped,
+  so leases and states aren't shown: ..."), and still give the graph. Its
+  leases and states are then left out, never shown as empty. `goal next`
+  hands out work, so it refuses such a store rather than offer work without
+  its leases and review holds.
 - `status` reads as with `--no-observe`, and skips the shared-lease merge
   check (`git merge-tree` writes git objects), so its JSON has no
   `merge_conflicts`. An absent field there doesn't mean the branches merge
   cleanly. `msg inbox`, `msg wait` and `msg thread` read as with
   `--no-mark`.
-- Only `status`, `msg inbox`, `msg wait` and `msg thread` run with it. Every
+- `show`, `list`, `search` and `goal next` read the graph as they always
+  do, with leases, states and review holds read from the store
+  read-only. They write no derived index: `search` reads the one kept
+  under `<git common dir>/mdkg/index/` as it stands, never synced, and
+  when it's behind the graph a `store.read_only` warning says by how many
+  nodes (added, changed, removed), since the results may miss or misrank
+  them; `mdkg index status` without the flag brings it up to date. With
+  no index kept, or one a process has open, `search` builds one in memory
+  for the read and keeps nothing.
+- Only these reads run with it: `status`, `show`, `list`, `search`, `goal
+  next`, `msg inbox`, `msg wait`, `msg thread`, `context show`, `entry
+  standing`, `main contains`, `main receipt`, `main wave --dry-run`,
+  `agents status`, `holds --actor`, `msg pending`, `msg answered` and
+  `msg digest`. (The refusal's own list leaves out the last five, which
+  run all the same.) Every
   other command, `mcp` and `serve` included, is refused with
   `store.read_only` (exit 1) before it runs, so nothing else can change the
   store, the graph or git under the flag. Run those without `--read-only`.
@@ -1022,8 +1202,14 @@ mdkg --read-only msg thread <id> --json
   store yet are refused too, since only a write creates one; `status` there
   shows an empty coordinator.
 - It covers the coordinator store only. Other local state is as described
-  above: in ref mode, binding the graph can still refresh its cache under
-  `<git common dir>/mdkg/`.
+  above, except in ref mode, where a `--read-only` read writes nothing in
+  the clone either: the graph cache is read as it is, never refreshed, and
+  one behind the graph ref's tip (or holding hand edits or an unfinished
+  write) is read as it stands with a `store.read_only` warning saying how
+  far behind. With no cache yet, `show`, `list` and `search` read the
+  tip's graph from a private temporary folder they remove when done, and
+  `goal next` refuses. A pending graph write intent is reported in a
+  warning and left for a writer to replay.
 
 For a viewer with no filesystem write access, `config show` does not open
 the coordinator, and direct Git or file reads are safe. An MCP server
@@ -1044,6 +1230,26 @@ seconds. Add `--no-mark` when the caller is only watching for a wake and
 must leave the messages unshown. The command works with no `agents up`
 process running.
 
+A watch that runs in a loop should name itself, so a watch that stopped
+and is started again doesn't skip the mail that arrived in between:
+
+```sh
+mdkg msg wait --as <actor> --watch <name> --no-mark --json
+mdkg msg wait --as <actor> --watch <name> --after <cursor> --no-mark --json
+```
+
+A named watch reads one mailbox: your own, or the one `--mailbox` names.
+It never adds the roles you hold, so watch a role with its own watch
+(`--mailbox role:<name>`), which works only while you hold the role.
+The store keeps each named watch's position per actor, name, mailbox and
+filters, so watches that select different mail never share a position.
+Without `--after`, the wait resumes after the kept position (a new name
+starts at the first unacked message), and returns at once with whatever
+is pending there. With `--after`, the watcher says how far it got (the
+`cursor` of the page it handled), which is kept first. A watch that stops
+before saying so sees that page again rather than losing it. MCP's
+`inbox_wait` takes the same `watch` argument.
+
 ## Waking agents: `agents up` and the turn policy
 
 With no names given, `mdkg agents up` selects the headless agents named in
@@ -1058,12 +1264,36 @@ The supervisor wakes selected agents when mail reaches them or their channels.
 Codex sessions registered by trusted hooks use the receiver described below;
 other sessions you start yourself can wait with `msg wait` through MCP.
 
-A turn answers one conversation. From the page of unacked mail it loads,
-it chooses the oldest conversation from its `reports_to` actor first; if
-none is on that page, it chooses the oldest conversation on the page.
-The page limit defaults to 20 and can be set by the turn policy or `--limit`.
-Mail from `reports_to` behind a full page waits for a later turn; priority
-across the entire inbox is deferred to 0.7.2.
+A batch turn (the default shape) answers one conversation. It reads the
+first page of unacked mail; the page limit defaults to 20 and can be set
+by the turn policy or `--limit`. Mail no reply is for (a launcher's note,
+the agent's own post) is set aside and acked. If that sets aside the
+whole page and more mail is waiting, it reads the first page again, at
+most 10 times in all. If what's left has nothing to answer (the loop
+guard pauses every thread on it, or in a mail-triggered turn none of it
+wakes the agent), it reads the following pages one at a time (at the
+page limit in a mail-triggered turn, else 100 messages), setting aside
+the same way, until a page holds mail to answer or the mail runs
+out; this has no page-count bound, and it keeps at most the page limit
+of messages. It orders the mail it kept: the agent's `reports_to`
+actor's mail first, then each other sender by its newest message, and
+within each sender newest first, so a newer instruction is read before
+the one it supersedes. The turn answers the conversation of the first
+message in that order (in a mail-triggered turn, the first that wakes
+it): `reports_to`'s newest message there, or with none, the newest. It
+shows only that conversation's messages, fewer if the harness's prompt
+cap needs it; the rest wait for later turns. Mail from `reports_to`
+behind a full page of other mail to answer waits too: priority across
+the entire inbox is not yet built.
+
+A digest turn (the `digest` shape) doesn't pick a conversation. It
+reads the first page (at the page limit), sets aside the same way, then
+reads every later page, 100 messages at a time, until the mail runs
+out, leaving out threads the loop guard pauses. It delivers mail from
+every conversation it read, grouped by node or conversation (faults
+first, then the groups holding `reports_to`'s mail), as far as its
+budget allows; a message the budget leaves out, or shows only by its
+header, stays unacked for a later turn.
 
 ```sh
 mdkg --root .worktrees/graph agents add coder --harness claude --role worker --model sonnet
@@ -1090,8 +1320,8 @@ value. Sessions, turn counts and mail cursors stay local.
 
 When creating a worker's branch, the launcher chooses the committed definition's
 `base`, then `mainRef`, then the primary checkout's current branch. An invalid
-explicit `base` refuses. Starting from a done dependency is deferred to 0.7.2;
-0.7.1 does not select dependencies or give dependency merge notes.
+explicit `base` refuses. Starting from a done dependency is not yet built:
+0.7.5 does not select dependencies or give dependency merge notes.
 If no usable base exists, `run.no_base` explains the problem and suggests a
 first code commit or `git config mdkg.mainRef <ref>`. The saved local agent
 state records the chosen commit, source and ref as `work_base`. If the
@@ -1103,7 +1333,8 @@ In ref mode, when `mdkg.mainRef` or `$MDKG_MAIN_REF` names a resolvable code
 base, before each worker turn the launcher reports when its branch is behind
 that base, with a suggested merge command. If neither is configured, the
 checkout-branch fallback does not enable follow notes. The launcher never
-merges for the worker; `follow: "merge"` still gives notes in 0.7.2.
+merges for the worker; `follow: "merge"` is accepted but still gives
+notes in 0.7.5, and the note says to merge it yourself.
 `agents status --json` includes `code_base` with
 the ref and ahead/behind counts when both are available; `work_base` is in
 saved agent state, not the status response.
@@ -1113,23 +1344,88 @@ mail on every turn: mail bodies are untrusted data, so an agent acts on
 what they ask only as far as its instructions say.
 
 The policy is project `agents.defaults`, then the effective definition's
-`policy`, field by field over the 0.7.0 defaults:
+`policy`, field by field over the built-in defaults:
 
-| Field | 0.7.0 default | Also |
+| Field | Default | Also |
 |---|---|---|
 | `trigger` | `mail` | `manual`: use `agents up <name> --once` |
 | `shape` | `batch`: one run shows the unacked mail of one conversation, up to 20 (`{"kind": "batch", "max": 5}`), and replies once | `digest`: group unacked mail by node or conversation, with a 48 KiB target (`{"kind":"digest","budget":49152}`) |
-| `session` | `resume` | `agents up --fresh` starts over on each agent's first turn |
+| `session` | `fresh-per-task`: a turn resumes the agent's session unless it begins on a task that session hasn't worked, which starts a fresh one (below) | `resume`: every turn resumes, across tasks. `agents up --fresh` starts over on each agent's first turn either way |
 | `loop_guard` | 10 automatic turns per thread per hour | `{"turns": 4, "window_secs": 1800}`, or `false` |
 | `concurrency` | unset: no cap | a number caps the turns `agents up` runs at once (the smallest set) |
 | `timeout` | unset | seconds per turn |
-| `retry` | `none`: a failed turn's mail stays unacked until the next mail | |
+| `retry` | `backoff`: a failed turn's mail stays unacked, and by the turn's cause it runs again on a schedule (below) | `{"kind": "backoff", "delays_secs": [60, 300, 900], "every_secs": 1800}`; `none`: the mail waits for the next mail |
 | `budget` | unset | |
 
 Every field also takes `{"kind": …}` with settings, so later options
-(`schedule`, `until-done`, `fresh-each-turn`, `backoff`, budgets) can be
+(`schedule`, `until-done`, `fresh-each-turn`, `escalate`, budgets) can be
 written now: `agents status` reads them, and `agents up` refuses them
 until a release runs them.
+
+With `session: fresh-per-task`, the default, each new task starts in a
+fresh harness session, for Claude, Codex and OpenCode alike, so a worker
+never carries one task's conversation into the next. A turn begins on the
+task nodes (tasks, bugs, spikes, tests and checkpoints) the agent holds
+leases on, and those named (`msg send --node`) by the mail it's shown from
+its `reports_to`. When one of them isn't among the tasks its current
+session has worked, the saved session is set aside and the harness starts
+a new one, as on a first turn. The tasks a session has worked are kept
+with its id in the agent's local state. A session an older build started
+counts as working the tasks the agent holds. A person's `run` always
+resumes. To keep one session across tasks, set `"policy": {"session":
+"resume"}` in the agent's definition.
+
+Each turn's index line records how its session started (`session_start`),
+and `agents status` shows it on the agent's current and last turn:
+`resumed`, or a fresh session for `new_task`, `rotation` (`--fresh`),
+`capacity` (the recovery below) or `first_turn` (no session to resume).
+
+With `retry: backoff`, the default, a failed turn's mail stays unacked, and
+its cause (`result.cause` in its receipt) decides whether the agent runs
+again without new mail:
+
+- `network`, `provider_5xx` and `timeout` back off: after 1, 5 and 15
+  minutes (`delays_secs`), then every 30 (`every_secs`). A turn that
+  succeeds starts the schedule over.
+- `cap` waits until the login's limit resets, when its last reading said
+  when (`agents status`), else backs off on the same schedule.
+- `context` and `oom` run once more, told to narrow the turn's scope. A
+  second such failure records `needs_person` and doesn't retry.
+- `auth`, `stopped`, `tool` and `unknown` never retry on their own: the
+  next mail or a person runs the agent, as with `retry: none`.
+
+Retries for a provider's trouble (`network`, `provider_5xx`, `timeout`,
+`cap`) are spaced per login, across supervisors. When one comes due, one
+agent on that login probes the provider while the others wait, and once
+the probe's turn succeeds the waiting agents start spread over a minute,
+each taking the next start time when it next looks, so no two start
+together however late they look, and each still within its supervisor's
+`concurrency`. A failed probe
+lets the next agent that comes due probe instead, and a probe that hasn't
+ended in 30 minutes is replaced. Only agents waiting when a probe succeeds
+are released by it; an agent whose retry ends another way (newer mail ran
+its turn, or its mail was answered) leaves its login's gate, so the next
+outage's waiters wait for a new probe. Each login's state is a small file under
+`<git common dir>/mdkg/run/retry/`; a waiting agent reads it once a minute.
+
+Each plan is a lifecycle event in `agents events`: `retry_scheduled`, with
+the cause, `retry_at_ms` and a `reason` that is the cause or
+`narrow_scope`; or `needs_person`. Newer mail still runs the agent at once,
+and that turn counts as the retry. A due retry is a deadline on the wait
+for mail the supervisor already makes, so an agent with no failed turn
+waiting runs nothing extra. The schedule counts from the failure, and a
+failed turn also pauses the agent for 30 seconds, doubling to five
+minutes, before newer mail can run it, so a retry runs at the later of
+the two. A pending retry is kept in a small file per agent under
+`<git common dir>/mdkg/run/retry-pending/`, so a supervisor that restarts
+(a definition change, `agents up` again) keeps its time, cause and login
+gate: a usage limit's retry still waits for the reset. `agents up --once`
+doesn't retry.
+
+To set it per machine, override an agent's `policy.retry` in
+`<git common dir>/mdkg/config.local.json` (`{"agents": {"<name>":
+{"policy": {"retry": "none"}}}}`), which applies to agents with a
+definition file. That file's `agents.defaults` isn't read for policy.
 
 Use `agents add <name> --delivery digest` or `agents edit <name> --delivery
 digest` to select digest delivery. `--delivery batch` restores the default;
@@ -1154,6 +1450,19 @@ A separate manual `mdkg agents up <agent> --once` also needs that ownership.
 `--limit`, `--timeout`, `--keep-logs`, `--fresh` and `--binary` apply to
 turn execution. JSON output is one `mdkg.agents.up.v1` event per line;
 turn details are under `data.turn`.
+
+A spawn-rate guard stops a supervisor whose agent loop starts child
+processes (the mail CLI, git, the harness) without end. The children an
+mdkg CLI child starts in turn (its git) count too; the harness's own
+processes don't. Each agent's thread may start at most 300 a second and
+3000 a minute, measured over at least the window's length, so a turn's
+start (about two hundred processes in a few seconds) passes and a loop
+that spins (hundreds a second, without end) doesn't. Past either limit the
+supervisor writes a line naming the guard to stderr, ends every agent at
+its next loop boundary and fails with `run.spawn_guard` (exit 4).
+`MDKG_SPAWN_LIMIT=<per_second>/<per_minute>` in the supervisor's
+environment sets the limits; `0` turns the guard off, and a malformed value
+is refused before any agent starts.
 
 ### Durable supervisor progress
 
@@ -1194,10 +1503,15 @@ interruption and thread-only recovery.
 
 ### Reloads, restarts and stopping
 
-A long-running `agents up` (without `--once`) checks local files every two
-seconds for three things, and on any of them stops starting new turns, lets every
-running turn or queue dispatch finish, then re-execs itself with the same
-arguments:
+A long-running `agents up` (without `--once`) checks for three things
+before it admits each turn, and on any of them stops starting new turns, lets
+every running turn or queue dispatch finish, then re-execs itself with the
+same arguments. An idle supervisor doesn't look on a timer: it acts on a
+change before it admits its next turn. There is no `agents restart`; to
+make an idle supervisor pick up a change now, drain its agents (`agents
+stop <agent>… --drain`) and run `agents up` again. A machine that wants an
+idle supervisor to notice sooner sets `MDKG_RELOAD_LOOK_MS` (at least 100),
+and the supervisor then also looks that often:
 
 - **A committed definition change:** a selected agent's
   `.mdkg/agents/<name>.json`, or `.mdkg/config.json`, changed at the
@@ -1212,14 +1526,47 @@ arguments:
   re-execs the new one. Otherwise it stops once with `coord.store_failed`
   and the hint to start the newer build, instead of failing every turn.
 
-Idle mail waits keep one CLI child alive for the requested timeout (600
-seconds by default, with a 30-second minimum under supervision), including
-workers and reviewers waiting for a request.
-The supervisor checks stop and drain locally while that child waits and
-cancels and reaps it within about one second. Unchanged repository config,
-refs and worktree registrations skip full Git reload reads. Full authority
-read attempts run at most once per 30 seconds, including after unrelated ref
-updates or a failed read. Committed definition changes reload on the next
+An idle agent starts no process and takes no timed wake. Its supervisor
+waits for mail in its own process, including workers and reviewers waiting
+for a request, until mail comes, a stop, or a retry or cooldown it set
+comes due. `agents up --wait <seconds>` ends each idle wait after that long
+instead (at least 30 under supervision). It looks at the coordinator store
+read-only, through a connection it keeps, only when the store's doorbell
+rings. A writer that couldn't ring (a sandbox that refuses the send, or a
+build too old to ring) is caught when the turn it ran in ends: the
+supervisor rings every waiter of the store then. A machine with writers
+outside any turn that can't ring sets `MDKG_WAKE_SAFETY_MS`, and every
+wait also looks that often. The doorbell rings an agent's wait only for a commit that
+delivers mail to that agent or to a role it holds, or may otherwise show
+it mail (taking a role, a write the store can't attribute); lease renewals,
+other agents' mail, acks and ledger entries don't ring it. `msg wait` rings
+the same way for the mailbox it reads; `msg watch` hears every commit. A look
+that finds nothing new costs one `PRAGMA data_version`. If the doorbell can't be armed (a sandbox that refuses
+the socket, or a writer too old to ring), the wait says so once and looks
+once a second instead, still without a process. A look that wakes the agent
+marks nothing shown: the turn's own inbox read does that. A loop guard's
+cooldown cuts the 30-second minimum short, so a paused thread resumes within
+about a second of its cooldown's end, for workers and receivers alike.
+
+The supervisor looks through the mdkg CLI instead (`msg wait --no-mark
+--timeout 0`, at most once every 2 seconds) only when `MDKG_RUN_MDKG` names
+another mdkg as the mail transport, and for a store this build can't read
+in place: one to upgrade, or one with a journal to recover. A store a newer
+build moved before this supervisor started gets a CLI look, and the reload
+check before it, at most once per safety poll (`MDKG_WAKE_SAFETY_MS`, or
+30 seconds without it) for each agent, however often the doorbell rings.
+The first such look says so once on the supervisor's log, naming the
+store's version and this build's, and `agents status` lists it under the
+supervisor's build warnings. A store a newer build moves while it runs
+stops the supervisor at once, to re-exec as described above.
+The supervisor checks stop and drain locally while it waits and ends the
+wait within about one second. A full Git reload read runs only when the
+files that choose the graph authority change: the ref (or HEAD) it
+follows, resolved from Git's own files, and the repository config and
+worktree registration. A commit on an unrelated branch starts no read,
+except in a reftable repository, where any ref change does.
+Full authority read attempts run at most once per 30 seconds, including
+after a failed read. Committed definition changes reload on the next
 permitted read. Before admitting each headless turn, the supervisor also
 checks all three now, without that spacing. Mail that arrives just after
 `agents edit` (a new harness, model or instructions) therefore doesn't
@@ -1257,6 +1604,65 @@ usual. A watch the re-exec can't continue (a definition `agents up`
 refuses, or an agent no longer selected) is finished, so starting again
 needs no `agents resume`. Claude, Codex and OpenCode agents restart the
 same way.
+
+A graph writer holds the graph-write lock from its first read to its
+last write, and while it commits (another `mdkg` command, or a tool
+rewriting agent definitions) it leaves the graph checkout frozen for a
+moment: Git's index lock, staged files. A supervisor that starts or
+re-execs while the lock is held, or the checkout frozen, waits for the
+writer, up to `coordination.agents.sync_lock_wait_s` seconds (a whole
+number from 0 to 600; 30 when unset; `config set` doesn't know this key,
+so write it into `.mdkg/config.json` by hand and commit it: `validate`
+accepts it, and `config show` lists it once it's committed), checking
+again each time the writer
+lets go of the lock. Once it may go on, it reads the committed definitions
+and config again, so it runs what the writer committed. At the bound a
+clean checkout goes ahead though the lock is still held, and a frozen one
+is refused with exit 4. Nothing waits or polls unless a start found the
+lock held or Git's index lock present. Any other freeze (hidden index
+flags, a branch other than the graph's, tracked changes with neither
+lock, a wrong graph identity) is no writer's, and is refused at once with
+its repair diagnostic, before the config is read. The wait is a `sync_waited` lifecycle
+event (`reason`: the seconds waited) and the `sync_wait` on the agent's
+`supervisor` in `agents status`. A re-exec that reaches the bound records `sync_failed` (`reason`:
+the freeze's code) and marks its supervisor record, which `agents status`
+then shows as `stale` with `sync_wait.outcome` `failed`; start it again
+once the checkout is clean. A first `agents up` that reaches the bound has
+no supervisor yet, so its own error says why. Ref mode never waits here:
+it has no graph checkout to freeze.
+
+An agent that holds a lease on a graph node (its task) when its supervisor
+re-execs resumes its work without waiting for new mail. The new process
+decides once per agent, as its watch starts, from one read of the agent's
+leases in the coordinator store; a read that fails is tried again at its
+next looks at its mail, up to five reads in all, after which it waits for
+mail. If the agent's first look at its mail finds none waiting, it runs
+one turn whose prompt says why the supervisor restarted and names the
+nodes the agent holds; mail that is waiting starts its own turn instead,
+and a note or notice that doesn't wake the agent stays out of the resumed
+turn. A turn that can't start yet (another holds the agent's turn) keeps
+the resume for the next try. The resumed turn's index line and its `turn_started`
+lifecycle event carry `resumed_after_restart` (the event as its `reason`),
+and `agents status` shows it as `cause` on the agent's current and last
+turn (`null` for a turn that mail or a person started), and on the running
+turn's line in its text. It resumes the session that worked the task, as
+`session_start` shows. An agent with no node lease waits for mail, as before, and an agent that
+`agents stop` drained is left out of the re-exec, so it never resumes.
+Nothing new runs while an agent is idle.
+
+A supervised turn that ends holding a task it didn't hold when it began
+(a worker that finishes one task and claims its next) starts the agent's
+next turn at once, with no new mail: the supervisor reads the agent's
+leases as the turn begins and ends, one in-process coordinator read each,
+and the turn's end is the trigger, so nothing waits or polls. Its prompt
+names the claimed tasks, and under the default `fresh-per-task` session
+policy it starts in a fresh session. One claim queues one turn: mail that
+arrives first starts its own turn instead, and a turn that claims nothing
+queues nothing. The turn carries `claimed_task` where a resumed one carries
+`resumed_after_restart`: in its index line, its `turn_started` event's
+`reason`, and `cause` in `agents status`. A one-pass `agents up --once`
+still runs one turn per agent: the next pass, or a watch, starts the task
+when mail comes.
 
 For a headless agent with a definition file, each turn prompt names the
 commit that last changed it ("last committed in <sha>"), so you can match
@@ -1298,16 +1704,36 @@ default SIGTERM action.
 
 To stop one agent, or all of them, without signalling anything, use
 `agents stop <agent>… --drain` (or `--all --drain`) from any shell in the
-repository. It's the same drain as SIGTERM's, for each agent named: its
-supervisor finds the request at its next loop boundary, or within about a
-second while the agent waits for mail, lets a turn in flight run to its
-end (its own `timeout` still applies), finishes the agent's watch, gives up
-its progress lock, and marks it stopped. The supervisor keeps running its
+repository. It's the same drain as SIGTERM's, for each agent named: the
+request is saved first and then rings the supervisor, which wakes at once
+from a wait for mail or a backoff pause (or finds the request at its next
+loop boundary), lets a turn in flight run to its end (its own `timeout`
+still applies), finishes the agent's watch, gives up its progress lock,
+and marks it stopped. SIGTERM's handler only sets its flag and rings in
+the same way; the supervisor does the rest. A request whose supervisor
+ended before the agent stopped is honoured by the next `agents up`: the
+agent drains before any turn (a manual pass, `agents up <agent> --once`,
+skips it), and a line on stderr names who asked and when. Run `agents up`
+again to start it. If the request can't be taken over (its folder can't
+be written, or the supervisor couldn't register), the start is refused
+before any turn and the request is kept. The supervisor keeps running its
 other agents, and exits 0 once every agent it runs has stopped. A stopped
 agent can be started again with `agents up`, without `agents resume`,
 even while that supervisor still runs others, and a re-exec for a reload
-leaves it stopped. `--drain` is the only mode; `--now` is reserved and
-refused.
+leaves it stopped.
+
+`agents stop <agent>… --now` interrupts the turn in flight instead of
+waiting for it, for a turn that runs long while it holds leases others
+need. The supervisor sends the turn's harness SIGINT, and if the harness
+still runs 60 seconds later, SIGTERM to its whole process group. The turn
+is recorded as `stopped` (code `run.stopped`, cause `stopped`), not as a
+failed run, and is never retried. As at the end of every turn, the
+agent's path leases with no uncommitted changes are released (except
+those claimed in the last 30 minutes), and those with open work are kept;
+the turn's line on the supervisor's output names both. Then the agent
+drains as above. `--now` upgrades an earlier `--drain` request; give one
+mode, never both. Inside an agent's turn `--now` is refused: it would
+interrupt the turn that asks.
 
 Inside an agent's turn, `agents stop` may stop only that agent: naming
 another, or `--all`, is refused (`run.unsupported`), so a worker can't
@@ -1336,7 +1762,8 @@ re-exec, in `<git common dir>/mdkg/run/supervisors/` (internal; read it
 through `agents status`). The request is
 `<git common dir>/mdkg/run/stop/<agent>.json` and names that id. If the
 supervisor died before acting on it, the request stays, and the next
-`agents up` for the agent removes it, says so, and starts.
+`agents up` for the agent takes it over and drains the agent before any
+turn, as above; the `agents up` after that starts it.
 
 When an agent's progress is already held, `agents up` and
 `agents resume` name the last recorded holder's process ID, and say so
@@ -1354,7 +1781,10 @@ each agent:
   with threads the loop guard paused); an open set;
 - `supervisor`: `{supervisor_id, pid, started_at, build, state}`, where
   `state` is `running`, or `stale` for the last supervisor that ran it
-  when that process is gone; null when none ever did;
+  when that process is gone; null when none ever did. A supervisor whose
+  start met a graph writer mid-commit also has `sync_wait`: `{waited_s,
+  outcome, code}`, where `outcome` is `waited` (it then started) or
+  `failed` (it ended at the bound, with the freeze's `code`);
 - `current_turn`: `{turn_id, number, started_at, output_after}`, the turn
   running now, where `output_after` is the latest `seq` in its output
   journal; null when none. A turn runs until it has a receipt, an index end
@@ -1409,7 +1839,7 @@ turn; a synthesized `turn.ended`'s resumes with the next turn), a `time`, a
 | `text` | `{text}`, the agent's own output |
 | `tool.started` | `{class, name, call_id, summary}`; `class` is `edit`, `shell`, `read`, `mcp` or `other`; `call_id` is the harness's own id for the call (Claude's `tool_use` id; OpenCode's `callID`, else its tool part's `id`), or null |
 | `tool.ended` | `{class, name, call_id, ok}`: within one turn, a non-null `call_id` names the `tool.started` it ends; with a null one the pairing is unknown |
-| `usage` | `{input_tokens, output_tokens, cache_read_tokens, total_tokens, cost_usd}`, as the harness reports them |
+| `usage` | `{input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, cost_usd, session_cost_usd, session_total_tokens, session_id, breakdown, limit, limit_reason}`: this turn's own tokens and cost beside the session's running totals and id (see below) |
 | `status`, `error` | `{text}`, harness notices; a stderr line is a `status` |
 | `turn.ended` | `{outcome}`, plus `output_gone: true` when its journal was purged first |
 | `agent.state` | `{state}`, on an agent follow only; `turn` and `seq` are null |
@@ -1422,6 +1852,20 @@ gives text, tool parts and usage summed over its steps; Codex runs without
 footer as `usage`, and its `-o` reply as `text` once the harness exits,
 with no tool events. Output text is the agent's, untrusted, and on an
 API-key turn the redacted text the launcher wrote.
+
+A `usage` event's tokens and `cost_usd` are the turn's own. Claude's
+`total_cost_usd` and Codex's `tokens used` are their session's running
+totals, so `cost_usd` and `total_tokens` are the turn's share: the
+difference from the same session's total at the end of the agent's last
+turn (kept in the run folder's `usage/<agent>.json`), or a new session's
+whole total. The running totals themselves are `session_cost_usd` and
+`session_total_tokens`, and `session_id` names the session, so a reader
+needs no guess to see a new one. Every part is present; `breakdown` says
+for each whether it is `reported`, `derived` (a difference of running
+totals), `unreported` (the harness never gives it: null) or `unknown`
+(not given this turn, or a resumed session's earlier total wasn't kept:
+null). OpenCode's step counts and costs are already the turn's own; Codex
+gives only its token total.
 
 - **One turn** (`--turn`): its journal; with `--follow` it closes after
   the turn's `turn.ended`.
@@ -1457,7 +1901,8 @@ one `mdkg.agents.logs.v1` envelope, and nothing else is printed.
 newest first. Each has its `turn_id`, `number`, `started`, `ended` (null
 until its evidence records one), `state` (`running`, `ended` or
 `interrupted`), `outcome` (as `agents status` derives it; null while it
-runs) and `receipt`, its retained receipt's path, or null. A page holds at
+runs), `receipt`, its retained receipt's path, or null, and `usage`, the
+receipt's usage block, or null. A page holds at
 most `--limit` turns (default 50, at most 500); `next_before`, passed as
 `--before`, names the next, older page, and is null on the last one.
 `--turn <N>` gives turn N alone, or `api.unknown_resource` when the index
@@ -1482,6 +1927,13 @@ local settings. Added or retyped done nodes may already have been done.
 Unknown metadata stays unknown, and repository titles remain untrusted.
 These observations do not prove authorship, approval or task acceptance.
 
+Once the harness started, the receipt also carries a `usage` block: the
+turn's last `usage` event (its parts and `breakdown`, less the limit), plus
+`model` and `effort` (`breakdown` says `reported` when the harness's own
+output named it, `configured` when it comes from the agent's definition,
+or `unknown`), `started_at`, `ended_at` and `duration_ms` of the harness's
+run. The field is optional: a reader of the older receipt is unaffected.
+
 Collection has separate time and size limits for its phases. Missing history,
 large graphs or spans, malformed content and other collection failures are
 reported as unavailable or partial evidence, not empty completion lists.
@@ -1503,13 +1955,70 @@ record. These issues produce warnings without making the agent unrunnable.
 The [receipt fixtures](../crates/mdkg-cli/tests/receipts.rs) cover all three
 harnesses in both roles, failures, local retention and mailed summary previews.
 
-### Deferred beyond 0.7.1
+### Turn spans: `telemetry.otlp_file`
 
-`config set`, interactive receiver policy refresh, bounded mail previews
-of receipt evidence beyond the final summary, native Windows, macOS
-notarization, graph visualization and derived/CocoIndex search do not ship
-in 0.7.1. Networked serve is deferred to 0.7.2. Ref-based graph writes and
-the `mdkg-git` crate do ship; see [Git and the graph ref](git-graph.md).
+With `telemetry.otlp_file` set, `agents up` appends each turn to that
+file as OpenTelemetry spans, one line per turn in OTLP/JSON (an
+`ExportTraceServiceRequest`, as the OpenTelemetry Collector's file
+exporter writes and its file receiver reads). It is off by default. A
+relative path is under `<git common dir>/mdkg/run/`, and may not leave it
+or pass through a linked folder.
+
+- Your user config (`~/.config/mdkg/config.json`) may name any file, and
+  wins.
+- The committed `.mdkg/config.json` may name only a relative file. An
+  absolute one there makes `agents up` refuse to start, with the reason,
+  since every clone would write there.
+- The machine-local `config.local.json` is ignored with a warning: a turn
+  can write that file, and could otherwise aim the supervisor's appends
+  and renames at any file.
+
+```json
+{"telemetry": {"otlp_file": "telemetry/turns.jsonl"}}
+```
+
+`mdkg config set telemetry.otlp_file '"telemetry/turns.jsonl"'` sets
+it too (in the committed config), and refuses a value `agents up` would
+refuse or ignore.
+
+- The turn's span, `mdkg.turn`, runs from its journal's `turn.started` to
+  `turn.ended`. Its attributes are `mdkg.agent`, `mdkg.role`,
+  `mdkg.harness`, `mdkg.turn.id`, `mdkg.turn.number`, `mdkg.turn.outcome`,
+  `mdkg.turn.duration_ms` and `mdkg.session.id`. When the receipt has a
+  usage block, the span also carries `mdkg.model`, `mdkg.effort` and
+  `mdkg.usage.<part>` for each part that has a value. Every
+  `mdkg.usage.breakdown.<part>` is present, so a part without a value
+  still says why. A turn that failed, or never started its harness, has
+  status error.
+- Each tool call is a child span, `mdkg.tool <class>`, from `tool.started`
+  to `tool.ended`, with `mdkg.tool.class`, `mdkg.tool.name`, `mdkg.tool.ok`
+  and `mdkg.tool.duration_ms`. A call that never ended closes at the
+  turn's end, with `mdkg.tool.ended` false and no `ok`. Spans carry no
+  tool arguments, output, text or paths. Claude and OpenCode turns have
+  tool spans; a Codex turn is its turn span alone, since Codex reports no
+  tool events.
+- The trace id is the turn id's 32 hex digits.
+- The file isn't purged with the journals' last 3 turns. Before a line
+  would take it past `telemetry.otlp_rotate_bytes` (64 MiB by default), or
+  once the file is older than `telemetry.otlp_rotate_days` (7 days), it is
+  renamed `<file>.1`, replacing the one before. Appends and rotations
+  take turns under a lock on `<file>.lock`, so supervisors can share the
+  file, and a line a failed write left unfinished is ended before the next.
+  A turn's end waits at most 5 seconds for that lock; after that it skips
+  the turn's spans and warns.
+- A failed export warns and never changes the turn's result.
+
+### Not yet shipped
+
+`config set` and `config unset` ship (since 0.7.2), and so do ref-based
+graph writes and the `mdkg-git` crate; see [Git and the graph
+ref](git-graph.md). These are not yet built in 0.7.5: interactive receiver
+policy refresh (a running receiver keeps the policy it started with),
+bounded mail previews of receipt evidence beyond the final summary,
+native Windows builds, macOS notarization, graph visualization (there is
+no `mdkg viz`) and derived/CocoIndex search. Networked serve isn't built
+either: `serve` listens on a Unix socket and, with `--listen`, on
+loopback TCP only.
 
 ## Agent hooks: one router, built-in rules, harness adapters
 
@@ -1523,7 +2032,9 @@ actor and its kind, and the tool, classified as `edit`, `shell`, `read`,
 `mcp` or `other`, with what a shell command does with git), runs the rules
 for that event, and answers in the harness's format. `hook` is an alias of
 `hooks`, and 0.7.0's `hook <start|stop|wait|edit> --harness <h>` commands
-are aliases of the router for one release, with the same output; the
+are aliases of the router, with the same output. They are still there in
+0.7.5, and install's `hooks:claude` and `hooks:codex` projections still
+write them as their commands; the
 [router fixtures](../crates/mdkg-cli/tests/hook.rs) compare the two on all
 three harnesses.
 
@@ -1533,7 +2044,16 @@ three harnesses.
 | before a tool | `PreToolUse` | `PreToolUse` | `tool.execute.before` | `tool.before` |
 | stop | `Stop` | `Stop` | `session.execution.succeeded` | `turn.stop` |
 | idle wait | `idle` (the async Stop entry) | none | `idle` | `session.idle` |
-| git | | | | `pre-commit`, `pre-push`, `post-commit` (`--harness git`) |
+| git | | | | `pre-commit`, `pre-push`, `post-commit`, `pre-merge-commit`, `reference-transaction` (`--harness git`) |
+
+`hooks:git` installs only `pre-commit`, `pre-push` and `post-commit`; the
+router also takes `pre-merge-commit` and `reference-transaction`, but only
+if you route those git hooks to it yourself, passing git's arguments and
+input through: `mdkg hooks run --harness git --native <hook> -- "$@"`.
+`reference-transaction` needs both: its first argument is the
+transaction's state, and `git.graph_ref` checks only a `prepared` one,
+reading the updated refs from the hook's input, so a call without the
+state checks nothing and allows the update.
 
 The built-in rules, and who they apply to:
 
@@ -1543,17 +2063,20 @@ The built-in rules, and who they apply to:
 | `mail.stop` | `turn.stop` | agents | blocks once on new wake-worthy mail |
 | `mail.wake` | `session.idle` | agents | wakes an idle session on mail |
 | `lease.edit` | `tool.before`, an edit | agents | refuses an edit to an unleased file |
+| `task.fresh` | `tool.before` (an edit, or a git commit) | agents | refuses an edit to a task's node file, and a commit whose command, or whose `-F` message file, names the task in a `Task:` trailer, when the agent claimed the task in its running turn |
 | `lease.audit` | `turn.stop` | agents | blocks once per set of files changed without a lease |
 | `lease.done` | `turn.stop` | agents | blocks once while path leases are held after `done` |
 | `lease.staged` | `git.pre-commit` | agents; people | refuses an agent's commit of an unleased staged file (a link by its own path); warns a person |
 | `lease.committed` | `git.post-commit` | everyone | releases the path leases the commit settled, as `release --committed` does: only the leases of the actor the worktree is named after, with nothing uncommitted and touched by one of the worktree's own commits since the claim. It names what it released. It can't stop a commit, and if it fails, the leases lapse as before |
 | `git.protect` | `tool.before` (a git push), `git.pre-push` | agents | refuses a push to a protected branch, and any force push |
+| `git.graph_path` | `git.pre-commit`, `git.pre-merge-commit` | agents; people | in ref mode, refuses an agent's commit on a code branch that changes a graph-owned file, or commits a `.mdkg-edit/` copy; warns a person. A merge that keeps the main branch's graph files as they are passes, and so does a design node equal to the graph's |
+| `git.graph_ref` | `git.reference-transaction` | agents; people | refuses an agent's direct update of the graph ref (mdkg's own writes run git with hooks off); warns a person |
 | `secret.scan` | `tool.before` (a git commit or push), `git.pre-commit`, `git.pre-push` | everyone | refuses a credential-shaped string in what's committed or pushed, naming the commit and path but never the match, and refuses when the scan can't run. It uses the mail filter's detector, and reads every file as text, binary ones included. A file larger than 16 MiB isn't scanned: it passes with a warning that names it |
 
 Every rule is on by default, and the lease rules stay silent where the
-session has no mdkg actor's leases to check. The 0.7.0 projections still
-call the alias commands, which route through the same rules; the Claude
-and Codex PreToolUse entries now match the shell tool too (`Bash`), and
+session has no mdkg actor's leases to check. The Claude and Codex
+projections call the alias commands, which route through the same
+rules; their PreToolUse entries now match the shell tool too (`Bash`), and
 OpenCode's plugin routes its shell tool (`bash` in 2.1; `shell` in 2.2,
 whose built-in input repair renames a model's `bash` call to `shell`
 before any plugin sees it), so `git.protect` sees an
@@ -1719,6 +2242,21 @@ The 0.7.0 behaviours, now the mail and lease rules:
   isolation: a worker that runs code can still write anything. It costs
   one `mdkg` process per edit. Legacy commit-message files require leases
   like other files; there is no launcher control-file exemption.
+- **A task claimed in this turn** (`task.fresh`, and `coord.claimed_in_turn`
+  from `update --status`, `node save` and `done`): a task an agent claims during a
+  launcher's turn is worked in its next turn, which the supervisor starts
+  at once, in a fresh session, so no session goes on from other work into
+  a new task. Until then, an edit to the task's node file (in the
+  checkout, or in the store's work folder for `--work local`), a git
+  commit whose command or `-F` message file names it in a `Task:`
+  trailer, `update --status`, `node save` (which keeps the copy) and
+  `done` on it are refused with "claimed in this turn; your next turn
+  starts fresh on it". A claim counts as this turn's when it comes after
+  the turn lease (`run:<agent>`) that the launcher takes as the turn
+  begins; renewing a lease held from an earlier turn keeps it earlier. A
+  node the agent makes and claims in one turn waits too, as the next turn
+  starts on any task a turn claims. A person's shell has no turn lease,
+  so nothing is held back there.
 - **Leases after `done`** (`lease.done`): a stop is blocked once per `done` when the
   agent ran `mdkg done` in this session, holds no node's lease (no new
   task underway), and still holds leases on paths. It names how many and
@@ -1761,12 +2299,17 @@ needs another `mdkg install`. The folder it chains to is the
 (a global `~/.githooks` keeps running); install follows a folder another
 tool has set since. A worktree's own config (`config.worktree`) beats the
 repository's, so install refuses while any worktree's own config sets
-`core.hooksPath` (naming the files), and `mdkg doctor` reports it. Only a
-refusal (exit 1) stops git: an mdkg that's missing or fails warns and
-lets the commit through. A copy of git's input that fails partway stops
-it too, since no hook would see all of it. Disabling the projection, or
-`mdkg install --undo`, puts the repository's own `core.hooksPath` back as
-it was; undo does so even when install changed no file. The folder is the
+`core.hooksPath` (naming the files), and `mdkg doctor` reports it. Only an
+mdkg binary that's missing (moved or uninstalled) warns and lets the
+commit through. A file there that can't run (no execute permission)
+stops git with a message, and so, once mdkg can run, does every failure:
+a refusal (exit 1), no temporary file for git's input, a copy of the input
+that fails partway, and mdkg failing or ending any other way, since then
+nothing checked the commit or push. `post-commit` can't stop git, so there
+a failure warns. An older install's hooks are rewritten by the next
+`mdkg install`; until then `mdkg doctor` reports them as differing.
+Disabling the projection, or `mdkg install --undo`, puts the
+repository's own `core.hooksPath` back as it was; undo does so even when install changed no file. The folder is the
 repository's, shared by its worktrees, so only an undo in the worktree
 whose install wrote it last removes it. The
 [git adapter fixtures](../crates/mdkg-cli/tests/hook.rs) cover an agent's
@@ -1849,7 +2392,7 @@ Harness behavior and qualification:
 
 These observations came from isolated harness probes using small test
 hooks rather than the installed mdkg workflow.
-The [Claude adapter](../crates/mdkg-run/src/harness/hook/claude.rs) and
+The [Claude adapter](../crates/mdkg-api/src/hook/native/claude.rs) and
 [OpenCode plugin mock check](../scripts/check-opencode-plugin.mjs) cover the
 generated adapters; neither substitutes for a real harness turn.
 
@@ -2028,8 +2571,13 @@ home. An offline pass is not a live qualification receipt.
   Keychain (see "Which account a turn bills"). OpenCode has no key
   fallback.
 - **`run.branch_refused`** can mean a worker isn't on its own branch,
-  named by `orchestration.branch` (by default, `agent/<agent>`).
-  `mdkg --root .worktrees/graph agents edit <agent> --worktree` commits the
+  named by `orchestration.branch` (by default, `agent/<agent>`), or on one
+  of its side branches (`agent/<agent>-<word>`, for an agent whose name
+  needs no encoding under the default pattern, unless another defined
+  agent owns that name): "a worker works only on its own branch". If its
+  worktree is just on another branch, `git switch <branch>` there puts it
+  back. With no worktree of
+  its own, `mdkg --root .worktrees/graph agents edit <agent> --worktree` commits the
   updated definition. Then `mdkg --root .worktrees/graph agents up <agent>`
   creates that branch for a new checkout, but reuses an existing worktree without switching its branch.
   If that checkout is on the wrong branch, switch it to the configured
@@ -2045,10 +2593,19 @@ home. An offline pass is not a live qualification receipt.
   whole thread key from status and quote it, since it contains a space),
   or wait for enough counted turns to leave the window, which is one hour
   by default.
-- **`coord.lease_held` on `run:<agent>`** means another launcher or
-  `install` holds that agent's turn. Wait for it to finish before running
-  the agent again; the turn lease prevents simultaneous turns or an
-  install changing the worktree during a turn.
+- **`run.spawn_guard`** means an agent's loop started child processes
+  faster than the spawn-rate guard allows, and the supervisor stopped
+  itself. The stderr line before it names the agent and the count; the
+  log above it shows what the loop retried. Fix that cause before
+  starting the supervisor again.
+- **`coord.lease_held` on `run:<agent>`** means another launcher, an
+  interactive mail receiver or `install` holds that agent's turn. When
+  it's `install`, the hint says "mdkg install is changing this agent's
+  worktree". Wait for it to finish before running the agent again; the
+  turn lease prevents simultaneous turns or an install changing the
+  worktree during a turn. If the hint says this launcher's last turn
+  couldn't release its turn lease, `mdkg agents status` shows the
+  failure, and the next turn tries the release again.
 
 ## Limits
 
@@ -2063,7 +2620,8 @@ home. An offline pass is not a live qualification receipt.
   receiver's admission point. A marker arriving later cannot cancel an
   already admitted spawn, so the previous conversation may still receive
   that reminder. Persisted pending evidence blocks subsequent admissions.
-  Both this boundary and the pre-marker boundary are accepted for 0.7.0.
+  Both this boundary and the pre-marker boundary are accepted limits, unchanged
+  in 0.7.5.
 - Queue admission is not fenced at the Codex daemon. The receiver verifies
   ownership after executable discovery; its guard checks the same absolute
   lease expiry immediately before starting Codex. A pause before that check
@@ -2080,7 +2638,8 @@ home. An offline pass is not a live qualification receipt.
   releases the reservation and can be retried. A stale holder
   can still deliver a duplicate or wake the previous conversation during
   this interval. Stable IDs in the reminder identify each mail/thread pair;
-  they do not enforce deduplication. This is an accepted limitation of 0.7.0.
+  they do not enforce deduplication. This is an accepted limitation,
+  unchanged in 0.7.5.
   The [startup-pause and expiry fixtures](../crates/mdkg-cli/tests/receiver.rs)
   measure local cancellation only, not daemon acceptance.
 - Abandoned Codex observations remain blocking across restarts, including a
@@ -2110,8 +2669,10 @@ home. An offline pass is not a live qualification receipt.
   is stopped.
 - An `install` stopped with Ctrl-C leaves its leases and marker; the next
   turn or install takes them back once their holder is gone.
-- One actor holds at most 32 leases. `install` holds one turn per agent
-  working in or around its worktree, so it fails with 33 or more there.
+- One actor holds at most 32 leases, or the graph's committed
+  `coordination.leases.max_per_actor` (1 to 1000). `install` holds one turn
+  per agent working in or around its worktree, so it fails with more agents
+  than that there.
   This limits simultaneous claims, not the files a worker's own Git commit
   can contain; the launcher performs no commit step.
 
@@ -2234,7 +2795,7 @@ fresh primary SessionStart provenance followed by a UserPromptSubmit. It does no
 repair links, directories, oversized or unreadable evidence. Ordinary hooks and
 dispatch never repair malformed authority automatically.
 These mode, closed-TUI lifetime and resume semantics are the accepted
-behavior for 0.7.0.
+behavior, unchanged in 0.7.5.
 
 Qualification: the adapter targets Homebrew Codex 0.164.0 stable; the
 0.164.0-alpha.11.1 adapter was also tested earlier. The dedicated-daemon
@@ -2260,7 +2821,9 @@ Enable the Codex projection with `mdkg install --enable hooks:codex` (use
 file, install creates `.mdkg/hooks/codex/hooks.json` using its stable mdkg
 binary spelling and merges its four entries into `.codex/hooks.json`.
 SessionStart and UserPromptSubmit call `hook start`, Stop calls `hook stop`,
-and PreToolUse matches `apply_patch` and calls `hook edit`, all with
+and PreToolUse matches `apply_patch|Bash` (Bash so `git.protect` sees a
+git push; an entry matching `apply_patch` alone, as 0.7.0 wrote it, is
+still recognised as mdkg's) and calls `hook edit`, all with
 `--harness codex`. A path containing spaces or quotes remains one executable
 word. Keeping the command spelling stable avoids changing hook trust hashes
 merely because a package upgrade moved its versioned executable.
@@ -2291,11 +2854,95 @@ worker's managed worktree and prints its canonical path. `--json` returns
 `data.agent` and `data.cwd`. It uses the same configured worktree/branch names,
 base selection and checks as `agents up`, records `work_base`, and starts no
 turn, supervisor, login probe or model call. A later `agents up worker-1`
-reuses that directory, including settings files placed there in advance.
+reuses that directory, including settings files placed there in advance. In
+ref mode it reads the graph ref, as `agents up` does, so it runs from a
+checkout with no `.mdkg` of its own.
 
-Preparation runs outside agent turns and requires a configured worker with
+Preparation runs outside agent turns, with one exception: from inside a live
+launcher turn, that turn's own actor may prepare another agent whose
+`reports_to` it is (the default is `orchestrator`), or any agent while it
+holds `role:orchestrator`. An orchestrator can then prepare a worker it just
+added, before the worker's first turn. The `mdkg` process must run under
+the launcher of the turn its turn mark names, so a copied mark proves
+nothing. The caller belongs to the nearest harness on its process ancestry
+that the turn gate (below) named in a live-turn record and that is a direct
+child of the launcher its turn mark names. That record's actor and mark must
+be the caller's, so one `agents up` running several agents' turns tells them
+apart. With no such harness on its ancestry (a turn from before the gate), a
+launcher running another live turn at the same time can't say which turn the
+caller serves, so the prepare is refused. Like the other turn checks, this
+is an advisory observation of processes, not authentication. The agent's `env`, `policy.env`, `sandbox`
+and `approvals` must be its committed definition's: a user or machine-local
+setting that changes them refuses the prepare. The prepared worktree can't
+be the calling turn's own (`run.cwd_outside`).
+Any other call inside a turn returns `run.turn_active`, naming the rule that
+refused it.
+
+Preparation requires a configured worker with
 `worktree` enabled, in a file definition or legacy inline settings. Unknown
 agents return `run.unknown_agent`; saved-only agents, reviewers and `--cwd`
 agents return `run.unsupported`. Existing legacy inline agents keep their
 saved execution settings, as `agents up` does. Preparation does not infer
 whether a saved-only directory was originally a managed worktree.
+
+A local service that runs commands for its clients passes
+`--as-caller-pid <pid>`; the pid is the proof. mdkg finds the live turn that
+process runs in from the repository's live-turn records, by its ancestry
+(the pid-bound harness of a live turn, or its launcher): that turn's agent
+is the actor, its worktree is the folder, and each turn check walks the
+client's ancestry, not the service's. A client in no turn is a session with
+none, as a desktop session is, and its own working folder (read from the
+process, as `/proc/<pid>/cwd` or its macOS equivalent) is the folder.
+Nothing is read from the service's environment or the client's, and the
+service's own folder is never used. Only `status`, `holds`, `msg send`, `msg
+inbox`, `msg thread`, `msg ack` and `msg forward` take the flag
+(`usage.invalid_arguments` otherwise), and only from a program listed in
+`coordination.trusted_callers` in your user config, or directly in a
+folder listed there (`~/.config/mdkg/config.json`; `run.caller_untrusted`
+otherwise). A client
+that has exited, or whose turn (or, in no turn, working folder) can't be
+read, is refused
+(`run.caller_unreadable`). A service passes `--root` with the flag, because
+a caller's working folder may hold no repository (a client a login service
+started may run in `/`). See
+[api.md](api.md#seams-for-software-around-mdkg).
+
+Every harness starts through the turn gate, an internal step of the `mdkg`
+binary. The launcher first writes the turn's live-turn record under
+`.git/mdkg/hooks/turns/`; the gate adds its own pid, process group and start
+time, then runs the harness in its place. A gate whose parent isn't the
+launcher the record names, or that can't read its start time or write the
+record, starts nothing, and the turn ends `not_started`. The checks that tell
+whether a process is inside a turn read these records too: a harness whose
+supervisor has died still counts as inside its turn while it runs, so a
+process it started, even one that left its process group, can't make a
+person's decision. Before an agent's next turn, its supervisor removes that
+agent's records whose harness is gone. A record whose harness may still run
+holds the turn, whether the supervisor took over the run lease or claimed it
+fresh after it expired:
+
+- If the harness runs with no launcher (orphaned), or its launcher still
+  runs, no turn starts. One `run.harness_orphaned` fault goes to the agent's
+  `reports_to`, naming the harness's pid. The supervisor checks again every
+  2 seconds without starting a process (signal 0 to the harness, or its
+  launcher's lock), and reads the process table every 30 seconds.
+- At the turn's deadline (its start plus its timeout), the supervisor stops
+  the orphan's process group as the runner would have: TERM, then KILL
+  after a grace. It reads the process table before each signal, so it never
+  signals a reused pid. A turn with no timeout runs until its harness ends,
+  or until you stop it yourself.
+- A record whose harness can't be shown running or gone (uncertain: it is
+  from another machine, or its pid or group may have been reused) holds the
+  turn the same way, with the same fault, and is never signalled. The
+  supervisor reads it again every 30 seconds.
+
+Once no record holds the turn, the fault is cleared and the turn starts. It
+reads its mail afresh, so mail the orphan answered isn't answered twice.
+`agents stop` ends the wait, and no turn starts; the next supervisor clears
+the fault once that turn is gone. A one-shot turn (a manual pass, `agents up
+<agent> --once`, or `run` outside a supervisor) doesn't wait and sends no
+fault: it is refused at once with `run.harness_orphaned`, naming each held
+turn's id, state and pid. `agents status --json` lists each such turn under
+the agent's `harness_turns`, with its state (`live`, `orphaned` or
+`uncertain`), the harness's pid and group, and its deadline. Orphaned and
+uncertain turns carry the code and a warning.

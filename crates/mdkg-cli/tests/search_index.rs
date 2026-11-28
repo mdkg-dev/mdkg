@@ -125,7 +125,7 @@ fn repo(name: &str) -> Scratch {
             "Coordinator leases",
             &[
                 "parent: goal-1",
-                "owners: [nick]",
+                "owners: [peer]",
                 "blocked_by: [task-1]",
                 "priority: 1",
             ],
@@ -226,7 +226,7 @@ fn search_ranks_bodies_too_and_follows_edits() {
     assert!(codes(&out).is_empty(), "{out}");
 
     // Filters, as list's, plus owners.
-    let out = ok(&r.0, &["search", "frontmatter", "--owners", "NICK"]);
+    let out = ok(&r.0, &["search", "frontmatter", "--owners", "PEER"]);
     assert_eq!(ids(&out["data"]["nodes"]), ["task-2"]);
     let out = ok(&r.0, &["search", "merkle", "--limit", "1"]);
     assert_eq!(

@@ -16,8 +16,8 @@ use mdkg_format::settings::{Input, Layer, MAX_BYTES, Origin, Paths, edit};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::error::{ErrorKind, RunError};
-use crate::install::at::{self, Folder, Links, Tree};
+use mdkg_session::error::{ErrorKind, RunError};
+use mdkg_session::install::at::{self, Folder, Links, Tree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -146,11 +146,16 @@ fn read(folder: &Folder, name: &std::ffi::OsStr, update: bool) -> Result<Option<
 }
 
 fn lock(file: &File, exclusive: bool) -> Result<(), RunError> {
-    match if exclusive {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "serializes writes to the graph's run settings"
+    )]
+    let acquired = if exclusive {
         file.try_lock()
     } else {
         file.try_lock_shared()
-    } {
+    };
+    match acquired {
         Ok(()) => Ok(()),
         Err(std::fs::TryLockError::WouldBlock) => Err(raced()),
         Err(e) => Err(io_error(true, e)),
@@ -375,7 +380,7 @@ impl Prepared {
                         .tree
                         .folder(parent, false, Links::Never)
                         .map_err(|e| io_error(true, e))?;
-                    rustix::fs::fsync(&dir.fd).map_err(|e| io_error(true, e))?;
+                    mdkg_format::fs::fsync_dir_fd(&dir.fd).map_err(|e| io_error(true, e))?;
                 }
             }
             let name = OsString::from(format!(
@@ -422,7 +427,7 @@ impl Prepared {
             published = true;
             cleanup.published = true;
             hook(Checkpoint::Published).map_err(|e| io_error(true, e))?;
-            rustix::fs::fsync(&folder.fd).map_err(|e| io_error(true, e))?;
+            mdkg_format::fs::fsync_dir_fd(&folder.fd).map_err(|e| io_error(true, e))?;
             Ok(Receipt {
                 path: self.path.clone(),
                 scope: self.scope,

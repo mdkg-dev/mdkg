@@ -1,0 +1,17 @@
+# `mdkg guard`'s test-hygiene check (XCHECK-C, from check.sh's inline
+# scan) reads each .rs file and script under crates/, conformance/ and
+# scripts/ for habits that fail on public CI's Linux: a commit with no
+# identity in its file, an unguarded read of this repository's own .mdkg,
+# and GNU-only `env` use. A Rust file that runs a commit must name an
+# identity itself (user.name/user.email, GIT_AUTHOR_*/GIT_COMMITTER_*),
+# unless it's listed here: a file whose commits get an identity from a
+# helper in another file, or that only parses or prints a command. Each
+# file is followed on its line by its lifetime: `{ permanent = "<reason>"
+# }`, or `{ owner = "<task id>", expires = YYYY-MM-DD }`. A listed file
+# that no longer commits without an identity fails, so the list only
+# shrinks; a new entry needs a reason and a DECISION: line.
+crates/mdkg-cli/src/hook/mod.rs { permanent = "the in-turn guard's tests parse commit command strings; no git runs" }
+crates/mdkg-api/src/hook/builtins.rs { permanent = "the built-in hook rules' tests parse commit command strings; no git runs" }
+crates/mdkg-api/src/registry/tools.rs { permanent = "MCP arg tables name a --commit flag; no git runs" }
+crates/mdkg-cli/src/serve_cli/git_hook.rs { permanent = "git_serve::fakes sets GIT_AUTHOR_*" }
+crates/mdkg-run/src/turn/receipt/tasks/tests.rs { permanent = "receipt::tests::Repo sets user.*" }

@@ -1,0 +1,28 @@
+[package]
+name = "mdkg-launcher-traces"
+version = "0.7.5"
+description = "Test support for launcher migration, with traces captured from mdkg-run and replayed against a scratch store"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+readme = "README.md"
+# Test support only: never on crates.io, never in a release archive.
+publish = false
+
+[package.metadata.dist]
+dist = false
+
+[dependencies]
+# The kernel calls a trace holds are the coordinator's commands and the
+# store's writes; the replay applies them to a scratch store.
+mdkg-coord = { path = "../mdkg-coord" }
+mdkg-coord-sqlite = { path = "../mdkg-coord-sqlite" }
+# The final store state is read straight from the store's tables, read-only.
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

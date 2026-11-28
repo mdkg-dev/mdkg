@@ -1,9 +1,14 @@
 //! The operation registry: one static table, one [`OpSpec`] per operation.
 //!
 //! The adapters are generated from or checked against it: HTTP routes come
-//! from [`OpSpec::http`], MCP's tools must each map to an entry, and every
+//! from [`OpSpec::http`], MCP's tools from [`OpSpec::mcp`], and every
 //! CLI `--json` command is listed here or in [`NOT_OPS`], with why it isn't
 //! an operation. [`check`] holds the rules every entry keeps.
+
+use std::path::Path;
+
+use crate::sub::Opened;
+use crate::{Ctx, Report, Request};
 
 mod table;
 
@@ -80,6 +85,19 @@ pub struct Route {
     pub path: &'static str,
 }
 
+/// How the common kernel opening checks an operation's coordinator store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreOpening {
+    /// Normal opening: check versions and apply the caller's upgrade/recovery policy.
+    Checked,
+    /// Read a snapshot, refusing any upgrade or crash recovery unchanged.
+    Snapshot,
+    /// None at the opening: the handler checks its request first, then
+    /// opens the store itself under the same version checks and the
+    /// caller's upgrade policy, so a request it refuses touches no store.
+    Handler,
+}
+
 /// One operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpSpec {
@@ -90,8 +108,12 @@ pub struct OpSpec {
     pub capability: &'static str,
     /// The CLI's command words (`["claim"]`, `["msg", "send"]`).
     pub cli: &'static [&'static str],
-    /// MCP tool names; empty when there's no tool.
-    pub mcp: &'static [&'static str],
+    /// The operation's MCP tools, the only place a tool is declared: the
+    /// MCP server lists exactly these. Empty when there's no tool.
+    pub mcp: &'static [Tool],
+    /// The canonical schemas when the row's single tool uses its typed
+    /// request and reply. Older tools declare their own argument surface.
+    pub mcp_schemas: Option<&'static McpSchemas>,
     /// The HTTP route; `None` when it isn't served.
     pub http: Option<Route>,
     /// Schema ids of the canonical request and of the result. The request's
@@ -104,6 +126,226 @@ pub struct OpSpec {
     pub person: Person,
     /// Whether `plan` needs the caller's checkout.
     pub remote_plan: bool,
+    /// The operation runs even when its local coordinator store is
+    /// unavailable, and its handler receives that local failure: it
+    /// contacts a configured lease authority and reports both results, or,
+    /// as a report, warns that the coordinator was skipped and answers
+    /// without it.
+    pub authority_leg: bool,
+    /// Whether the same call made again has no effect beyond the first, so
+    /// a client may retry it after a lost answer: its MCP tool's
+    /// `idempotentHint`. False for a write that appends (a message) or
+    /// that selects what it takes (an unnamed queue claim).
+    pub idempotent: bool,
+    /// Store preflight, independent of the call's write switch.
+    pub store_opening: StoreOpening,
+    /// Whether the operation reads the graph's files: in graph-ref mode its
+    /// interface binds the graph ref for the call, and its handler reads
+    /// them where the call says (`mdkg_api::Call::files`), never the
+    /// checkout.
+    pub graph_files: bool,
+    /// Whether the operation acts as someone: a call that names no actor
+    /// runs only an operation that needs none, a read of class `Any`.
+    pub needs_actor: bool,
+    /// The operation's one implementation, once its family has moved into
+    /// the kernel's library; `None` while it still runs as its CLI command.
+    /// A stream's is [`OpSpec::stream`] instead.
+    pub handler: Option<Handler>,
+    /// A stream operation's one implementation, once its family has moved:
+    /// it opens the subscription.
+    pub stream: Option<StreamHandler>,
+    /// A flag value the row requires: the operation is its CLI command run
+    /// with that value (`doctor --only store`), and the command without it
+    /// is another operation or none. `None` for a command that is the
+    /// operation whatever its flags.
+    pub when: Option<When>,
+    /// Where the operation runs: on an opened graph, or in a folder with
+    /// no graph opened ([`Scope`]).
+    pub scope: Scope,
+}
+
+/// One MCP tool of an operation (its row's [`OpSpec::mcp`]), run by its
+/// row's handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tool {
+    pub name: &'static str,
+    /// The tool's title, description and arguments: what MCP lists.
+    pub contract: Contract,
+}
+
+/// The schemas generated from a typed operation, and any notice that must
+/// accompany its reply in MCP's structured content.
+#[derive(Debug, Clone, Copy)]
+pub struct McpSchemas {
+    /// Generate the input and output schemas for this envelope schema id.
+    pub generate: fn(&str) -> (serde_json::Value, serde_json::Value),
+    /// The notice accompanying the structured envelope and text reply.
+    pub notice: Option<&'static str>,
+}
+
+impl PartialEq for McpSchemas {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.generate, other.generate) && self.notice == other.notice
+    }
+}
+
+impl Eq for McpSchemas {}
+
+/// A tool's contract: what MCP lists for it and the arguments it takes, a
+/// chosen subset of its command's (or, for a one-op tool, the fields of
+/// the one op it builds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Contract {
+    pub title: &'static str,
+    pub description: &'static str,
+    pub args: &'static [Arg],
+    pub required: &'static [&'static str],
+    /// Its `readOnlyHint`.
+    pub read_only: bool,
+    /// Results carry messages from other agents, labelled untrusted.
+    pub mail: bool,
+    /// An argument the tool doesn't require, given as JSON `null`, is
+    /// taken as omitted rather than refused for its type: the contract a
+    /// tool kept when it moved onto its row's generic dispatch
+    /// (`review_finding`, MCPAUTH).
+    pub null_omits: bool,
+}
+
+/// One argument a tool or served call accepts, and the CLI argument it
+/// becomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arg {
+    /// A positional value, passed after `--` so it can't be read as a flag.
+    Positional(&'static str),
+    /// One or more positional values, as a string or an array of strings.
+    Positionals(&'static str),
+    /// `--flag=value` once per value, as a string or an array of strings.
+    Repeated(&'static str, &'static str),
+    /// Any JSON value, sent on the CLI's stdin for `--flag=-`.
+    Data(&'static str, &'static str),
+    /// `--flag=value`.
+    Text(&'static str, &'static str),
+    /// A comma-separated list, given as a string or an array of strings.
+    List(&'static str, &'static str),
+    Integer(&'static str, &'static str),
+    /// A whole number of at least the third field (a cursor or seconds: 0;
+    /// a limit: 1).
+    Count(&'static str, &'static str, u64),
+    /// `--flag` when true.
+    Flag(&'static str, &'static str),
+}
+
+impl Arg {
+    /// The argument's name in a request.
+    pub fn key(self) -> &'static str {
+        match self {
+            Arg::Positional(k)
+            | Arg::Positionals(k)
+            | Arg::Repeated(k, _)
+            | Arg::Data(k, _)
+            | Arg::Text(k, _)
+            | Arg::List(k, _)
+            | Arg::Integer(k, _)
+            | Arg::Count(k, ..)
+            | Arg::Flag(k, _) => k,
+        }
+    }
+}
+
+/// Where an operation runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// On one opened graph: the kernel opens it, and its store, first.
+    Graph,
+    /// In a folder, with no graph or store opened: an operation that
+    /// works where there's no graph yet or a broken one (`config show`,
+    /// `doctor --only store`). It has no HTTP route, since a served path
+    /// names a graph.
+    Folder,
+}
+
+/// The flag value an [`OpSpec`] requires of its CLI command: the argument
+/// `arg` (its id, as the CLI parses it) given as `value`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct When {
+    pub arg: &'static str,
+    pub value: &'static str,
+}
+
+/// An operation's one implementation, in its JSON form: the call's
+/// context and its graph, the canonical request in, the report out. The
+/// library builds it from the typed function (`mdkg_api::op!`), so the two
+/// forms can't differ; every interface reaches it through the library's
+/// `Call::run`, never with a context of its own (D1, 2026-11-13).
+#[derive(Clone, Copy)]
+pub struct Handler(pub fn(&Ctx, &dyn GraphRef, &Request) -> Report);
+
+impl Handler {
+    /// Runs the operation on `request`, in `ctx`, on `graph`.
+    pub fn call(&self, ctx: &Ctx, graph: &dyn GraphRef, request: &Request) -> Report {
+        (self.0)(ctx, graph, request)
+    }
+}
+
+/// The graph a handler runs on, as the library opened it: one exact root,
+/// its coordinator store, and the switches it was opened with. A method
+/// joins it only when a moved operation needs one.
+pub trait GraphRef: std::any::Any + Send + Sync {
+    /// The graph's root: the top folder of its checkout, as opened.
+    fn root(&self) -> &Path;
+    /// The coordinator store's file, found from the root with no `git`
+    /// process; it may not exist yet. `None` for a graph no git repository
+    /// holds, which has no store.
+    fn store_path(&self) -> Option<&Path>;
+    /// Whether the graph was opened for queries only: no store write at
+    /// all.
+    fn read_only(&self) -> bool;
+    /// The value itself, so the library's typed form finds its own call
+    /// in the one it's given.
+    fn as_any(&self) -> &dyn std::any::Any;
+}
+
+/// A stream operation's one implementation, in its JSON form: the call's
+/// context and its graph, the canonical request in, the open subscription
+/// ([`crate::sub::Feed`]) out. The library builds it from the typed function
+/// (`mdkg_api::stream!`), and every interface reaches it through the
+/// library's `Call::stream`.
+#[derive(Clone, Copy)]
+pub struct StreamHandler(pub fn(&Ctx, &dyn GraphRef, &Request) -> Opened);
+
+impl StreamHandler {
+    /// Opens the subscription `request` asks for, in `ctx`, on `graph`.
+    pub fn call(&self, ctx: &Ctx, graph: &dyn GraphRef, request: &Request) -> Opened {
+        (self.0)(ctx, graph, request)
+    }
+}
+
+impl PartialEq for StreamHandler {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for StreamHandler {}
+
+impl std::fmt::Debug for StreamHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StreamHandler(..)")
+    }
+}
+
+impl PartialEq for Handler {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for Handler {}
+
+impl std::fmt::Debug for Handler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Handler(..)")
+    }
 }
 
 /// A long poll: a read that holds its request until it has something to
@@ -117,6 +359,10 @@ pub struct LongPoll {
     /// for: the command's own.
     pub default_secs: u64,
     pub max_secs: u64,
+    /// The wait over MCP when the call gives none: under the clients'
+    /// default tool timeouts (OpenCode 60 s, Codex 120 s). A longer one
+    /// asked for is cut to `max_secs`, as served.
+    pub mcp_default_secs: u64,
 }
 
 /// Every long poll, by operation name. Beside [`OPS`] rather than an
@@ -124,7 +370,49 @@ pub struct LongPoll {
 /// keep compiling.
 pub static LONG_POLLS: &[(&str, LongPoll)] = table::LONG_POLLS;
 
+/// A read whose request may hold its answer until there's news, up to the
+/// seconds its `arg` asks: a page that waits (`agents events --wait`), not
+/// a long poll. Every interface that runs a call counts it among its
+/// waiting calls, and cuts it to what the interface's own timeout leaves
+/// room for; HTTP doesn't hold one (a served wait is a long poll's
+/// `:wait` route).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wait {
+    /// The argument that gives the wait, in seconds, as the CLI's flag.
+    pub arg: &'static str,
+    /// The longest an MCP call waits: under its call timeout, so its
+    /// answer always comes back.
+    pub mcp_max_secs: u64,
+}
+
+/// Every read that may wait, by operation name, beside [`OPS`] as
+/// [`LONG_POLLS`] is.
+pub static WAITS: &[(&str, Wait)] = table::WAITS;
+
 impl OpSpec {
+    /// Whether this operation's request may wait for news, and how.
+    pub fn waits(&self) -> Option<&'static Wait> {
+        WAITS
+            .iter()
+            .find(|(name, _)| *name == self.name)
+            .map(|(_, wait)| wait)
+    }
+
+    /// The seconds a request with these arguments asks to wait, for an
+    /// operation that [`OpSpec::waits`]: its wait argument as a whole
+    /// number, or a string of one as a query gives it; `None` when it asks
+    /// none, zero, or nothing readable.
+    pub fn asked_wait(&self, args: &serde_json::Value) -> Option<u64> {
+        let wait = self.waits()?;
+        args.get(wait.arg)
+            .and_then(|v| match v {
+                serde_json::Value::Number(n) => n.as_u64(),
+                serde_json::Value::String(s) => s.trim().parse().ok(),
+                _ => None,
+            })
+            .filter(|n| *n > 0)
+    }
+
     /// Whether this operation is a long poll, and how it waits.
     pub fn long_poll(&self) -> Option<&'static LongPoll> {
         LONG_POLLS
@@ -205,8 +493,71 @@ impl Route {
     }
 }
 
-/// Every operation: each CLI `--json` command that is one (dec-01a18dd9).
-pub static OPS: &[OpSpec] = table::OPS;
+/// The builders the operation table uses (`mdkg_api::registry`).
+impl OpSpec {
+    pub const fn tools(mut self, mcp: &'static [Tool]) -> Self {
+        self.mcp = mcp;
+        self
+    }
+
+    pub const fn class(mut self, class: Class) -> Self {
+        self.class = class;
+        self
+    }
+
+    pub const fn capability(mut self, capability: &'static str) -> Self {
+        self.capability = capability;
+        self
+    }
+
+    /// Only the coordinator: no checkout needed to plan it.
+    pub const fn coordinator(mut self) -> Self {
+        self.remote_plan = false;
+        self
+    }
+
+    /// Not safe to retry: the same call again does more ([`OpSpec::idempotent`]).
+    pub const fn not_idempotent(mut self) -> Self {
+        self.idempotent = false;
+        self
+    }
+
+    /// Can report an authority result beside a local store failure.
+    pub const fn authority_leg(mut self) -> Self {
+        self.authority_leg = true;
+        self
+    }
+
+    /// Selects the store preflight; it never changes the call's write switch.
+    pub const fn store_opening(mut self, opening: StoreOpening) -> Self {
+        self.store_opening = opening;
+        self
+    }
+
+    /// Reads the graph's files ([`OpSpec::graph_files`]).
+    pub const fn graph_files(mut self) -> Self {
+        self.graph_files = true;
+        self
+    }
+
+    /// Runs with no actor named ([`OpSpec::needs_actor`]).
+    pub const fn no_actor(mut self) -> Self {
+        self.needs_actor = false;
+        self
+    }
+
+    /// The row is its CLI command run with `arg` given as `value`.
+    pub const fn when(mut self, arg: &'static str, value: &'static str) -> Self {
+        self.when = Some(When { arg, value });
+        self
+    }
+
+    /// The row runs in a folder, with no graph opened ([`Scope::Folder`]).
+    pub const fn folder(mut self) -> Self {
+        self.scope = Scope::Folder;
+        self
+    }
+}
 
 /// Every capability an [`OpSpec`] may name: A17's, and those serve adds.
 /// One is added when its feature ships, and never removed within v1.
@@ -238,7 +589,7 @@ pub static CAPABILITIES: &[&str] = &[
 /// A CLI command that is never an operation, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotOp {
-    /// Command words, as a prefix: `["store"]` covers every `store …`
+    /// Command words, as a prefix: `["serve"]` covers every `serve …`
     /// subcommand.
     pub cli: &'static [&'static str],
     pub reason: &'static str,
@@ -255,22 +606,28 @@ impl NotOp {
 /// and the networked serve parked until its later design.
 pub static NOT_OPS: &[NotOp] = table::NOT_OPS;
 
+/// The CLI's other spelling of `skills` (0.6.0's command): its parser
+/// takes it from here.
+pub const SKILLS_ALIAS: &str = "skill";
+/// The CLI's other spelling of `hooks`: its parser takes it from here.
+pub const HOOKS_ALIAS: &str = "hook";
+
+/// Every first word the CLI accepts: each operation's in `ops` and each
+/// excluded command's ([`NOT_OPS`]), the aliases above, and `help`.
+pub fn command_words(ops: &[OpSpec]) -> std::collections::BTreeSet<&'static str> {
+    ops.iter()
+        .map(|op| op.cli[0])
+        .chain(NOT_OPS.iter().map(|n| n.cli[0]))
+        .chain([SKILLS_ALIAS, HOOKS_ALIAS, "help"])
+        .collect()
+}
+
 /// Why the command `words` isn't an operation, when it isn't one.
 pub fn not_an_op(words: &[&str]) -> Option<&'static str> {
     NOT_OPS
         .iter()
         .find(|n| words.starts_with(n.cli))
         .map(|n| n.reason)
-}
-
-/// The operation with this name.
-pub fn find(name: &str) -> Option<&'static OpSpec> {
-    OPS.iter().find(|op| op.name == name)
-}
-
-/// The served operations, in table order: those with an HTTP route.
-pub fn served() -> impl Iterator<Item = &'static OpSpec> {
-    OPS.iter().filter(|op| op.http.is_some())
 }
 
 /// The rules every entry of `ops` keeps; each broken one, as text.
@@ -292,12 +649,42 @@ pub fn check(ops: &[OpSpec]) -> Vec<String> {
         if op.cli.is_empty() {
             broken.push(format!("{n}: no CLI command words"));
         }
-        if not_an_op(op.cli).is_some() {
+        // A command that isn't an operation may still be one when run with
+        // a flag value a row requires (`doctor --only store`).
+        if not_an_op(op.cli).is_some() && op.when.is_none() {
             broken.push(format!("{n}: its CLI command isn't an operation"));
+        }
+        if op.when.is_some() && (!op.mcp.is_empty() || op.http.is_some()) {
+            broken.push(format!(
+                "{n}: a row that requires a flag value has no MCP tool or route, \
+                 which don't carry the flag"
+            ));
+        }
+        // The flag picks the operation, not the envelope: the row answers
+        // with its command's schema, as the command does without the row.
+        if op.when.is_some() && op.output_schema != format!("mdkg.{}.v1", op.cli.join(".")) {
+            broken.push(format!(
+                "{n}: a row that requires a flag value answers with its command's schema"
+            ));
+        }
+        // A served path names a graph; a folder row runs where there's none.
+        if op.scope == Scope::Folder && op.http.is_some() {
+            broken.push(format!("{n}: a folder row has no HTTP route"));
+        }
+        // A folder row's trust is installed around its handler (DECISION 3
+        // of the folder scope, 2026-11-14); a subscription reads after its
+        // opening returns, outside that scope, so no folder row streams.
+        if op.scope == Scope::Folder && (op.kind == Kind::Stream || op.stream.is_some()) {
+            broken.push(format!("{n}: a folder row doesn't stream"));
         }
         // An MCP tool runs the CLI command (S16).
         if !op.mcp.is_empty() && op.cli.is_empty() {
             broken.push(format!("{n}: an MCP tool without a CLI command"));
+        }
+        if op.mcp_schemas.is_some() && (op.mcp.len() != 1 || op.handler.is_none()) {
+            broken.push(format!(
+                "{n}: generated schemas need one MCP tool and a handler"
+            ));
         }
         match op.kind {
             Kind::Read | Kind::Stream if op.keyed != Keyed::Meaningless => {
@@ -307,6 +694,24 @@ pub fn check(ops: &[OpSpec]) -> Vec<String> {
                 broken.push(format!("{n}: a write takes a key"));
             }
             _ => {}
+        }
+        // A stream opens a subscription; anything else answers once.
+        if op.kind == Kind::Stream && op.handler.is_some() {
+            broken.push(format!(
+                "{n}: a stream's implementation opens a subscription"
+            ));
+        }
+        if op.kind != Kind::Stream && op.stream.is_some() {
+            broken.push(format!("{n}: only a stream opens a subscription"));
+        }
+        // Setup on the host, in a folder (init), may run before anyone is
+        // named: it's never served, and names its own default.
+        let host_setup = op.class == Class::Host && op.scope == Scope::Folder;
+        if !op.needs_actor && !host_setup && (op.kind != Kind::Read || op.class != Class::Any) {
+            broken.push(format!(
+                "{n}: only a read any caller may make, or setup on the host in a folder, \
+                 runs with no actor"
+            ));
         }
         if op.person != Person::None && op.http.is_none() {
             broken.push(format!("{n}: a person reaches only a served operation"));
@@ -353,6 +758,11 @@ pub fn check(ops: &[OpSpec]) -> Vec<String> {
             if waits != op.long_poll().is_some() {
                 broken.push(format!("{n}: a long poll, and only one, is a `:wait`"));
             }
+        }
+        if op.waits().is_some() && (op.kind != Kind::Read || op.long_poll().is_some()) {
+            broken.push(format!(
+                "{n}: a read that waits is a read, and not a long poll"
+            ));
         }
         if let Some(poll) = op.long_poll() {
             if op.kind != Kind::Read || op.http.is_none_or(|r| r.method != Method::Get) {
@@ -450,6 +860,22 @@ fn template(path: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// A tool with an empty contract, for rows the checks read.
+    const fn test_tool(name: &'static str) -> Tool {
+        Tool {
+            name,
+            contract: Contract {
+                title: "",
+                description: "",
+                args: &[],
+                required: &[],
+                read_only: true,
+                mail: false,
+                null_omits: false,
+            },
+        }
+    }
+
     const fn op(name: &'static str, kind: Kind, keyed: Keyed, http: Option<Route>) -> OpSpec {
         OpSpec {
             name,
@@ -458,12 +884,22 @@ mod tests {
             cli: &["claim"],
             mcp: &[],
             http,
+            mcp_schemas: None,
             input_schema: "mdkg.api.lease.claim.request.v1",
             output_schema: "mdkg.api.lease.claim.v1",
             keyed,
             class: Class::Any,
             person: Person::None,
             remote_plan: true,
+            authority_leg: false,
+            idempotent: true,
+            store_opening: StoreOpening::Checked,
+            graph_files: false,
+            needs_actor: true,
+            handler: None,
+            stream: None,
+            when: None,
+            scope: Scope::Graph,
         }
     }
 
@@ -479,39 +915,6 @@ mod tests {
             method: Method::Get,
             path,
         })
-    }
-
-    #[test]
-    fn the_registry_keeps_its_rules() {
-        assert_eq!(check(OPS), Vec::<String>::new());
-        for op in OPS {
-            assert_eq!(find(op.name), Some(op));
-        }
-        for (name, _) in LONG_POLLS {
-            assert!(find(name).is_some(), "{name} isn't an operation");
-        }
-    }
-
-    #[test]
-    fn a_long_poll_waits_as_its_request_asks() {
-        use serde_json::json;
-        use std::time::Duration;
-        let wait = find("msg.wait").expect("msg.wait");
-        assert_eq!(
-            wait.http,
-            get("/v1/mailboxes/{mailbox}:wait"),
-            "a GET that answers once"
-        );
-        let secs = |args| wait.wait(&args).map(|d: Duration| d.as_secs());
-        assert_eq!(secs(json!({})), Some(600));
-        assert_eq!(secs(json!({"timeout": 30})), Some(30));
-        assert_eq!(secs(json!({"timeout": "45"})), Some(45));
-        assert_eq!(secs(json!({"timeout": 86_400})), Some(600));
-        assert_eq!(secs(json!({"timeout": "soon"})), Some(600));
-        assert_eq!(secs(json!({"timeout": -5})), Some(600));
-        let inbox = find("msg.inbox").expect("msg.inbox");
-        assert_eq!(inbox.long_poll(), None);
-        assert_eq!(inbox.wait(&json!({"timeout": 30})), None);
     }
 
     #[test]
@@ -582,10 +985,22 @@ mod tests {
         );
         unsigned.person = Person::Allowlist;
         unsigned.class = Class::Operator;
-        let mut local = op("store.restore", Kind::Write, Keyed::Accepted, None);
-        local.cli = &["store", "restore"];
+        // An entry whose CLI words a NOT_OPS row lists (`git-hook` stays a
+        // non-op: it is what git runs, never a registry call).
+        let mut local = op("hook.git", Kind::Write, Keyed::Accepted, None);
+        local.cli = &["git-hook", "pre-push"];
         let mut capability = op("lease.claim", Kind::Write, Keyed::Accepted, None);
         capability.capability = "leases";
+        fn answers(_: &Ctx, _: &dyn GraphRef, _: &Request) -> Report {
+            Report::ok(serde_json::Value::Null)
+        }
+        fn opens(_: &Ctx, _: &dyn GraphRef, _: &Request) -> Opened {
+            Err(Report::ok(serde_json::Value::Null))
+        }
+        let mut answering = op("events.read", Kind::Stream, Keyed::Meaningless, None);
+        answering.handler = Some(Handler(answers));
+        let mut opening = op("lease.list", Kind::Read, Keyed::Meaningless, None);
+        opening.stream = Some(StreamHandler(opens));
         let cases = [
             (op("Lease", Kind::Read, Keyed::Meaningless, None), "dotted"),
             (
@@ -653,7 +1068,32 @@ mod tests {
             (unsigned, "without a signature"),
             (capability, "capability"),
             (local, "isn't an operation"),
+            (answering, "opens a subscription"),
+            (opening, "only a stream opens"),
+            (
+                op("lease.claim", Kind::Write, Keyed::Accepted, None).no_actor(),
+                "with no actor",
+            ),
+            (
+                op("lease.list", Kind::Read, Keyed::Meaningless, None)
+                    .class(Class::Operator)
+                    .no_actor(),
+                "with no actor",
+            ),
+            (
+                op("lease.claim", Kind::Write, Keyed::Accepted, None)
+                    .class(Class::Host)
+                    .no_actor(),
+                "with no actor",
+            ),
         ];
+        // A read any caller may make may need no actor.
+        let unnamed = op("lease.list", Kind::Read, Keyed::Meaningless, None).no_actor();
+        assert!(
+            !check(&[unnamed]).iter().any(|b| b.contains("no actor")),
+            "{:?}",
+            check(&[unnamed])
+        );
         for (entry, want) in cases {
             let broken = check(&[entry]);
             assert!(
@@ -715,56 +1155,6 @@ mod tests {
     }
 
     #[test]
-    fn every_output_schema_has_its_file() {
-        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
-        let mut missing = Vec::new();
-        for op in OPS {
-            let id = op.output_schema;
-            assert!(
-                id.starts_with("mdkg.") && id.ends_with(".v1"),
-                "{}: {id}",
-                op.name
-            );
-            if !schemas.join(format!("{id}.json")).is_file() {
-                missing.push(id);
-            }
-        }
-        assert_eq!(missing, Vec::<&str>::new(), "schemas/ lacks these");
-    }
-
-    #[test]
-    fn served_operations_keep_the_0_7_1_rules() {
-        for op in OPS {
-            // An entry's CLI words name its schema, as the CLI's do.
-            assert_eq!(
-                op.output_schema,
-                format!("mdkg.{}.v1", op.cli.join(".")),
-                "{}",
-                op.name
-            );
-            if op.http.is_some() {
-                // Operator, decision, person-only, launcher and host
-                // operations aren't served over HTTP (dec-01a18dd9).
-                assert_eq!(op.class, Class::Any, "{} is served", op.name);
-            }
-        }
-        // Every served operation's placeholders name its arguments; the
-        // graph is the served one.
-        let show = find("node.show").and_then(|op| op.http).expect("routed");
-        assert_eq!(show.names().collect::<Vec<_>>(), ["graph_id", "id"]);
-        let validate = find("graph.validate")
-            .and_then(|op| op.http)
-            .expect("routed");
-        assert_eq!(validate.names().collect::<Vec<_>>(), ["graph_id"]);
-        assert_eq!(
-            find("lease.claim")
-                .and_then(|op| op.http)
-                .map(|r| r.names().count()),
-            Some(0)
-        );
-    }
-
-    #[test]
     fn a_route_binds_its_path_values_into_the_body() {
         use serde_json::json;
         let route = Route {
@@ -791,9 +1181,132 @@ mod tests {
         assert!(route.bind(vec![], None).is_err());
     }
 
+    /// Setup on the host in a folder (init) may run with no actor named;
+    /// the same write on a graph, or served, may not.
+    #[test]
+    fn only_host_setup_in_a_folder_writes_with_no_actor() {
+        let setup = op("graph.init", Kind::Write, Keyed::Accepted, None)
+            .class(Class::Host)
+            .folder()
+            .no_actor();
+        assert_eq!(check(&[setup]), Vec::<String>::new());
+        let on_graph = OpSpec {
+            scope: Scope::Graph,
+            ..setup
+        };
+        assert!(
+            check(&[on_graph])
+                .iter()
+                .any(|b| b.contains("with no actor"))
+        );
+    }
+
+    /// A folder row runs with no graph opened, so it has no HTTP route (a
+    /// served path names a graph); an MCP tool may run it.
+    #[test]
+    fn a_folder_row_has_no_route() {
+        let read = op("lease.list", Kind::Read, Keyed::Meaningless, None);
+        assert_eq!(read.scope, Scope::Graph, "a row runs on a graph by default");
+        let folder = OpSpec {
+            mcp: &[const { test_tool("lease_list") }],
+            ..read.folder()
+        };
+        assert_eq!(folder.scope, Scope::Folder);
+        assert_eq!(check(&[folder]), Vec::<String>::new());
+        let routed = OpSpec {
+            http: get("/v1/leases"),
+            ..folder
+        };
+        let broken = check(&[routed]);
+        assert!(
+            broken
+                .iter()
+                .any(|b| b.contains("a folder row has no HTTP route")),
+            "{broken:?}"
+        );
+        // The same route on a graph row is fine.
+        assert_eq!(
+            check(&[OpSpec {
+                scope: Scope::Graph,
+                ..routed
+            }]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_folder_row_doesnt_stream() {
+        let stream = op("lease.watch", Kind::Stream, Keyed::Meaningless, None);
+        assert_eq!(check(&[stream]), Vec::<String>::new());
+        let broken = check(&[stream.folder()]);
+        assert!(
+            broken
+                .iter()
+                .any(|b| b.contains("a folder row doesn't stream")),
+            "{broken:?}"
+        );
+    }
+
+    /// A flag-selected variant as its own row: allowed under a command
+    /// that isn't an operation, answering with that command's schema, and
+    /// reached only by the CLI, which carries the flag.
+    #[test]
+    fn a_row_may_require_a_flag_value_of_its_command() {
+        let mut store =
+            op("schema.preview", Kind::Read, Keyed::Meaningless, None).when("only", "store");
+        store.cli = &["schema"];
+        store.output_schema = "mdkg.schema.v1";
+        assert_eq!(
+            store.when,
+            Some(When {
+                arg: "only",
+                value: "store"
+            })
+        );
+        assert!(not_an_op(store.cli).is_some(), "schema isn't an operation");
+        assert_eq!(check(&[store]), Vec::<String>::new());
+
+        // Without the flag value, the same row is a command that isn't an
+        // operation.
+        let plain = OpSpec {
+            when: None,
+            ..store
+        };
+        let broken = check(&[plain]);
+        assert!(
+            broken.iter().any(|b| b.contains("isn't an operation")),
+            "{broken:?}"
+        );
+
+        // Another schema than its command's.
+        let other = OpSpec {
+            output_schema: "mdkg.schema.preview.v1",
+            ..store
+        };
+        let broken = check(&[other]);
+        assert!(
+            broken.iter().any(|b| b.contains("its command's schema")),
+            "{broken:?}"
+        );
+
+        // A tool or a route, neither of which carries the flag.
+        let tool = store.tools(&[const { test_tool("schema_preview") }]);
+        let routed = OpSpec {
+            http: get("/v1/schema:preview"),
+            ..store
+        };
+        for row in [tool, routed] {
+            let broken = check(&[row]);
+            assert!(
+                broken.iter().any(|b| b.contains("no MCP tool or route")),
+                "{broken:?}"
+            );
+        }
+    }
+
     #[test]
     fn not_ops_match_command_word_prefixes() {
-        assert!(not_an_op(&["store", "restore"]).is_some());
+        assert!(not_an_op(&["git-hook", "pre-push"]).is_some());
         assert!(not_an_op(&["serve"]).is_some());
         assert!(not_an_op(&["agents", "up"]).is_some());
         assert!(not_an_op(&["agents", "status"]).is_none());

@@ -498,6 +498,41 @@ fn anchor_publishes_on_the_graph_ref_and_leaves_no_cache_edit() {
     assert!(!status.to_string().contains("graph.cache_edit"), "{status}");
 }
 
+/// `verify`, a folder operation, checks the store against the anchor
+/// `anchor` published on the graph ref: it reads it from the graph cache,
+/// since the checkout holds no graph.
+#[test]
+fn verify_checks_the_anchor_on_the_graph_ref() {
+    let s = Scratch::new();
+    with_task(&s);
+    let (code, out) = s.mdkg(&["anchor", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let seq = out["data"]["seq"].as_u64().expect("seq");
+    assert!(!s.repo().join(".mdkg").exists());
+    let (code, v) = s.mdkg(&["verify", "--json"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["source"], "store", "{v}");
+    assert_eq!(v["data"]["anchored"], seq, "anchored on the graph ref: {v}");
+    assert!(!v.to_string().contains("log.anchor_missing"), "{v}");
+}
+
+/// `export --work`, dispatched to its handler, opens the checkout's
+/// store in ref mode: the kernel is given the checkout, never the graph
+/// cache the bind reads.
+#[test]
+fn export_reads_the_checkouts_store_in_ref_mode() {
+    let s = Scratch::new();
+    let task = with_task(&s);
+    let (code, out) = s.mdkg(&["claim", &task, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = s.mdkg(&["export", "--work", "--out", "bundle.jsonl", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["path"], "bundle.jsonl", "{out}");
+    assert!(out["data"]["count"].as_u64().expect("count") > 0, "{out}");
+    assert!(s.repo().join("bundle.jsonl").is_file(), "{out}");
+    assert!(!s.repo().join(".mdkg").exists());
+}
+
 #[test]
 fn work_localize_is_refused_in_ref_mode() {
     let s = Scratch::new();
@@ -694,7 +729,7 @@ fn msg_list_leaves_a_pending_intent_and_the_store_untouched() {
     };
     let bytes = store(&common);
     assert!(!bytes.is_empty(), "the store exists");
-    let (code, listed) = s.mdkg(&["--as", "human:nick", "msg", "list", "--json"]);
+    let (code, listed) = s.mdkg(&["--as", "human:peer", "msg", "list", "--json"]);
     assert_eq!(code, 0, "{listed}");
     assert_eq!(listed["schema"], "mdkg.msg.list.v1");
     assert_eq!(
@@ -825,6 +860,12 @@ fn status_projects_the_bound_tip_when_the_graph_moves_after_refresh() {
     ));
     let search = std::env::join_paths(paths).unwrap();
     let real = mdkg_coord_sqlite::git::git_program().0.clone();
+    // mdkg lists the bound tip in-process where it can, by the tip's id, so
+    // a graph that moves later can't reach that read and no `git ls-tree`
+    // starts to pause. Where git lists it (refs kept in reftable, which a
+    // `reftable` folder in the common folder stands for), the window this
+    // test holds open is still there.
+    fs::create_dir(s.repo().join(".git/reftable")).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
     s.isolated(&mut cmd)
         .current_dir(s.repo())
@@ -894,7 +935,11 @@ fn status_defers_a_bound_tip_that_predates_the_coordinator_snapshot() {
     let script = hooks.join("git");
     // This cache-only probe runs after refresh pinned A, before status loads
     // its store snapshot. Parent writes model later publication/coordination
-    // without rewriting the refreshing cache.
+    // without rewriting the refreshing cache. The cache reads objects
+    // in-process; an empty grafts file sends its reads to git, so the
+    // probe has a git run to pause on.
+    fs::create_dir_all(s.repo().join(".git/info")).unwrap();
+    fs::write(s.repo().join(".git/info/grafts"), "").unwrap();
     fs::write(&script, "#!/bin/sh\ncase \" $* \" in *\" cat-file --batch-check=%(objecttype) %(objectsize) \"*)\n : > \"$F125_READY\"\n count=0\n while [ ! -e \"$F125_RELEASE\" ] && [ $count -lt 750 ]; do sleep 0.02; count=$((count + 1)); done;;\nesac\nexec \"$F125_REAL_GIT\" \"$@\"\n").unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
     let mut paths = vec![hooks];
@@ -1172,6 +1217,95 @@ fn node_edit_and_save_publish_a_body_edit_through_the_graph_ref() {
     assert_eq!(s.git(&["rev-parse", GRAPH]), tip);
 }
 
+/// A lane records progress on a node newer than its branch point in ref
+/// mode: from its own linked worktree, `node edit` and `node save` reach
+/// the node at the graph tip and publish on the graph ref, with no shared
+/// graph checkout and nothing changed in any checkout (a host's lane report,
+/// where checkout mode sent the lane to `--root` on the graph checkout).
+#[test]
+fn a_lane_saves_a_node_newer_than_its_branch_point_through_the_graph_ref() {
+    let s = Scratch::new();
+    s.ref_mode(true);
+    let (code, out) = s.mdkg(&["init", "--work", "shared", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let lane = s.0.join("lane");
+    s.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "lane",
+        lane.to_str().expect("UTF-8"),
+    ]);
+    let task = "task-01a18900-0000-7000-8000-0000000000ab";
+    put_on_graph(
+        &s,
+        &format!(".mdkg/work/{task}.md"),
+        &format!(
+            "---\nid: {task}\ntype: task\ntitle: Filed after the branch point\nstatus: todo\n\
+             created: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n\
+             # Overview\n"
+        ),
+    );
+    let in_lane = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        let out = s
+            .isolated(&mut cmd)
+            .current_dir(&lane)
+            .args(["--as", "lane"])
+            .args(args)
+            .output()
+            .expect("mdkg runs");
+        let json: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "mdkg {args:?} printed no JSON ({e}): {}",
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        (out.status.code().unwrap_or(-1), json)
+    };
+    let (code, edit) = in_lane(&["node", "edit", task, "--json"]);
+    assert_eq!(code, 0, "{edit}");
+    let copy = PathBuf::from(edit["data"]["copy"].as_str().expect("copy"));
+    assert!(copy.starts_with(lane.join(".mdkg-edit")), "{edit}");
+    let body = fs::read_to_string(&copy).expect("copy");
+    fs::write(&copy, format!("{body}\nProgress from the lane.\n")).expect("edit");
+    let before = s.git(&["rev-parse", GRAPH]);
+    let (code, saved) = in_lane(&["node", "save", task, "--json"]);
+    assert_eq!(code, 0, "{saved}");
+    let tip = s.git(&["rev-parse", GRAPH]);
+    assert_ne!(tip, before);
+    assert_eq!(saved["data"]["commit"], tip.as_str(), "{saved}");
+    assert!(
+        s.git(&["show", &format!("{tip}:.mdkg/work/{task}.md")])
+            .contains("Progress from the lane.")
+    );
+    // No checkout holds or changed a graph file: not the lane's, not the
+    // primary's, and no shared graph checkout exists to be left dirty.
+    for checkout in [&lane, &s.repo()] {
+        let status = s.git(&[
+            "-C",
+            checkout.to_str().expect("UTF-8"),
+            "status",
+            "--porcelain",
+        ]);
+        assert!(status.is_empty(), "{}: {status}", checkout.display());
+        assert!(
+            !checkout.join(".mdkg/work").exists(),
+            "{}",
+            checkout.display()
+        );
+    }
+    assert!(!s.repo().join(".worktrees/graph").exists());
+    // The lane reads the progress at once.
+    let (code, show) = in_lane(&["show", task, "--json"]);
+    assert_eq!(code, 0, "{show}");
+    assert!(
+        show.to_string().contains("Progress from the lane."),
+        "{show}"
+    );
+}
+
 #[test]
 fn node_save_from_stdin_needs_its_preimage_and_refuses_a_stale_one() {
     let s = Scratch::new();
@@ -1220,30 +1354,265 @@ fn node_save_from_stdin_needs_its_preimage_and_refuses_a_stale_one() {
     assert_eq!(s.git(&["rev-parse", GRAPH]), tip);
 }
 
+/// A task claimed in the agent's running turn is saved in its next turn:
+/// `node save` is refused with `coord.claimed_in_turn`, publishes nothing
+/// and keeps the copy; once the turn ends, the same save goes through.
 #[test]
-fn node_edit_is_for_ref_mode_only() {
+fn node_save_refuses_a_task_claimed_in_the_running_turn() {
     let s = Scratch::new();
+    let task = with_task(&s);
+    let (code, out) = s.mdkg(&["--as", "lane", "claim", "run:lane", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = s.mdkg(&["--as", "lane", "claim", &task, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, edit) = s.mdkg(&["--as", "lane", "node", "edit", &task, "--json"]);
+    assert_eq!(code, 0, "{edit}");
+    let copy = PathBuf::from(edit["data"]["copy"].as_str().expect("copy"));
+    let body = fs::read_to_string(&copy).expect("copy");
+    fs::write(&copy, format!("{body}\nIn the claiming turn.\n")).expect("edit");
+    let before = s.git(&["rev-parse", GRAPH]);
+    let (code, out) = s.mdkg(&["--as", "lane", "node", "save", &task, "--json"]);
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(
+        out["diagnostics"][0]["code"], "coord.claimed_in_turn",
+        "{out}"
+    );
+    assert_eq!(s.git(&["rev-parse", GRAPH]), before);
+    assert!(copy.exists(), "the copy is kept");
+    // The turn ends: the next turn saves it.
+    let (code, out) = s.mdkg(&["--as", "lane", "release", "run:lane", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = s.mdkg(&["--as", "lane", "node", "save", &task, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_ne!(s.git(&["rev-parse", GRAPH]), before);
+}
+
+/// A repository whose graph is the checkout's files, holding one task:
+/// its id and graph path.
+fn checkout_task(s: &Scratch) -> (String, String) {
     s.ref_mode(true);
     s.git(&["config", "--unset", "mdkg.graph.ref"]);
     // Checkout mode still settles on a main branch.
     s.git(&["config", "mdkg.mainRef", "trunk"]);
     let (code, out) = s.mdkg(&["init", "--work", "shared", "--json"]);
     assert_eq!(code, 0, "{out}");
+    common::claimable_work_template(&s.repo(), "task");
     let (code, new) = s.mdkg(&["new", "task", "A checkout task", "--json"]);
     assert_eq!(code, 0, "{new}");
-    let id = new["data"]["node"]["id"]
-        .as_str()
-        .or_else(|| new["data"]["id"].as_str())
-        .expect("id")
-        .to_owned();
-    for verb in ["edit", "save"] {
-        let (code, out) = s.mdkg(&["node", verb, &id, "--json"]);
-        assert_ne!(code, 0, "{out}");
-        assert!(
-            out.to_string().contains("edit the node's file in place"),
-            "{verb}: {out}"
-        );
+    let node = &new["data"]["node"];
+    let id = node["id"].as_str().expect("id").to_owned();
+    let path = node["path"].as_str().expect("path").to_owned();
+    (id, path)
+}
+
+/// The blob git would store for `bytes`.
+fn blob(s: &Scratch, bytes: &[u8]) -> String {
+    use std::io::Write as _;
+    let mut child = s
+        .isolated(Command::new("git").arg("-C").arg(s.repo()))
+        .args(["hash-object", "--no-filters", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("git runs");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(bytes)
+        .expect("in");
+    let out = child.wait_with_output().expect("git finishes");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// Whether `actor` could claim `path` now; a claim made is released again.
+fn claimable(s: &Scratch, actor: &str, path: &str) -> bool {
+    let (code, out) = s.mdkg(&["--as", actor, "claim", path, "--json"]);
+    if code == 0 {
+        let (code, out) = s.mdkg(&["--as", actor, "release", path, "--json"]);
+        assert_eq!(code, 0, "{out}");
+        return true;
     }
+    assert_eq!(code, 5, "{out}");
+    false
+}
+
+/// A graph kept as the checkout's files edits a node as ref mode does
+/// (a checkout's node writes, 2026-11-11): `node edit` gives the same
+/// envelope, with a copy outside the graph folder, the node's lease and
+/// the preimage in mdkg's private record; `node save` replaces the file in
+/// place, keeping its permissions, removes the copy and releases the lease.
+#[test]
+fn node_edit_and_save_replace_a_checkout_node_in_place() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let s = Scratch::new();
+    let (id, path) = checkout_task(&s);
+    let file = s.repo().join(&path);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("mode");
+    let before = fs::read(&file).expect("node");
+    let (code, edit) = s.mdkg(&["node", "edit", &id, "--json"]);
+    assert_eq!(code, 0, "{edit}");
+    assert_eq!(edit["schema"], "mdkg.node.edit.v1");
+    assert_eq!(edit["data"]["node"], id.as_str());
+    assert_eq!(edit["data"]["path"], path.as_str());
+    assert_eq!(edit["data"]["kept"], false);
+    assert!(edit["data"]["lease"].is_string(), "{edit}");
+    assert_eq!(edit["data"]["preimage"], blob(&s, &before).as_str());
+    let copy = PathBuf::from(edit["data"]["copy"].as_str().expect("copy"));
+    assert_eq!(copy, s.repo().join(".mdkg-edit").join(&path));
+    assert!(!copy.starts_with(s.repo().join(".mdkg")));
+    assert_eq!(fs::read(&copy).expect("copy"), before);
+    // The preimage is kept in the common git folder, not beside the copy.
+    let records = s.repo().join(".git/mdkg/graph/edits");
+    assert_eq!(fs::read_dir(&records).expect("records").count(), 1);
+    // The copy is excluded from commits, and the graph reads one node.
+    assert!(
+        !s.git(&["status", "--porcelain", "--untracked-files=all"])
+            .contains(".mdkg-edit")
+    );
+    let (code, show) = s.mdkg(&["show", &id, "--json"]);
+    assert_eq!(code, 0, "{show}");
+    // The node's lease is held.
+    assert!(!claimable(&s, "other", &path));
+    let text = String::from_utf8(before.clone()).expect("utf-8");
+    fs::write(&copy, format!("{text}\nProgress notes.\n")).expect("edit");
+    let (code, saved) = s.mdkg(&["node", "save", &id, "--json"]);
+    assert_eq!(code, 0, "{saved}");
+    assert_eq!(saved["schema"], "mdkg.node.save.v1");
+    assert_eq!(saved["data"]["written"], true, "{saved}");
+    assert!(saved["data"].get("commit").is_none(), "{saved}");
+    assert_eq!(
+        fs::read_to_string(&file).expect("node"),
+        format!("{text}\nProgress notes.\n")
+    );
+    let mode = fs::metadata(&file).expect("meta").permissions().mode();
+    assert_eq!(mode & 0o777, 0o644, "the node keeps its permissions");
+    assert!(!copy.exists(), "the saved copy is removed");
+    assert_eq!(fs::read_dir(&records).expect("records").count(), 0);
+    // The lease `node edit` took ends with the save.
+    assert!(claimable(&s, "other", &path));
+    // Nothing of the write is left in the graph folder.
+    let left: Vec<_> = fs::read_dir(file.parent().expect("folder"))
+        .expect("folder")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// `node save --stdin --preimage` on a checkout graph (how a client
+/// rewrites a node it made): written once, a retry with the same content
+/// succeeds writing nothing, and a stale preimage is refused with the file
+/// as it was. A lease the save took itself is released after it.
+#[test]
+fn a_checkout_save_from_stdin_refuses_a_stale_preimage() {
+    let s = Scratch::new();
+    let (id, path) = checkout_task(&s);
+    let file = s.repo().join(&path);
+    let body = fs::read_to_string(&file).expect("node");
+    let pre = blob(&s, body.as_bytes());
+    let content = format!("{body}\nFrom a client.\n");
+    let save = |pre: &str, content: &str| {
+        s.mdkg_stdin(
+            &["node", "save", &id, "--stdin", "--preimage", pre, "--json"],
+            content.as_bytes(),
+        )
+    };
+    let (code, out) = save(&pre, &content);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["written"], true, "{out}");
+    assert_eq!(fs::read_to_string(&file).expect("node"), content);
+    assert!(claimable(&s, "other", &path), "the save's own lease ends");
+    // A retry: the file already holds it, so nothing is written.
+    let (code, out) = save(&pre, &content);
+    assert_eq!(code, 0, "{out}");
+    assert!(out["data"].get("written").is_none(), "{out}");
+    // Other content on the old preimage: stale, a conflict (exit 5).
+    let (code, out) = save(&pre, &format!("{body}\nLater.\n"));
+    assert_eq!(code, 5, "{out}");
+    assert!(out.to_string().contains("graph.write_stale"), "{out}");
+    assert_eq!(fs::read_to_string(&file).expect("node"), content);
+    assert!(
+        claimable(&s, "other", &path),
+        "a refused save keeps no lease"
+    );
+    // Through `node edit`, then `release` by id as a client does.
+    let (code, edit) = s.mdkg(&["node", "edit", &id, "--json"]);
+    assert_eq!(code, 0, "{edit}");
+    let next = format!("{content}\nAgain.\n");
+    let (code, out) = save(edit["data"]["preimage"].as_str().expect("pre"), &next);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(fs::read_to_string(&file).expect("node"), next);
+    let (code, out) = s.mdkg(&["release", &id, "--json"]);
+    assert!(
+        code == 0 || out.to_string().contains("coord.no_lease"),
+        "{out}"
+    );
+    assert!(claimable(&s, "other", &path));
+}
+
+/// A checkout node's file that's a link is never read or written through:
+/// the graph doesn't read it as the node, so `node save` is refused, and
+/// the link's target is untouched. (A link swapped in after the node was
+/// read meets the held folder's refusal: mdkg_api::record::copy's unit
+/// tests.)
+#[test]
+fn a_checkout_save_never_writes_through_a_linked_node_file() {
+    let s = Scratch::new();
+    let (id, path) = checkout_task(&s);
+    let file = s.repo().join(&path);
+    let (code, edit) = s.mdkg(&["node", "edit", &id, "--json"]);
+    assert_eq!(code, 0, "{edit}");
+    let copy = PathBuf::from(edit["data"]["copy"].as_str().expect("copy"));
+    let body = fs::read(&file).expect("node");
+    fs::write(&copy, [body.as_slice(), b"\nMine.\n"].concat()).expect("edit");
+    // The node's file becomes a link to a file outside the graph.
+    let outside = s.0.join("outside.md");
+    fs::write(&outside, &body).expect("outside");
+    fs::remove_file(&file).expect("rm");
+    std::os::unix::fs::symlink(&outside, &file).expect("link");
+    let (code, out) = s.mdkg(&["node", "save", &id, "--json"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.to_string().contains("node.not_found"), "{out}");
+    assert_eq!(fs::read(&outside).expect("outside"), body);
+    assert!(fs::symlink_metadata(&file).expect("link").is_symlink());
+    assert!(copy.exists(), "the copy is kept");
+}
+
+/// A crash between the synced temporary file and its rename leaves the
+/// node's file whole, as it was, and the copy and record in place: the
+/// save run again writes it.
+#[test]
+fn a_crash_before_the_rename_leaves_the_checkout_node_whole() {
+    let s = Scratch::new();
+    let (id, path) = checkout_task(&s);
+    let file = s.repo().join(&path);
+    let before = fs::read(&file).expect("node");
+    let (code, edit) = s.mdkg(&["node", "edit", &id, "--json"]);
+    assert_eq!(code, 0, "{edit}");
+    let copy = PathBuf::from(edit["data"]["copy"].as_str().expect("copy"));
+    let after = [before.as_slice(), b"\nSaved.\n"].concat();
+    fs::write(&copy, &after).expect("edit");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+    let status = s
+        .isolated(&mut cmd)
+        .current_dir(s.repo())
+        .args(["node", "save", &id, "--json"])
+        .env("MDKG_CRASH_AFTER", "node_staged")
+        .output()
+        .expect("mdkg runs")
+        .status;
+    assert_eq!(status.code(), Some(86), "the injected crash");
+    assert_eq!(fs::read(&file).expect("node"), before);
+    assert_eq!(fs::read(&copy).expect("copy"), after);
+    let (code, out) = s.mdkg(&["show", &id, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = s.mdkg(&["node", "save", &id, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["written"], true, "{out}");
+    assert_eq!(fs::read(&file).expect("node"), after);
+    assert!(!copy.exists());
 }
 
 /// The e2e's N2 steps through the binary (#16893): ref-mode `init` keeps
@@ -1256,6 +1625,7 @@ fn node_edit_refuses_a_local_work_node_and_leaves_no_lease() {
     s.ref_mode(true);
     let (code, out) = s.mdkg(&["init", "--json"]);
     assert_eq!(code, 0, "{out}");
+    common::claimable_work_template_on_ref(&s.repo(), GRAPH, "task");
     let (code, new) = s.mdkg(&[
         "--as",
         "carol",
@@ -1502,6 +1872,134 @@ fn new_publishes_its_node_on_the_graph_ref_and_writes_no_checkout() {
         status["data"]["graph"].get("hand_edits").is_none(),
         "{status}"
     );
+}
+
+/// `new --request-id` on the graph ref: a retry with the same id and
+/// request returns the node the first call published and publishes
+/// nothing; the same id asking for another node is refused, as in a
+/// checkout; a retry after a crash once the request was recorded, or once
+/// it was published, still makes one node.
+#[test]
+fn new_with_a_request_id_publishes_its_node_once() {
+    let s = Scratch::new();
+    with_task(&s);
+    let args = ["new", "task", "Queued", "--request-id", "op-1", "--json"];
+    let (code, first) = s.mdkg(&args);
+    assert_eq!(code, 0, "{first}");
+    let id = first["data"]["node"]["id"].as_str().expect("id").to_owned();
+    let tip = s.git(&["rev-parse", GRAPH]);
+    let (code, again) = s.mdkg(&args);
+    assert_eq!(code, 0, "{again}");
+    assert_eq!(again["data"]["node"]["id"], id.as_str(), "{again}");
+    assert_eq!(again["data"]["node"]["path"], first["data"]["node"]["path"]);
+    assert_eq!(s.git(&["rev-parse", GRAPH]), tip, "nothing more published");
+    for other in [
+        ["new", "task", "Other", "--request-id", "op-1", "--json"],
+        ["new", "bug", "Queued", "--request-id", "op-1", "--json"],
+    ] {
+        let (code, out) = s.mdkg(&other);
+        assert_ne!(code, 0, "{out}");
+        assert_eq!(out["diagnostics"][0]["code"], "node.exists", "{out}");
+        assert!(
+            out["diagnostics"][0]["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("--request-id")),
+            "{out}"
+        );
+    }
+    assert_eq!(s.git(&["rev-parse", GRAPH]), tip);
+
+    for (step, rid, title) in [
+        ("recorded", "op-r", "Recorded"),
+        ("published", "op-p", "Published"),
+    ] {
+        let args = ["new", "task", title, "--request-id", rid, "--json"];
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
+        let out = s
+            .isolated(&mut cmd)
+            .current_dir(s.repo())
+            .args(args)
+            .env("MDKG_CRASH_AFTER", step)
+            .output()
+            .expect("mdkg runs");
+        assert_eq!(out.status.code(), Some(86), "{step}");
+        let (code, retry) = s.mdkg(&args);
+        assert_eq!(code, 0, "{step}: {retry}");
+        let (code, again) = s.mdkg(&args);
+        assert_eq!(code, 0, "{step}: {again}");
+        assert_eq!(again["data"]["node"]["id"], retry["data"]["node"]["id"]);
+        let stem = format!(".mdkg/work/task-{}", title.to_lowercase());
+        let files: Vec<String> = tip_work_files(&s)
+            .into_iter()
+            .filter(|f| f.starts_with(&stem))
+            .collect();
+        assert_eq!(files, [format!("{stem}.md")], "{step}");
+    }
+}
+
+/// A published request returns its node before a new one is checked: a
+/// graph its first call filled to its file limit doesn't refuse the retry.
+#[test]
+fn a_retry_returns_its_node_from_a_full_graph() {
+    let s = Scratch::new();
+    with_task(&s);
+    let args = ["new", "task", "Queued", "--request-id", "op-f", "--json"];
+    let (code, first) = s.mdkg(&args);
+    assert_eq!(code, 0, "{first}");
+    let mut config: Value =
+        serde_json::from_str(&s.git(&["show", &format!("{GRAPH}:.mdkg/config.json")]))
+            .expect("config");
+    // Exactly full: the lowest limit every node still reads under, so no
+    // new one fits.
+    let id = first["data"]["node"]["id"].as_str().expect("id");
+    let mut set_limit = |files: usize| {
+        config["index"]["limits"]["max_files"] = files.into();
+        put_on_graph(
+            &s,
+            ".mdkg/config.json",
+            &format!("{}\n", serde_json::to_string_pretty(&config).expect("json")),
+        );
+    };
+    let mut files = s
+        .git(&["ls-tree", "-r", "--name-only", GRAPH, ".mdkg"])
+        .lines()
+        .count();
+    loop {
+        set_limit(files - 1);
+        if s.mdkg(&["show", id, "--json"]).0 != 0 {
+            break;
+        }
+        files -= 1;
+    }
+    set_limit(files);
+    let (code, out) = s.mdkg(&["show", id, "--json"]);
+    assert_eq!(code, 0, "the graph is full, not over: {out}");
+    let tip = s.git(&["rev-parse", GRAPH]);
+    let (code, fresh) = s.mdkg(&["new", "task", "Fresh", "--json"]);
+    assert_ne!(code, 0, "the limit refuses a new node: {fresh}");
+    let (code, again) = s.mdkg(&args);
+    assert_eq!(code, 0, "{again}");
+    assert_eq!(again["data"]["node"]["id"], first["data"]["node"]["id"]);
+    assert_eq!(s.git(&["rev-parse", GRAPH]), tip, "nothing more published");
+}
+
+/// Local work beside the store and nodes the graph ref commits share one
+/// set of request ids: one id is never two requests' in either order.
+#[test]
+fn local_and_committed_creates_share_request_ids() {
+    let s = Scratch::new();
+    s.ref_mode(true);
+    let (code, out) = s.mdkg(&["init", "--work", "local", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    for (rid, first, second) in [("op-1", "task", "goal"), ("op-2", "goal", "task")] {
+        let (code, out) = s.mdkg(&["new", first, "First", "--request-id", rid, "--json"]);
+        assert_eq!(code, 0, "{rid}: {out}");
+        let tip = s.git(&["rev-parse", GRAPH]);
+        let (code, out) = s.mdkg(&["new", second, "Second", "--request-id", rid, "--json"]);
+        assert_ne!(code, 0, "{rid}: {out}");
+        assert_eq!(out["diagnostics"][0]["code"], "node.exists", "{rid}: {out}");
+        assert_eq!(s.git(&["rev-parse", GRAPH]), tip, "{rid}");
+    }
 }
 
 #[test]
@@ -2645,4 +3143,1239 @@ fn init_setup_from_a_linked_worktree_names_the_main_checkouts_graph() {
     let hint = out["diagnostics"][0]["hint"].as_str().expect("hint");
     assert!(!hint.contains("worktree remove"), "{out}");
     assert!(s.try_git(&["config", "mdkg.graph.ref"]).is_none(), "{out}");
+}
+
+/// In ref mode, `goal next` checks a reviewed head against the graph ref,
+/// where work settles, never against the code branch: a head only on the
+/// code branch is still `in review`, and one on the graph ref is `merged,
+/// not closed`.
+#[test]
+fn goal_next_reads_a_reviewed_head_as_merged_only_on_the_graph_ref() {
+    let s = Scratch::new();
+    let task = with_task(&s);
+    // The code branch is the main ref, so a check against the main ref
+    // would read the code commit below as merged.
+    s.git(&["config", "mdkg.mainRef", "trunk"]);
+    let goal = "goal-01a18900-0000-7000-8000-0000000000bb";
+    put_on_graph(
+        &s,
+        &format!(".mdkg/work/{goal}.md"),
+        &format!(
+            "---\nid: {goal}\ntype: goal\ntitle: Graph goal\nstatus: todo\n\
+             goal_state: active\ngoal_condition: Done\nscope_refs: [{task}]\n\
+             created: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\nGoal.\n"
+        ),
+    );
+    let next = |s: &Scratch| {
+        let (code, out) = s.mdkg(&["--as", "wrk", "goal", "next", goal, "--json"]);
+        assert_eq!(code, 0, "{out:#}");
+        out["data"].clone()
+    };
+    let data = next(&s);
+    assert_eq!(data["node"]["id"], task.as_str(), "offered: {data:#}");
+    let review = |s: &Scratch, range: &str, id: &str| {
+        let (code, out) = s.mdkg(&[
+            "--as",
+            "orchestrator",
+            "msg",
+            "send",
+            "--kind",
+            "review_request",
+            "--to",
+            "rev",
+            "--node",
+            &task,
+            "--range",
+            range,
+            "--id",
+            id,
+            "--text",
+            "Review it",
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{out:#}");
+    };
+    // A head on the code branch, which isn't where work settles.
+    let base = s.git(&["rev-parse", "trunk"]);
+    fs::write(s.repo().join("code.rs"), "fn main() { work() }\n").expect("code");
+    s.git(&["commit", "-qam", "work"]);
+    let head = s.git(&["rev-parse", "trunk"]);
+    review(&s, &format!("{base}..{head}"), "rr-code");
+    let data = next(&s);
+    assert!(data["node"].is_null(), "{data:#}");
+    assert_eq!(
+        data["passed_over"],
+        serde_json::json!([{"id": task, "reason": "in review", "heads": [head]}]),
+        "{data:#}"
+    );
+    // A later round whose head is on the graph ref.
+    let base = s.git(&["rev-parse", GRAPH]);
+    put_on_graph(&s, "notes.txt", "note\n");
+    let head = s.git(&["rev-parse", GRAPH]);
+    review(&s, &format!("{base}..{head}"), "rr-graph");
+    let data = next(&s);
+    assert!(data["node"].is_null(), "{data:#}");
+    assert_eq!(
+        data["passed_over"],
+        serde_json::json!([{"id": task, "reason": "merged, not closed"}]),
+        "{data:#}"
+    );
+}
+
+/// READONLYREADS (RULINGS1118, review F2): a ref-mode clone whose graph
+/// ref holds a task and a goal over it, with `.git/mdkg` (the graph
+/// cache, lock, journal and store) made read-only for `run`; returns the
+/// task and the goal.
+fn read_only_clone(s: &Scratch) -> (String, String) {
+    let task = with_task(s);
+    let goal = "goal-01a18900-0000-7000-8000-0000000000cc";
+    put_on_graph(
+        s,
+        &format!(".mdkg/work/{goal}.md"),
+        &format!(
+            "---\nid: {goal}\ntype: goal\ntitle: Graph goal\nstatus: todo\n\
+             goal_state: active\ngoal_condition: Done\nscope_refs: [{task}]\n\
+             created: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\nGoal.\n"
+        ),
+    );
+    fs::create_dir_all(s.0.join("tmp")).expect("tmp");
+    (task, goal.to_owned())
+}
+
+/// Every file under `dir`, with its length and modification time, and
+/// every folder with its mode.
+fn tree_state(dir: &std::path::Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>, u32)> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let meta = e.path().symlink_metadata().expect("metadata");
+            if meta.is_dir() {
+                out.push((e.path(), 0, None, meta.permissions().mode()));
+                stack.push(e.path());
+            } else {
+                out.push((e.path(), meta.len(), meta.modified().ok(), 0));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Makes `.git/mdkg` read-only, as a sandbox that can't write the git
+/// folder sees it.
+fn freeze_state(s: &Scratch) {
+    Command::new("chmod")
+        .args(["-R", "a-w"])
+        .arg(s.repo().join(".git/mdkg"))
+        .status()
+        .expect("chmod");
+}
+
+/// `args` under `--read-only`, its temporary folder the scratch's `tmp`.
+fn read_only(s: &Scratch, args: &[&str]) -> (i32, Value) {
+    read_only_in(s, &s.0.join("tmp"), args)
+}
+
+/// [`read_only`] with `tmp` as its temporary folder.
+fn read_only_in(s: &Scratch, tmp: &std::path::Path, args: &[&str]) -> (i32, Value) {
+    let mut all = vec!["--read-only"];
+    all.extend_from_slice(args);
+    all.push("--json");
+    s.mdkg_with(&all, &[("TMPDIR", tmp.to_str().expect("utf-8"))])
+}
+
+fn codes(out: &Value) -> Vec<String> {
+    out["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["code"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn messages(out: &Value) -> String {
+    out["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["message"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A current cache is read as it is, with nothing written; show, list,
+/// search and goal next all answer.
+#[test]
+fn read_only_reads_a_current_graph_cache_and_writes_nothing() {
+    let s = Scratch::new();
+    let (task, goal) = read_only_clone(&s);
+    assert_eq!(s.mdkg(&["list", "--json"]).0, 0, "brings the cache up");
+    let store = s.repo().join(".git/mdkg/coord.sqlite");
+    let _held = store
+        .exists()
+        .then(|| rusqlite::Connection::open(&store).expect("hold"))
+        .inspect(|c| {
+            c.query_row("PRAGMA schema_version", [], |_| Ok(()))
+                .expect("side files");
+        });
+    freeze_state(&s);
+    let before = tree_state(&s.repo().join(".git"));
+    let (code, show) = read_only(&s, &["show", &task]);
+    assert_eq!(code, 0, "{show}");
+    assert_eq!(show["data"]["node"]["title"], "Graph task");
+    assert!(!messages(&show).contains("graph cache"), "{show}");
+    let (code, list) = read_only(&s, &["list"]);
+    assert_eq!(code, 0, "{list}");
+    assert!(list.to_string().contains(&goal), "{list}");
+    let (code, found) = read_only(&s, &["search", "graph", "task"]);
+    assert_eq!(code, 0, "{found}");
+    assert!(found.to_string().contains(&task), "{found}");
+    let (code, next) = read_only(&s, &["--as", "wrk", "goal", "next", &goal]);
+    assert_eq!(code, 0, "{next}");
+    assert_eq!(next["data"]["node"]["id"], task.as_str(), "{next}");
+    assert_eq!(
+        tree_state(&s.repo().join(".git")),
+        before,
+        "the git folder changed"
+    );
+}
+
+/// A late task on the graph ref: the graph cache made before it is behind
+/// the tip by one file. Returns the task's id.
+fn put_late_task(s: &Scratch) -> &'static str {
+    let late = "task-01a18900-0000-7000-8000-0000000000dd";
+    put_on_graph(
+        s,
+        &format!(".mdkg/work/{late}.md"),
+        &format!(
+            "---\nid: {late}\ntype: task\ntitle: Late task\nstatus: todo\ncreated: \
+             2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n"
+        ),
+    );
+    late
+}
+
+/// READONLYREADS F4: show, list, search and goal next read the published
+/// tip past a stale cache. The temporary graph is removed and the cache,
+/// graph ref, coordinator and its side files stay as they were.
+#[test]
+fn read_only_reads_the_tip_past_a_stale_graph_cache() {
+    let s = Scratch::new();
+    let (task, goal) = read_only_clone(&s);
+    assert_eq!(s.mdkg(&["list", "--json"]).0, 0, "brings the cache up");
+    let late = put_late_task(&s);
+    let tip = s.git(&["rev-parse", GRAPH]);
+    let _held = HeldStore::new(&s);
+    freeze_state(&s);
+    let git = s.repo().join(".git");
+    let before = tree_hashes(&git);
+    let (code, list) = read_only(&s, &["list"]);
+    assert_eq!(code, 0, "{list}");
+    assert!(list["data"].to_string().contains(late), "the tip: {list}");
+    let (code, show) = read_only(&s, &["show", late]);
+    assert_eq!(code, 0, "{show}");
+    assert_eq!(show["data"]["node"]["title"], "Late task", "{show}");
+    let (code, found) = read_only(&s, &["search", "late"]);
+    assert_eq!(code, 0, "{found}");
+    assert!(found.to_string().contains(late), "{found}");
+    let (code, shown) = read_only(&s, &["show", &task]);
+    assert_eq!(code, 0, "{shown}");
+    let (code, next) = read_only(&s, &["--as", "wrk", "goal", "next", &goal]);
+    assert_eq!(code, 0, "{next}");
+    assert_eq!(next["data"]["node"]["id"], task.as_str(), "{next}");
+    assert_eq!(next["data"]["source"]["read"], "graph", "{next}");
+    assert_eq!(
+        next["data"]["source"]["from"],
+        format!("graph:{GRAPH}@{}", &tip[..12]),
+        "{next}"
+    );
+    assert_eq!(s.git(&["rev-parse", GRAPH]), tip, "the graph ref moved");
+    same_tree(&before, &tree_hashes(&git), "the git folder changed");
+    let left: Vec<_> = fs::read_dir(s.0.join("tmp"))
+        .expect("tmp")
+        .flatten()
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the materialized folder was left: {left:?}"
+    );
+}
+
+/// With no graph cache at all, show, list and search read the tip's graph
+/// from a private folder they remove when done, making nothing in the
+/// clone; goal next refuses rather than offer from it.
+#[test]
+fn read_only_without_a_graph_cache_reads_the_tip_and_goal_next_refuses() {
+    let s = Scratch::new();
+    let (task, goal) = read_only_clone(&s);
+    let graph = s.repo().join(".git/mdkg/graph");
+    Command::new("chmod")
+        .args(["-R", "u+w"])
+        .arg(&graph)
+        .status()
+        .expect("chmod");
+    fs::remove_dir_all(graph.join("cache")).ok();
+    fs::remove_file(graph.join("cache.json")).ok();
+    freeze_state(&s);
+    let before = tree_state(&s.repo().join(".git"));
+    let (code, show) = read_only(&s, &["show", &task]);
+    assert_eq!(code, 0, "{show}");
+    assert_eq!(show["data"]["node"]["title"], "Graph task");
+    let (code, list) = read_only(&s, &["list"]);
+    assert_eq!(code, 0, "{list}");
+    assert!(list.to_string().contains(&goal), "{list}");
+    let (code, found) = read_only(&s, &["search", "graph", "task"]);
+    assert_eq!(code, 0, "{found}");
+    assert!(found.to_string().contains(&task), "{found}");
+    // A temporary folder reached through a link, as macOS's /tmp is
+    // (review 2 F3).
+    let link = s.0.join("tmp-link");
+    std::os::unix::fs::symlink(s.0.join("tmp"), &link).expect("link");
+    let (code, linked) = read_only_in(&s, &link, &["show", &task]);
+    assert_eq!(code, 0, "{linked}");
+    assert_eq!(linked["data"]["node"]["title"], "Graph task");
+    let (code, next) = read_only(&s, &["--as", "wrk", "goal", "next", &goal]);
+    assert_ne!(code, 0, "{next}");
+    assert_eq!(codes(&next), vec!["store.read_only"], "{next}");
+    assert!(messages(&next).contains("no graph cache"), "{next}");
+    assert_eq!(
+        tree_state(&s.repo().join(".git")),
+        before,
+        "the git folder changed"
+    );
+    assert!(!graph.join("cache").exists(), "no cache was made");
+    let left: Vec<_> = fs::read_dir(s.0.join("tmp"))
+        .expect("tmp")
+        .flatten()
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the materialized folder was left: {left:?}"
+    );
+}
+
+/// A pending graph write intent with a coordinator no process holds:
+/// show, list and search warn of both and answer, replaying nothing and
+/// writing nothing; goal next refuses without the coordinator.
+#[test]
+fn read_only_leaves_a_pending_intent_and_skips_a_quiescent_coordinator() {
+    let s = Scratch::new();
+    let (task, goal) = read_only_clone(&s);
+    let before_ref = s.git(&["rev-parse", GRAPH]);
+    let (code, out) = s.mdkg_with(&["anchor", "--json"], &[("MDKG_FAIL_AFTER", "recorded")]);
+    assert_ne!(code, 0, "{out}");
+    let common = s.repo().join(".git");
+    assert_eq!(
+        mdkg_graph::intent::pending_count_read_only(&common).unwrap(),
+        1
+    );
+    let store = common.join("mdkg/coord.sqlite");
+    assert!(store.exists(), "the anchor's reservation made the store");
+    for end in ["-wal", "-shm"] {
+        let mut p = store.as_os_str().to_owned();
+        p.push(end);
+        assert!(!PathBuf::from(p).exists(), "nothing holds the store");
+    }
+    freeze_state(&s);
+    let before = tree_state(&common);
+    for args in [&["list"][..], &["show", &task], &["search", "graph"]] {
+        let (code, out) = read_only(&s, args);
+        assert_eq!(code, 0, "{args:?}: {out}");
+        let said = messages(&out);
+        assert!(said.contains("await replay"), "{args:?}: {out}");
+        assert!(said.contains("coordinator was skipped"), "{args:?}: {out}");
+    }
+    let (code, next) = read_only(&s, &["--as", "wrk", "goal", "next", &goal]);
+    assert_ne!(code, 0, "{next}");
+    assert!(next["data"].is_null(), "nothing offered: {next}");
+    assert_eq!(tree_state(&common), before, "the git folder changed");
+    assert_eq!(
+        s.git(&["rev-parse", GRAPH]),
+        before_ref,
+        "nothing was replayed"
+    );
+}
+
+/// A graph made the way Omni's Add a room makes one (an existing
+/// repository with a commit, then `init --setup=local --work=shared`: the
+/// graph on its own ref, no `.mdkg` and no graph worktree), read and
+/// written through the linked kernel as Omni calls it (REFMODEREAD):
+/// opened at the checkout, a graph-files operation bound to the graph
+/// cache at the tip with no git process, every other operation unbound.
+/// The ledger read and a session's start both run, and neither starts git
+/// (no `rev-parse --show-toplevel` in the cache, which is no worktree).
+#[test]
+fn the_linked_kernel_reads_the_ledger_and_starts_a_session_on_an_add_a_room_graph() {
+    use mdkg_api::{Caller, Kernel, Mode, OpenOptions, Options, Request};
+    let s = Scratch::new();
+    s.git(&["init", "-q", "-b", "main"]);
+    s.git(&["config", "user.name", "Graph Test"]);
+    s.git(&["config", "user.email", "graph@example.invalid"]);
+    fs::write(s.repo().join("code.rs"), "fn main() {}\n").expect("code");
+    s.git(&["add", "code.rs"]);
+    s.git(&["commit", "-q", "-m", "code"]);
+    let (code, out) = s.mdkg(&["init", "--setup=local", "--work=shared", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!s.repo().join(".mdkg").exists());
+    assert!(!s.repo().join(".worktrees").exists());
+    let (code, out) = s.mdkg(&["--as", "svc", "new", "task", "Room task", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let task = out["data"]["node"]["id"].as_str().expect("id").to_owned();
+    let (code, out) = s.mdkg(&[
+        "--as",
+        "human:peer",
+        "entry",
+        "add",
+        &task,
+        "--kind",
+        "finding",
+        "--title",
+        "Seen",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let (code, cli) = s.mdkg(&["--as", "svc", "entry", "list", &task, "--json"]);
+    assert_eq!(code, 0, "{cli}");
+
+    // Each check on a graph of its own, newly opened, as a linked kernel
+    // opens one again after a failed call: one operation's binding never
+    // stands in for another's. Counted from before the binding: no step
+    // of it, and none of the call, starts git.
+    let run = |name: &str, body: Value| {
+        let graph = Kernel::new(Options::default())
+            .open(&s.repo(), OpenOptions::default())
+            .expect("the checkout opens its graph");
+        assert_eq!(graph.mode(), Mode::Ref);
+        let op = mdkg_api::find(name).expect("op");
+        let before = mdkg_git::git_runs();
+        // As Omni's kernel binds them: only a graph-files operation, and
+        // only on the cache at the graph ref's tip.
+        let _files = op.graph_files.then(|| {
+            graph
+                .bind_current_files()
+                .expect("binds")
+                .expect("the cache the CLI left is at the tip")
+        });
+        let call = graph
+            .call_as(
+                Caller {
+                    actor: None,
+                    mark: None,
+                    ..Caller::this_process()
+                },
+                Some("omni".into()),
+            )
+            .expect("call");
+        let report = call.run(op.name, &Request { op: op.name, body });
+        assert_eq!(report.failure, None, "{name}: {:?}", report.diagnostics);
+        (report.data.expect("data"), mdkg_git::git_runs() - before)
+    };
+    let (listed, git) = run("entry.list", serde_json::json!({"node": [task]}));
+    assert_eq!(listed, cli["data"], "the same ledger the CLI reads");
+    assert_eq!(listed["entries"][0]["title"], "Seen", "{listed:#}");
+    assert_eq!(git, 0, "the ledger read started git");
+
+    run(
+        "session.boot",
+        serde_json::json!({"boot_id": "boot-a", "pid": 100}),
+    );
+    let (opened, _) = run(
+        "session.open",
+        serde_json::json!({"incarnation": 1, "key": "k-1", "type": "worker", "task": task}),
+    );
+    let session = opened["session"]["session"].as_str().expect("session");
+    let move_to = |body: Value| {
+        let mut body = body;
+        body["session"] = session.into();
+        body["incarnation"] = 1.into();
+        run("session.transition", body)
+    };
+    let running = |turn: u64| {
+        let (moved, git) = move_to(serde_json::json!({
+            "to": "running", "turn": turn, "pid": 4242,
+            "pid_start": "1794850000", "boot_id": "boot-a",
+        }));
+        assert_eq!(moved["session"]["state"], "running", "{moved:#}");
+        assert_eq!(git, 0, "running started git");
+    };
+    // A graph write holds the graph across the start and the launch: a
+    // session with no leases to move takes neither the graph's binding
+    // nor its lock, so neither move waits or is refused (review 1 F1).
+    let common = s.repo().join(".git");
+    let lock = mdkg_graph::refwrite::GraphLock::try_exclusive(
+        &common,
+        mdkg_graph::refwrite::LockMode::Local,
+    )
+    .expect("lock")
+    .expect("nobody holds the graph");
+    let (started, git) = move_to(serde_json::json!({"to": "starting", "key": "launch-1"}));
+    assert_eq!(started["session"]["state"], "starting", "{started:#}");
+    assert_eq!(git, 0, "the session start started git");
+    running(1);
+    drop(lock);
+
+    // The launched process claims for the session, and commits its work.
+    let (code, out) = s.mdkg_with(
+        &["--as", "w", "claim", "code.rs", "--json"],
+        &[("MDKG_SESSION", session)],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["lease"]["session"], session, "{out}");
+    fs::write(s.repo().join("code.rs"), "fn main() { work() }\n").expect("code");
+    s.git(&["commit", "-qam", "work"]);
+    // A wait for review gives the committed lease up, and the resume claims
+    // it back: each binds the graph cache itself, with no git process for
+    // the binding, and gives up its lock when it ends.
+    let cwd = s.repo().to_string_lossy().into_owned();
+    let (waiting, _) =
+        move_to(serde_json::json!({"to": "waiting", "reason": "review", "cwd": cwd}));
+    assert_eq!(
+        waiting["released"].as_array().map(Vec::len),
+        Some(1),
+        "{waiting:#}"
+    );
+    let free = || {
+        mdkg_graph::refwrite::GraphLock::try_exclusive(
+            &common,
+            mdkg_graph::refwrite::LockMode::Local,
+        )
+        .expect("lock")
+        .is_some()
+    };
+    assert!(free(), "the wait kept the graph lock");
+    let (resumed, _) = move_to(serde_json::json!({"to": "starting", "key": "launch-2"}));
+    assert_eq!(
+        resumed["reclaimed"],
+        serde_json::json!(["code.rs"]),
+        "{resumed:#}"
+    );
+    assert!(free(), "the resume kept the graph lock");
+    running(2);
+}
+
+/// REPOOPENPOLICY review 1 F1: pending-intent recovery on the record
+/// publish path (`publish::catch_up` with no store of the caller's, and
+/// `publish::replay_intents`) opens the store under the call's upgrade
+/// policy. A linked host whose graph refuses upgrades runs the recovery
+/// in its call, in a process that would upgrade: the schema-behind store,
+/// the pending intent and the graph ref stay as they were. Outside a call
+/// the process's own policy holds: the same recovery upgrades the store
+/// and publishes the intent. In a child process of its own, so the
+/// process-wide flag reaches no other test.
+#[test]
+fn pending_intent_recovery_in_a_refusing_linked_call_never_upgrades_the_store() {
+    const CHILD: &str = "MDKG_TEST_RECOVERY_UPGRADE_POLICY";
+    const NAME: &str = "pending_intent_recovery_in_a_refusing_linked_call_never_upgrades_the_store";
+    if std::env::var_os(CHILD).is_none() {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .env(CHILD, "1")
+            .env_remove(mdkg_coord_sqlite::REFUSE_UPGRADE_ENV)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("MDKG_ACTOR")
+            .env_remove("MDKG_MAIN_REF")
+            .output()
+            .expect("the test runs");
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+        return;
+    }
+    use mdkg_api::{Caller, Kernel, OpenOptions, Options, Upgrade};
+
+    mdkg_coord_sqlite::allow_store_upgrades();
+    assert_eq!(
+        Upgrade::for_this_process(),
+        Upgrade::Allow,
+        "this process would upgrade, so a refusal is the call's"
+    );
+    let s = Scratch::new();
+    with_task(&s);
+    let tip = s.git(&["rev-parse", GRAPH]);
+    let (code, out) = s.mdkg_with(&["anchor", "--json"], &[("MDKG_FAIL_AFTER", "recorded")]);
+    assert_ne!(code, 0, "{out}");
+    let journal = mdkg_graph::intent::Journal::open(&s.repo().join(".git")).expect("journal");
+    let pending = || -> Vec<String> {
+        journal
+            .pending()
+            .expect("pending")
+            .iter()
+            .map(|i| i.id().to_owned())
+            .collect()
+    };
+    let intents = pending();
+    assert_eq!(intents.len(), 1, "a pending intent to recover");
+
+    // The linked host opens the graph on a current store, refusing
+    // upgrades and holding them under its switch; the store then goes one
+    // mail schema behind, as an older build or a restore leaves it.
+    let calls: Vec<_> = [
+        ("refused", OpenOptions::default()),
+        ("held", OpenOptions::default().upgrade(Upgrade::Held)),
+    ]
+    .into_iter()
+    .map(|(policy, options)| {
+        let mut kernel_options = Options::default();
+        kernel_options.launcher_ops = &RECOVERY_OPS;
+        let call = Kernel::new(kernel_options)
+            .open(&s.repo(), options)
+            .expect("the graph opens on a current store")
+            .call(Caller {
+                actor: Some("svc".into()),
+                ..Caller::this_process()
+            })
+            .expect("call");
+        (policy, call)
+    })
+    .collect();
+    let store = s.repo().join(".git/mdkg/coord.sqlite");
+    rusqlite::Connection::open(&store)
+        .expect("raw")
+        .execute("UPDATE meta SET value = '2' WHERE key = 'msg_schema'", [])
+        .expect("an older store");
+    let behind = || {
+        mdkg_coord_sqlite::check_on_open(&store)
+            .expect("check")
+            .upgrade
+            .is_some()
+    };
+    assert!(behind(), "the fixture is an upgrade candidate");
+    // Held as a running service holds it, so its side files stay put.
+    let live = rusqlite::Connection::open(&store).expect("held");
+    live.query_row("PRAGMA schema_version", [], |_| Ok(()))
+        .expect("read");
+    let files = || -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = fs::read_dir(store.parent().expect("parent"))
+            .expect("store folder")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("coord.sqlite"))
+            .map(|e| {
+                let bytes = fs::read(e.path()).unwrap_or_default();
+                (e.file_name().to_string_lossy().into_owned(), bytes)
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let before = files();
+
+    for (policy, call) in &calls {
+        let report = call.run_as::<_, serde_json::Value>(recovery_op().name, serde_json::json!({}));
+        assert_eq!(report.failure, None, "{:?}", report.diagnostics);
+        let data = report.data.expect("data");
+        for path in ["catch_up", "replay_intents"] {
+            let refused = data[path].as_str().unwrap_or_default();
+            assert!(
+                refused.contains("won't upgrade"),
+                "{policy}: {path} didn't refuse the upgrade: {data}"
+            );
+        }
+        assert_eq!(files(), before, "{policy}: the store is untouched");
+        assert!(behind(), "{policy}: still the older store");
+        assert_eq!(pending(), intents, "{policy}: the intent is still pending");
+        assert_eq!(
+            s.git(&["rev-parse", GRAPH]),
+            tip,
+            "{policy}: nothing published"
+        );
+    }
+    drop(calls);
+    drop(live);
+
+    // Outside any call, this process's own policy holds, as the CLI's
+    // does: the same recovery upgrades the store and publishes the intent.
+    let mut fx_notes = Vec::new();
+    recover(&s.repo(), &mut fx_notes, true).expect("the process upgrades and replays");
+    assert!(!behind(), "upgraded outside a call");
+    assert!(pending().is_empty(), "the intent was published");
+    assert_ne!(s.git(&["rev-parse", GRAPH]), tip, "published");
+}
+
+/// A host's own operation: `coordination.status`'s row, running
+/// [`recovery`].
+static RECOVERY_OPS: std::sync::LazyLock<&'static [mdkg_api::OpSpec]> =
+    std::sync::LazyLock::new(|| {
+        Box::leak(Box::new([mdkg_api::OpSpec {
+            name: "test.recovery",
+            handler: Some(mdkg_api::op!(recovery)),
+            ..*mdkg_api::find("coordination.status").expect("status op")
+        }]))
+    });
+
+/// [`recovery`]'s row, registered as a host registers its launcher's
+/// operations: a call runs only a registry row (TYPEDPRIVATE F1).
+fn recovery_op() -> &'static mdkg_api::OpSpec {
+    &RECOVERY_OPS[0]
+}
+
+/// Runs the record publish path's recovery in the call: `catch_up`
+/// opening the store itself, then `replay_intents`; each one's refusal.
+fn recovery(call: &mdkg_api::Call, _: &Value) -> mdkg_api::Report<Value> {
+    use mdkg_api::GraphRef as _;
+    let mut notes = Vec::new();
+    let catch_up = recover(call.root(), &mut notes, false).err();
+    let replay = recover(call.root(), &mut notes, true).err();
+    mdkg_api::Report::ok(serde_json::json!({
+        "catch_up": catch_up.map(|e| e.diagnostic.message),
+        "replay_intents": replay.map(|e| e.diagnostic.message),
+    }))
+}
+
+/// Pending-intent recovery on the graph ref of the checkout at `top`, as a
+/// ref-mode binding runs it under the exclusive graph lock: `catch_up`
+/// with no store of the caller's, or `replay_intents`.
+fn recover(
+    top: &std::path::Path,
+    notes: &mut Vec<mdkg_format::Diagnostic>,
+    replay: bool,
+) -> Result<(), mdkg_api::GraphError> {
+    use mdkg_api::leases::graph::{RefMode, from_ref, from_write};
+    use mdkg_api::record::publish::{self, Effects, RequestIds};
+    use mdkg_graph::graphref;
+    let graph = graphref::resolve(top)
+        .map_err(from_ref)?
+        .expect("a graph ref");
+    let tip = graphref::tip(top, &graph).map_err(from_ref)?;
+    let authority = graphref::config_at(top, &tip).map_err(from_ref)?;
+    let config = mdkg_graph::config::from_snapshot(authority.config)?;
+    let mode = RefMode {
+        graph,
+        checkout: top.to_path_buf(),
+        cache: mdkg_graph::cache::Cache::open(top).map_err(from_write)?,
+        paths: graphref::graph_paths(&config).map_err(from_ref)?,
+        graph_id: authority.graph_id,
+        commit: std::sync::Mutex::new(String::new()),
+        shared: std::sync::Mutex::new(None),
+    };
+    let writer = mode.writer()?;
+    let lock = writer
+        .lock(mdkg_graph::refwrite::LockKind::Exclusive)
+        .map_err(from_write)?;
+    let fault = |_: &str| Ok(());
+    let clock = || 0;
+    let mut fx = Effects {
+        fault: &fault,
+        notices: Vec::new(),
+        lease_ttl_ms: 7_200_000,
+        requests: RequestIds::default(),
+        clock: &clock,
+        session: None,
+    };
+    let result = if replay {
+        publish::replay_intents(top, &writer, &lock, &mut fx)
+    } else {
+        publish::catch_up(&mode, &writer, &lock, None, false, &mut fx).map(drop)
+    };
+    notes.append(&mut fx.notices);
+    result
+}
+
+/// Every file under `dir` with a hash of its bytes, its length and its
+/// modification time, and every folder with its mode: what a read that
+/// writes nothing leaves exactly as it was.
+fn tree_hashes(
+    dir: &std::path::Path,
+) -> Vec<(PathBuf, u64, u64, Option<std::time::SystemTime>, u32)> {
+    use std::hash::{Hash as _, Hasher as _};
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let meta = e.path().symlink_metadata().expect("metadata");
+            if meta.is_dir() {
+                out.push((e.path(), 0, 0, None, meta.permissions().mode()));
+                stack.push(e.path());
+            } else {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                fs::read(e.path()).unwrap_or_default().hash(&mut h);
+                out.push((e.path(), h.finish(), meta.len(), meta.modified().ok(), 0));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Asserts two [`tree_hashes`] are the same, naming only what differs.
+fn same_tree(
+    before: &[(PathBuf, u64, u64, Option<std::time::SystemTime>, u32)],
+    after: &[(PathBuf, u64, u64, Option<std::time::SystemTime>, u32)],
+    what: &str,
+) {
+    let gone: Vec<_> = before.iter().filter(|e| !after.contains(e)).collect();
+    let new: Vec<_> = after.iter().filter(|e| !before.contains(e)).collect();
+    assert!(
+        gone.is_empty() && new.is_empty(),
+        "{what}: before {gone:#?}, after {new:#?}"
+    );
+}
+
+/// The store, held open in WAL mode by another process, as a live
+/// coordinator holds it, with its side files there and its own commit the
+/// last thing in the WAL: this test binary run
+/// as [`store_holder`]. Another process, since a file this one reads and
+/// closes would drop its own POSIX locks on it (as [`tree_hashes`] does),
+/// and the next opener would rebuild the `-shm` as the first. Let go when
+/// dropped.
+struct HeldStore(std::process::Child);
+
+impl HeldStore {
+    fn new(s: &Scratch) -> Self {
+        let store = s.repo().join(".git/mdkg/coord.sqlite");
+        assert!(store.exists(), "the store exists");
+        let marker = s.0.join("store-held");
+        let child = Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "store_holder", "--test-threads=1"])
+            .env("MDKG_TEST_HOLD_STORE", &store)
+            .env("MDKG_TEST_HOLD_MARKER", &marker)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("the holder starts");
+        // The harness captures a test's output, so the holder says it holds
+        // the store with a file.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !marker.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the holder never opened the store"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        for end in ["-wal", "-shm"] {
+            let mut p = store.as_os_str().to_owned();
+            p.push(end);
+            assert!(PathBuf::from(p).exists(), "the store's {end} is there");
+        }
+        Self(child)
+    }
+}
+
+impl Drop for HeldStore {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        self.0.wait().ok();
+    }
+}
+
+/// [`HeldStore`]'s process: with `MDKG_TEST_HOLD_STORE` set, opens that
+/// store, reads it, commits to it, writes `MDKG_TEST_HOLD_MARKER` and
+/// keeps the store open until its input closes. Without it, nothing.
+#[test]
+fn store_holder() {
+    use std::io::Read as _;
+    let Some(store) = std::env::var_os("MDKG_TEST_HOLD_STORE") else {
+        return;
+    };
+    let held = rusqlite::Connection::open(&store).expect("hold");
+    // A commit as a live coordinator's last act (its value unchanged, so
+    // nothing else reads differently): the next reader after it is the
+    // first, and must not take a read mark in the -shm (review 1 F1).
+    let version: i64 = held
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("side files");
+    held.pragma_update(None, "user_version", version)
+        .expect("a commit");
+    let marker = std::env::var_os("MDKG_TEST_HOLD_MARKER").expect("marker");
+    fs::write(marker, "held").expect("says so");
+    std::io::stdin().read_to_end(&mut Vec::new()).ok();
+    drop(held);
+}
+
+/// LINKEDTIPREAD (WAVETRAILERS F1): a ref-mode graph whose graph cache is
+/// behind the graph ref, read at the tip.
+/// - `mdkg --read-only list`, a process that only reads, is the first
+///   reader after the store holder's own commit ([`HeldStore`]): nothing
+///   in the clone changes, the cache, its manifest and lock, the store and
+///   its `-wal`/`-shm`, and the graph ref, byte for byte and by mtime
+///   (review 1 F1: its `-shm` is opened read-only).
+/// - A linked host opens the graph read-only and binds it with
+///   `Graph::bind_tip_files`. `node.list` and `node.show` read the tip's
+///   nodes from git objects in process, starting no git. A host may also
+///   write the store, so its scoped read keeps SQLite's normal `-shm`
+///   and may take a read mark there (root's ruling on review 2 F6);
+///   everything else is unchanged, and no file is made.
+/// - An operation that needs the graph's files folder refuses at a tip
+///   with `api.unsupported`; with the cache current, the same binding
+///   binds the cache and every read runs.
+/// - A binding moved to another thread and dropped there ends it for the
+///   thread it was made on (review 1 F2).
+#[test]
+fn a_linked_host_reads_node_list_and_show_at_the_tip_past_a_stale_cache() {
+    use mdkg_api::{Caller, Kernel, Mode, OpenOptions, Options, Request};
+    let s = Scratch::new();
+    let (task, _goal) = read_only_clone(&s);
+    let (code, out) = s.mdkg(&["--as", "svc", "claim", &task, "--json"]);
+    assert_eq!(code, 0, "the store has a lease: {out}");
+    let late = put_late_task(&s);
+    let holder = HeldStore::new(&s);
+    let tip = s.git(&["rev-parse", GRAPH]);
+    let git = s.repo().join(".git");
+    let before = tree_hashes(&git);
+
+    let (code, list) = read_only(&s, &["list"]);
+    assert_eq!(code, 0, "{list}");
+    assert!(list["data"].to_string().contains(late), "{list}");
+    same_tree(
+        &before,
+        &tree_hashes(&git),
+        "--read-only changed the git folder",
+    );
+
+    let graph = Kernel::new(Options::default())
+        .open(&s.repo(), OpenOptions::default().read_only(true))
+        .expect("opens read-only");
+    assert_eq!(graph.mode(), Mode::Ref);
+    let caller = || Caller {
+        actor: None,
+        mark: None,
+        ..Caller::this_process()
+    };
+    let run = |name: &str, body: Value| {
+        let op = mdkg_api::find(name).expect("op");
+        let call = graph.call_as(caller(), Some("omni".into())).expect("call");
+        call.run(op.name, &Request { op: op.name, body })
+    };
+    let spawned = mdkg_git::git_runs();
+    let files = graph
+        .bind_tip_files()
+        .expect("binds")
+        .expect("a ref-mode graph");
+    let listed = run("node.list", serde_json::json!({}));
+    assert_eq!(listed.failure, None, "{:?}", listed.diagnostics);
+    let listed = listed.data.expect("data");
+    assert!(
+        listed.to_string().contains(late),
+        "the tip's nodes: {listed:#}"
+    );
+    let held = listed["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["id"] == task.as_str())
+        .expect("the task");
+    assert_eq!(held["status"], "progress", "the store's lease: {held:#}");
+    let shown = run("node.show", serde_json::json!({"id": late}));
+    assert_eq!(shown.failure, None, "{:?}", shown.diagnostics);
+    assert_eq!(shown.data.expect("data")["node"]["title"], "Late task");
+    let searched = run("node.search", serde_json::json!({"query": "late"}));
+    assert!(searched.failure.is_some(), "{:?}", searched.data);
+    assert!(
+        searched
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_str() == "api.unsupported"),
+        "{:?}",
+        searched.diagnostics
+    );
+    assert_eq!(
+        mdkg_git::git_runs() - spawned,
+        0,
+        "the tip read started git"
+    );
+    drop(files);
+    // A binding dropped on another thread still ends: a call built after
+    // it binds nothing, and the cache, behind, was never bound.
+    let moved = graph
+        .bind_tip_files()
+        .expect("binds")
+        .expect("a ref-mode graph");
+    std::thread::spawn(move || drop(moved))
+        .join()
+        .expect("dropped");
+    let unbound = run("node.list", serde_json::json!({}));
+    assert!(
+        unbound
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_str() == "config.missing"),
+        "an ended binding was read: {:?}",
+        unbound.data
+    );
+    let after = tree_hashes(&git);
+    let shm = |t: &[(PathBuf, u64, u64, Option<std::time::SystemTime>, u32)]| {
+        t.iter()
+            .filter(|e| e.0.to_string_lossy().ends_with("coord.sqlite-shm"))
+            .map(|e| (e.0.clone(), e.2))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shm(&before), shm(&after), "the -shm was made or resized");
+    let but_shm = |t: Vec<_>| {
+        t.into_iter()
+            .filter(
+                |e: &(PathBuf, u64, u64, Option<std::time::SystemTime>, u32)| {
+                    !e.0.to_string_lossy().ends_with("coord.sqlite-shm")
+                },
+            )
+            .collect::<Vec<_>>()
+    };
+    same_tree(
+        &but_shm(before.clone()),
+        &but_shm(after),
+        "the tip read changed the git folder",
+    );
+    assert_eq!(s.git(&["rev-parse", GRAPH]), tip, "the graph ref moved");
+
+    // With the cache brought to the tip, the binding binds the cache, and
+    // a read that needs its folder runs too (the store still held: a
+    // read-only open never makes its side files).
+    assert_eq!(s.mdkg(&["list", "--json"]).0, 0, "brings the cache up");
+    let files = graph
+        .bind_tip_files()
+        .expect("binds")
+        .expect("a ref-mode graph");
+    let searched = run("node.search", serde_json::json!({"query": "late"}));
+    assert_eq!(searched.failure, None, "{:?}", searched.diagnostics);
+    assert!(searched.data.expect("data").to_string().contains(late));
+    drop(files);
+    drop(holder);
+}
+
+/// LINKEDTIPREAD review 1 F3 and F4: a ref-mode graph with local work
+/// (`work.location: local`), its cache behind the graph ref. A linked
+/// host's tip read and `--read-only list` both show the tip's committed
+/// nodes and the clone's local tasks; a local task added while the tip
+/// stays where it was shows at the next tip binding (the kept tip files
+/// aren't reused past a change to the local work).
+#[test]
+fn tip_reads_keep_the_clones_local_work() {
+    use mdkg_api::{Caller, Kernel, OpenOptions, Options, Request};
+    let s = Scratch::new();
+    s.ref_mode(true);
+    let (code, out) = s.mdkg(&["init", "--work", "local", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = s.mdkg(&["new", "task", "Local one", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let local = out["data"]["node"]["id"].as_str().expect("id").to_owned();
+    let (code, out) = s.mdkg(&["new", "goal", "Committed goal", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    // A committed node published by another clone: the cache is behind.
+    let late = "goal-01a18900-0000-7000-8000-0000000000ee";
+    put_on_graph(
+        &s,
+        &format!(".mdkg/work/{late}.md"),
+        &format!(
+            "---\nid: {late}\ntype: goal\ntitle: Late goal\nstatus: todo\n\
+             goal_state: active\ngoal_condition: Done\ncreated: 2026-10-24T00:00:00.000Z\n\
+             updated: 2026-10-24T00:00:00.000Z\n---\nGoal.\n"
+        ),
+    );
+    fs::create_dir_all(s.0.join("tmp")).expect("tmp");
+
+    let (code, list) = read_only(&s, &["list"]);
+    assert_eq!(code, 0, "{list}");
+    let listed = list["data"].to_string();
+    assert!(listed.contains(late), "the tip: {list}");
+    assert!(listed.contains(&local), "the clone's local work: {list}");
+
+    // A read-only open reads a store some process holds open.
+    let _holder = HeldStore::new(&s);
+    let graph = Kernel::new(Options::default())
+        .open(&s.repo(), OpenOptions::default().read_only(true))
+        .expect("opens read-only");
+    let list = || {
+        let _files = graph
+            .bind_tip_files()
+            .expect("binds")
+            .expect("a ref-mode graph");
+        let op = mdkg_api::find("node.list").expect("op");
+        let call = graph
+            .call_as(
+                Caller {
+                    actor: None,
+                    mark: None,
+                    ..Caller::this_process()
+                },
+                Some("omni".into()),
+            )
+            .expect("call");
+        let report = call.run(
+            op.name,
+            &Request {
+                op: op.name,
+                body: serde_json::json!({}),
+            },
+        );
+        assert_eq!(report.failure, None, "{:?}", report.diagnostics);
+        report.data.expect("data").to_string()
+    };
+    let first = list();
+    assert!(first.contains(late) && first.contains(&local), "{first}");
+    // A second local task, written where the first is, as a write from
+    // another checkout of this clone leaves it; the graph ref stays put.
+    let file = walk_files(&s.repo().join(".git/mdkg/work"))
+        .into_iter()
+        .find(|p| fs::read_to_string(p).is_ok_and(|t| t.contains(&local)))
+        .expect("the local task's file");
+    let second = "task-01a18900-0000-7000-8000-0000000000ef";
+    let text = fs::read_to_string(&file)
+        .expect("read")
+        .replace(&local, second)
+        .replace("Local one", "Local two");
+    fs::write(file.with_file_name(format!("{second}.md")), text).expect("write");
+    let again = list();
+    assert!(again.contains(second), "the new local task: {again}");
+    assert!(again.contains(late), "{again}");
+}
+
+/// Every file under `dir`.
+fn walk_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            if e.path().is_dir() {
+                stack.push(e.path());
+            } else {
+                out.push(e.path());
+            }
+        }
+    }
+    out
+}
+
+/// Anchoring's view for a round opened in a test: no main ref, so a
+/// node's first round anchors.
+struct NoMain;
+
+impl mdkg_coord_sqlite::entries::Env for NoMain {
+    fn node(
+        &self,
+        h: &str,
+    ) -> Result<mdkg_coord_sqlite::ledger::NodeLink, mdkg_coord_sqlite::entries::EntryError> {
+        mdkg_coord_sqlite::ledger::NodeLink::of(h)
+            .map_err(|_| mdkg_coord_sqlite::entries::EntryError::NodeNotFound(h.into()))
+    }
+    fn commit(&self, sha: &str) -> Result<String, mdkg_coord_sqlite::entries::EntryError> {
+        Ok(sha.into())
+    }
+    fn contains(&self, _a: &str, _h: &str) -> Result<bool, mdkg_coord_sqlite::entries::EntryError> {
+        Ok(false)
+    }
+    fn holds(&self, _actor: &str, _role: &str) -> bool {
+        false
+    }
+    fn main_tips(&self) -> Result<Option<Vec<String>>, mdkg_coord_sqlite::entries::EntryError> {
+        Ok(None)
+    }
+}
+
+/// ROUNDNODE V4 F5, graph-ref mode: every node read is the graph ref's, so
+/// a handle short of a full id can't be confirmed anywhere. The graph
+/// renames task A and gives its old title to task B, and rounds on both
+/// name the reviewer at the checkout's head. A verdict by that title, as
+/// the call's node or the op's own, is refused with `entry.bad_op` asking
+/// for the full id, recording nothing; by A's full id it's recorded on A
+/// alone.
+#[test]
+fn a_head_checked_op_takes_only_a_full_id_in_ref_mode() {
+    const A: &str = "task-01a20a55-1403-7000-8000-0000000000f1";
+    const B: &str = "task-01a20a55-1403-7000-8000-0000000000f2";
+    let s = Scratch::new();
+    s.ref_mode(true);
+    let (code, out) = s.mdkg(&["init", "--work", "shared", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let rev = serde_json::json!({"schema": "mdkg.agent.v1", "harness": "codex",
+        "role": "reviewer", "reports_to": "orchestrator", "mode": "auto"});
+    put_on_graph(&s, ".mdkg/agents/rev.json", &rev.to_string());
+    let task = |id: &str, title: &str| {
+        format!(
+            "---\nid: {id}\ntype: task\ntitle: {title}\nstatus: todo\n\
+             created: 2026-11-24T00:00:00.000Z\nupdated: 2026-11-24T00:00:00.000Z\n---\n\
+             # Requirements\n\n- R1: Works.\n"
+        )
+    };
+    put_on_graph(&s, &format!(".mdkg/work/{A}.md"), &task(A, "Renamed task"));
+    put_on_graph(&s, &format!(".mdkg/work/{B}.md"), &task(B, "Shared title"));
+    let base = s.git(&["rev-parse", "HEAD"]);
+    fs::write(s.repo().join("code.rs"), "fn main() { reviewed() }\n").expect("code");
+    s.git(&["commit", "-q", "-am", "reviewed"]);
+    let head = s.git(&["rev-parse", "HEAD"]);
+    {
+        let mut store =
+            mdkg_coord_sqlite::Store::open_for_repo(&s.repo(), 2 * 60 * 60 * 1_000).expect("store");
+        for (node, id) in [(A, "m-a"), (B, "m-b")] {
+            store
+                .entry_open_round(
+                    &mdkg_coord_sqlite::ledger::NodeLink::of(node).expect("node"),
+                    "review",
+                    (&base, &head),
+                    &["rev".to_string()],
+                    "orchestrator",
+                    id,
+                    1,
+                    mdkg_coord_sqlite::entries::rounds::RoundKind::Code,
+                    &NoMain,
+                )
+                .expect("round");
+        }
+    }
+    let vars = [("MDKG_RUN_SECURITY", "/usr/bin/false")];
+    let update = |node: &str, op: &Value| {
+        let file = s.0.join(format!("op-{}.jsonl", mdkg_format::Uuid7::now()));
+        fs::write(&file, op.to_string()).expect("op file");
+        s.mdkg_with(
+            &[
+                "--as",
+                "rev",
+                "entry",
+                "update",
+                node,
+                "--op-file",
+                file.to_str().expect("path"),
+                "--json",
+            ],
+            &vars,
+        )
+    };
+    let recorded = |node: &str| {
+        s.mdkg_with(
+            &["--as", "rev", "entry", "show", node, "R1", "--json"],
+            &vars,
+        )
+        .0 == 0
+    };
+    let refused = |(code, envelope): (i32, Value)| {
+        assert_ne!(code, 0, "{envelope:#}");
+        let refusal = envelope["diagnostics"]
+            .as_array()
+            .and_then(|d| d.iter().find(|d| d["code"] == "entry.bad_op"))
+            .unwrap_or_else(|| panic!("an entry.bad_op refusal: {envelope:#}"));
+        assert!(
+            refusal["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("full id")),
+            "{refusal}"
+        );
+    };
+    let verdict = serde_json::json!({"op":"review.verdict","req":"R1","state":"met","at":head,
+        "text":"Works at the reviewed head."});
+    refused(update("Shared title", &verdict));
+    // The op's own `node`, a line of an op file: refused as its line.
+    let mut by_node = verdict.clone();
+    by_node["node"] = "Shared title".into();
+    let (_, envelope) = update(A, &by_node);
+    let line = &envelope["data"]["results"][0];
+    assert_eq!(line["ok"], false, "{envelope:#}");
+    assert_eq!(line["code"], "entry.bad_op", "{envelope:#}");
+    assert!(!recorded(A) && !recorded(B), "nothing recorded");
+    let (code, envelope) = update(A, &verdict);
+    assert_eq!(code, 0, "{envelope:#}");
+    assert_eq!(envelope["data"]["results"][0]["ok"], true, "{envelope:#}");
+    assert_eq!(envelope["data"]["node"], A, "{envelope:#}");
+    assert!(recorded(A) && !recorded(B));
 }

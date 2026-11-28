@@ -11,25 +11,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mdkg_coord_sqlite::git;
+use mdkg_git as git;
 use serde_json::Value;
 
-use crate::RunError;
-use crate::orchestration::{AGENT, Names, agent, authority_or_absent};
-use crate::state::{self, AgentState};
+use crate::orchestration::agent;
+use crate::state::AgentState;
+use mdkg_api::hook::git::IdentitySnapshot;
+use mdkg_session::orchestration::{AGENT, Names, authority_or_absent};
+use mdkg_session::{Role, RunError};
 
 fn bad(message: &str) -> RunError {
-    RunError::failure(crate::error::CODE_UNKNOWN_AGENT, message)
-}
-
-/// The actor and graph authority captured for one operation. Callers that
-/// need identity more than once must pass the same snapshot through the whole
-/// operation, including its already-resolved actor.
-#[derive(Debug, Clone)]
-pub struct IdentitySnapshot {
-    pub actor: Option<String>,
-    /// None is reserved for a positively identified absent checkout graph.
-    pub authority: Option<mdkg_graph::graphref::Authority>,
+    RunError::failure(mdkg_session::error::CODE_UNKNOWN_AGENT, message)
 }
 
 /// Capture one authority and resolve exactly one actor for `cwd` in the
@@ -125,8 +117,8 @@ fn saved_agents(dir: &Path) -> Result<BTreeMap<String, AgentState>, RunError> {
         }
         let agent: AgentState = serde_json::from_slice(&bytes)
             .map_err(|_| bad("an agent identity record isn't valid launcher state"))?;
-        state::check_name(&agent.spec.name)?;
-        if path != state::state_path(dir, &agent.spec.name) {
+        mdkg_session::state::check_name(&agent.spec.name)?;
+        if path != mdkg_session::state::state_path(dir, &agent.spec.name) {
             return Err(bad(
                 "an agent identity record's name disagrees with its file",
             ));
@@ -221,7 +213,7 @@ fn resolve(
             if name == "defaults" || saved.contains_key(name) {
                 continue;
             }
-            state::check_name(name)?;
+            mdkg_session::state::check_name(name)?;
             let entry = entry
                 .as_object()
                 .ok_or_else(|| bad("an agent config isn't an object"))?;
@@ -232,7 +224,12 @@ fn resolve(
             };
             let worktree = match entry.get("worktree") {
                 None | Some(Value::Null) => {
-                    cwd.is_none() && entry.get("role").and_then(Value::as_str) == Some("worker")
+                    cwd.is_none()
+                        && entry
+                            .get("role")
+                            .and_then(Value::as_str)
+                            .and_then(Role::parse)
+                            == Some(Role::Worker)
                 }
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err(bad("an agent worktree must be a boolean")),
@@ -297,7 +294,9 @@ fn pattern_actor(top: &Path, main: &Path, names: &Names) -> Result<Option<String
         return Ok(None);
     };
     let actor = encoded.replace("%3A", ":");
-    if state::check_name(&actor).is_err() || state::file_name(&actor) != encoded {
+    if mdkg_session::state::check_name(&actor).is_err()
+        || mdkg_session::state::file_name(&actor) != encoded
+    {
         return Ok(None);
     }
     Ok(Some(actor))
@@ -306,6 +305,7 @@ fn pattern_actor(top: &Path, main: &Path, names: &Names) -> Result<Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state;
     use serde_json::json;
 
     struct Fixture(PathBuf);
@@ -553,11 +553,11 @@ mod tests {
         let top = f.worktree(".worktrees/alice");
         f.saved("alice", &top);
         let dir = f.0.join(".git/mdkg/run");
-        let mut agent = state::load(&dir, "alice")
+        let mut agent = mdkg_session::state::load::<AgentState>(&dir, "alice")
             .expect("read state")
             .expect("saved state");
         let checkout = git::check_worktree(&top).expect("checked checkout");
-        agent.spec.pinned = Some(state::Pinned {
+        agent.spec.pinned = Some(mdkg_session::state::Pinned {
             top: top.clone(),
             git_dir: checkout.git_dir,
         });
@@ -848,19 +848,19 @@ mod tests {
             let first = capture_for_cwd(&f.0, &f.0).unwrap();
             f.config(config("bob"));
             assert_eq!(
-                crate::orchestration::Names::load(&f.0)
+                mdkg_session::orchestration::Names::load(&f.0)
                     .unwrap()
                     .branch_for("worker"),
                 "alice/worker"
             );
             assert_eq!(
-                crate::orchestration::load_config(&f.0).unwrap()["orchestration"]["branch"],
+                mdkg_session::orchestration::load_config(&f.0).unwrap()["orchestration"]["branch"],
                 "bob/{agent}"
             );
             f.git(&["update-ref", "refs/heads/mdkg-graph", "HEAD"]);
             let second = capture_for_cwd(&f.0, &f.0).unwrap();
             assert_eq!(
-                crate::orchestration::Names::load(&f.0)
+                mdkg_session::orchestration::Names::load(&f.0)
                     .unwrap()
                     .branch_for("worker"),
                 "bob/worker"

@@ -1,0 +1,329 @@
+# Where product code may wait on a timer: a sleep, a timed receive, park
+# or condvar wait, or an async timer, called or passed as a function
+# value, in each file under crates/*/src, outside test code, counted by
+# the function each site sits in. The drift test holds it to these counts
+# the way spawn-allowlist.toml does. Work should be driven by events; a
+# timed wait needs a reason and either an owner task with an expiry or a
+# permanent reason.
+#
+# A reconcile pass names its service with `service`. A service wakes on events
+# and runs at most one reconcile pass, a timed recovery of what its events
+# missed: the entry holding it marks that function, whose count is 1, with
+# `reconcile = "<function>"`. A second mark for one service fails.
+# See README.md for owner task descriptions.
+
+[[site]]
+file = "crates/mdkg-run/src/agents/up.rs"
+functions = { start = 1, up = 3 }
+reason = "`agents up`'s reload tick and a launch wait; up's reload-look deadline, set at start and after each look, bounds the wait for the next look, and start's far deadline bounds the guard's doorbell wait (never reached: the nudge wakes it)"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/agents/logs.rs"
+functions = { look_within = 1 }
+reason = "`agents logs --follow` looks at the journals again every poll interval while a turn is open: a journal append rings nothing yet"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-31
+
+[[site]]
+file = "crates/mdkg-run/src/agents/stop.rs"
+functions = { stop = 1 }
+reason = "`agents stop --wait` polls for the stop"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-31
+
+[[site]]
+file = "crates/mdkg-api/src/leases/authority.rs"
+functions = { delegate = 3 }
+reason = "waits on the authority program to its deadline; its deadline bounds the wait for the authority program's answer"
+owner = "task-01a1d2a6-2116-7625-a326-1ba9cba48972"
+expires = 2026-12-10
+
+[[site]]
+file = "crates/mdkg-api/src/entries/env.rs"
+functions = { shared = 1 }
+reason = "waits for the graph writer's lock in the entry ledger (LOCKWAIT)"
+owner = "task-01a20e78-af56-76fb-af36-baec04248bb5"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-cli/src/graph/rows.rs"
+functions = { run = 1 }
+reason = "the graph status watch's one-second loop (JOURNALRING)"
+owner = "task-01a20e78-af56-76fb-af36-baef6482084b"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-api/src/leases/bind.rs"
+functions = { bind_lock_within = 1 }
+reason = "lock retry (status and --read-only binds) and child-output waits for graph-ref writes (LOCKWAIT)"
+owner = "task-01a20e78-af56-76fb-af36-baec04248bb5"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-git/src/probe.rs"
+functions = { bounded = 3 }
+reason = "lock retry (status and --read-only binds) and child-output waits for graph-ref writes; its deadline bounds the probe child's run"
+owner = "task-01a1fce8-e237-700e-8fd0-6f9d99d3243e"
+expires = 2026-12-31
+
+[[site]]
+file = "crates/mdkg-api/src/mcp.rs"
+functions = { close = 1, long_poll = 1 }
+reason = "the MCP server's shutdown grace for calls in flight, and a long poll's progress notice every PROGRESS_EVERY for clients that time out idle calls (a CLI call's before it moved in process) (ZEROINTERVAL)"
+owner = "task-01a20e79-dfb0-75aa-9261-07e99d7d481f"
+expires = 2026-12-10
+
+[[site]]
+file = "crates/mdkg-cli/src/serve_cli/git_serve.rs"
+functions = { connect = 2, install_hooks = 1, take_fence = 2 }
+reason = "waits on git's server and its children; deadlines bound the whole connection (the fence's wait and git's run) and the fence lock's retry. The lock-wait cleanup owns take_fence and install_hooks. The child-exit wait migration owns connect."
+owner = "task-01a20e78-af56-76fb-af36-baec04248bb5"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-cli/src/serve_cli/serve/events.rs"
+functions = { follow = 1, next = 1 }
+reason = "the connection's writer waits on its stream's frames, to see a client go; follow's deadline bounds a wait on sub.next by IDLE_BLOCK"
+owner = "task-01a1e836-76ee-7740-9e05-1d932ab05595"
+expires = 2026-12-10
+
+[[site]]
+file = "crates/mdkg-cli/src/serve_cli/serve/local.rs"
+functions = { answer = 1, drain = 9, run_tcp = 2, run_unix = 2 }
+reason = "the local server's accept and watch polls; drain's four deadlines bound the in-flight drain, the busy reap, the streams' last frame and the stream reap"
+owner = "task-01a1e836-76ee-7740-9e05-1d932ab05595"
+expires = 2026-12-10
+
+[[site]]
+file = "crates/mdkg-cli/src/serve_cli/serve/run.rs"
+functions = { run = 2, sleep_while = 1 }
+reason = "the server run loop's poll, and its stepped sleep while a flag holds"
+owner = "task-01a1e836-76ee-7740-9e05-1d932ab05595"
+expires = 2026-12-10
+
+[[site]]
+file = "crates/mdkg-coord-sqlite/src/store.rs"
+functions = { to_wal = 2 }
+reason = "the WAL switch's busy retry and its deadline (KTIMERS D1)"
+permanent = "KTIMERS D1: SQLite's WAL transition can return busy while an independent connection holds a lock without a release notification."
+
+[[site]]
+file = "crates/mdkg-coord-sqlite/src/wake.rs"
+functions = { block = 2, block_until = 1, sleep_slice = 1 }
+reason = "the wake channel's fallback slices and retries; block_until's deadline is the doorbell's safety look (KTIMERS D4)"
+permanent = "KTIMERS D4: A degraded doorbell needs bounded fallback waits with backoff. A healthy doorbell can wait on events with the optional safety look disabled."
+
+[[site]]
+file = "crates/mdkg-git/src/children.rs"
+functions = { output = 1, wait_gone = 2 }
+reason = "waits for a killed child group to exit; includes the deadline that bounds that wait (TIMERDEADLINE, #31)"
+permanent = "The shared process runner applies deadlines while collecting output or reaping a child."
+
+[[site]]
+file = "crates/mdkg-git/src/lib.rs"
+functions = { fill = 1, request = 1, run = 6 }
+reason = "the shared git runner's deadline waits; includes the deadlines that bound these waits: a run's time limit and its TERM grace, and an object reader's per-request limit (TIMERDEADLINE, #31)"
+permanent = "The shared process runner waits only while a child or its output is pending."
+
+[[site]]
+file = "crates/mdkg-graph/src/sync.rs"
+functions = { backoff = 1 }
+reason = "a jittered retry for graph sync (KTIMERS D4)"
+permanent = "KTIMERS D4: Jitter separates competing graph writers after a stale push, with a delay only between attempts."
+
+[[site]]
+file = "crates/mdkg-session/src/install/worktree.rs"
+functions = { wait_graph_lock = 1, wait_graph_writable = 1 }
+reason = "a lock wait while installing a worktree; a supervisor's bounded wait, armed only by a held graph-write lock or Git's index lock, for a graph writer to finish (LOCKWAIT)"
+owner = "task-01a20e78-af56-76fb-af36-baec04248bb5"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/mail.rs"
+functions = { command_output = 1, hold_at = 2, idle_output_waking = 1, new = 1, pause_until = 1, renew_held_checked = 1, sender_of = 1, wait_in_process = 1 }
+reason = "mail wait polls through the CLI; hold_at is IDLE075's debug-build test hook (MDKG_TEST_HOLD_FIRST_LOOK), never reached in a release build; deadlines bound the test hold, a waking command's output, a Bound's budget, the turn lease check, the sender lookup's pages and an in-process mail wait"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/profile.rs"
+functions = { drop = 2, opencode_preflight = 2, opencode_probe_output = 2 }
+reason = "waits on a profile command to its deadline; deadlines bound the TERM grace on drop and the opencode probe and preflight"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/receiver.rs"
+functions = { with_mode_inner = 1 }
+reason = "the receiver's pause between reads"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/receiver/dispatch.rs"
+functions = { wait_queue_held_at = 1 }
+reason = "waits on a dispatch command to its deadline"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/receiver/guard.rs"
+functions = { run_at = 1 }
+reason = "waits on a guard program to its deadline"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/seam/orphan.rs"
+functions = { pause = 2, stop_group = 2 }
+reason = "waits for an orphaned turn's processes to end; deadlines bound the pause and the group's TERM grace"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/supervise.rs"
+functions = { take = 1 }
+reason = "the supervisor's slot wait"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/supervise/control.rs"
+functions = { pause = 3 }
+reason = "drain wait and the control loop's pause; its deadline bounds the pause"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/supervise/progress.rs"
+functions = { open_inner = 2 }
+reason = "waits for progress output; its deadline bounds the progress lock's retry (1 s)"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/turn.rs"
+functions = { finish_copies = 2, renew = 1, run_agent = 1, stop_agent = 2, watch = 2 }
+reason = "waits on the harness turn, its retries and its process group; deadlines bound the output copiers' finish and the agent's TERM grace"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-session/src/bounded.rs"
+functions = { collect_bounded_output = 2, stop = 2 }
+reason = "waits on a bounded command (the launcher's git, the harness's helpers) to exit or pass its limit, and on one being stopped; split from turn.rs's row when the runner moved (C13B); its deadline bounds the TERM grace"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/turn/live.rs"
+functions = { start = 1 }
+reason = "the live turn's poll"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-run/src/turn/otlp.rs"
+functions = { take_lock = 2 }
+reason = "the telemetry receiver's pause; its deadline bounds the lock's retry"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-serve/src/listen.rs"
+functions = { drain = 3, pause_after = 1, start = 1 }
+reason = "the listener's grace, drain and tick waits"
+owner = "task-01a1e836-76ee-7740-9e05-1d932ab05595"
+expires = 2026-12-10
+
+[[site]]
+file = "crates/mdkg-serve/src/state.rs"
+functions = { acquire_after_switch = 1 }
+reason = "a retry pause for served state (LOCKWAIT)"
+owner = "task-01a20e78-af56-76fb-af36-baec04248bb5"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-serve/src/tail.rs"
+functions = { next_unchecked = 2, watch_grants = 1 }
+reason = "the tail's grant check and follow interval; its deadline bounds a wait for the next frame by the heartbeat"
+owner = "task-01a1e836-76ee-7740-9e05-1d932ab05595"
+expires = 2026-12-10
+
+[[site]]
+file = "crates/mdkg-wire/src/codec.rs"
+functions = { body = 1, end = 1, next_head = 3, write_all_flush = 1, write_response = 1 }
+reason = "deadlines bound a request's head and body, the close's linger, a stream frame and a response (KTIMERS D1)"
+permanent = "KTIMERS D1: Framed I/O and graceful close need deadlines when the peer is silent or stops reading."
+
+[[site]]
+file = "crates/mdkg-wire/src/codec/write.rs"
+functions = { write_nonblocking = 1 }
+reason = "SNDLOWAT follow-up: retry a full socket in steps of at most 2 ms until the write deadline; SO_SNDLOWAT=1 was proven on macOS to wake on a one-byte drain"
+owner = "task-01a20e78-af56-76fb-af36-baee59901cc5"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-api/src/events/wait.rs"
+functions = { wait = 1 }
+reason = "bounds a wait on sub.next by the caller's --timeout (KTIMERS D1)"
+permanent = "KTIMERS D1: The caller's deadline returns an empty selection and continuation cursor when no event arrives."
+
+[[site]]
+file = "crates/mdkg-api/src/hook/builtins.rs"
+functions = { wait_rung = 1 }
+reason = "bounds the wait hook's wait for a ring (KTIMERS D1)"
+permanent = "KTIMERS D1: The hook's deadline ends the wait when no wake-worthy mail arrives."
+
+[[site]]
+file = "crates/mdkg-api/src/mail.rs"
+functions = { wait = 1 }
+reason = "bounds mail wait's subscription wait by its --timeout (KTIMERS D4)"
+permanent = "KTIMERS D4: The caller's deadline ends an idle inbox wait. Mail arrival and cancellation wake it through events."
+
+[[site]]
+file = "crates/mdkg-api/src/record/publish.rs"
+functions = { bind = 1 }
+reason = "bounds graph binding's status lock wait at 5 s (KTIMERS D1)"
+permanent = "KTIMERS D1: Status shares one five-second lock budget across binding phases."
+
+[[site]]
+file = "crates/mdkg-api/src/sub.rs"
+functions = { next = 1 }
+reason = "bounds a wait on the subscription's doorbell by the timed look its source asks for (look_within) (JOURNALRING)"
+owner = "task-01a20e78-af56-76fb-af36-baef6482084b"
+expires = 2026-12-17
+
+[[site]]
+file = "crates/mdkg-cli/src/dispatch.rs"
+functions = { follow = 3 }
+reason = "bounds a wait on sub.next: the printer's idle interval, or a never-reached NO_IDLE deadline (IDLE_WAIT on overflow)"
+owner = "task-01a1d2a6-50db-7350-943e-5d9433912ca1"
+expires = 2026-12-10
+
+[[site]]
+file = "crates/mdkg-run/src/agents/events.rs"
+functions = { page = 1 }
+reason = "bounds the wait for an events page by --wait"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-31
+
+[[site]]
+file = "crates/mdkg-wire/src/client_conn.rs"
+functions = { read_body = 1, read_head = 1, send = 1 }
+reason = "bounds the request write and response head and body reads (KTIMERS D1)"
+permanent = "KTIMERS D1: Client I/O deadlines bound each outstanding request write or response read when the peer stalls."
+
+[[site]]
+file = "crates/mdkg-wire/src/tls.rs"
+functions = { accept = 1, connect_stream = 1, within = 1 }
+reason = "bounds a TLS handshake or socket I/O (KTIMERS D1)"
+permanent = "KTIMERS D1: One deadline bounds the socket work for each TLS handshake or I/O operation."
+
+[[site]]
+file = "crates/mdkg-lock/src/lib.rs"
+functions = { lock_within = 1 }
+reason = "bounds a blocking flock wait (a thread blocks in the lock call; this waits on its answer, never polls): the runner's first-launch lock (FIRST_LAUNCH_WAIT) and xtask's machine test lock (test_lock_wait_s, one total budget across its retries after a replaced lock file: each retry waits only what is left), the one site both call"
+permanent = "A lock wait with a bound: the blocked lock call is the event, and the bound lets a run go on (the runner) or fail (xtask) instead of hanging. A maintainer approved this on 2026-11-24 (check runner decision D4)."

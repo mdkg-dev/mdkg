@@ -1,0 +1,1046 @@
+//! Applying one op: the dispatch from an [`Op`](super::op::Op) to the change it makes.
+
+use super::fixes::{fix_record, fix_with, fixed_at, verify_at};
+use super::gate::unconfirmed;
+use super::op::{Action, Fields};
+use super::opening::{
+    evidence, findings_since, open, ref_paths, second_finding, supersede, superseded_ids,
+};
+use super::reqs::{
+    check_req_graph, req_change, req_change_as, residual, residual_walk, unmet_verdict_head,
+};
+use super::rounds::{
+    check_delegation, complete_round, keep_delegation, node_rounds, repeated_ruling,
+    with_delegation,
+};
+use super::rows::{
+    Step, bad_transition, load, load_all, op_node, plain, stamp, transition, update,
+};
+use super::rules::{
+    Rule, check_allowed, check_text, class_on, find, node_of, reviewed_here, target,
+};
+use super::withdraw::{repair_withdraw, withdrawn_error};
+use super::{Applied, Change, Class, EntryError, Env, Kind, New, Override, ReqState};
+use crate::ledger::NodeLink;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Map, json};
+
+/// Whether a round with `base` opened now on `node` is anchored, and how
+/// (A27 rule 8), the one function anchoring goes through:
+/// - `main` when the main ref resolves and holds the base (its tip or its
+///   upstream's, or an ancestor of one);
+/// - else `first` when the main ref doesn't resolve, or always for a round
+///   on a graph range (`graph`: a design node's text, whose base main never
+///   holds; the orchestrator on graph.ref revision 2, DECISION 4), and the
+///   base is the node's work base: the base its first round recorded when
+///   it opened. That anchor is never lost: a first round whose request
+///   expired or that never closed keeps it, a replacement round from the
+///   same base takes it too, and no later round re-anchors at another base
+///   (the orchestrator on Terra's #6207). The requester picks that first
+///   base: a residual inside one trust domain (Security / privacy).
+pub(crate) fn anchored_in(
+    tx: &Connection,
+    env: &dyn Env,
+    node: &NodeLink,
+    base: &str,
+    graph: bool,
+) -> Result<Option<&'static str>, EntryError> {
+    // A graph range never anchors on main, even when a full-shape graph
+    // shares history with it (the orchestrator on Terra's #6548): the
+    // graph-range rule is checked first.
+    if !graph && let Some(tips) = env.main_tips()? {
+        for tip in &tips {
+            if env.contains(base, tip)? {
+                return Ok(Some("main"));
+            }
+        }
+        return Ok(None);
+    }
+    // A withdrawn first round keeps the node's work base: a later
+    // request can't substitute another (REVIEWWITHDRAW).
+    let first = load_all(tx, &node.uuid)?
+        .into_iter()
+        .filter(|e| e.kind == Kind::Review && !e.data.contains_key("abandoned"))
+        .filter_map(|e| Some((e.id[1..].parse().unwrap_or(u64::MAX), e.range()?.0)))
+        .min_by_key(|(number, _)| *number)
+        .map(|(_, base)| base);
+    Ok(match first {
+        None => Some("first"),
+        Some(first) if first == base => Some("first"),
+        Some(_) => None,
+    })
+}
+
+/// Applies one op inside the caller's transaction or savepoint (the mail
+/// transaction, for a reply's import), checking A27's rules first. A refused op has
+/// written nothing when it returns.
+pub(crate) fn apply_in(
+    tx: &Connection,
+    c: &Change<'_>,
+    env: &dyn Env,
+) -> Result<Applied, EntryError> {
+    env.head_checked(c.op.action.checks_head());
+    let applied = apply_judged(tx, c, env);
+    env.head_checked(false);
+    applied
+}
+
+/// [`apply_in`], with `env` reading where `c`'s op reads its node.
+fn apply_judged(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Applied, EntryError> {
+    let on = op_node(c, env).ok();
+    let class = class_on(tx, c, env, on.as_ref())?;
+    let c = &Change { class, ..*c };
+    match (apply_classed_in(tx, c, env), on.as_ref()) {
+        (Err(EntryError::NotAllowed { class, op }), Some(node)) => Err(
+            EntryError::not_allowed_on_node(tx, class, op, node, env, c.now_ms)?,
+        ),
+        (result, _) => result,
+    }
+}
+
+fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Applied, EntryError> {
+    let name = c.op.action.name();
+    // A person's ruling the coordinator records (`for`): judged as the
+    // person's own op once the recorder is allowed to record it.
+    let as_person;
+    let c = match &c.op.delegation {
+        Some(_) => {
+            check_delegation(c, env, name)?;
+            as_person = Change {
+                class: Class::Person,
+                ..*c
+            };
+            &as_person
+        }
+        None => c,
+    };
+    // Person ops are refused inside a turn (decided 2026-10-29): a turn's
+    // agent can't act as a person through the CLI or MCP.
+    if c.class == Class::Person && c.turn.is_none() && env.in_turn(c.actor)? {
+        return Err(EntryError::NotAllowed {
+            class: c.class,
+            op: name.to_string(),
+        });
+    }
+    let mut changed = Vec::new();
+    let mut unverified = Vec::new();
+    match &c.op.action {
+        Action::Add { kind, new } => return add(tx, c, env, *kind, new, name),
+        Action::ReviewFinding(new) => {
+            // Only on a node an open (not closed) review round names the
+            // actor itself on, not a role it holds: a reviewer opens
+            // findings only on what it was asked to review (the
+            // orchestrator's ruling on REVCOMPLETE's review 1, F2). The
+            // add is otherwise `add`'s, judged in the same transaction.
+            let node = target(c, env)?;
+            let assigned = load_all(tx, &node.uuid)?.iter().any(|e| {
+                e.kind == Kind::Review
+                    && e.state != "closed"
+                    && e.reviewers().iter().any(|r| r == c.actor)
+            });
+            if !assigned {
+                return Err(EntryError::NotAllowed {
+                    class: c.class,
+                    op: "review.finding (no open review round on this node names you)".into(),
+                });
+            }
+            return add(tx, c, env, Kind::Finding, new, name);
+        }
+        Action::Propose(new) => {
+            check_allowed(c.class, Rule::Decide, name)?;
+            let node = target(c, env)?;
+            let refs = ref_paths(tx, &new.refs, c, env)?;
+            let old = superseded_ids(tx, &node, &new.supersedes, c, env)?;
+            let extra = evidence(&new.evidence, env)?;
+            let (mut e, ch) = open(tx, &node, Kind::Decision, "proposed", new, refs, extra, c)?;
+            if !old.is_empty() {
+                // Kept for its acceptance, and in the snapshot's next record.
+                e.data.insert("supersedes".into(), json!(old));
+                update(tx, &e)?;
+            }
+            changed.push(ch);
+        }
+        Action::Decide { entry: None, new } => {
+            check_allowed(c.class, Rule::Decide, name)?;
+            let new = new
+                .as_ref()
+                .ok_or_else(|| EntryError::BadOp("title".into()))?;
+            let node = target(c, env)?;
+            let typed = new.r#override.map(Override::as_str);
+            // The same ruling, typed or by title: one entry (review 1 F2).
+            if let Some(e) = repeated_ruling(tx, &node, Kind::Decision, &new.title, |_| true, c)? {
+                return Ok(Applied {
+                    changed,
+                    existing: Some(e.path()),
+                    unverified: Vec::new(),
+                });
+            }
+            let refs = ref_paths(tx, &new.refs, c, env)?;
+            let old = superseded_ids(tx, &node, &new.supersedes, c, env)?;
+            let mut extra = with_delegation(evidence(&new.evidence, env)?, c);
+            if let Some(typed) = typed {
+                extra.insert("override".into(), typed.into());
+            }
+            let (e, ch) = open(tx, &node, Kind::Decision, "accepted", new, refs, extra, c)?;
+            changed.push(ch);
+            supersede(tx, &node, &old, &e.id, c, &mut changed)?;
+        }
+        Action::Decide { entry: Some(r), .. } => {
+            check_allowed(c.class, Rule::Decide, name)?;
+            let mut e = find(tx, r, c, env)?;
+            if e.kind != Kind::Decision || e.state != "proposed" {
+                return Err(bad_transition(&e, name));
+            }
+            let old = e.get_strs("supersedes");
+            let node = e.node.clone();
+            let id = e.id.clone();
+            keep_delegation(&mut e, c, false);
+            changed.push(transition(tx, &mut e, "accepted", plain(name, None), c)?);
+            supersede(tx, &node, &old, &id, c, &mut changed)?;
+        }
+        Action::Fix {
+            entry,
+            sha,
+            commits,
+            supersede,
+        } => {
+            let mut e = find(tx, entry, c, env)?;
+            if e.kind != Kind::Finding {
+                return Err(bad_transition(&e, name));
+            }
+            check_allowed(c.class, Rule::Fix, name)?;
+            if !matches!(e.state.as_str(), "open" | "reopened") {
+                return Err(bad_transition(&e, name));
+            }
+            let sha = env.commit(sha)?;
+            let mut named = vec![sha.clone()];
+            for commit in commits {
+                let full = env.commit(commit)?;
+                if !named.contains(&full) {
+                    named.push(full);
+                }
+            }
+            if *supersede {
+                // A finding fixed before `fix_commits` and `fixers` were
+                // recorded carries them forward from every fix its history
+                // holds (Terra's code reviews #6548 and #7598, finding 4;
+                // Opus's #6482, finding 3).
+                let (declared, fixers) = fix_record(tx, &e)?;
+                // A superseded fix is withdrawn on a reopened finding, by
+                // one of its fixers: these commits replace every one it
+                // declared, which drop out of the checks and stay listed
+                // as `superseded_commits` (the orchestrator on Terra's
+                // #6548).
+                if e.state != "reopened" {
+                    return Err(bad_transition(&e, "supersede"));
+                }
+                if !fixers.iter().any(|f| f == c.actor) {
+                    return Err(EntryError::NotAllowed {
+                        class: c.class,
+                        op: "supersede".into(),
+                    });
+                }
+                let mut gone = e.get_strs("superseded_commits");
+                for commit in &declared {
+                    if !named.contains(commit) && !gone.contains(commit) {
+                        gone.push(commit.clone());
+                    }
+                }
+                // A commit declared again is no longer superseded (Opus's
+                // code review #7552, minor 2).
+                gone.retain(|c| !named.contains(c));
+                e.data.insert("superseded_commits".into(), json!(gone));
+                let declared = named.clone();
+                changed.push(fixed_at(
+                    tx,
+                    &mut e,
+                    (sha, named),
+                    declared,
+                    fixers,
+                    "supersede",
+                    None,
+                    c,
+                )?);
+            } else {
+                changed.push(fix_with(tx, &mut e, sha, named, None, c)?);
+            }
+        }
+        Action::Verify { entry, at } => {
+            let mut e = find(tx, entry, c, env)?;
+            if e.kind != Kind::Finding {
+                return Err(bad_transition(&e, name));
+            }
+            check_allowed(c.class, Rule::Verify, name)?;
+            // A verified finding takes one more verify, a re-verify (decided
+            // 2026-10-29), recorded as op `reverify`.
+            let op_name = match e.state.as_str() {
+                "fixed" => name,
+                "verified" => "reverify",
+                _ => return Err(bad_transition(&e, name)),
+            };
+            let at = env.commit(at)?;
+            reviewed_here(c, env, || e.path(), &at)?;
+            let fix = e.fix_sha().unwrap_or_default().to_string();
+            changed.push(verify_at(tx, &mut e, &fix, &at, op_name, c.actor, c, env)?);
+        }
+        Action::Attest { entry, at, commits } => {
+            let mut e = find(tx, entry, c, env)?;
+            if !matches!(e.kind, Kind::Finding | Kind::Req) {
+                return Err(bad_transition(&e, name));
+            }
+            check_allowed(c.class, Rule::Fix, name)?;
+            let mut attested = stamp(c);
+            if e.kind == Kind::Finding {
+                // Open or reopened too: a fix a `Fixes:` trailer names is
+                // recorded only when a round opens or `done` judges a
+                // head, after the worker who made it attests it. Its fix
+                // commits are its fixes', never named here.
+                if !matches!(e.state.as_str(), "open" | "reopened" | "fixed") {
+                    return Err(bad_transition(&e, name));
+                }
+                if !commits.is_empty() {
+                    return Err(EntryError::BadOp("commits".into()));
+                }
+            } else {
+                // Only a requirement a review left `unmet` (K6c): an
+                // unverified one has had no review to answer, and a met
+                // or waived one is settled. A requirement has no fix
+                // record, so its fix commits are named here, at least
+                // one.
+                if e.state != "unmet" {
+                    return Err(bad_transition(&e, name));
+                }
+                if commits.is_empty() {
+                    return Err(EntryError::BadOp("commits".into()));
+                }
+                let node = node_of(entry, c, env)?;
+                check_req_graph(&e, &env.node_folder(&node)?, c)?;
+                // Only commits after the review's verdict answer it: none
+                // the head it was judged unmet at already holds (Terra's
+                // V1 F1 on K6c).
+                let verdict = unmet_verdict_head(tx, &e)?;
+                let mut named: Vec<String> = Vec::new();
+                for commit in commits {
+                    let full = env.commit(commit)?;
+                    let before = match &verdict {
+                        Some(at) => env.contains(&full, at)?,
+                        None => true,
+                    };
+                    if before {
+                        return Err(EntryError::FixBeforeVerdict {
+                            entry: e.path(),
+                            commit: full,
+                            at: verdict,
+                        });
+                    }
+                    if !named.contains(&full) {
+                        named.push(full);
+                    }
+                }
+                attested["commits"] = json!(named);
+            }
+            let sha = env.commit(at)?;
+            attested["sha"] = sha.clone().into();
+            e.data.insert("attested".into(), attested);
+            let step = Step {
+                at_sha: Some(sha),
+                ..plain(name, None)
+            };
+            let to = e.state.clone();
+            changed.push(transition(tx, &mut e, &to, step, c)?);
+        }
+        Action::AttestNew { new, at, commits } => {
+            check_allowed(c.class, Rule::Fix, name)?;
+            let node = target(c, env)?;
+            if commits.is_empty() {
+                return Err(EntryError::BadOp("commits".into()));
+            }
+            // A finding a review reported, so only a commit after the head
+            // of the node's last closed round fixes it: an attestation
+            // never reaches back over code a review read.
+            let Some(round) = node_rounds(tx, &node, true)?.into_iter().last() else {
+                return Err(EntryError::FixBeforeReview {
+                    node: node.id.clone(),
+                    commit: None,
+                    round: None,
+                });
+            };
+            let mut named: Vec<String> = Vec::new();
+            for commit in commits {
+                let full = env.commit(commit)?;
+                if env.contains(&full, &round.head)? {
+                    return Err(EntryError::FixBeforeReview {
+                        node: node.id.clone(),
+                        commit: Some(full),
+                        round: Some((round.id, round.head)),
+                    });
+                }
+                if !named.contains(&full) {
+                    named.push(full);
+                }
+            }
+            let sha = env.commit(at)?;
+            // Opened by the attester, marked as recorded by attesting and
+            // naming the round it answers: a reader tells it from a
+            // reviewer's finding, and it backs no reviewer's verdict.
+            let mut extra = Map::new();
+            extra.insert(
+                "recorded".into(),
+                json!({"via": "attest", "round": round.id}),
+            );
+            let (mut e, ch) = open(tx, &node, Kind::Finding, "open", new, Vec::new(), extra, c)?;
+            changed.push(ch);
+            let first = named[0].clone();
+            changed.push(fix_with(tx, &mut e, first, named, Some("attest"), c)?);
+            let mut attested = stamp(c);
+            attested["sha"] = sha.clone().into();
+            e.data.insert("attested".into(), attested);
+            let step = Step {
+                at_sha: Some(sha),
+                ..plain(name, None)
+            };
+            changed.push(transition(tx, &mut e, "fixed", step, c)?);
+        }
+        Action::Reopen { entry, at, text } => {
+            check_text(text.as_deref())?;
+            let mut e = find(tx, entry, c, env)?;
+            if e.kind != Kind::Finding {
+                return Err(bad_transition(&e, name));
+            }
+            check_allowed(c.class, Rule::Review, name)?;
+            match e.state.as_str() {
+                "fixed" => {
+                    let at = env.commit(
+                        at.as_deref()
+                            .ok_or_else(|| EntryError::BadOp("at".into()))?,
+                    )?;
+                    let fix = e.fix_sha().unwrap_or_default().to_string();
+                    if fix.is_empty() || !env.contains(&fix, &at)? {
+                        return Err(EntryError::FixAfterRange {
+                            entry: e.path(),
+                            fix,
+                            at,
+                        });
+                    }
+                    let step = Step {
+                        at_sha: Some(at),
+                        ..plain(name, text.clone())
+                    };
+                    // A reviewer found the fix doesn't hold: whatever was
+                    // attested of it no longer stands.
+                    e.data.remove("attested");
+                    changed.push(transition(tx, &mut e, "reopened", step, c)?);
+                }
+                "disputed" => {
+                    changed.push(transition(
+                        tx,
+                        &mut e,
+                        "open",
+                        plain(name, text.clone()),
+                        c,
+                    )?);
+                }
+                _ => return Err(bad_transition(&e, name)),
+            }
+        }
+        Action::Reject { entry, text } => {
+            check_text(Some(text))?;
+            let mut e = find(tx, entry, c, env)?;
+            match e.kind {
+                Kind::Finding => {
+                    check_allowed(c.class, Rule::Fix, name)?;
+                    if !matches!(e.state.as_str(), "open" | "reopened") {
+                        return Err(bad_transition(&e, name));
+                    }
+                }
+                Kind::Decision => {
+                    check_allowed(c.class, Rule::Decide, name)?;
+                    if e.state != "proposed" {
+                        return Err(bad_transition(&e, name));
+                    }
+                }
+                _ => return Err(bad_transition(&e, name)),
+            }
+            changed.push(transition(
+                tx,
+                &mut e,
+                "rejected",
+                plain(name, Some(text.clone())),
+                c,
+            )?);
+        }
+        Action::Dispute { entry, text } => {
+            check_text(Some(text))?;
+            let mut e = find(tx, entry, c, env)?;
+            if e.kind != Kind::Finding {
+                return Err(bad_transition(&e, name));
+            }
+            check_allowed(c.class, Rule::Review, name)?;
+            if e.state != "rejected" {
+                return Err(bad_transition(&e, name));
+            }
+            changed.push(transition(
+                tx,
+                &mut e,
+                "disputed",
+                plain(name, Some(text.clone())),
+                c,
+            )?);
+        }
+        Action::Residual { entry, text, at } => {
+            check_text(Some(text))?;
+            check_allowed(c.class, Rule::Residual, name)?;
+            if let Some(existing) = residual(tx, entry, text, at.as_deref(), c, env, &mut changed)?
+            {
+                return Ok(Applied {
+                    changed,
+                    existing: Some(existing),
+                    unverified: Vec::new(),
+                });
+            }
+        }
+        Action::ResidualWalk { range, paths, text } => {
+            check_text(Some(text))?;
+            check_allowed(c.class, Rule::Residual, name)?;
+            if let Some(existing) = residual_walk(tx, range, paths, text, c, env, &mut changed)? {
+                return Ok(Applied {
+                    changed,
+                    existing: Some(existing),
+                    unverified: Vec::new(),
+                });
+            }
+        }
+        Action::Outdated { entry, text } => {
+            check_text(text.as_deref())?;
+            let mut e = find(tx, entry, c, env)?;
+            if e.kind != Kind::Finding {
+                return Err(bad_transition(&e, name));
+            }
+            check_allowed(c.class, Rule::Review, name)?;
+            if e.state != "open" {
+                return Err(bad_transition(&e, name));
+            }
+            changed.push(transition(
+                tx,
+                &mut e,
+                "outdated",
+                plain(name, text.clone()),
+                c,
+            )?);
+        }
+        Action::Duplicate { entry, of } => {
+            let mut e = find(tx, entry, c, env)?;
+            if e.kind != Kind::Finding {
+                return Err(bad_transition(&e, name));
+            }
+            check_allowed(c.class, Rule::Review, name)?;
+            if e.state != "open" {
+                return Err(bad_transition(&e, name));
+            }
+            let other = find(tx, of, c, env)?;
+            if other.kind != Kind::Finding || other.path() == e.path() {
+                return Err(EntryError::BadOp("of".into()));
+            }
+            e.data.insert("duplicate_of".into(), other.path().into());
+            changed.push(transition(tx, &mut e, "duplicate", plain(name, None), c)?);
+        }
+        Action::Answer { entry, text } => {
+            check_text(Some(text))?;
+            let mut e = find(tx, entry, c, env)?;
+            if e.kind != Kind::Question {
+                return Err(bad_transition(&e, name));
+            }
+            check_allowed(c.class, Rule::Ask, name)?;
+            let asked = e.asked_of().map(str::to_string);
+            let own = e.opened_by() == Some(c.actor);
+            // Only the asker, or the actor it was asked of: a question asked
+            // of no one is the asker's to answer (A27 rule 4; Terra's
+            // review of e821ea6e..a1412008, finding 6).
+            if !(own || asked.as_deref() == Some(c.actor)) {
+                return Err(EntryError::NotAllowed {
+                    class: c.class,
+                    op: "answer (a question asked of someone else)".into(),
+                });
+            }
+            if e.state != "open" {
+                return Err(bad_transition(&e, name));
+            }
+            e.data.insert(
+                "answer".into(),
+                json!({"by": c.actor, "at": c.now_ms, "message": c.message, "text": text}),
+            );
+            e.data.insert("answered_by".into(), json!([c.actor]));
+            changed.push(transition(
+                tx,
+                &mut e,
+                "answered",
+                plain(name, Some(text.clone())),
+                c,
+            )?);
+        }
+        Action::Close { entry } => {
+            let mut e = find(tx, entry, c, env)?;
+            match e.kind {
+                Kind::Question => {
+                    check_allowed(c.class, Rule::Ask, name)?;
+                    if e.opened_by() != Some(c.actor) {
+                        return Err(EntryError::NotAllowed {
+                            class: c.class,
+                            op: "close (a question someone else asked)".into(),
+                        });
+                    }
+                    if e.state != "answered" {
+                        return Err(bad_transition(&e, name));
+                    }
+                }
+                Kind::Finding => {
+                    check_allowed(c.class, Rule::Review, name)?;
+                    if !matches!(e.state.as_str(), "rejected" | "disputed") {
+                        return Err(bad_transition(&e, name));
+                    }
+                }
+                _ => return Err(bad_transition(&e, name)),
+            }
+            changed.push(transition(tx, &mut e, "closed", plain(name, None), c)?);
+        }
+        Action::Confirm { entry } => {
+            let mut e = find(tx, entry, c, env)?;
+            check_allowed(c.class, Rule::Confirm, name)?;
+            // Only a finding recorded by attesting, once: a reviewer's own
+            // needs no confirming.
+            if e.kind != Kind::Finding || !unconfirmed(&e) {
+                return Err(bad_transition(&e, name));
+            }
+            // Never by the one who recorded it (A27's separation of duties).
+            if e.opened_by() == Some(c.actor) {
+                return Err(EntryError::NotAllowed {
+                    class: c.class,
+                    op: "confirm (a finding you recorded)".into(),
+                });
+            }
+            if let Some(recorded) = e.data.get_mut("recorded") {
+                recorded["confirmed"] = stamp(c);
+            }
+            let to = e.state.clone();
+            changed.push(transition(tx, &mut e, &to, plain(name, None), c)?);
+        }
+        Action::Withdraw { entry } => {
+            let mut e = find(tx, entry, c, env)?;
+            if e.kind != Kind::Question {
+                return Err(bad_transition(&e, name));
+            }
+            check_allowed(c.class, Rule::Ask, name)?;
+            if e.opened_by() != Some(c.actor) {
+                return Err(EntryError::NotAllowed {
+                    class: c.class,
+                    op: "withdraw (a question someone else asked)".into(),
+                });
+            }
+            if e.state != "open" {
+                return Err(bad_transition(&e, name));
+            }
+            changed.push(transition(tx, &mut e, "withdrawn", plain(name, None), c)?);
+        }
+        Action::Resolve { entry } => {
+            let mut e = find(tx, entry, c, env)?;
+            if e.kind != Kind::Issue {
+                return Err(bad_transition(&e, name));
+            }
+            check_allowed(c.class, Rule::Issue, name)?;
+            if e.state != "open" {
+                return Err(bad_transition(&e, name));
+            }
+            changed.push(transition(tx, &mut e, "resolved", plain(name, None), c)?);
+        }
+        Action::Move { entry, to } => {
+            let mut e = find(tx, entry, c, env)?;
+            if !matches!(e.kind, Kind::Question | Kind::Issue) {
+                return Err(bad_transition(&e, name));
+            }
+            check_allowed(c.class, Rule::Issue, name)?;
+            if e.state != "open" {
+                return Err(bad_transition(&e, name));
+            }
+            let dest = env.node(to)?;
+            if dest.uuid == e.node.uuid {
+                return Err(EntryError::BadOp("to".into()));
+            }
+            // The entry goes on open at the destination, pointing back.
+            let carried = New {
+                title: e.title.clone(),
+                text: e.text.clone(),
+                asked_of: e.asked_of().map(str::to_string),
+                blocking: e.blocking,
+                requirement: Vec::new(),
+                ..New::default()
+            };
+            let (copy, ch) = open(
+                tx,
+                &dest,
+                e.kind,
+                "open",
+                &carried,
+                vec![e.path()],
+                Map::new(),
+                c,
+            )?;
+            changed.push(ch);
+            e.data.insert("moved_to".into(), copy.path().into());
+            changed.push(transition(tx, &mut e, "moved", plain(name, None), c)?);
+        }
+        Action::ReviewWithdraw {
+            round,
+            request,
+            recipient,
+            range,
+            successor,
+            text,
+        } => {
+            return repair_withdraw(
+                tx,
+                c,
+                env,
+                round,
+                request,
+                recipient,
+                range,
+                successor,
+                text.as_deref(),
+            );
+        }
+        Action::ReviewComplete {
+            round,
+            base,
+            sha,
+            verdict,
+        } => {
+            let mut e = find(tx, round, c, env)?;
+            if e.kind != Kind::Review {
+                return Err(bad_transition(&e, name));
+            }
+            if e.is_withdrawn() {
+                return Err(withdrawn_error(&e));
+            }
+            check_allowed(c.class, Rule::Complete, name)?;
+            if e.is_terminal() {
+                return Err(bad_transition(&e, name));
+            }
+            let (want_base, want_sha) = e
+                .range()
+                .ok_or_else(|| EntryError::RangeMismatch { entry: e.path() })?;
+            let same = |given: &str, want: &str| -> Result<bool, EntryError> {
+                Ok(env.commit(given)? == env.commit(want)?)
+            };
+            if !same(base, &want_base)? || !same(sha, &want_sha)? {
+                return Err(EntryError::RangeMismatch { entry: e.path() });
+            }
+            // The reviewer this actor completes for: itself, or a role
+            // reviewer whose lease it holds now.
+            let done = e.completed_by();
+            let names = e.reviewers();
+            let named: Vec<&String> = names
+                .iter()
+                .filter(|r| {
+                    r.as_str() == c.actor || (r.starts_with("role:") && env.holds(c.actor, r))
+                })
+                .collect();
+            if named.is_empty() {
+                return Err(EntryError::NotAllowed {
+                    class: c.class,
+                    op: "review.complete (a round that doesn't name you)".into(),
+                });
+            }
+            let Some(reviewer) = named.into_iter().find(|r| !done.contains(r)).cloned() else {
+                return Err(bad_transition(&e, name));
+            };
+            // A findings verdict is backed by a finding this actor opened,
+            // reopened or seconded on the node since the round opened (A27
+            // rule 8).
+            if verdict.as_str() == "findings" && !findings_since(tx, &e, c.actor)? {
+                return Err(EntryError::VerdictUnbacked { entry: e.path() });
+            }
+            let at = env.commit(sha)?;
+            reviewed_here(c, env, || e.path(), &at)?;
+            let record = json!({
+                "reviewer": reviewer,
+                "by": c.actor,
+                "verdict": verdict.as_str(),
+                "at": c.now_ms,
+            });
+            let done = complete_round(tx, &mut e, &reviewer, record, &at, c, env)?;
+            changed.extend(done.changed);
+            unverified = done.unverified;
+        }
+        Action::ReviewReceipt {
+            round,
+            reviewer,
+            message,
+            at,
+            req,
+            state,
+            text,
+        } => {
+            if c.class != Class::Coordinator
+                || c.turn.is_some()
+                || env.in_turn(c.actor)?
+                || matches!(state, ReqState::Waived)
+            {
+                return Err(EntryError::NotAllowed {
+                    class: c.class,
+                    op: name.into(),
+                });
+            }
+            check_text(text.as_deref())?;
+            let node = target(c, env)?;
+            let e = find(tx, round, c, env)?;
+            // No receipt is relayed from a withdrawn round.
+            if e.is_withdrawn() {
+                return Err(withdrawn_error(&e));
+            }
+            let at = env.commit(at)?;
+            if e.node.uuid != node.uuid
+                || e.kind != Kind::Review
+                || e.range().is_none_or(|(_, head)| head != at)
+            {
+                return Err(EntryError::RangeMismatch { entry: e.path() });
+            }
+            // Only a direct named assignment is sufficient. A role's current
+            // holder is not proof of who held it when an old verdict was sent.
+            if !e.reviewers().contains(reviewer)
+                || !matches!(env.definitions(reviewer)?, Some((Class::Reviewer, _)))
+            {
+                return Err(EntryError::NotAllowed {
+                    class: c.class,
+                    op: "review.receipt (reviewer is not assigned)".into(),
+                });
+            }
+            let request = e.get_str("request").ok_or_else(|| Fields::bad("round"))?;
+            let bound: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM msg_messages verdict
+                 JOIN msg_messages request ON request.message_id = ?2
+                 WHERE verdict.message_id = ?1 AND verdict.sender = ?3
+                   AND request.kind = 'review_request'
+                   AND verdict.via IS NOT NULL
+                   AND verdict.kind IN ('findings', 'note', 'notice')
+                   AND verdict.seq > request.seq
+                   AND EXISTS (SELECT 1 FROM msg_deliveries delivery WHERE delivery.seq = request.seq AND delivery.mailbox = ?3)
+                   AND EXISTS (SELECT 1 FROM json_each(verdict.reference_ids) ref WHERE ref.value = ?2)
+                   AND EXISTS (SELECT 1 FROM msg_links link WHERE link.seq = request.seq AND link.node_uuid = ?4))",
+                params![message, request, reviewer, node.uuid], |r| r.get(0),
+            )?;
+            if !bound {
+                return Err(Fields::bad("message"));
+            }
+            let digest: String = tx.query_row(
+                "SELECT digest FROM msg_messages WHERE message_id = ?1",
+                params![message],
+                |r| r.get(0),
+            )?;
+            let proof = e
+                .data
+                .get("review_imports")
+                .and_then(|p| p.get(message))
+                .filter(|p| {
+                    p["reviewer"] == *reviewer
+                        && p["sha"] == at
+                        && p["digest"] == digest
+                        && p["turn"].as_str().is_some_and(|t| !t.is_empty())
+                })
+                .ok_or_else(|| Fields::bad("message"))?;
+            let provenance = json!({"round":e.path(), "reviewer":reviewer,
+                "recorded_by":c.actor, "message":message, "sha":at, "state":state.as_str(),
+                "turn":proof["turn"], "digest":digest});
+            let relay = Change {
+                message: Some(message),
+                ..*c
+            };
+            req_change(
+                tx,
+                &node,
+                req,
+                *state,
+                Some(at),
+                text.clone(),
+                Some(&provenance),
+                &relay,
+                env,
+                &mut changed,
+            )?;
+        }
+        Action::ReviewVerdict {
+            req,
+            state,
+            at,
+            text,
+        } => {
+            // Only the reviewer itself, by its committed reviewer
+            // definition: never a coordinator or a person on its behalf.
+            if c.class != Class::Reviewer {
+                return Err(EntryError::NotAllowed {
+                    class: c.class,
+                    op: name.into(),
+                });
+            }
+            check_text(text.as_deref())?;
+            let node = target(c, env)?;
+            let at = env.commit(at)?;
+            // A round that isn't closed, names this reviewer directly, and
+            // reviewed exactly `at`: the assignment a `review_request` with
+            // `--node` and `--range` records.
+            let assigned = load_all(tx, &node.uuid)?.iter().any(|e| {
+                e.kind == Kind::Review
+                    && e.state != "closed"
+                    && e.reviewers().iter().any(|r| r == c.actor)
+                    && e.range().is_some_and(|(_, head)| head == at)
+            });
+            if !assigned {
+                return Err(EntryError::NotAllowed {
+                    class: c.class,
+                    op: "review.verdict (no open review round on this node names you at that head)"
+                        .into(),
+                });
+            }
+            // Given where that head is checked out, never from a stale
+            // checkout that read other code.
+            reviewed_here(c, env, || format!("{}#{req}", node.id), &at)?;
+            // A retry changes nothing: the requirement is still in that
+            // state, and this reviewer's own latest event on it is this
+            // verdict, at this head, with this text. Any other verdict (a
+            // second reviewer's, or one at a later head or with a new
+            // reason) is recorded, even when the state stays the same.
+            if let Some(e) = load(tx, &node.uuid, req)? {
+                let retry = e.state == state.as_str()
+                    && tx
+                        .query_row(
+                            "SELECT op, to_state, sha, note FROM entry_events
+                              WHERE node_uuid = ?1 AND entry_id = ?2 AND actor = ?3
+                              ORDER BY seq DESC LIMIT 1",
+                            params![node.uuid, req, c.actor],
+                            |r| {
+                                Ok((
+                                    r.get::<_, String>(0)?,
+                                    r.get::<_, String>(1)?,
+                                    r.get::<_, Option<String>>(2)?,
+                                    r.get::<_, Option<String>>(3)?,
+                                ))
+                            },
+                        )
+                        .optional()?
+                        .is_some_and(|(op, to, sha, note)| {
+                            op == "req"
+                                && to == state.as_str()
+                                && sha.as_deref() == Some(at.as_str())
+                                && note == *text
+                        });
+                if retry {
+                    return Ok(Applied {
+                        changed,
+                        existing: None,
+                        unverified: Vec::new(),
+                    });
+                }
+            }
+            req_change_as(
+                tx,
+                &node,
+                req,
+                *state,
+                Some(at),
+                text.clone(),
+                None,
+                true,
+                c,
+                env,
+                &mut changed,
+            )?;
+        }
+        Action::Req {
+            req,
+            state,
+            at,
+            text,
+        } => {
+            check_text(text.as_deref())?;
+            let rule = match state {
+                ReqState::Met | ReqState::Unmet => Rule::Verify,
+                ReqState::Waived => Rule::Residual,
+            };
+            check_allowed(c.class, rule, &format!("req {}", state.as_str()))?;
+            let node = target(c, env)?;
+            let at = at.as_deref().map(|s| env.commit(s)).transpose()?;
+            req_change(
+                tx,
+                &node,
+                req,
+                *state,
+                at,
+                text.clone(),
+                None,
+                c,
+                env,
+                &mut changed,
+            )?;
+        }
+    }
+    Ok(Applied {
+        changed,
+        existing: None,
+        unverified,
+    })
+}
+
+/// Opens a new entry of `kind` from `new` (op `name`: `add`, or a
+/// reviewer's `review.finding` once its round is checked), as A27's rule
+/// for the kind allows: a finding seconds an open one with the same
+/// anchor and title, and a repeated ruling is the one already recorded.
+fn add(
+    tx: &Connection,
+    c: &Change<'_>,
+    env: &dyn Env,
+    kind: Kind,
+    new: &New,
+    name: &str,
+) -> Result<Applied, EntryError> {
+    let rule = match kind {
+        Kind::Finding => Rule::Review,
+        Kind::Issue => Rule::Issue,
+        Kind::Question => Rule::Ask,
+        Kind::Decision => Rule::Decide,
+        Kind::Review | Kind::Req => return Err(EntryError::BadOp("kind".into())),
+    };
+    check_allowed(c.class, rule, name)?;
+    let node = target(c, env)?;
+    let mut changed = Vec::new();
+    if kind == Kind::Finding
+        && let Some((e, ch)) = second_finding(tx, &node, new, None, c)?
+    {
+        changed.push(ch);
+        return Ok(Applied {
+            changed,
+            existing: Some(e.path()),
+            unverified: Vec::new(),
+        });
+    }
+    if let Some(e) = repeated_ruling(tx, &node, kind, &new.title, |_| true, c)? {
+        return Ok(Applied {
+            changed,
+            existing: Some(e.path()),
+            unverified: Vec::new(),
+        });
+    }
+    let refs = ref_paths(tx, &new.refs, c, env)?;
+    if kind == Kind::Decision {
+        let old = superseded_ids(tx, &node, &new.supersedes, c, env)?;
+        let extra = evidence(&new.evidence, env)?;
+        let (e, ch) = open(tx, &node, kind, "accepted", new, refs, extra, c)?;
+        changed.push(ch);
+        supersede(tx, &node, &old, &e.id, c, &mut changed)?;
+    } else {
+        changed.push(open(tx, &node, kind, "open", new, refs, Map::new(), c)?.1);
+    }
+    Ok(Applied {
+        changed,
+        existing: None,
+        unverified: Vec::new(),
+    })
+}
