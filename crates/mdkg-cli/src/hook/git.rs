@@ -165,7 +165,7 @@ mod tests {
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&dir, "main");
         // Ref mode, with the graph ref gone: the authority can't be read.
         git(&["config", "mdkg.graph.ref", "refs/heads/mdkg-graph"]);
         let p = protected(&Edge, &dir, "lane-a", &pin(&Edge, &dir, &dir));
@@ -184,7 +184,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mdkg-pin-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).expect("temp");
         let top = dir.canonicalize().expect("canonical");
-        sh(&top, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         std::fs::write(top.join("code.txt"), "code\n").expect("code");
         sh(&top, &["add", "."]);
         sh(&top, &["commit", "-qm", "code"]);

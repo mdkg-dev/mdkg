@@ -1,7 +1,13 @@
 //! `machine show`: this machine's harnesses, and whether each is signed
 //! in, asked with each harness's own check, as `agents status` asks it. It
-//! needs no graph, no agent and no store, and changes nothing. The other
-//! `machine` commands (enrolment) aren't built yet.
+//! needs no graph, no agent and no store, and changes nothing.
+//!
+//! `machine join` (REACH1 R7): routes this checkout to its graph's store on
+//! the machine that owns it, through the registry's `machine.join`
+//! ([`mdkg_api::reach::join_op`]): the far side answers `status` for the
+//! graph first, then `machine.id` and the graph's `reach` entry are written
+//! to the machine-local config only. The other `machine` commands
+//! (enrolment) aren't built yet.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -13,11 +19,11 @@ use serde::Serialize;
 use crate::output;
 use mdkg_run::harness::Adapted as _;
 
+/// `machine`'s own words take no `--json`: each command does (`machine
+/// show`, `machine join`), and an enrolment stub reads it among the words
+/// it refuses.
 #[derive(Debug, Args)]
 pub struct MachineArgs {
-    /// Print JSON.
-    #[arg(long)]
-    pub(super) json: bool,
     #[command(subcommand)]
     pub(super) action: Option<MachineAction>,
 }
@@ -38,30 +44,82 @@ pub(super) enum MachineAction {
         #[arg(long)]
         json: bool,
     },
+    /// Route this checkout to its graph's store on the machine that owns it:
+    /// every command and MCP tool then runs there, over the transport, and
+    /// this checkout's own store is never opened.
+    ///
+    /// Runs `status` over the transport, which the far side answers only for
+    /// GRAPH_ID; then writes `machine.id` and `reach.<GRAPH_ID>` to the
+    /// machine-local config (<git common dir>/mdkg/config.local.json) only.
+    /// A failed check writes nothing.
+    #[command(after_help = examples!(
+        "machine join 01a14e1c-d1d0-7736-ad27-52784b651f79 --machine mac --host desktop --host-root /srv/repo/.worktrees/graph --transport ssh desktop /usr/local/bin/mdkg"
+    ))]
+    Join(JoinArgs),
     /// The enrolment commands, not built yet: they refuse.
     #[command(external_subcommand)]
     Other(Vec<OsString>),
+}
+
+#[derive(Debug, Args)]
+pub(super) struct JoinArgs {
+    /// The graph's id, as its `.mdkg/config.json` names it.
+    #[arg(value_name = "GRAPH_ID")]
+    graph_id: String,
+    /// This machine's name (`machine.id`).
+    #[arg(long, value_name = "ID")]
+    machine: String,
+    /// The machine that owns the graph's store.
+    #[arg(long, value_name = "ID")]
+    host: String,
+    /// The graph's root on that machine: the far side's `--root`.
+    #[arg(long = "host-root", value_name = "PATH")]
+    host_root: String,
+    /// Enrolled hub peer. Place before --transport.
+    #[arg(long, value_name = "NAME")]
+    peer: Option<String>,
+    /// The program and arguments that reach that machine's mdkg (the far
+    /// mdkg's absolute path last); `--root <PATH> serve --stdio` follows
+    /// them. Everything after it is the transport.
+    #[arg(
+        long,
+        value_name = "ARGV",
+        num_args = 1..,
+        allow_hyphen_values = true,
+        required = true
+    )]
+    transport: Vec<String>,
+    /// Print JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 impl MachineArgs {
     pub(super) fn name(&self) -> &'static str {
         match self.action {
             Some(MachineAction::Show { .. }) => "machine.show",
+            Some(MachineAction::Join(_)) => "machine.join",
             _ => "machine",
         }
     }
 
     pub(super) fn json(&self) -> bool {
         match &self.action {
-            Some(MachineAction::Show { json }) => *json || self.json,
-            Some(MachineAction::Other(rest)) => self.json || rest.iter().any(|a| a == "--json"),
-            None => self.json,
+            Some(MachineAction::Show { json }) => *json,
+            Some(MachineAction::Join(a)) => a.json || a.transport.iter().any(|t| t == "--json"),
+            Some(MachineAction::Other(rest)) => rest.iter().any(|a| a == "--json"),
+            None => false,
         }
     }
 
-    /// Whether it is built: `machine show` is; the rest refuse.
-    pub(super) fn built(&self) -> bool {
-        matches!(self.action, Some(MachineAction::Show { .. }))
+    /// Runs it, when it's built (`machine show`, `machine join`); `None`
+    /// for the rest, which refuse.
+    pub(super) fn run(&self, root: Option<&Path>, actor: Option<String>) -> Option<u8> {
+        match &self.action {
+            Some(MachineAction::Show { .. }) => Some(show(root, self.json())),
+            Some(MachineAction::Join(a)) => Some(join(root, actor, a, self.json())),
+            _ => None,
+        }
     }
 }
 
@@ -171,4 +229,58 @@ pub(super) fn show(root: Option<&Path>, json: bool) -> u8 {
             );
         }
     })
+}
+
+/// `machine join`: its request bound from the command line, then the
+/// registry's `machine.join` ([`mdkg_api::reach::join_op`]) in the
+/// checkout's folder, acting as `actor` (`--as`, `$MDKG_ACTOR`, or the
+/// worktree's folder name) for the far side's `status`. A `--json` after
+/// `--transport` is this command's flag, not the transport's.
+fn join(root: Option<&Path>, actor: Option<String>, a: &JoinArgs, json: bool) -> u8 {
+    let root = root
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    let req = mdkg_api::reach::JoinRequest {
+        graph_id: a.graph_id.clone(),
+        machine: a.machine.clone(),
+        host: a.host.clone(),
+        host_root: a.host_root.clone(),
+        peer: a.peer.clone(),
+        transport: a
+            .transport
+            .iter()
+            .filter(|t| *t != "--json")
+            .cloned()
+            .collect(),
+    };
+    let named = actor.filter(|a| !a.trim().is_empty());
+    let (resolved, _) = crate::dispatch::actor(&named, false, &root, named.clone());
+    let op = crate::registry::ops()
+        .iter()
+        .find(|op| op.name == "machine.join")
+        .expect("machine join is an operation");
+    let global = crate::dispatch::Global {
+        root: &root,
+        actor: resolved,
+        actor_named: named.is_some(),
+        actor_override: named.is_some(),
+        caller: crate::caller().clone(),
+        json,
+        options: crate::dispatch::options(mdkg_api::Upgrade::for_this_process(), false),
+    };
+    crate::dispatch::run_body(
+        op,
+        crate::dispatch::body_of(&req),
+        global,
+        |d: &mdkg_api::reach::JoinData| {
+            println!(
+                "this checkout now reaches graph {} on {} (checked with `status`); {} names it",
+                d.graph_id,
+                d.host,
+                output::shown(&d.config)
+            );
+        },
+    )
 }

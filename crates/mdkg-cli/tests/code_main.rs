@@ -3,7 +3,6 @@
 //! `main receipt`, a wave's receipt read back.
 
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::Value;
@@ -13,11 +12,11 @@ mod common;
 const TASK: &str = "task-01920000-0000-7000-8000-0000000000aa";
 const OTHER: &str = "task-01920000-0000-7000-8000-0000000000bb";
 
-struct Fixture(PathBuf);
+struct Fixture(common::temp::Root);
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -39,8 +38,8 @@ fn isolated(c: &mut Command) -> &mut Command {
 impl Fixture {
     fn new() -> Self {
         let dir = common::temp::dir("mdkg-code-main");
-        let f = Self(fs::canonicalize(&dir).expect("fixture path"));
-        f.git(&["init", "-q", "-b", "main"]);
+        let f = Self(dir.canonical());
+        common::test_git::init(&f.0, "main");
         let init = f.mdkg(&["init", "--graph-only", "--work", "local", "--no-gitignore"]);
         assert_eq!(init["ok"], true, "{init}");
         f.git(&["add", "."]);
@@ -592,7 +591,7 @@ fn main_wave_dry_run_previews_updates_and_refusals_without_writing() {
     assert_idle();
     let idle_bytes = store_bytes(&f);
     let idle = run("human:peer", &[], &base, &["--dry-run"]);
-    assert_eq!(code(&idle), "store.read_would_create", "{idle}");
+    assert_eq!(code(&idle), "store.read_idle_wal", "{idle}");
     assert_idle();
 
     // The operation itself also enforces a strict read on a writable graph.
@@ -604,7 +603,7 @@ fn main_wave_dry_run_previews_updates_and_refusals_without_writing() {
     );
     assert_eq!(
         linked.diagnostics[0].code,
-        mdkg_api::Code::StoreReadWouldCreate,
+        mdkg_api::Code::StoreReadIdleWal,
         "{linked:?}"
     );
     assert_idle();

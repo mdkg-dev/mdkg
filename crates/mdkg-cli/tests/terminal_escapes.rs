@@ -11,11 +11,11 @@ use std::process::Command;
 
 use serde_json::Value;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -70,7 +70,7 @@ fn graph() -> (Scratch, PathBuf, String) {
     fs::create_dir_all(&repo).expect("dir");
     let repo = fs::canonicalize(repo).expect("canonical");
     let home = fs::canonicalize(&dir).expect("canonical");
-    git(&repo, &home, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     let (code, out, err) = mdkg(&repo, &home, &["init", "--work", "shared", "--json"]);
     assert_eq!(code, 0, "{out}{err}");
     git(&repo, &home, &["add", "-A"]);
@@ -78,7 +78,16 @@ fn graph() -> (Scratch, PathBuf, String) {
     let (code, out, err) = mdkg(
         &repo,
         &home,
-        &["new", "task", "Plain title", "--status", "todo", "--json"],
+        &[
+            "new",
+            "task",
+            "Plain title",
+            "--status",
+            "todo",
+            "--body-file",
+            common::ACTIVE_TASK_FILE,
+            "--json",
+        ],
     );
     assert_eq!(code, 0, "{out}{err}");
     let v: Value = serde_json::from_str(&out).expect("json");
@@ -155,13 +164,14 @@ fn node_text_prints_escaped_in_every_text_view() {
 #[test]
 fn multiline_hints_render_as_lines() {
     let dir = common::temp::dir("mdkg-cli-multiline-hint");
-    let scratch = Scratch(dir.clone());
-    let home = fs::canonicalize(&dir).expect("canonical");
+    let scratch = Scratch(dir);
+    let dir = scratch.0.as_path();
+    let home = fs::canonicalize(dir).expect("canonical");
     // The checkout's own path carries ESC and a right-to-left override,
     // so they reach the repair guidance's every line.
     let repo = home.join("repo\u{1b}[31m\u{202e}x");
     fs::create_dir_all(&repo).expect("dir");
-    git(&repo, &home, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     let (code, out, err) = mdkg(&repo, &home, &["init", "--json"]);
     assert_eq!(code, 0, "{out}{err}");
     git(&repo, &home, &["add", ".mdkg"]);
@@ -232,11 +242,12 @@ fn a_newline_in_a_message_stays_one_line() {
 #[test]
 fn changed_only_text_shows_no_code_base_warning() {
     let dir = common::temp::dir("mdkg-cli-no-code-base");
-    let scratch = Scratch(dir.clone());
-    let home = fs::canonicalize(&dir).expect("canonical");
+    let scratch = Scratch(dir);
+    let dir = scratch.0.as_path();
+    let home = fs::canonicalize(dir).expect("canonical");
     let repo = home.join("repo");
     fs::create_dir_all(&repo).expect("dir");
-    git(&repo, &home, &["init", "-q", "-b", "trunk"]);
+    common::test_git::init(&repo, "trunk");
     git(&repo, &home, &["config", "user.name", "Graph Test"]);
     git(
         &repo,

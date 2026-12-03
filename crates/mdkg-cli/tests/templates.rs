@@ -2,26 +2,26 @@
 //! nodes through `mdkg new`, in a throwaway repository.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         if std::env::var_os("MDKG_KEEP_SCRATCH").is_none() {
-            fs::remove_dir_all(&self.0).ok();
+            self.0.cleanup();
         }
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-templates");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn isolated(cmd: &mut Command) -> &mut Command {
@@ -67,7 +67,7 @@ fn write(dir: &Path, path: &str, text: &str) {
 /// A repository with a config and one commit; returns it and that commit.
 fn repo() -> (Scratch, String) {
     let s = scratch();
-    git(&s.0, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&s.0, "main");
     write(
         &s.0,
         ".mdkg/config.json",
@@ -76,7 +76,10 @@ fn repo() -> (Scratch, String) {
     write(
         &s.0,
         ".mdkg/work/task-fixture.md",
-        "---\nid: task-01900000-0000-7000-8000-000000000002\ntype: task\ntitle: Fixture task\nstatus: todo\npriority: 2\ncreated: 2024-06-09T00:00:00.000Z\nupdated: 2024-06-09T00:00:00.000Z\n---\nFixture body.\n",
+        &format!(
+            "---\nid: task-01900000-0000-7000-8000-000000000002\ntype: task\ntitle: Fixture task\nstatus: todo\npriority: 2\ncreated: 2024-06-09T00:00:00.000Z\nupdated: 2024-06-09T00:00:00.000Z\n---\nFixture body.\n{}",
+            common::ACTIVE_TASK_BODY
+        ),
     );
     write(&s.0, "README.md", "hello\n");
     git(&s.0, &["add", "-A"]);

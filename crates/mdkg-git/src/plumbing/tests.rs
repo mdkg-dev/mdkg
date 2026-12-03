@@ -1131,3 +1131,275 @@ fn a_commit_head_reads_no_ancestor() {
     assert_eq!(head.parents, [f.commits[1].clone()]);
     assert_eq!(commit_head(&f.top, root).unwrap(), None, "gone");
 }
+
+/// The faults a KCOMMITGAPS test sets, cleared when it ends.
+struct SwapFaults;
+
+impl Drop for SwapFaults {
+    fn drop(&mut self) {
+        FAIL_SWAP.with(|f| f.set(None));
+        AFTER_RELEASE.with(|w| w.borrow_mut().take());
+    }
+}
+
+/// `update` prepared and finished on `f`, with `swap` injected and
+/// `writer` run after the failed transaction released its locks.
+fn finish_with(
+    f: &Fixture,
+    update: &RefUpdate<'_>,
+    swap: FailSwap,
+    writer: Option<Box<dyn FnOnce()>>,
+) -> Result<(), reflog::SwapFailed> {
+    let repo = repo(&f.common).unwrap().unwrap();
+    let store = ref_update_store(&repo);
+    let prepared = prepare_ref_update(update, &repo, &store, |id| repo.has_object(id))
+        .unwrap()
+        .expect("written in process");
+    let _faults = SwapFaults;
+    FAIL_SWAP.with(|s| s.set(Some(swap)));
+    AFTER_RELEASE.with(|w| *w.borrow_mut() = writer);
+    prepared.finish()
+}
+
+/// B4: whether a failed update landed is judged per operation: a delete
+/// landed when the ref is missing; an unchanged update (old equals new) is
+/// expected at its old value, and its HEAD log line is taken back.
+#[test]
+fn a_failed_update_is_judged_by_what_its_operation_leaves() {
+    let f = fixture("sha1");
+    let [c0, _, c2] = [&f.commits[0], &f.commits[1], &f.commits[2]];
+    let name = "refs/mdkg/pending/del";
+    let ident = Ident {
+        name: "T".into(),
+        email: "t@example.invalid".into(),
+        offset_minutes: 0,
+        reflog_seconds: None,
+    };
+    let delete = RefUpdate {
+        name,
+        new: None,
+        old: c0,
+        message: "",
+        ident: None,
+        seconds: None,
+        through_head: false,
+    };
+    // A delete whose transaction failed before committing: unmoved.
+    ok(&f.top, &["update-ref", name, c0]);
+    let failed = finish_with(&f, &delete, FailSwap::Before, None).unwrap_err();
+    assert_eq!(failed.landed, reflog::Landed::Unmoved);
+    assert_eq!(ok(&f.top, &["rev-parse", name]), *c0);
+    // The locks taken again are held until the failure is dropped.
+    drop(failed);
+    // Another writer deletes it after the locks are released: a delete's
+    // landed state, though never taken as this update's success.
+    let top = f.top.clone();
+    let (gone, at) = (name.to_owned(), c0.clone());
+    let writer: Box<dyn FnOnce()> = Box::new(move || {
+        ok(&top, &["update-ref", "-d", &gone, &at]);
+    });
+    let failed = finish_with(&f, &delete, FailSwap::Before, Some(writer)).unwrap_err();
+    assert_eq!(failed.landed, reflog::Landed::Moved);
+    assert!(!failed.completed);
+    drop(failed);
+    // A delete known made: done.
+    ok(&f.top, &["update-ref", name, c0]);
+    let _faults = SwapFaults;
+    FAIL_SWAP.with(|s| s.set(Some(FailSwap::After)));
+    assert_eq!(
+        update_ref(&f.common, name, None, c0, None, None).unwrap(),
+        Updated::Done
+    );
+    drop(_faults);
+    assert!(
+        git_in(&f.top, &["rev-parse", "--verify", "--quiet", name], None)
+            .stdout
+            .is_empty()
+    );
+    // An unchanged update of the branch HEAD names logs HEAD only; a
+    // failed one leaves the branch at its value, which is expected, and
+    // takes the HEAD line back.
+    ok(&f.top, &["symbolic-ref", "HEAD", GRAPH]);
+    let head_log = std::fs::read(f.common.join("logs/HEAD")).unwrap();
+    let unchanged = RefUpdate {
+        name: GRAPH,
+        new: Some(c2),
+        old: c2,
+        message: "no-op",
+        ident: Some(&ident),
+        seconds: None,
+        through_head: false,
+    };
+    let failed = finish_with(&f, &unchanged, FailSwap::Before, None).unwrap_err();
+    assert_eq!(failed.landed, reflog::Landed::Unmoved);
+    assert_eq!(failed.reflog, reflog::ReflogLeft::RolledBack);
+    drop(failed);
+    assert_eq!(std::fs::read(f.common.join("logs/HEAD")).unwrap(), head_log);
+    // Through update_ref, a failure names what it left.
+    let _faults = SwapFaults;
+    FAIL_SWAP.with(|s| s.set(Some(FailSwap::Before)));
+    let e = update_ref(&f.common, GRAPH, Some(c2), c2, Some("no-op"), Some(&ident)).unwrap_err();
+    assert!(
+        e.to_string().contains("its reflogs are as they were"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(f.common.join("logs/HEAD")).unwrap(), head_log);
+}
+
+/// An update of the graph branch from its tip `c2` to `c1`, logged.
+fn graph_update<'a>(f: &'a Fixture, ident: &'a Ident) -> RefUpdate<'a> {
+    RefUpdate {
+        name: GRAPH,
+        new: Some(&f.commits[1]),
+        old: &f.commits[2],
+        message: "kcommitgaps",
+        ident: Some(ident),
+        seconds: None,
+        through_head: false,
+    }
+}
+
+fn test_ident() -> Ident {
+    Ident {
+        name: "T".into(),
+        email: "t@example.invalid".into(),
+        offset_minutes: 0,
+        reflog_seconds: None,
+    }
+}
+
+/// A second holder's lock file at `lock`, written after the failed
+/// transaction released its locks.
+fn hold(lock: PathBuf) -> Option<Box<dyn FnOnce()>> {
+    Some(Box::new(move || {
+        std::fs::write(&lock, "another holder\n").unwrap();
+    }))
+}
+
+/// KCOMMITGAPS F1 (review 1): an empty folder the update replaced with a
+/// new log stays saved, and that log stays, when a lock the transaction
+/// held can't be taken again: nothing changes a reflog folder without
+/// every lock.
+#[test]
+fn a_contended_lock_leaves_a_replaced_log_folder_saved() {
+    let f = fixture("sha1");
+    let ident = test_ident();
+    let log = f.common.join("logs").join(GRAPH);
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir_all(log.join("nested/empty")).unwrap();
+    let lock = f.common.join(format!("{GRAPH}.lock"));
+    let failed = finish_with(
+        &f,
+        &graph_update(&f, &ident),
+        FailSwap::Before,
+        hold(lock.clone()),
+    )
+    .unwrap_err();
+    assert_eq!(failed.landed, reflog::Landed::Unjudged);
+    match &failed.reflog {
+        reflog::ReflogLeft::MayHoldLine(why) => {
+            assert!(why.contains("can't be locked again"), "{why}");
+            assert!(why.contains("is kept at"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
+    drop(failed);
+    let mut saved = log.clone().into_os_string();
+    saved.push(".lock");
+    let saved = PathBuf::from(saved);
+    assert!(saved.join("previous/nested/empty").is_dir(), "{saved:?}");
+    assert!(log.is_file());
+    assert_eq!(std::fs::read(&lock).unwrap(), b"another holder\n");
+    assert_eq!(ok(&f.top, &["rev-parse", GRAPH]), f.commits[2]);
+}
+
+/// KCOMMITGAPS F2 (review 1): for a packed branch the transaction also
+/// holds the packed refs' lock; when another holder takes it after the
+/// failed commit, the branch isn't read or judged and its log is left.
+#[test]
+fn a_contended_packed_refs_lock_leaves_a_packed_branch_unjudged() {
+    let f = fixture("sha1");
+    let ident = test_ident();
+    ok(&f.top, &["pack-refs", "--all"]);
+    assert!(!f.common.join(GRAPH).exists(), "the branch is packed");
+    let log = f.common.join("logs").join(GRAPH);
+    let before = std::fs::read(&log).unwrap();
+    let lock = f.common.join("packed-refs.lock");
+    let failed = finish_with(
+        &f,
+        &graph_update(&f, &ident),
+        FailSwap::Before,
+        hold(lock.clone()),
+    )
+    .unwrap_err();
+    assert_eq!(failed.landed, reflog::Landed::Unjudged);
+    match &failed.observed {
+        Some(Err(why)) => assert!(why.contains("packed-refs"), "{why}"),
+        other => panic!("judged: {other:?}"),
+    }
+    drop(failed);
+    // The update's line stays: it wasn't taken back without the lock.
+    let after = std::fs::read(&log).unwrap();
+    assert!(after.starts_with(&before) && after.len() > before.len());
+    assert_eq!(std::fs::read(&lock).unwrap(), b"another holder\n");
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(ok(&f.top, &["rev-parse", GRAPH]), f.commits[2]);
+}
+
+/// KCOMMITGAPS F8 (verify 1): a failed update takes its locks again in
+/// gix's order, the packed refs' lock first, so it never holds a ref's
+/// lock while it waits for the packed refs': with another holder keeping
+/// `packed-refs.lock`, the refusal comes with nothing held (the existing
+/// packed-refs timeout bounds the wait; no sleep).
+#[test]
+fn a_contended_packed_refs_lock_is_waited_for_holding_nothing() {
+    let f = fixture("sha1");
+    let ident = test_ident();
+    ok(&f.top, &["pack-refs", "--all"]);
+    HELD_WHEN_REFUSED.with(|seen| seen.borrow_mut().push(PathBuf::from("unset")));
+    let lock = f.common.join("packed-refs.lock");
+    let failed = finish_with(
+        &f,
+        &graph_update(&f, &ident),
+        FailSwap::Before,
+        hold(lock.clone()),
+    )
+    .unwrap_err();
+    assert_eq!(failed.landed, reflog::Landed::Unjudged);
+    drop(failed);
+    let held = HELD_WHEN_REFUSED.with(|seen| seen.borrow().clone());
+    assert!(
+        held.is_empty(),
+        "held while waiting for packed-refs: {held:?}"
+    );
+    std::fs::remove_file(&lock).unwrap();
+}
+
+/// KCOMMITGAPS F8: one order for every lock the transaction takes or
+/// takes again, gix-ref 0.69.1's (`prepare`): the packed refs' lock, then
+/// each symbolic link from HEAD, then the ref itself, for a direct update
+/// of the branch HEAD names as for one through HEAD.
+#[test]
+fn a_failed_update_takes_its_locks_again_in_gix_s_order() {
+    let f = fixture("sha1");
+    let ident = test_ident();
+    ok(&f.top, &["symbolic-ref", "HEAD", GRAPH]);
+    ok(&f.top, &["pack-refs", "--all"]);
+    let failed = finish_with(&f, &graph_update(&f, &ident), FailSwap::Before, None).unwrap_err();
+    assert_eq!(failed.landed, reflog::Landed::Unmoved);
+    let order: Vec<PathBuf> = LOCKS_AT_ROLLBACK.with(|seen| seen.borrow().clone());
+    drop(failed);
+    let names: Vec<String> = order
+        .iter()
+        .map(|p| p.strip_prefix(&f.common).unwrap_or(p).display().to_string())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "packed-refs.lock",
+            "HEAD.lock",
+            "refs/heads/mdkg-graph.lock"
+        ],
+        "{order:?}"
+    );
+}

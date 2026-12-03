@@ -119,24 +119,24 @@ permanent = "This zero ceiling protects the in-process path."
 
 [[budget]]
 command = "goal pause <goal>"
-ceiling = 18
-reason = "runs in the kernel (goal.pause); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. One goal file. The same count as the CLI path it replaced, measured at 7a851357 (2026-11-17), less the 2 repeated hook-config reads HOOKCACHE keeps (2026-11-21)"
+ceiling = 16
+reason = "runs in the kernel (goal.pause); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. One goal file. Measured 16 Git processes by real_scale_spawn_budgets at d7eaa127c (2026-12-02); removal condition: lowered to 0 when checkout-mode gix commits land (dec-01a2382d-b8d0)"
 owner = "task-01a1e948-233e-7353-81c6-c948767a9924"
-expires = 2026-12-10
+expires = 2026-12-31
 
 [[budget]]
 command = "goal activate <goal>"
-ceiling = 42
-reason = "runs in the kernel (goal.activate); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. Seven goal files: the scale graph's six other active goals are paused in the same commit. The same count as the CLI path it replaced, measured at 7a851357 (2026-11-17), less the 2 repeated hook-config reads HOOKCACHE keeps (2026-11-21)"
+ceiling = 40
+reason = "runs in the kernel (goal.activate); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. Seven goal files: the scale graph's six other active goals are paused in the same commit. Measured 40 Git processes by real_scale_spawn_budgets at d7eaa127c (2026-12-02); removal condition: lowered to 0 when checkout-mode gix commits land (dec-01a2382d-b8d0)"
 owner = "task-01a1e948-233e-7353-81c6-c948767a9924"
-expires = 2026-12-10
+expires = 2026-12-31
 
 [[budget]]
 command = "goal done <goal>"
-ceiling = 18
-reason = "runs in the kernel (goal.done); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. One goal file; the anchor it writes after is uncommitted in a checkout and starts none. The same count as the CLI path it replaced, measured at 7a851357 (2026-11-17), less the 2 repeated hook-config reads HOOKCACHE keeps (2026-11-21)"
+ceiling = 16
+reason = "runs in the kernel (goal.done); its git processes are the record engine's checkout-mode commit (the hook-config read, kept per config stamp since HOOKCACHE, the ls-files read, add, commit, diff and the ref reads around them), pending KGITLIB. One goal file; the anchor it writes after is uncommitted in a checkout and starts none. Measured 16 Git processes by real_scale_spawn_budgets at d7eaa127c (2026-12-02); removal condition: lowered to 0 when checkout-mode gix commits land (dec-01a2382d-b8d0)"
 owner = "task-01a1e948-233e-7353-81c6-c948767a9924"
-expires = 2026-12-10
+expires = 2026-12-31
 
 [[budget]]
 command = "node edit <task>"

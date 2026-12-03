@@ -245,6 +245,9 @@ pub(crate) fn format(call: &Call, req: &FormatRequest) -> Report<FormatData> {
                     }
                 }
             }
+            if lex == frontmatter::Lexical::Ascii && node.node_type == "task" {
+                mdkg_graph::validate::check_task_write(&canonical, &node.path)?;
+            }
             if checked {
                 let Some(r) = repo.as_ref() else {
                     skipped.push(node.path.clone());

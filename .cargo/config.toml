@@ -15,3 +15,8 @@ rustflags = ["-C", "split-debuginfo=packed"]
 
 [target.x86_64-apple-darwin]
 rustflags = ["-C", "split-debuginfo=packed"]
+
+[alias]
+# The in-process repository guard is CPU-bound. Optimize the runner itself;
+# Clippy and nextest still use their normal development and test profiles.
+xtask = "run --release --quiet --locked -p mdkg-xtask --"

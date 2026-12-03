@@ -13,11 +13,11 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -60,12 +60,20 @@ impl Graph {
             home: fs::canonicalize(&dir).expect("canonical"),
             _scratch: Scratch(dir),
         };
-        git(&g.repo, &g.home, &["init", "-q", "-b", "main"]);
+        common::test_git::init(&g.repo, "main");
         g.ok(&["init", "--work", "shared"]);
         git(&g.repo, &g.home, &["add", "-A"]);
         git(&g.repo, &g.home, &["commit", "-qm", "init"]);
         g.ok(&["new", "goal", "Ship the parser", "--status", "todo"]);
-        g.ok(&["new", "task", "Parse the CSV header", "--status", "todo"]);
+        g.ok(&[
+            "new",
+            "task",
+            "Parse the CSV header",
+            "--status",
+            "todo",
+            "--body-file",
+            common::ACTIVE_TASK_FILE,
+        ]);
         g.ok(&["new", "epic", "Imports", "--status", "todo"]);
         git(&g.repo, &g.home, &["add", "-A"]);
         git(&g.repo, &g.home, &["commit", "-qm", "graph"]);
@@ -179,6 +187,60 @@ fn mcp_list_and_search_take_lists_of_types_and_statuses() {
 }
 
 #[test]
+fn standalone_snapshots_refuse_mcp_capture_and_verify_without_the_graph_store() {
+    let graph = Graph::new();
+    graph.ok(&["status"]);
+    let live = graph.repo.join(".git/mdkg");
+    let connection = rusqlite::Connection::open(live.join("coord.sqlite")).unwrap();
+    connection
+        .query_row("SELECT count(*) FROM meta", [], |row| row.get::<_, u32>(0))
+        .unwrap();
+    drop(connection);
+    // MCP startup keeps its process receipt here, independently of dispatch.
+    fs::create_dir_all(live.join("run")).unwrap();
+    let list = || {
+        let mut names: Vec<_> = fs::read_dir(&live)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = list();
+    assert!(!before.iter().any(|name| name == "coord.sqlite-wal"));
+    let cli_image = graph.home.join("cli-snapshot.sqlite");
+    let cli = graph.json(&["store", "snapshot", cli_image.to_str().unwrap()]);
+    assert_eq!(cli["ok"], true, "{cli}");
+    assert_eq!(list(), before);
+    let mcp_image = graph.home.join("mcp-snapshot.sqlite");
+    let captured = graph.mcp(&[("store_snapshot", json!({"destination": mcp_image}))]);
+    assert_eq!(captured[0]["ok"], false, "{captured:?}");
+    assert_eq!(captured[0]["diagnostics"][0]["code"], "api.unsupported");
+    assert!(
+        captured[0]["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("store snapshot")
+    );
+    assert!(!mcp_image.exists());
+    assert_eq!(list(), before);
+
+    fs::rename(&live, graph.home.join("unavailable-coordinator")).unwrap();
+    let cli_verified = graph.json(&[
+        "--read-only",
+        "store",
+        "verify",
+        cli_image.to_str().unwrap(),
+    ]);
+    assert_eq!(cli_verified["ok"], true, "{cli_verified}");
+    assert_eq!(cli_verified["data"]["hash"], cli["data"]["hash"]);
+    let verified = graph.mcp(&[("store_verify", json!({"snapshot": cli_image}))]);
+    assert_eq!(verified[0]["ok"], true, "{verified:?}");
+    assert_eq!(verified[0]["data"]["hash"], cli["data"]["hash"]);
+    assert!(!live.join("coord.sqlite").exists());
+}
+
+#[test]
 fn store_usage_errors_carry_their_own_schema() {
     let g = Graph::new();
     for (args, schema) in [
@@ -231,6 +293,8 @@ fn fields_refs_reads_as_edges() {
         "new",
         "task",
         "Refers to the epic",
+        "--body-file",
+        common::ACTIVE_TASK_FILE,
         "--status",
         "todo",
         "--refs",

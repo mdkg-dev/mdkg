@@ -295,7 +295,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            git(&dir, &["init", "-q", "-b", "main"]);
+            crate::test_git::init(&dir, "main");
             git(&dir, &["config", "user.name", "Test"]);
             git(&dir, &["config", "user.email", "test@example.invalid"]);
             git(&dir, &["add", "-A"]);

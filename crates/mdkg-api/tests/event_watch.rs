@@ -18,6 +18,9 @@ use mdkg_graph::intent::{Intent, Journal};
 use mdkg_graph::refwrite::{Change, GraphLock, LockKind, LockMode, Request};
 use serde_json::json;
 
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;
+
 const GRAPH: &str = "01a10000-0000-7000-8000-000000000001";
 const REF: &str = "refs/heads/mdkg-graph";
 
@@ -55,13 +58,7 @@ impl Fixture {
             .to_string(),
         )
         .unwrap();
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(dir)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "git init");
+        test_git::init(dir, "main");
         std::fs::create_dir_all(fx.store().parent().unwrap()).unwrap();
         drop(mdkg_coord_sqlite::Store::open(&fx.store(), 1000).unwrap());
         fx
@@ -193,6 +190,7 @@ fn subscribe(
         channel: watch.channels.clone(),
         mailbox: watch.mailbox.clone(),
         agent: watch.agent.clone(),
+        queue: watch.queue,
         watch: watch.name.clone(),
         heartbeat_secs: None,
     };
@@ -356,7 +354,7 @@ fn a_named_watch_binds_a_graph_ref_and_resumes_after_cache_catch_up() {
     // should bind again and resume at its last kept cursor.
     let parent = git(&fx.0, &["rev-parse", REF]);
     let tree = git(&fx.0, &["rev-parse", &format!("{REF}^{{tree}}")]);
-    let tip = git(&fx.0, &["commit-tree", &tree, "-p", &parent, "-m", "move"]);
+    let tip = test_git::commit_tree(&fx.0, &[&tree, "-p", &parent, "-m", "move"]);
     git(&fx.0, &["update-ref", REF, &tip, &parent]);
     fx.send("m2", "lane-a");
     let mut sub = opened();
@@ -383,7 +381,7 @@ fn a_linked_watch_replays_with_its_own_git_config_and_no_process() {
         // prepared commit must also avoid ambient identity and dates.
         let parent = git(&fx.0, &["rev-parse", REF]);
         let tree = git(&fx.0, &["rev-parse", &format!("{REF}^{{tree}}")]);
-        let moved = git(&fx.0, &["commit-tree", &tree, "-p", &parent, "-m", "move"]);
+        let moved = test_git::commit_tree(&fx.0, &[&tree, "-p", &parent, "-m", "move"]);
         git(&fx.0, &["update-ref", REF, &moved, &parent]);
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", CASE])
@@ -712,7 +710,6 @@ fn git(at: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(at)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -723,7 +720,7 @@ fn git(at: &Path, args: &[&str]) -> String {
 }
 
 fn commit(at: &Path, msg: &str) -> String {
-    git(at, &["commit", "-q", "--allow-empty", "-m", msg]);
+    test_git::commit(at, &["-q", "--allow-empty", "-m", msg]);
     git(at, &["rev-parse", "HEAD"])
 }
 
@@ -899,6 +896,28 @@ fn wait(call: &mdkg_api::Call, body: &serde_json::Value) -> mdkg_api::Report<eve
     }
 }
 
+#[test]
+fn events_wait_queue_filter_delivers_the_next_queue_commit_for_the_agent() {
+    let fx = Fixture::new("queue-filter");
+    let mut store = mdkg_coord_sqlite::Store::open(&fx.store(), 1000).unwrap();
+    store.session_boot("svc", "boot-a", Some(7), 1).unwrap();
+    fx.send("to-worker", "worker");
+    enqueue(&fx.store(), "other", "peer");
+    enqueue(&fx.store(), "assigned", "worker");
+    let report = wait(
+        &fx.call(),
+        &json!({
+            "queue":true, "agent":"worker", "after":"start", "timeout":1
+        }),
+    );
+    assert!(report.failure.is_none(), "{:?}", report.diagnostics);
+    let data = report.data.unwrap();
+    let event = data.event.unwrap();
+    assert_eq!(event.kind, mdkg_api::host::event_type::QUEUE_OPEN);
+    assert!(event.subjects.contains(&"/v1/agents/worker".to_owned()));
+    assert_eq!(data.cursor.as_deref(), Some(event.cursor.as_str()));
+}
+
 /// K3 R3: `events.wait` blocks until the first event for the agent after
 /// its cursor, here a queue item enqueued for it while it waits, past
 /// another agent's item and mail, and answers it with the cursor to wait
@@ -1036,6 +1055,7 @@ fn a_cancellable_inbox_wait_is_quiet_and_cancel_rings_it() {
     check_inbox_cancellation(
         "a_cancellable_inbox_wait_is_quiet_and_cancel_rings_it",
         InboxBell::Armed,
+        InboxCancel::Ring,
     );
 }
 
@@ -1044,6 +1064,7 @@ fn cancelling_an_armed_inbox_wakes_it_after_the_doorbell_directory_is_removed() 
     check_inbox_cancellation(
         "cancelling_an_armed_inbox_wakes_it_after_the_doorbell_directory_is_removed",
         InboxBell::Removed,
+        InboxCancel::Ring,
     );
 }
 
@@ -1052,6 +1073,16 @@ fn cancelling_a_polling_inbox_wakes_it_without_stop_looks() {
     check_inbox_cancellation(
         "cancelling_a_polling_inbox_wakes_it_without_stop_looks",
         InboxBell::Polling,
+        InboxCancel::Ring,
+    );
+}
+
+#[test]
+fn setting_the_inbox_cancel_flag_without_ringing_needs_a_timer_wake() {
+    check_inbox_cancellation(
+        "setting_the_inbox_cancel_flag_without_ringing_needs_a_timer_wake",
+        InboxBell::Polling,
+        InboxCancel::FlagOnly,
     );
 }
 
@@ -1062,13 +1093,20 @@ enum InboxBell {
     Polling,
 }
 
-fn check_inbox_cancellation(case: &str, bell: InboxBell) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InboxCancel {
+    Ring,
+    FlagOnly,
+}
+
+fn check_inbox_cancellation(case: &str, bell: InboxBell, cancel: InboxCancel) {
     use mdkg_coord_sqlite::wake;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    // Run alone so the process-wide stop-look counter measures this wait.
+    // Run alone so the process-wide wake counters measure this wait.
     const ISOLATED: &str = "MDKG_TEST_IDLE_INBOX_WAIT";
+    const TIMEOUT_SECS: u64 = 5;
     let polls = bell == InboxBell::Polling;
     if std::env::var_os(ISOLATED).is_none() {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
@@ -1076,7 +1114,14 @@ fn check_inbox_cancellation(case: &str, bell: InboxBell) {
             .args(["--exact", case, "--test-threads", "4"])
             .env(ISOLATED, "1");
         if polls {
-            child.env(wake::MODE_ENV, "poll");
+            // Schedule the fallback poll after the deadline. If both are
+            // overdue when the waiter runs again, the safety poll wins.
+            child.env(wake::MODE_ENV, "poll").env(
+                wake::POLL_ENV,
+                Duration::from_secs(TIMEOUT_SECS + 1)
+                    .as_millis()
+                    .to_string(),
+            );
         } else {
             child.env_remove(wake::MODE_ENV);
         }
@@ -1106,7 +1151,7 @@ fn check_inbox_cancellation(case: &str, bell: InboxBell) {
             inputs,
         )
         .unwrap();
-    let before = wake::health().stop_looks;
+    let before = wake::health();
     let store = fx.store();
     let canceller = std::thread::spawn(move || {
         let start = Instant::now();
@@ -1126,38 +1171,48 @@ fn check_inbox_cancellation(case: &str, bell: InboxBell) {
                 std::fs::remove_dir_all(dir).unwrap();
             }
         }
-        let at = Instant::now();
-        mdkg_api::sub::cancel(&flag);
-        (armed, at)
+        match cancel {
+            InboxCancel::Ring => mdkg_api::sub::cancel(&flag),
+            InboxCancel::FlagOnly => flag.store(true, Ordering::SeqCst),
+        }
+        armed
     });
     let report = call.run(
         "msg.wait",
         &mdkg_api::Request {
             op: "msg.wait",
-            body: json!({"timeout": 5, "no_mark": true}),
+            body: json!({"timeout": TIMEOUT_SECS, "no_mark": true}),
         },
     );
-    let returned = Instant::now();
-    let (armed, cancelled) = canceller.join().unwrap();
+    let armed = canceller.join().unwrap();
     assert_eq!(
         armed.polls,
         Some(polls),
         "inbox doorbell: {:?}",
         armed.reason
     );
+    let after = wake::health();
+    assert_eq!(after.stop_looks, before.stop_looks, "timed stop checks");
+    assert_eq!(after.rings, before.rings, "store doorbell rings");
+    // The armed snapshot proves the waiter entered its blocking path. With
+    // zero store rings, stop checks, or timer wakes, ApiDraining can only
+    // come from the private cancel pipe returning Woke::Stopped.
+    let timer_wakes =
+        (after.safety_polls - before.safety_polls) + (after.deadlines - before.deadlines);
     assert_eq!(
-        report.diagnostics.first().map(|d| d.code),
-        Some(Code::ApiDraining),
+        timer_wakes,
+        u64::from(cancel == InboxCancel::FlagOnly),
+        "inbox timer wakes: {after:?}"
+    );
+    // The flag-only control needs a timer wake. If the waiter checks the
+    // flag before the canceller runs, it can reach its deadline uncancelled.
+    let code = report.diagnostics.first().map(|d| d.code);
+    assert!(
+        code == Some(Code::ApiDraining)
+            || cancel == InboxCancel::FlagOnly && code == Some(Code::MsgWaitTimeout),
         "{:?}",
         report.diagnostics,
     );
-    assert_eq!(wake::health().stop_looks, before);
-    let elapsed = returned.saturating_duration_since(cancelled);
-    let bound = match bell {
-        InboxBell::Armed => Duration::from_millis(50),
-        InboxBell::Removed | InboxBell::Polling => Duration::from_secs(1),
-    };
-    assert!(elapsed < bound, "cancel took {elapsed:?}");
 }
 
 /// K3 review 1 F1: a backlog the selection leaves out, longer than a page

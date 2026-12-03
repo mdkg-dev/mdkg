@@ -7,7 +7,7 @@
 //! is gone (never defined, or removed at the tip) is retired and names
 //! nobody.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -24,11 +24,24 @@ fn bad(message: &str) -> RunError {
     RunError::failure(mdkg_session::error::CODE_UNKNOWN_AGENT, message)
 }
 
+/// Which mapping named a folder's actor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mapping {
+    /// The location the launcher saved for a defined agent.
+    Saved,
+    /// A committed agent definition: its `cwd`, or the worktree the
+    /// launcher makes for it.
+    Definition,
+    /// The committed worktree pattern (`.worktrees/{agent}` by default),
+    /// for a name no definition or saved state claims.
+    Pattern,
+}
+
 /// Capture one authority and resolve exactly one actor for `cwd` in the
 /// repository containing `root`. Conflicting or unreadable evidence is an
 /// error; callers must not guess from an environment or basename fallback.
 pub fn capture_for_cwd(root: &Path, cwd: &Path) -> Result<IdentitySnapshot, RunError> {
-    capture(root, cwd, None)
+    Ok(capture(root, cwd, None)?.0)
 }
 
 /// [`capture_for_cwd`] with an authority the operation already pinned for
@@ -38,14 +51,25 @@ pub fn capture_with(
     cwd: &Path,
     authority: mdkg_graph::graphref::Authority,
 ) -> Result<IdentitySnapshot, RunError> {
-    capture(root, cwd, Some(authority))
+    Ok(capture(root, cwd, Some(authority))?.0)
+}
+
+/// The actor [`capture_for_cwd`] (or, with `pinned`, [`capture_with`])
+/// resolves for `cwd`, and which mapping named it.
+pub fn mapped_actor(
+    root: &Path,
+    cwd: &Path,
+    pinned: Option<mdkg_graph::graphref::Authority>,
+) -> Result<Option<(String, Mapping)>, RunError> {
+    let (snapshot, mapping) = capture(root, cwd, pinned)?;
+    Ok(snapshot.actor.zip(mapping))
 }
 
 fn capture(
     root: &Path,
     cwd: &Path,
     pinned: Option<mdkg_graph::graphref::Authority>,
-) -> Result<IdentitySnapshot, RunError> {
+) -> Result<(IdentitySnapshot, Option<Mapping>), RunError> {
     let repo = git::check_worktree(root)
         .map_err(|e| RunError::io("can't check the hook's repository", e))?;
     let here =
@@ -60,10 +84,13 @@ fn capture(
             // A positively absent graph names no actor, even when saved
             // state maps this checkout (orchestrator #10414).
             None => {
-                return Ok(IdentitySnapshot {
-                    actor: None,
-                    authority: None,
-                });
+                return Ok((
+                    IdentitySnapshot {
+                        actor: None,
+                        authority: None,
+                    },
+                    None,
+                ));
             }
         },
     };
@@ -74,11 +101,14 @@ fn capture(
     let main = (repo.common.file_name().is_some_and(|s| s == ".git"))
         .then(|| repo.common.parent())
         .flatten();
-    let actor = resolve(&here.top, &here.git_dir, main, &cfg, &saved)?;
-    Ok(IdentitySnapshot {
-        actor,
-        authority: Some(authority),
-    })
+    let (actor, mapping) = resolve(&here.top, &here.git_dir, main, &cfg, &saved)?.unzip();
+    Ok((
+        IdentitySnapshot {
+            actor,
+            authority: Some(authority),
+        },
+        mapping,
+    ))
 }
 
 /// Resolve one actor without keeping the snapshot. Missing identity is None;
@@ -181,7 +211,7 @@ fn resolve(
     main: Option<&Path>,
     cfg: &Value,
     saved: &BTreeMap<String, AgentState>,
-) -> Result<Option<String>, RunError> {
+) -> Result<Option<(String, Mapping)>, RunError> {
     let names = Names::from_config(cfg)?;
     let configured = match cfg.get("agents") {
         None | Some(Value::Null) => None,
@@ -190,7 +220,7 @@ fn resolve(
     };
     let defined =
         |name: &str| name != "defaults" && configured.is_some_and(|c| c.contains_key(name));
-    let mut matches = BTreeSet::new();
+    let mut matches = BTreeMap::new();
     for (name, agent) in saved {
         // Saved state only chooses among actors the authority defines.
         if !defined(name) {
@@ -205,7 +235,7 @@ fn resolve(
                     "a saved agent's cwd disagrees with its pinned worktree",
                 ));
             }
-            matches.insert(name.clone());
+            matches.insert(name.clone(), Mapping::Saved);
         }
     }
     if let Some(configured) = configured {
@@ -243,7 +273,7 @@ fn resolve(
                 _ => None,
             };
             if location.as_deref() == Some(top) {
-                matches.insert(name.clone());
+                matches.insert(name.clone(), Mapping::Definition);
             }
         }
     }
@@ -251,19 +281,25 @@ fn resolve(
     // launcher's filename encoder, and compare canonical parents. This is
     // not a basename default: wt-alice maps to alice, codex%3Apr1 to codex:pr1.
     // A name with saved state is launcher-managed: undefined, it's retired.
-    if let Some(main) = main
+    // An explicit mapping (a saved location or a committed definition)
+    // wins over the pattern, which names a folder only when none does.
+    if matches.is_empty()
+        && let Some(main) = main
         && let Some(name) = pattern_actor(top, main, &names)?
         && !saved.contains_key(&name)
         && configured.is_none_or(|c| !c.contains_key(&name))
     {
-        matches.insert(name);
+        matches.insert(name, Mapping::Pattern);
     }
     match matches.len() {
         0 => Ok(None),
         1 => Ok(matches.into_iter().next()),
-        _ => Err(bad(
-            "more than one actor maps to this worktree; repair the agent locations",
-        )),
+        // Names passed check_name (or were decoded and re-encoded by it),
+        // so they print as they are.
+        _ => Err(bad(&format!(
+            "more than one actor maps to this worktree ({}); repair the agent locations",
+            matches.into_keys().collect::<Vec<_>>().join(", ")
+        ))),
     }
 }
 
@@ -315,7 +351,7 @@ mod tests {
             fs::create_dir_all(&root).expect("identity test fixture succeeds");
             fs::create_dir_all(root.join(".mdkg")).expect("identity test fixture succeeds");
             let fixture = Self(fs::canonicalize(root).expect("identity test fixture succeeds"));
-            fixture.git(&["init", "-q", "-b", "main"]);
+            crate::test_git::init(&fixture.0, "main");
             fixture
         }
         fn new() -> Self {
@@ -507,6 +543,71 @@ mod tests {
         assert_eq!(
             f.actor(&link).expect("identity test fixture succeeds"),
             Some("codex:alice".into())
+        );
+    }
+
+    /// MCPACTOR R2: each mapping says which kind it is, saved location,
+    /// committed definition (its cwd or its generated worktree) and
+    /// pattern alike.
+    #[test]
+    fn a_mapped_actor_names_its_mapping() {
+        let f = Fixture::new();
+        let custom = f.worktree("custom/checkout");
+        let pattern = f.worktree(".worktrees/dave");
+        let generated = f.worktree(".worktrees/erin");
+        let saved = f.worktree("saved/checkout");
+        f.saved("gail", &saved);
+        f.config(json!({"agents":{
+            "frank":{"cwd":custom,"harness":"codex"},
+            "erin":{"role":"worker","harness":"codex"},
+            "gail":{"harness":"codex"}
+        }}));
+        let mapped = |cwd: &Path| mapped_actor(&f.0, cwd, None).expect("one mapping");
+        assert_eq!(mapped(&custom), Some(("frank".into(), Mapping::Definition)));
+        assert_eq!(
+            mapped(&generated),
+            Some(("erin".into(), Mapping::Definition))
+        );
+        assert_eq!(mapped(&pattern), Some(("dave".into(), Mapping::Pattern)));
+        assert_eq!(mapped(&saved), Some(("gail".into(), Mapping::Saved)));
+        assert_eq!(mapped(&f.0), None);
+    }
+
+    /// MCPACTOR R2 (V1 F1): a committed definition, or a defined agent's
+    /// saved location, naming a pattern folder wins over the pattern's
+    /// name; two explicit mappings stay ambiguous.
+    #[test]
+    fn an_explicit_mapping_wins_over_the_pattern() {
+        let f = Fixture::new();
+        let dave = f.worktree(".worktrees/dave");
+        let mapped = |cwd: &Path| mapped_actor(&f.0, cwd, None);
+        f.config(json!({"agents":{"gina":{"cwd":dave,"harness":"codex"}}}));
+        assert_eq!(
+            mapped(&dave).expect("one mapping"),
+            Some(("gina".into(), Mapping::Definition))
+        );
+        f.config(json!({"agents":{"gina":{"harness":"codex"}}}));
+        f.saved("gina", &dave);
+        assert_eq!(
+            mapped(&dave).expect("one mapping"),
+            Some(("gina".into(), Mapping::Saved))
+        );
+        f.config(json!({"agents":{"gina":{"harness":"codex"},"hal":{"cwd":dave}}}));
+        assert!(mapped(&dave).is_err(), "saved and committed both map it");
+    }
+
+    /// MCPACTOR N1: two definitions mapping one folder are refused with
+    /// the error that names both.
+    #[test]
+    fn two_definitions_of_one_folder_are_refused_by_name() {
+        let f = Fixture::new();
+        let top = f.worktree("custom/checkout");
+        f.config(json!({"agents":{"gina":{"cwd":top},"hal":{"cwd":top}}}));
+        let refused = mapped_actor(&f.0, &top, None).expect_err("ambiguous");
+        assert_eq!(refused.code, mdkg_session::error::CODE_UNKNOWN_AGENT);
+        assert_eq!(
+            refused.message,
+            "more than one actor maps to this worktree (gina, hal); repair the agent locations"
         );
     }
 

@@ -404,7 +404,7 @@ fn remote_check(found: &RefGraph) -> Check {
             ),
         )
         .hint(
-            "give the graph its own ref: `git config mdkg.graph.remoteRef refs/heads/mdkg-graph`",
+            "give the graph its own ref: `git config mdkg.graph.remoteRef refs/heads/mdkg-sync`",
         );
     }
     // The guard, the approval (G23) and the last sync (graph::rows).
@@ -784,7 +784,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("folder")).unwrap();
         std::fs::write(dir.join("skill.md"), "exact\n\n").unwrap();
         std::fs::write(dir.join("folder/big.md"), "x".repeat(64)).unwrap();
-        git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+        crate::test_git::init(&dir, "main");
         git(&dir, &["add", "-A"]);
         git(
             &dir,
@@ -838,7 +838,7 @@ mod tests {
             .unwrap()
             .join(format!("mdkg-doctor-entry-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
-        git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+        crate::test_git::init(&dir, "main");
         std::fs::write(dir.join("line\nbreak.md"), "x\n").unwrap();
         git(&dir, &["add", "-A"]);
         let dangling = "1234567890123456789012345678901234567890";
@@ -894,7 +894,7 @@ mod tests {
             .unwrap()
             .join(format!("mdkg-doctor-view-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
-        git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+        crate::test_git::init(&dir, "main");
         git(
             &dir,
             &[

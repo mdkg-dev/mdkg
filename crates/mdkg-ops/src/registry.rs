@@ -559,30 +559,42 @@ impl OpSpec {
     }
 }
 
-/// Every capability an [`OpSpec`] may name: A17's, and those serve adds.
+/// Capabilities this binary ships (A17), also reported by `version --json`.
 /// One is added when its feature ships, and never removed within v1.
 pub static CAPABILITIES: &[&str] = &[
-    "api.v1",
-    "events",
-    "events.agents",
-    "msg.watch",
-    "turn.output",
+    "agents.delivery.digest",
     "agents.status.reattach",
     "agents.stop.drain",
-    "run.wrapper",
     "channels",
+    "events",
+    "events.agents",
+    "git.serve",
+    "ledger",
+    "machine.show",
+    "msg.relay_in",
+    "msg.watch",
+    "node.extensions",
+    "refs.foreign",
+    "run.wrapper",
+    "serve.local",
+    "turn.output",
+];
+
+/// Names reserved for the broader serve API, including the `api.v1`
+/// default on registry rows. The CLI advertises `serve.local` for both its
+/// Unix socket and optional loopback listener.
+static DRAFT_CAPABILITIES: &[&str] = &[
+    "api.v1",
     "serve",
     "serve.tcp",
     "machines.enroll",
     "api.check",
     "serve.socket",
     "machines.report",
-    "machine.show",
     "placement",
     "client.remote",
     "turn.provenance",
     "turn.proxy",
-    "git.serve",
     "person.keys",
 ];
 
@@ -643,7 +655,7 @@ pub fn check(ops: &[OpSpec]) -> Vec<String> {
         if !dotted(n) {
             broken.push(format!("{n}: the name isn't dotted snake_case"));
         }
-        if !CAPABILITIES.contains(&op.capability) {
+        if !CAPABILITIES.contains(&op.capability) && !DRAFT_CAPABILITIES.contains(&op.capability) {
             broken.push(format!("{n}: the capability isn't listed"));
         }
         if op.cli.is_empty() {

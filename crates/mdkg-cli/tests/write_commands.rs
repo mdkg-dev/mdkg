@@ -19,19 +19,19 @@ mod common;
 
 const TTL: u64 = 60_000;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         if std::env::var_os("MDKG_KEEP_SCRATCH").is_none() {
-            fs::remove_dir_all(&self.0).ok();
+            self.0.cleanup();
         }
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-write");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn isolated(cmd: &mut Command) -> &mut Command {
@@ -159,7 +159,7 @@ fn two_worktrees_write_without_collisions() {
         &repo.join(".mdkg"),
     );
     common::claimable_work_template(&repo, "task");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     let wa = dir.0.join("wt-a");
@@ -365,7 +365,7 @@ fn fixture() -> (Scratch, PathBuf, PathBuf, PathBuf) {
         "---\nid: bug-1\ntype: bug\ntitle: Chain end\nstatus: todo\nprev: task-2\ncreated: 2026-10-18\nupdated: 2026-10-18\n---\n# Overview\n\nBody text.\n",
     )
     .expect("bug");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     let wa = dir.0.join("wt-a");
@@ -1037,7 +1037,7 @@ fn a_worktree_reaches_only_its_own_git_folder() {
     // Another repository's config can't lend it this one's checkout.
     let other = dir.0.join("other");
     fs::create_dir_all(&other).expect("other");
-    sh(&other, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&other, "main");
     sh(
         &other,
         &["config", "core.worktree", repo.to_str().expect("utf-8")],
@@ -1083,10 +1083,7 @@ fn a_sha256_checkout_cant_run_its_filters() {
         &conformance.join("cases/g01-valid-basic/.mdkg"),
         &repo.join(".mdkg"),
     );
-    sh(
-        &repo,
-        &["init", "-q", "-b", "main", "--object-format=sha256"],
-    );
+    common::test_git::init_with(&repo, "main", &["--object-format=sha256"]);
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     let wa = dir.0.join("wt-a");
@@ -1238,7 +1235,7 @@ fn a_checkout_cant_make_the_coordinator_run_its_programs() {
     // A pinned common dir refuses a worktree redirected to another one.
     let decoy = dir.0.join("decoy");
     fs::create_dir_all(&decoy).expect("decoy");
-    sh(&decoy, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&decoy, "main");
     let fake = decoy.join(".git");
     let real_link = fs::read_to_string(wa.join(".git")).expect("link");
     fs::write(wa.join(".git"), format!("gitdir: {}\n", fake.display())).expect("redirect");
@@ -1534,7 +1531,7 @@ fn update_names_an_ambiguous_id_s_candidates_and_reports_progress() {
     copy_tree(&conformance.join("base"), &repo);
     copy_tree(&conformance.join("cases/s02-workspaces"), &repo);
     fs::remove_file(repo.join("commands")).ok();
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     // task-1 lives in several workspaces: the hint names them (from the
@@ -1591,7 +1588,7 @@ fn linkable() -> (Scratch, PathBuf, PathBuf) {
 }
 
 fn commit_all(repo: &Path) {
-    sh(repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(repo, "main");
     sh(repo, &["add", "."]);
     sh(repo, &["commit", "-q", "-m", "init"]);
 }
@@ -1638,10 +1635,13 @@ fn a_new_v07_node_isnt_written_through_a_linked_folder() {
     fs::create_dir_all(&repo).expect("repo");
     fs::create_dir_all(outside.join("work")).expect("outside");
     fs::write(repo.join("README.md"), "x\n").expect("readme");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     ok(&repo, "a", 0, &["init", "--work", "shared"]);
-    fs::remove_dir_all(repo.join(".mdkg/work")).ok();
-    std::os::unix::fs::symlink("../../outside/work", repo.join(".mdkg/work")).expect("link");
+    let work = repo.join(".mdkg/work");
+    if work.try_exists().unwrap() {
+        dir.0.cleanup_inside(&work);
+    }
+    std::os::unix::fs::symlink("../../outside/work", work).expect("link");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     let (code, out) = run(&repo, "a", 1, &["new", "task", "escaped"]);
@@ -1695,7 +1695,7 @@ fn an_anchor_isnt_written_through_a_linked_folder() {
     fs::create_dir_all(&repo).expect("repo");
     fs::create_dir_all(outside.join("anchors")).expect("outside");
     fs::write(repo.join("README.md"), "x\n").expect("readme");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     ok(&repo, "a", 0, &["init", "--work", "shared"]);
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
@@ -1754,7 +1754,7 @@ fn a_refused_done_leaves_no_checkpoint() {
     fs::create_dir_all(&repo).expect("repo");
     fs::create_dir_all(outside.join("design")).expect("outside");
     fs::write(repo.join("README.md"), "x\n").expect("readme");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     ok(&repo, "a", 0, &["init", "--work", "shared"]);
     common::claimable_work_template(&repo, "task");
     sh(&repo, &["add", "."]);
@@ -1763,8 +1763,11 @@ fn a_refused_done_leaves_no_checkpoint() {
     let id = made["data"]["node"]["id"].as_str().expect("id").to_string();
     let file = repo.join(made["data"]["node"]["path"].as_str().expect("path"));
     fs::rename(&file, outside.join("design/task-linked.md")).expect("move");
-    fs::remove_dir_all(repo.join(".mdkg/design")).ok();
-    std::os::unix::fs::symlink("../../outside/design", repo.join(".mdkg/design")).expect("link");
+    let design = repo.join(".mdkg/design");
+    if design.try_exists().unwrap() {
+        dir.0.cleanup_inside(&design);
+    }
+    std::os::unix::fs::symlink("../../outside/design", design).expect("link");
     let work_before: Vec<_> = fs::read_dir(repo.join(".mdkg/work"))
         .expect("work")
         .map(|e| e.expect("entry").file_name())

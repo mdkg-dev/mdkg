@@ -8,20 +8,19 @@ const NODE_PATH: &str = ".mdkg/design/dec-approval.md";
 const GRAPH: &str = "0192f3a0-0000-7000-8000-000000000000";
 
 struct Fixture {
-    dir: PathBuf,
+    dir: common::temp::Root,
     repo: PathBuf,
     home: PathBuf,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.dir).ok();
+        self.dir.cleanup();
     }
 }
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("mdkg-decision-{}", mdkg_format::Uuid7::now()));
-        fs::create_dir_all(&dir).expect("decision fixture");
-        let dir = fs::canonicalize(dir).expect("decision fixture");
+        let dir = common::temp::dir("mdkg-decision");
+        let dir = dir.canonical();
         let f = Self {
             repo: dir.join("repo"),
             home: dir.join("home"),
@@ -39,7 +38,7 @@ impl Fixture {
         )
         .expect("decision fixture");
         fs::write(f.repo.join(NODE_PATH), format!("---\nid: {NODE}\ntype: dec\ntitle: Scoped implementation decision\nstatus: accepted\ncreated: 2026-10-27T00:00:00.000Z\nupdated: 2026-10-27T00:00:00.000Z\n---\nImplement the scoped change.\n")).expect("decision fixture");
-        f.git(&["init", "-q", "-b", "main"]);
+        common::test_git::init(&f.repo, "main");
         f.git(&["add", "."]);
         f.git(&["commit", "-qm", "fixture"]);
         f
@@ -910,13 +909,7 @@ fn decision_target_cannot_hide_the_senders_live_repository() {
     // Pin that limitation without adding a global registry or changing scope.
     let nested = worker.repo.join("nested");
     fs::create_dir(&nested).expect("nested repository");
-    let initialized = worker
-        .env(&mut Command::new("git"))
-        .current_dir(&nested)
-        .args(["init", "-q", "-b", "main"])
-        .status()
-        .expect("nested git init");
-    assert!(initialized.success());
+    common::test_git::init(&nested, "main");
     assert!(
         mdkg_format::settings::git::discover(&worker.dir)
             .unwrap()

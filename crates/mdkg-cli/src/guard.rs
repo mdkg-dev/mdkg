@@ -22,8 +22,8 @@ pub(crate) struct GuardArgs {
     cargo_metadata: Option<PathBuf>,
     /// Reject baseline growth since REF unless the branch's own commits (those
     /// neither REF nor the main ref reaches) have a DECISION: line naming its
-    /// kind: owner, expiry, split or count. Growth main already has isn't the
-    /// branch's. Use the branch's cut point or the main it last merged: over a
+    /// kind: owner, expiry, split, count or script-files. Growth main already has
+    /// isn't the branch's. Use the branch's cut point or the main it last merged: over a
     /// range crossing other tasks' landings, approvals apply across the range.
     #[arg(long, value_name = "REF")]
     base: Option<String>,

@@ -20,7 +20,7 @@ use crate::config::CallerEnv;
 use crate::store::{git_error, store_error, store_error_in};
 use crate::{Call, GraphRef, Report};
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HoldsRequest {
     pub scope: String,
@@ -288,6 +288,23 @@ fn report_with(
     }
     let store = match store {
         Some(store) => store,
+        // A read with store writes forbidden (a reach hook's, REACHHOOKS
+        // review 1 F2) reads the store as it is: none yet holds nothing,
+        // and it's never created, upgraded or observed here.
+        None if mdkg_coord_sqlite::store_writes_forbidden() => {
+            let path = git::store_path(&repo.top).map_err(git_error)?;
+            match Store::open_read_only(&path)
+                .map_err(|e| store_error_in(e, Some(repo.command_root())))?
+            {
+                Some(opened) => store.insert(opened),
+                None => {
+                    return Ok(Report::ok(HoldsData {
+                        holds: false,
+                        lease: None,
+                    }));
+                }
+            }
+        }
         None => {
             #[cfg(test)]
             STORE_OPENS.with(|n| n.set(n.get() + 1));

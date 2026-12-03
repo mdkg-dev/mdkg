@@ -545,15 +545,26 @@ fn a_dead_writers_lock_is_refused() {
 /// flushed: the call succeeds, as git's does (review 1 F3).
 #[test]
 fn a_bare_file_name_is_written_in_the_current_folder() {
+    const CHILD_DIR: &str = "MDKG_TEST_BARE_CONFIG_DIR";
+    if let Some(dir) = std::env::var_os(CHILD_DIR) {
+        assert_eq!(std::env::current_dir().unwrap(), Path::new(&dir));
+        let file = Path::new("rel-config");
+        set(file, "mdkg.mainRef", "main").unwrap();
+        assert!(unset(file, "mdkg.mainRef").unwrap());
+        return;
+    }
+
     let s = scratch();
-    let before = std::env::current_dir().unwrap();
-    std::env::set_current_dir(&s.0).unwrap();
-    let file = Path::new("rel-config");
-    let result = set(file, "mdkg.mainRef", "main");
-    let unset_result = unset(file, "mdkg.mainRef");
-    std::env::set_current_dir(before).unwrap();
-    result.unwrap();
-    assert!(unset_result.unwrap());
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "config::write_tests::a_bare_file_name_is_written_in_the_current_folder",
+        ])
+        .current_dir(&s.0)
+        .env(CHILD_DIR, &s.0)
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "{child:?}");
     assert_eq!(fs::read(s.0.join("rel-config")).unwrap(), b"");
     assert!(!s.0.join("rel-config.lock").exists());
 }

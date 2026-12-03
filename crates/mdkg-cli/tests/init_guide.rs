@@ -1,5 +1,8 @@
 //! Execute the published setup recipe, not a second copy of its commands.
 
+#[path = "common/temp.rs"]
+mod temp;
+
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -27,11 +30,11 @@ fn deadline() -> Instant {
     DEADLINE.with(|deadline| *deadline)
 }
 
-struct Scratch(PathBuf);
+struct Scratch(temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.0.cleanup();
     }
 }
 
@@ -49,9 +52,8 @@ impl Drop for Child {
 /// A scratch folder with `repo`, `home` and a `bin` holding the candidate
 /// CLI as `mdkg`, and the fixture PATH that puts it first.
 fn fixture(name: &str) -> (Scratch, std::ffi::OsString) {
-    let dir = std::env::temp_dir().join(format!("mdkg-{name}-{}", uuid::Uuid::now_v7()));
-    fs::create_dir(&dir).expect("scratch");
-    let scratch = Scratch(fs::canonicalize(dir).expect("canonical scratch"));
+    let dir = temp::dir(&format!("mdkg-{name}"));
+    let scratch = Scratch(dir.canonical());
     let bin = scratch.0.join("bin");
     for path in [&scratch.0.join("repo"), &scratch.0.join("home"), &bin] {
         fs::create_dir(path).expect("fixture directory");
@@ -86,6 +88,7 @@ fn sh(
             .current_dir(at)
             .env_clear()
             .env("PATH", path)
+            .env("TMPDIR", &scratch.0)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -145,18 +148,19 @@ fn setup_example(guide: &str) -> String {
 fn ref_mode_readme_describes_ref_mode() {
     let (scratch, path) = fixture("ref-guide");
     let repo = scratch.0.join("repo");
-    let init = "set -eu\ngit init -q -b main\ngit config user.name Test\ngit config user.email test@example.invalid\ngit commit -q --allow-empty -m code\n\
-                git config mdkg.graph.ref refs/heads/mdkg-graph\nmdkg init --work local\n\
-                git show refs/heads/mdkg-graph:.mdkg/README.md > guide\n";
+    test_git::init(&repo, "main");
+    let init = "set -eu\ngit commit -q --allow-empty -m code\n\
+                mdkg init --setup local --work local\n\
+                git show refs/heads/mdkg-sync:.mdkg/README.md > guide\n";
     let (ok, output) = sh(&scratch, &path, &repo, init);
     assert!(ok, "{output}");
     assert!(
-        output.contains("committed .mdkg/README.md to refs/heads/mdkg-graph"),
+        output.contains("committed .mdkg/README.md to refs/heads/mdkg-sync"),
         "{output}"
     );
     assert!(!output.contains("wrote .mdkg"), "{output}");
     assert!(
-        output.contains("git show refs/heads/mdkg-graph:.mdkg/README.md"),
+        output.contains("git show refs/heads/mdkg-sync:.mdkg/README.md"),
         "{output}"
     );
     assert!(
@@ -268,16 +272,17 @@ fn ref_mode_readme_describes_ref_mode() {
     assert!(foreign.contains("isn't another mirror"), "{output}");
     // After a --graph-only init, skills add publishes the skill on the
     // graph ref (Terra #15099), never in the checkout.
+    let bare_skills = scratch.0.join("bare-skills");
+    test_git::init(&bare_skills, "main");
     let (ok, output) = sh(
         &scratch,
         &path,
-        &scratch.0,
-        "set -eu\ngit init -q -b main bare-skills\ncd bare-skills\ngit config user.name Test\n\
-         git config user.email test@example.invalid\ngit commit -q --allow-empty -m code\ngit config mdkg.graph.ref refs/heads/mdkg-graph\n\
+        &bare_skills,
+        "set -eu\ngit commit -q --allow-empty -m code\ngit config mdkg.graph.ref refs/heads/mdkg-sync\n\
          mdkg init --work local --graph-only\n\
-         if git cat-file -e refs/heads/mdkg-graph:.mdkg/skills/mdkg-workflow/SKILL.md; then exit 1; fi\n\
+         if git cat-file -e refs/heads/mdkg-sync:.mdkg/skills/mdkg-workflow/SKILL.md; then exit 1; fi\n\
          mdkg skills add mdkg-workflow --json\n\
-         git cat-file -e refs/heads/mdkg-graph:.mdkg/skills/mdkg-workflow/SKILL.md\n\
+         git cat-file -e refs/heads/mdkg-sync:.mdkg/skills/mdkg-workflow/SKILL.md\n\
          test ! -e .mdkg\n\
          mdkg install --enable skills:.agents/skills >/dev/null\n\
          test -f .agents/skills/mdkg-workflow/SKILL.md\n",
@@ -295,14 +300,14 @@ fn ref_mode_readme_describes_ref_mode() {
     let script = format!(
         "set -eu\nmdkg --as guide-check msg send --to worker --kind note --text 'Guide check'\n\
          {commands} --once\n\
-         git show refs/heads/mdkg-graph:.mdkg/agents/worker.json > committed-definition\n\
+         git show refs/heads/mdkg-sync:.mdkg/agents/worker.json > committed-definition\n\
          git status --porcelain --untracked-files=no > code-changes\n\
          git log --format=%s main > code-log\n"
     );
     let (ok, output) = sh(&scratch, &path, &repo, &script);
     assert!(ok, "{output}");
     // Install names the guide by a command that works here.
-    let note = "`git show refs/heads/mdkg-graph:.mdkg/README.md`";
+    let note = "`git show refs/heads/mdkg-sync:.mdkg/README.md`";
     assert!(output.contains(note), "{output}");
     assert!(!output.contains("See .mdkg/README.md"), "{output}");
     assert!(
@@ -328,13 +333,15 @@ fn ref_mode_readme_describes_ref_mode() {
 fn clone_with_fetched_graph_ref_points_to_adoption() {
     let (scratch, path) = fixture("ref-clone");
     let top = scratch.0.clone();
-    let setup = "set -eu\ngit init -q --bare remote.git\ngit init -q -b main repo\ncd repo\n\
-                 git config user.name Test\ngit config user.email test@example.invalid\ngit commit -q --allow-empty -m code\ngit remote add origin ../remote.git\n\
+    test_git::init_with(&top.join("remote.git"), "main", &["--bare"]);
+    test_git::init(&top.join("repo"), "main");
+    let setup = "set -eu\ncd repo\ngit commit -q --allow-empty -m code\ngit remote add origin ../remote.git\n\
                  git config mdkg.graph.ref refs/heads/mdkg-graph\nmdkg init --work local\n\
-                 git push -q origin main mdkg-graph\ncd ..\ngit clone -q remote.git clone\ncd clone\ngit config user.name Test\ngit config user.email test@example.invalid\n";
+                 git push -q origin main mdkg-graph\ncd ..\ngit clone -q remote.git clone\n";
     let (ok, output) = sh(&scratch, &path, &top, setup);
     assert!(ok, "{output}");
     let clone = top.join("clone");
+    test_git::set_identity(&clone);
     let adopt = "run `mdkg install --setup personal`";
     for command in ["mdkg list", "mdkg status", "mdkg doctor"] {
         let (ok, output) = sh(&scratch, &path, &clone, command);
@@ -485,12 +492,13 @@ fn clone_with_fetched_graph_ref_points_to_adoption() {
     // A fetched config git can't fully read fails closed: a blob a
     // partial clone hasn't fetched, a tree that isn't local, a ref name
     // that isn't UTF-8, and a git that can't run at all.
+    let probe = top.join("probe");
+    test_git::init(&probe, "main");
     let (ok, output) = sh(
         &scratch,
         &path,
-        &top,
-        "set -eu\ngit init -q -b main probe\ncd probe\ngit config user.name Test\n\
-         git config user.email test@example.invalid\ngit commit -q --allow-empty -m code\n\
+        &probe,
+        "set -eu\ngit commit -q --allow-empty -m code\n\
          refuse() { if mdkg init --work local \"$@\"; then exit 1; fi; test ! -e .mdkg; }\n\
          graph() { c=$(git commit-tree -m g \"$1\"); git update-ref refs/remotes/o/g \"$c\"; }\n\
          b=$(printf '100644 blob %040d\\tconfig.json\\n' 1 | git mktree --missing)\n\
@@ -561,8 +569,9 @@ fn clone_with_fetched_graph_ref_points_to_adoption() {
 fn branch_predating_a_checkout_mode_graph_points_to_merge() {
     let (scratch, path) = fixture("checkout-clone");
     let top = scratch.0.clone();
-    let setup = "set -eu\ngit init -q --bare -b main remote.git\ngit init -q -b main repo\ncd repo\n\
-                 git config user.name Test\ngit config user.email test@example.invalid\n\
+    test_git::init_with(&top.join("remote.git"), "main", &["--bare"]);
+    test_git::init(&top.join("repo"), "main");
+    let setup = "set -eu\ncd repo\n\
                  echo code > a.txt\ngit add a.txt\ngit commit -q -m code\ngit branch feature\n\
                  git remote add origin ../remote.git\nmdkg init --work local\ngit add .mdkg\n\
                  git commit -q -m graph\ngit branch bugfix\ngit push -q origin main feature bugfix\ncd ..\n\
@@ -570,6 +579,7 @@ fn branch_predating_a_checkout_mode_graph_points_to_merge() {
     let (ok, output) = sh(&scratch, &path, &top, setup);
     assert!(ok, "{output}");
     let mate = top.join("mate");
+    test_git::set_identity(&mate);
     // `origin/bugfix` holds the graph too and sorts first; the hint names
     // the default branch.
     let merge = "merge refs/remotes/origin/main (`git merge refs/remotes/origin/main`), or \
@@ -689,9 +699,8 @@ fn documented_agent_setup_commits_the_definition_and_runs_from_the_graph_checkou
     let commands = format!("{commands} --once");
 
     for work in ["local", "shared"] {
-        let dir = std::env::temp_dir().join(format!("mdkg-init-guide-{}", uuid::Uuid::now_v7()));
-        fs::create_dir(&dir).expect("scratch");
-        let scratch = Scratch(fs::canonicalize(dir).expect("canonical scratch"));
+        let dir = temp::dir("mdkg-init-guide");
+        let scratch = Scratch(dir.canonical());
         let repo = scratch.0.join("repo");
         let home = scratch.0.join("home");
         let bin = scratch.0.join("bin");
@@ -710,8 +719,9 @@ fn documented_agent_setup_commits_the_definition_and_runs_from_the_graph_checkou
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../mdkg-run/tests/fixtures/fake-claude.sh");
         // Supply eligible mail so the bounded watcher must launch its worker.
+        test_git::init(&repo, "main");
         let script = format!(
-            "set -eu\ngit init -q -b main\nmdkg init --work {work}\n\
+            "set -eu\nmdkg init --work {work}\n\
              mdkg --as guide-check msg send --to worker --kind note --text 'Guide check'\n\
              {commands}\n\
              git -C .worktrees/graph show HEAD:.mdkg/agents/worker.json > committed-definition\n\
@@ -723,6 +733,7 @@ fn documented_agent_setup_commits_the_definition_and_runs_from_the_graph_checkou
                 .current_dir(&repo)
                 .env_clear()
                 .env("PATH", path)
+                .env("TMPDIR", &scratch.0)
                 .env("HOME", &home)
                 .env("XDG_CONFIG_HOME", home.join(".config"))
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -782,24 +793,10 @@ fn documented_agent_setup_commits_the_definition_and_runs_from_the_graph_checkou
 fn init_writes_committed_files_with_the_umask_s_mode() {
     use std::os::unix::fs::PermissionsExt;
     for (umask, want) in [("022", 0o644), ("077", 0o600)] {
-        let dir = std::env::temp_dir().join(format!(
-            "mdkg-cli-init-modes-{umask}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        let scratch = Scratch(dir.clone());
+        let scratch = Scratch(temp::dir("mdkg-cli-init-modes"));
         let repo = scratch.0.join("repo");
         fs::create_dir_all(&repo).expect("repo");
-        let ok = Command::new("git")
-            .args(["init", "-q", "-b", "main"])
-            .current_dir(&repo)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .status()
-            .expect("git")
-            .success();
-        assert!(ok);
+        test_git::init(&repo, "main");
         // The umask in a shell of its own, so this process's umask, which
         // every test thread shares, stays as it is.
         let out = Command::new("/bin/sh")
@@ -840,8 +837,8 @@ fn init_writes_committed_files_with_the_umask_s_mode() {
 fn node_files_merge_both_appended_sections_once_the_driver_is_registered() {
     let (scratch, path) = fixture("merge-driver");
     let repo = scratch.0.join("repo");
+    test_git::init(&repo, "main");
     let script = r#"set -eu
-git init -q -b main
 mdkg init --work local >/dev/null
 test "$(git config --get merge.mdkg-node.driver)" = "mdkg merge-driver node %O %A %B %L %P"
 test "$(grep -cx '/work/\*.md merge=mdkg-node' .mdkg/.gitattributes)" = 1
@@ -917,11 +914,12 @@ fn readme_quick_start_runs_verbatim_and_again() {
         let repo = scratch.0.join("repo");
         let graph = repo.join(subdir);
         fs::create_dir_all(&graph).expect("graph folder");
+        test_git::init(&repo, "main");
         let (ok, output) = sh(
             &scratch,
             &path,
             &repo,
-            "set -eux\ngit init -q -b main\ngit commit -q --allow-empty -m Initial\n",
+            "set -eux\ngit commit -q --allow-empty -m Initial\n",
         );
         assert!(ok, "{output}");
         let (ok, output) = sh(
@@ -955,3 +953,6 @@ fn readme_quick_start_runs_verbatim_and_again() {
         done(&work);
     }
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

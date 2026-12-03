@@ -128,6 +128,7 @@ impl RequirementStateReader {
         if !crate::store::store_file_present(&path).map_err(|e| unavailable(&e))? {
             return Err(unavailable(&"the coordinator store is absent"));
         }
+        crate::managed::fence(&path).map_err(|e| unavailable(&e))?;
         let conn = Connection::open_with_flags(
             &path,
             OpenFlags::SQLITE_OPEN_READ_ONLY

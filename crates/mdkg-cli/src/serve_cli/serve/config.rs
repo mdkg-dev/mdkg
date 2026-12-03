@@ -332,12 +332,7 @@ mod tests {
             ));
             let repo = dir.join("repo");
             std::fs::create_dir_all(repo.join(".mdkg")).expect("repo");
-            let out = std::process::Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(&repo)
-                .output()
-                .expect("git init");
-            assert!(out.status.success(), "git init");
+            crate::test_git::init(&repo, "main");
             std::fs::write(repo.join(".mdkg/config.json"), "{}").expect("config");
             Self { dir }
         }

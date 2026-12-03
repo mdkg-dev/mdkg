@@ -886,7 +886,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp");
         let _scratch = Scratch(dir.clone());
         let top = dir.canonicalize().expect("canonical");
-        git(&top, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         // Config that would hide or rewrite the patch changes nothing.
         git(&top, &["config", "diff.noprefix", "true"]);
         git(&top, &["config", "color.diff", "always"]);
@@ -972,7 +972,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).expect("temp");
         let _scratch = Scratch(dir.clone());
         let top = dir.canonicalize().expect("canonical");
-        git(&top, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         std::fs::write(top.join("tracked.txt"), "ordinary\n").expect("tracked");
         git(&top, &["add", "."]);
         git(&top, &["commit", "-qm", "a"]);
@@ -1038,7 +1038,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp");
         let _scratch = Scratch(dir.clone());
         let top = dir.canonicalize().expect("canonical");
-        git(&top, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         std::fs::write(top.join(".gitattributes"), "*.json -diff\n").expect("attributes");
         git(&top, &["add", "."]);
         git(&top, &["commit", "-qm", "attributes"]);
@@ -1090,7 +1090,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp");
         let _scratch = Scratch(dir.clone());
         let top = dir.canonicalize().expect("canonical");
-        git(&top, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         // Into the index by plumbing: a file system may refuse the name
         // (APFS does), but git holds any bytes but NUL and `/`.
         let blob = |bytes: &[u8]| {
@@ -1157,7 +1157,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp");
         let _scratch = Scratch(dir.clone());
         let top = dir.canonicalize().expect("canonical");
-        git(&top, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         let commit = |path: &str, bytes: &[u8]| {
             std::fs::write(top.join(path), bytes).expect("write");
             git(&top, &["add", path]);

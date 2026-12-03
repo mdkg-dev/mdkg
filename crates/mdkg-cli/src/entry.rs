@@ -29,7 +29,7 @@ pub enum EntryCommand {
     List(ListArgs),
     /// Show one entry and its history.
     Show(ShowArgs),
-    /// Check the node's gate: what `done` would refuse for (A29).
+    /// Check the node's gate: what `done` would refuse for.
     Gate(GateArgs),
     /// Read an actor's roles and write classes from the committed graph.
     Standing {
@@ -85,7 +85,9 @@ pub enum EntryCommand {
     /// verdict.
     #[command(mut_args(only_accepted("attest")))]
     Attest(OpArgs),
-    /// Reopen a fixed finding (`--at` the reviewed SHA), or a disputed one.
+    /// Reopen a fixed finding (`--at` the reviewed SHA), a verified one whose
+    /// fix the latest round's head lacks (by its reviewer, `--at` that head,
+    /// `--text` why), or a disputed one.
     #[command(mut_args(only_accepted("reopen")))]
     Reopen(OpArgs),
     /// Reject a finding, or a proposed decision, with a reason.
@@ -232,6 +234,12 @@ pub struct OpArgs {
     /// replace every one declared before (recorded as `supersede`).
     #[arg(long)]
     pub supersede: bool,
+    /// For `fix` on a fixed or verified finding, by one of its fixers or a
+    /// coordinator: the fix commit `--sha` replaces, which has the same
+    /// tree (an amend that changed only the commit's identity). It's
+    /// recorded as `repoint`, with no reopen and no new round.
+    #[arg(long, value_name = "SHA")]
+    pub repoint: Option<String>,
     #[arg(long)]
     pub at: Option<String>,
     #[arg(long)]
@@ -258,6 +266,7 @@ pub struct OpArgs {
     pub ruling: Option<String>,
     /// For `decide`: the policy a person's decision overrides once.
     /// `round_cap` allows one more code review round on the node.
+    /// Counts only for a person's own decision or with `--for` and `--ruling`.
     #[arg(long = "override", id = "override", value_name = "round_cap")]
     pub override_of: Option<String>,
     #[arg(long)]
@@ -490,6 +499,7 @@ fn request_of(a: &OpArgs) -> Value {
     put("asked_of", &a.asked_of);
     put("slot", &a.slot);
     put("sha", &a.sha);
+    put("repoint", &a.repoint);
     put("at", &a.at);
     put("of", &a.of);
     put("to", &a.to);
@@ -1021,6 +1031,7 @@ mod tests {
             sha: None,
             commits: vec![],
             supersede: false,
+            repoint: None,
             at: None,
             of: None,
             to: None,

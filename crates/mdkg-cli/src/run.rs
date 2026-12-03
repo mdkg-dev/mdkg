@@ -283,6 +283,12 @@ pub struct InstallArgs {
     /// mdkg.graph.ref and keeps the graph ref.
     #[arg(long, conflicts_with_all = ["undo", "enable", "disable"])]
     pub checkout_mode: bool,
+    /// The actor the MCP servers it registers start as: install sets
+    /// MDKG_ACTOR to it in each mcp:* entry's environment, keeping the
+    /// entry's other variables. Everyone who starts a server from a
+    /// committed config acts as this name.
+    #[arg(long, value_name = "ACTOR", conflicts_with_all = ["undo", "checkout_mode"])]
+    pub mcp_actor: Option<String>,
     /// Print JSON.
     #[arg(long)]
     pub json: bool,
@@ -303,6 +309,7 @@ impl InstallArgs {
             view: self.view,
             hooks: self.hooks,
             checkout_mode: self.checkout_mode,
+            mcp_actor: self.mcp_actor.clone(),
         }
     }
 

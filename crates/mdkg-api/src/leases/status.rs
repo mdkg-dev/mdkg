@@ -164,7 +164,9 @@ pub(crate) fn status(call: &Call, req: &StatusRequest) -> Report<StatusOutput> {
         Err(error) => return crate::op::failed(error),
     };
     let mut notices = Vec::new();
-    let observe = !req.no_observe && !mdkg_coord_sqlite::store_writes_forbidden();
+    let observe = call.inputs.peer_status.is_none()
+        && !req.no_observe
+        && !mdkg_coord_sqlite::store_writes_forbidden();
     // A graph config the interface can't trust is read for none of the
     // node names, the authority's notices or the committed key warning.
     let unread = call.inputs.config_unread.as_deref();
@@ -195,6 +197,9 @@ pub(crate) fn status(call: &Call, req: &StatusRequest) -> Report<StatusOutput> {
             None => Coordinator::new(call.clock().lease_ttl_ms),
         };
         let mail = match &store {
+            Some(store) if let Some(mailbox) = &call.inputs.peer_mailbox => store
+                .unacked(std::slice::from_ref(mailbox))
+                .map_err(crate::mail::mail_error)?,
             Some(store) => crate::mail::unacked(store, &actor, now)?,
             None => Vec::new(),
         }
@@ -369,6 +374,13 @@ pub(crate) fn status(call: &Call, req: &StatusRequest) -> Report<StatusOutput> {
             }),
         });
         let mut report = Report::ok(StatusData {
+            build_commit: Some(call.build().commit.clone()),
+            schema_version: Some(crate::STORE_SCHEMA_VERSION.to_owned()),
+            features: crate::reach::peer::FEATURES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            peer: call.inputs.peer_status.clone(),
             turn,
             actor,
             main: match &repo.mode {

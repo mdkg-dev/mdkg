@@ -1,0 +1,77 @@
+# Keep rows sorted by path. Remove a row with the script it allows.
+# The initial inventory is subject to the maintainer's DECISION.
+
+[[script]]
+path = "conformance/make_cases.py"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "conformance/regen.py"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "crates/mdkg-run/tests/fixtures/fake-claude.sh"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "crates/mdkg-run/tests/fixtures/fake-codex.sh"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "crates/mdkg-run/tests/fixtures/fake-mdkg.sh"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "crates/mdkg-run/tests/fixtures/fake-opencode.sh"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "crates/mdkg-serve/tools/check_no_key.py"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "scripts/check-claude-hooks.py"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "scripts/check-opencode-hooks.py"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "scripts/check-opencode-plugin.mjs"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "scripts/check-opencode-safety.mjs"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "scripts/commands-doc.sh"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "scripts/leak-scan.py"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "scripts/publish-crates.py"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28
+
+[[script]]
+path = "scripts/third-party-notices.py"
+owner = "task-01a2268d-50b8-7076-b14d-b01e58eb3563"
+expires = 2027-02-28

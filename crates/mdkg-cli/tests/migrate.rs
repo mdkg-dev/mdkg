@@ -12,17 +12,17 @@ use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-migrate");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn copy_tree(src: &Path, dest: &Path) {
@@ -90,6 +90,18 @@ updated: 2026-10-19
 # Overview
 
 Builds on task-2; see `mdkg show task-2`.
+
+# Requirements
+
+- R1: The migration shall preserve the reference to the previous task.
+
+# Out of scope
+
+Other graphs.
+
+# Done when
+
+The reference resolves after migration.
 
 # Progress (2026-10-19)
 
@@ -724,7 +736,7 @@ fn a_nested_graph_records_its_own_projections_not_the_repositorys() {
         "{\"mcpServers\": {\"mdkg\": {\"command\": \"mdkg\", \"args\": [\"mcp\"]}}}\n",
     )
     .expect("write");
-    git(&top, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&top, "main");
     git(&top, &["add", "."]);
     git(&top, &["commit", "-q", "-m", "init"]);
     let hash = dry_run(&graph);
@@ -990,7 +1002,7 @@ fn subgraph_refs_resolve_whether_or_not_the_child_migrated_first() {
         TASK_2.replace("task-2", "task-7"),
     )
     .expect("child task");
-    git(&child, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&child, "main");
     git(&child, &["add", "."]);
     git(&child, &["commit", "-q", "-m", "child"]);
     // The parent names it as a subgraph, ignores its folder, and refers to
@@ -1721,7 +1733,7 @@ fn a_graph_with_no_records_migrates_and_rolls_back_without_a_store() {
     fs::create_dir_all(repo.join(".mdkg/work")).expect("repo");
     copy_tree(&conformance.join("base"), &repo);
     fs::write(repo.join(".mdkg/work/task-2-second.md"), TASK_2).expect("task");
-    git(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "init"]);
     let before = snapshot(&repo);
@@ -2119,13 +2131,13 @@ fn v2_repo(dir: &Scratch) -> PathBuf {
         "Start here.\n",
         &format!("Start here, for {goal} (`mdkg show {goal}`).\n"),
     );
-    fs::write(&task1, text).expect("task-1");
+    fs::write(&task1, format!("{text}\n{}", common::ACTIVE_TASK_BODY)).expect("task-1");
     fs::write(
         repo.join(".mdkg/identity/migrations/receipt.json"),
         "{\"receipt\":true}\n",
     )
     .expect("receipt");
-    git(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "init"]);
     repo
@@ -2383,7 +2395,8 @@ fn a_v2_ref_to_another_branchs_node_resolves_by_uuid_despite_a_colliding_id() {
     let task3 = |uuid: &str, title: &str| {
         format!(
             "---\nid: task-3\ngraph_id: {V2_GRAPH}\nnode_id: {uuid}\ntype: task\ntitle: {title}\n\
-             status: todo\ncreated: 2026-01-18\nupdated: 2026-01-18\n---\n# Overview\n\nBody.\n"
+             status: todo\ncreated: 2026-01-18\nupdated: 2026-01-18\n---\n# Overview\n\nBody.\n{}",
+            common::ACTIVE_TASK_BODY
         )
     };
     // Each branch made its own task-3.
@@ -2463,7 +2476,20 @@ fn the_s02_workspaces_case_migrates_in_one_commit_and_validates() {
     let case = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/cases/s02-workspaces");
     fs::create_dir_all(&repo).expect("repo");
     copy_tree(&case, &repo);
-    git(&repo, &["init", "-q", "-b", "main"]);
+    // These five active tasks must also pass strict authoring validation
+    // after migration. Keep the conformance corpus itself historical.
+    for path in [
+        ".mdkg/work/task-1-r.md",
+        "ws1/.mdkg/work/task-1.md",
+        "ws2/.mdkg/work/task-1.md",
+        "ws3/.mdkg/work/task-1.md",
+        "ws5/.mdkg/work/task-1.md",
+    ] {
+        let path = repo.join(path);
+        let node = fs::read_to_string(&path).expect("task");
+        fs::write(path, format!("{node}\n{}", common::ACTIVE_TASK_BODY)).expect("task");
+    }
+    common::test_git::init(&repo, "main");
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "init"]);
     let base = git(&repo, &["rev-parse", "HEAD"]);
@@ -2580,7 +2606,10 @@ updated: 2026-10-21
         (".mdkg/work/test-1-proves.md", TEST_1.into()),
         (".mdkg/work/test-2-later.md", TEST_2.into()),
         (".mdkg/work/events/events.jsonl", EVENTS.into()),
-        ("services/api/.mdkg/work/task-1-api.md", api_task.into()),
+        (
+            "services/api/.mdkg/work/task-1-api.md",
+            format!("{api_task}\n{}", common::ACTIVE_TASK_BODY),
+        ),
         ("services/api/.mdkg/work/task-2-api.md", api_task2.into()),
         ("services/api/.mdkg/work/chk-1-api.md", api_chk.into()),
         ("services/api/.mdkg/work/test-1-api.md", api_test.into()),
@@ -2590,7 +2619,7 @@ updated: 2026-10-21
     ] {
         fs::write(repo.join(path), text).expect("write");
     }
-    git(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "init"]);
     repo
@@ -3420,6 +3449,7 @@ fn a_fresh_clone_of_a_branch_imports_the_history_main_moved_out() {
         .output()
         .expect("clone");
     assert!(out.status.success(), "{out:?}");
+    common::test_git::set_identity(&clone);
     git(&clone, &["checkout", "-q", "-b", "other", "origin/other"]);
     // Run as a launcher turn or the MCP server runs it: pinned to this
     // checkout, which the replay's own repository isn't.
@@ -4107,8 +4137,11 @@ fn a_restore_never_writes_through_a_link() {
     // The event log's folder, gone with the migration, is now a link out.
     let outside = dir.0.join("outside");
     fs::create_dir_all(&outside).expect("outside");
-    fs::remove_dir_all(repo.join(".mdkg/work/events")).ok();
-    std::os::unix::fs::symlink(&outside, repo.join(".mdkg/work/events")).expect("link");
+    let events = repo.join(".mdkg/work/events");
+    if events.try_exists().unwrap() {
+        dir.0.cleanup_inside(&events);
+    }
+    std::os::unix::fs::symlink(&outside, events).expect("link");
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "a link"]);
     let (_, out) = run(&repo, &["migrate", "--restore-history", "--dry-run"]);

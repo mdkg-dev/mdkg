@@ -1126,6 +1126,7 @@ pub fn run(host: &dyn Host, call: &Invocation<'_>) -> (String, u8) {
         native: Native { event: name.into() },
     };
     let live = Live::new(host, root.clone(), actor.clone(), Some(top.clone()));
+    let reaching = live::Reaching::of(&live, &root);
     let ctx = Git {
         host,
         root: &root,
@@ -1137,6 +1138,7 @@ pub fn run(host: &dyn Host, call: &Invocation<'_>) -> (String, u8) {
         updates: call.whole.then_some(pushed.as_slice()),
         identity: &identity,
         has_graph,
+        reaching: reaching.as_ref(),
         vars: call.vars,
     };
     render(&evaluate(&rules::defaults(), &e, &ctx))
@@ -1318,17 +1320,34 @@ struct Git<'a> {
     /// for a positively absent one, where only `git.protect` and
     /// `secret.scan` run.
     has_graph: bool,
+    /// The store's owner, when the checkout reaches its graph's store on
+    /// another machine (REACH1 R8, REACHHOOKS): `lease.staged` asks it;
+    /// `lease.committed`, which writes the store, gives one notice and
+    /// allows.
+    reaching: Option<&'a live::Reaching<'a>>,
     /// The hook's environment, for a merge's other parents.
     vars: &'a dyn Fn() -> Vec<(String, String)>,
 }
 
 fn evaluate(rules: &[Rule], e: &HookEvent, c: &Git<'_>) -> Decision {
     let mut said = Vec::new();
+    let mut noticed = false;
     for rule in rules {
         if !rules::applies(rule, e, Some(c.call)) {
             continue;
         }
         let got = match rule.uses.as_str() {
+            "builtin:lease.committed" if c.reaching.is_some() && c.has_graph => {
+                if std::mem::replace(&mut noticed, true) {
+                    None
+                } else {
+                    Some((
+                        Verdict::Context,
+                        super::builtins::ROUTED_NOTICE.to_owned(),
+                        mdkg_format::Code::RemoteHookUnsupported.as_str(),
+                    ))
+                }
+            }
             // git names each ref a push updates; `heads` only matter for
             // the tool layer's reading of a command.
             "builtin:git.protect" => protect(
@@ -1344,9 +1363,21 @@ fn evaluate(rules: &[Rule], e: &HookEvent, c: &Git<'_>) -> Decision {
             "builtin:git.graph_path" if !c.has_graph => {
                 graph_path_at(e.actor.kind, c.top, None, c.vars)
             }
-            "builtin:lease.staged" => match staged_paths(c.top) {
-                Some(paths) => staged(e.actor.kind, &paths, &live::Entries(c.live)),
-                None => None,
+            // On a routed checkout, each staged path's lease is the
+            // owner's answer, on this worktree's branch, all within the
+            // rule's one timeout.
+            "builtin:lease.staged" => match (staged_paths(c.top), c.reaching) {
+                (Some(paths), Some(reaching)) => staged(
+                    e.actor.kind,
+                    &paths,
+                    &live::ReachedEntries {
+                        reaching,
+                        at: c.top,
+                        budget: std::time::Duration::from_secs(rule.timeout),
+                    },
+                ),
+                (Some(paths), None) => staged(e.actor.kind, &paths, &live::Entries(c.live)),
+                (None, _) => None,
             },
             "builtin:git.graph_path" => graph_path_at(
                 e.actor.kind,
@@ -2135,7 +2166,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mdkg-graph-path-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).expect("temp");
         let top = dir.canonicalize().expect("canonical");
-        sh(&top, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         std::fs::create_dir_all(top.join(".mdkg/work")).expect("work");
         std::fs::create_dir_all(top.join(".mdkg/design")).expect("design");
         std::fs::write(top.join(".mdkg/work/a.md"), "a1\n").expect("a");

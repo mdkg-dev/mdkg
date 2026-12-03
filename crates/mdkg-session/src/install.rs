@@ -354,15 +354,7 @@ mod tests {
     fn local_config_reads_a_key_in_process() {
         let top = std::env::temp_dir().join(format!("mdkg-local-config-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&top).expect("top");
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&top)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .status()
-            .expect("git")
-            .success();
-        assert!(ok);
+        crate::test_git::init(&top, "main");
         let top = std::fs::canonicalize(&top).expect("canonical");
         let common = top.join(".git");
         local_config(
@@ -391,15 +383,7 @@ mod tests {
     fn local_config_asks_git_what_the_in_process_reader_refuses() {
         let top = std::env::temp_dir().join(format!("mdkg-local-config-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&top).expect("top");
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&top)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .status()
-            .expect("git")
-            .success();
-        assert!(ok);
+        crate::test_git::init(&top, "main");
         let top = std::fs::canonicalize(&top).expect("canonical");
         let common = top.join(".git");
         let config = common.join("config");

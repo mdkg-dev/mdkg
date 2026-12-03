@@ -27,11 +27,14 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use mdkg_api::GraphError;
 use mdkg_api::serve::git::{Agents, MachineBook, Rows, check_approved};
 use mdkg_format::Code;
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use serde_json::Value;
 
 /// The only variables `git-serve` keeps from the environment sshd and the
@@ -764,55 +767,170 @@ fn connect(
         .stderr(Stdio::inherit())
         // Its own group, so the time limit stops its hooks with it.
         .process_group(0);
+    keep_git_reapable()?;
     inherit_fence(&fence)?;
     let spawned = cmd.spawn();
     // git has its copy; keep any later child of this process from taking one.
     let _ = rustix::io::fcntl_setfd(&fence, rustix::io::FdFlags::CLOEXEC);
-    let mut child = spawned.map_err(|e| Refusal::io("can't run git", e))?;
-    // From here git holds the fence too, whatever happens to this process.
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                drop(fence);
-                return Ok(status.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)));
+    // From here git holds the fence too, whatever happens to this process,
+    // and `run` stops, reaps and joins on every way out of this function.
+    let mut run = GitRun::new(spawned.map_err(|e| Refusal::io("can't run git", e))?);
+    let exited = run
+        .observe()
+        .map_err(|e| Refusal::io("can't wait for git", e))?;
+    // The one timed wait: woken by git's exit, or at the deadline.
+    let status = match exited.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok(())) => run.finish()?,
+        Ok(Err(e)) => return Err(Refusal::io("can't wait for git", e)),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(Refusal::io(
+                "can't wait for git",
+                io::Error::other("its exit observer stopped"),
+            ));
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => run.at_deadline()?,
+    };
+    drop(run);
+    drop(fence);
+    Ok(status.code().map_or(1, |c| u8::try_from(c).unwrap_or(1)))
+}
+
+/// Keeps an exited git a zombie until [`GitRun`] reaps it. git-serve
+/// inherits its signal dispositions from whatever started it (sshd, or
+/// a launcher), and an inherited SIGCHLD set to SIG_IGN makes the kernel
+/// reap a child the moment it exits (Linux always; POSIX allows it). Its
+/// pid and group id would then be free for reuse while the run still
+/// means to signal them (review 1 F1). The workspace forbids unsafe code,
+/// so this can't call sigaction to restore SIG_DFL; a handler that does
+/// nothing has the same effect on reaping, since only SIG_IGN (or
+/// SA_NOCLDWAIT, which exec clears) reaps automatically. signal-hook's
+/// registration is safe and uses SA_RESTART. Refuses if it can't, before
+/// git starts. Once per process.
+fn keep_git_reapable() -> Result<(), Refusal> {
+    static KEPT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    let kept = KEPT.get_or_init(|| {
+        let ignored = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        signal_hook::flag::register(signal_hook::consts::SIGCHLD, ignored)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    });
+    kept.clone().map_err(|e| {
+        Refusal::new(
+            Code::IoWriteFailed,
+            format!("can't keep git reapable (SIGCHLD): {e}"),
+        )
+    })
+}
+
+/// git's run, from its spawn until it's reaped. The `Child` is the only
+/// reaper. The observer thread waits on git's exit with
+/// `waitid(EXITED | NOWAIT)`, which doesn't reap, so git's process and
+/// group ids stay reserved until this run reaps it, and a group signal
+/// sent before then can't reach a reused id.
+///
+/// While `armed` (until an ordinary exit status is accepted), dropping
+/// it (a refusal, an early return, a panic or an unwind) first signals
+/// git's whole group, hooks included, so none keeps the inherited fence
+/// and stalls a revoke (Terra #10408); then it reaps git and joins the
+/// observer. Drop ignores every result, so it never panics.
+struct GitRun {
+    child: std::process::Child,
+    pid: Pid,
+    observer: Option<std::thread::JoinHandle<()>>,
+    armed: bool,
+}
+
+impl GitRun {
+    fn new(child: std::process::Child) -> Self {
+        Self {
+            pid: Pid::from_child(&child),
+            child,
+            observer: None,
+            armed: true,
+        }
+    }
+
+    /// Starts the observer: it blocks, with no timeout, until git exits,
+    /// then sends once.
+    fn observe(&mut self) -> io::Result<mpsc::Receiver<io::Result<()>>> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let pid = self.pid;
+        let observer = std::thread::Builder::new()
+            .name("git-serve-exit".to_owned())
+            .spawn(move || {
+                let exited = loop {
+                    match waitid(
+                        WaitId::Pid(pid),
+                        WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+                    ) {
+                        Err(Errno::INTR) => {}
+                        r => break r.map(drop).map_err(io::Error::from),
+                    }
+                };
+                let _ = tx.send(exited);
+            })?;
+        self.observer = Some(observer);
+        Ok(rx)
+    }
+
+    /// git has exited: reaps it and accepts its status.
+    fn finish(&mut self) -> Result<std::process::ExitStatus, Refusal> {
+        let status = self
+            .child
+            .wait()
+            .map_err(|e| Refusal::io("can't wait for git", e))?;
+        self.armed = false;
+        Ok(status)
+    }
+
+    /// The deadline passed with no word from the observer, so git itself
+    /// decides: a git that has exited reports its status; anything else
+    /// is stopped with its group, reaped, and refused.
+    fn at_deadline(&mut self) -> Result<std::process::ExitStatus, Refusal> {
+        if let Ok(Some(status)) = self.child.try_wait() {
+            self.armed = false;
+            return Ok(status);
+        }
+        let group = self.stop();
+        let _ = self.child.wait();
+        let hooks = if group {
+            ""
+        } else {
+            "; its hooks may still be running and holding the fence"
+        };
+        Err(Refusal::new(
+            Code::IoGitFailed,
+            format!(
+                "git ran past git_serve.push_timeout_s and was stopped{hooks}; a ref it was updating may keep a stale refs/heads/<branch>.lock for the repository's owner to remove"
+            ),
+        ))
+    }
+
+    /// Sends SIGKILL to git's whole group while git is unreaped, or to
+    /// git alone if the group signal fails for any reason but the group
+    /// being gone. Returns whether the group was signalled (or was gone).
+    fn stop(&mut self) -> bool {
+        self.armed = false;
+        match kill_process_group(self.pid, Signal::KILL) {
+            Ok(()) | Err(Errno::SRCH) => true,
+            Err(_) => {
+                let _ = self.child.kill();
+                false
             }
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = kill_group(&mut child);
-                let _ = child.wait();
-                return Err(Refusal::new(
-                    Code::IoGitFailed,
-                    "git ran past git_serve.push_timeout_s and was stopped; a ref it was updating may keep a stale refs/heads/<branch>.lock for the repository's owner to remove",
-                ));
-            }
-            Err(e) => return Err(Refusal::io("can't wait for git", e)),
         }
     }
 }
 
-/// Stops git and every process in its group, the hooks included, so none
-/// keeps the inherited fence and stalls a revoke (Terra #10408). The
-/// workspace's rustix has no `process` feature, so this runs `kill` by
-/// absolute path; if that can't run, git alone is stopped. Returns
-/// whether the whole group was signalled.
-fn kill_group(child: &mut std::process::Child) -> bool {
-    let group = format!("-{}", child.id());
-    let killed = ["/bin/kill", "/usr/bin/kill"].iter().any(|kill| {
-        Command::new(kill)
-            .args(["-KILL", "--", &group])
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    });
-    if !killed {
-        let _ = child.kill();
+impl Drop for GitRun {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.stop();
+        }
+        let _ = self.child.wait();
+        if let Some(observer) = self.observer.take() {
+            let _ = observer.join();
+        }
     }
-    killed
 }
 
 /// Appends `{time, machine, service, repository, refs, result}` to
@@ -1171,7 +1289,7 @@ mod tests {
         let tmp = tempdir();
         let top = tmp.path().join("r");
         std::fs::create_dir_all(&top).expect("repo");
-        run_git(&top, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         let clean = commit(&top, &[("a.txt", "ordinary\n")], "clean");
         let token = concat!("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789");
         let keyed = commit(&top, &[("k.txt", &format!("x {token}\n"))], "key");
@@ -1749,7 +1867,7 @@ mod tests {
         let tmp = tempdir();
         let top = tmp.path().join("host");
         std::fs::create_dir_all(&top).expect("mkdir");
-        run_git(&top, &["init", "-q", "-b", "trunk"]);
+        crate::test_git::init(&top, "trunk");
         commit(&top, &[("src/a.rs", "1\n")], "code");
         run_git(&top, &["checkout", "-q", "--orphan", "seed"]);
         run_git(&top, &["rm", "-rfq", "--cached", "."]);
@@ -1860,18 +1978,30 @@ mod tests {
 
         run_git(tmp.path(), &["clone", "-q", "--bare", "host", "bare.git"]);
         let bare = std::fs::canonicalize(tmp.path().join("bare.git")).expect("canon");
+        crate::test_git::set_identity(&bare);
         let r = GraphAuthority.agents(&bare).expect_err("bare");
         assert_eq!(r.code, Code::ApiUnsupported);
     }
 
-    /// #11064: `kill -KILL -- -<pgid>`, as kill_group runs it, stops a
-    /// whole process group on this platform (macOS's BSD kill and Linux's
-    /// both take `--`; RC CI covers Linux).
+    /// Blocks until `pid`, a child of this process, has exited, without
+    /// reaping it.
+    fn exited_unreaped(pid: Pid) {
+        waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        )
+        .expect("waitid")
+        .expect("exited");
+    }
+
+    /// Terra #10408, CHILDEXIT: an armed run dropped by an unwind signals
+    /// git's whole group even when git itself has already exited (still
+    /// unreaped) and a hook it started lives on; then it reaps git.
     #[test]
-    fn kill_group_stops_the_whole_group() {
+    fn an_unwinding_run_stops_the_group_of_an_exited_git() {
         use std::io::BufRead;
         let mut child = Command::new("/bin/sh")
-            .args(["-c", "/bin/sleep 30 & echo $!; wait"])
+            .args(["-c", "/bin/sleep 30 & echo $!"])
             .stdout(Stdio::piped())
             .process_group(0)
             .spawn()
@@ -1880,22 +2010,270 @@ mod tests {
         std::io::BufReader::new(child.stdout.take().expect("stdout"))
             .read_line(&mut line)
             .expect("pid");
-        let grandchild = line.trim().to_owned();
-        assert!(kill_group(&mut child), "kill took the group");
-        child.wait().expect("reaped");
-        let alive = || {
-            Command::new("/bin/kill")
-                .args(["-0", &grandchild])
-                .stderr(Stdio::null())
-                .status()
-                .expect("kill -0")
-                .success()
-        };
+        let hook = Pid::from_raw(line.trim().parse().expect("pid")).expect("pid");
+        let git = Pid::from_child(&child);
+        exited_unreaped(git);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _run = GitRun::new(child);
+            panic!("an unwind while git's run is armed");
+        }));
+        assert!(unwound.is_err());
+        let reaped = waitid(
+            WaitId::Pid(git),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
+        );
+        assert_eq!(reaped.err(), Some(Errno::CHILD), "git was reaped");
+        // The hook is reaped by init once orphaned, so it can take a moment.
+        let alive = || rustix::process::test_kill_process(hook).is_ok();
         let deadline = Instant::now() + Duration::from_secs(5);
         while alive() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!alive(), "the group's other process is gone");
+    }
+
+    /// Review 1 F2: an armed run with its observer attached, dropped by an
+    /// unwind while git still runs, signals git's group before it reaps:
+    /// reaping first would block on the live git for its whole 30 s. The
+    /// observer has run to its end (its one message is waiting and its
+    /// sender is gone) by the time the drop returns, so it was joined.
+    #[test]
+    fn an_unwinding_run_signals_a_live_git_before_it_reaps_and_joins() {
+        use std::io::BufRead;
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "/bin/sleep 30 & echo $!; exec /bin/sleep 30"])
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("group");
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("stdout"))
+            .read_line(&mut line)
+            .expect("pid");
+        let hook = Pid::from_raw(line.trim().parse().expect("pid")).expect("pid");
+        let git = Pid::from_child(&child);
+        let mut run = GitRun::new(child);
+        let exited = run.observe().expect("observer");
+        let start = Instant::now();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _run = run;
+            panic!("an unwind while git runs");
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the drop waited on a live git: {:?}",
+            start.elapsed()
+        );
+        assert!(exited.try_recv().is_ok(), "the observer spoke");
+        assert_eq!(
+            exited.try_recv().err(),
+            Some(mpsc::TryRecvError::Disconnected),
+            "the observer ended"
+        );
+        let reaped = waitid(
+            WaitId::Pid(git),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
+        );
+        assert_eq!(reaped.err(), Some(Errno::CHILD), "git was reaped");
+        let alive = || rustix::process::test_kill_process(hook).is_ok();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "the group's other process is gone");
+    }
+
+    /// Set for the child test process that runs under an ignored SIGCHLD.
+    #[cfg(target_os = "linux")]
+    const SIGCHLD_CHILD: &str = "MDKG_GIT_SERVE_TEST_SIGCHLD_IGNORED";
+
+    /// Whether a Linux `/proc/<pid>/status` text shows `signal` ignored,
+    /// by its SigIgn mask; `None` without a readable SigIgn line.
+    fn ignored_in(status: &str, signal: u32) -> Option<bool> {
+        let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:"))?;
+        let mask = u64::from_str_radix(mask.trim(), 16).ok()?;
+        Some(mask & (1 << (signal - 1)) != 0)
+    }
+
+    /// The probe the ignored-SIGCHLD child asserts with, on SigIgn lines
+    /// captured once on ubuntu:24.04 (CI's runner; Linux's SIGCHLD is 17):
+    /// dash's `trap '' CHLD; exec` leaves the signal at its default (dash
+    /// always catches SIGCHLD itself), while bash's, and `env
+    /// --ignore-signal=CHLD`, pass SIG_IGN on (review 2 F3).
+    #[test]
+    fn the_sigign_probe_tells_an_ignored_sigchld() {
+        let status = |mask: &str| {
+            format!(
+                "Name:\tgrep\nSigBlk:\t0000000000000000\nSigIgn:\t{mask}\nSigCgt:\t0000000000000000\n"
+            )
+        };
+        assert_eq!(
+            ignored_in(&status("0000000000000000"), 17),
+            Some(false),
+            "dash"
+        );
+        assert_eq!(
+            ignored_in(&status("0000000000010000"), 17),
+            Some(true),
+            "bash"
+        );
+        assert_eq!(ignored_in("Name:\tgrep\n", 17), None);
+    }
+
+    /// Review 1 F1: started with SIGCHLD ignored (as a launcher can leave
+    /// it), git-serve still gets git's exit code from its own one reap.
+    /// The cases run in a child test process that bash starts with the
+    /// signal ignored (dash can't pass SIG_IGN on for SIGCHLD), so this
+    /// harness's own disposition is untouched. Linux only: macOS doesn't
+    /// reap an ignored SIGCHLD's children itself, and has no SigIgn probe.
+    ///
+    /// The stand-in gits are written and warmed here, under this process's
+    /// own disposition: the child spawns nothing before git-serve does, or
+    /// Linux would reap that spawn itself and its wait would get ECHILD
+    /// before git-serve ran (wave ff1-w3, `test_script`'s warm-up run).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn git_serve_reaps_git_itself_under_an_inherited_ignored_sigchld() {
+        let bin = tempdir();
+        for (name, body) in [("exit3", "exit 3"), ("killed", "kill -KILL $$")] {
+            let dir = bin.path().join(name);
+            std::fs::create_dir(&dir).expect("mkdir");
+            stand_in_git(&dir, body);
+        }
+        let me = std::env::current_exe().expect("test binary");
+        let out = Command::new("/bin/bash")
+            .arg("-c")
+            .arg("trap '' CHLD; exec \"$0\" \"$@\"")
+            .arg(&me)
+            .args([
+                "--exact",
+                "serve_cli::git_serve::tests::under_an_ignored_sigchld",
+                "--test-threads=1",
+            ])
+            .env(SIGCHLD_CHILD, bin.path())
+            .stdin(Stdio::null())
+            .output()
+            .expect("child test");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The child of the test above: it runs only when that test starts
+    /// it, with the folder of its stand-in gits, and first proves SIGCHLD
+    /// really is ignored, so it can never pass under a setup that left the
+    /// signal at its default.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn under_an_ignored_sigchld() {
+        let Some(bin) = std::env::var_os(SIGCHLD_CHILD).map(PathBuf::from) else {
+            return;
+        };
+        let status = std::fs::read_to_string("/proc/self/status").expect("status");
+        let signal = u32::try_from(signal_hook::consts::SIGCHLD).expect("signal");
+        assert_eq!(
+            ignored_in(&status, signal),
+            Some(true),
+            "SIGCHLD isn't ignored in this child, so the test would prove nothing:\n{status}"
+        );
+        exit_code_comes_back(&bin.join("exit3").join("git"));
+        killed_by_a_signal_exits_1(&bin.join("killed").join("git"));
+    }
+
+    /// CHILDEXIT: at the deadline git itself decides, not the observer's
+    /// channel: a git that exited before its observer spoke reports its
+    /// status.
+    #[test]
+    fn at_the_deadline_a_git_that_exited_reports_its_status() {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 3"])
+            .process_group(0)
+            .spawn()
+            .expect("git");
+        exited_unreaped(Pid::from_child(&child));
+        // No observer: whatever it would say, it hasn't said it.
+        let mut run = GitRun::new(child);
+        let status = run.at_deadline().expect("exited, not timed out");
+        assert_eq!(status.code(), Some(3));
+        assert!(!run.armed, "an accepted exit disarms the group signal");
+    }
+
+    /// The fence `h`'s connections take is free again.
+    fn fence_free(h: &Host) -> bool {
+        !fence_held(&fence_path(&h.repo.join(".git"), M)).expect("fence")
+    }
+
+    /// CHILDEXIT: git's own exit code comes back as soon as git exits,
+    /// long before the limit.
+    #[test]
+    fn git_reports_its_exit_code_when_it_exits() {
+        let bin = tempdir();
+        exit_code_comes_back(&stand_in_git(bin.path(), "exit 3"));
+    }
+
+    /// `git`, a stand-in that exits 3, gives git-serve's exit code 3.
+    fn exit_code_comes_back(git: &Path) {
+        let h = host(git, 30);
+        let command = format!("git-upload-pack '{}'", h.repo.display());
+        let start = Instant::now();
+        let code = serve(
+            M,
+            env_for(&h, &command),
+            Path::new("/opt/mdkg"),
+            &approved().deps(),
+        );
+        assert_eq!(code, 3);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(fence_free(&h), "the fence is free");
+    }
+
+    /// CHILDEXIT: a git killed by a signal has no exit code: 1, at once.
+    #[test]
+    fn a_git_killed_by_a_signal_exits_1() {
+        let bin = tempdir();
+        killed_by_a_signal_exits_1(&stand_in_git(bin.path(), "kill -KILL $$"));
+    }
+
+    /// `git`, a stand-in that kills itself, gives git-serve's exit code 1.
+    fn killed_by_a_signal_exits_1(git: &Path) {
+        let h = host(git, 30);
+        let command = format!("git-upload-pack '{}'", h.repo.display());
+        let start = Instant::now();
+        let code = serve(
+            M,
+            env_for(&h, &command),
+            Path::new("/opt/mdkg"),
+            &approved().deps(),
+        );
+        assert_eq!(code, 1);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(fence_free(&h), "the fence is free");
+    }
+
+    /// CHILDEXIT: a git that can't start is refused at once, and nothing
+    /// of the connection keeps the fence.
+    #[test]
+    fn a_git_that_cannot_start_is_refused() {
+        let bin = tempdir();
+        let git_path = bin.path().join("git");
+        std::fs::write(&git_path, "not a program").expect("write");
+        std::fs::set_permissions(&git_path, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        let h = host(&git_path, 30);
+        let command = format!("git-upload-pack '{}'", h.repo.display());
+        let start = Instant::now();
+        let code = serve(
+            M,
+            env_for(&h, &command),
+            Path::new("/opt/mdkg"),
+            &approved().deps(),
+        );
+        assert_eq!(code, 1);
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(fence_free(&h), "the fence is free");
     }
 
     /// #11064: an install that never lets go of the lock can't hold this

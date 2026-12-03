@@ -336,6 +336,16 @@ fn untrusted_label(tool: &Tool, envelope: &Value) -> Option<String> {
 /// refuses included, goes to the handler as it came.
 pub(super) fn wait_cut(op: &OpSpec, given: &Map<String, Value>) -> Map<String, Value> {
     let mut given = given.clone();
+    // A wait's request as `WaitRequest` builds it: `done` only when it
+    // completes the watch, so a hub that predates it, reached on a routed
+    // checkout, still takes an ordinary wait (TWOM-U1K2 review 2 A7).
+    if op.name == "msg.wait"
+        && given.contains_key("done")
+        && serde_json::from_value::<crate::mail::reads::WaitRequest>(Value::Object(given.clone()))
+            .is_ok_and(|req| !req.done)
+    {
+        given.remove("done");
+    }
     if let Some(poll) = op.long_poll() {
         let secs = match given.get(poll.arg) {
             None | Some(Value::Null) => Some(poll.mcp_default_secs),

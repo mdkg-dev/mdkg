@@ -18,15 +18,7 @@ fn isolated(command: &mut Command, dir: &std::path::Path) {
 fn agent_auth_and_abandon_refusals_handle_global_option_order() {
     let dir = std::env::temp_dir().join(format!("mdkg-agent-semantics-{}", uuid::Uuid::now_v7()));
     fs::create_dir_all(&dir).expect("fixture");
-    let mut git = Command::new("git");
-    isolated(&mut git, &dir);
-    assert!(
-        git.args(["init", "--quiet"])
-            .output()
-            .expect("git init")
-            .status
-            .success()
-    );
+    common::test_git::init(&dir, "main");
     let mut init = Command::new(env!("CARGO_BIN_EXE_mdkg"));
     isolated(&mut init, &dir);
     let initialized = init

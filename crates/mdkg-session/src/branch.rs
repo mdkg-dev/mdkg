@@ -347,22 +347,18 @@ mod tests {
 
     #[test]
     fn the_graph_ref_and_its_remote_ref_are_protected() {
-        let refs = ProtectedRefs {
-            main_ref: Some("refs/remotes/upstream/trunk"),
-            graph_ref: Some("refs/heads/mdkg-graph"),
-            remote_ref: Some("refs/heads/team-graph"),
-        };
-        assert_eq!(
-            protected_refs(&refs, &["release".into(), "trunk".into()]),
-            [
-                "main",
-                "master",
-                "trunk",
-                "mdkg-graph",
-                "team-graph",
-                "release"
-            ]
-        );
+        for branch in ["mdkg-sync", "mdkg-graph"] {
+            let graph_ref = format!("refs/heads/{branch}");
+            let refs = ProtectedRefs {
+                main_ref: Some("refs/remotes/upstream/trunk"),
+                graph_ref: Some(&graph_ref),
+                remote_ref: Some("refs/heads/team-graph"),
+            };
+            assert_eq!(
+                protected_refs(&refs, &["release".into(), "trunk".into()]),
+                ["main", "master", "trunk", branch, "team-graph", "release"]
+            );
+        }
         // A graph ref outside `refs/heads/` is kept whole.
         let refs = ProtectedRefs {
             graph_ref: Some("refs/graphs/mdkg"),

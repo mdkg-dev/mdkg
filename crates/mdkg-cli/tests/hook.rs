@@ -13,11 +13,11 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-struct Scratch(PathBuf);
+struct Scratch(temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -92,7 +92,7 @@ fn copy_tree(src: &Path, dest: &Path) {
 /// A repository with a graph, on a branch of its own (hooks don't care).
 fn repo() -> (Scratch, PathBuf) {
     let dir = temp::dir("mdkg-cli-hook");
-    let dir = fs::canonicalize(dir).expect("canonical");
+    let dir = dir.canonical();
     let repo = dir.join("repo");
     let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
     fs::create_dir_all(&repo).expect("repo");
@@ -101,7 +101,7 @@ fn repo() -> (Scratch, PathBuf) {
     fs::remove_file(repo.join("commands")).ok();
     fs::create_dir_all(repo.join("src")).expect("src");
     fs::write(repo.join("src/lib.rs"), "// lib\n").expect("lib");
-    git(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "init"]);
     git(&repo, &["checkout", "-q", "-b", "work"]);
@@ -718,7 +718,7 @@ fn a_hook_says_nothing_outside_a_graph() {
         );
         assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""), "{event}");
     }
-    fs::remove_dir_all(&dir).ok();
+    dir.cleanup();
 }
 
 #[test]
@@ -740,7 +740,7 @@ fn a_reviewers_compound_command_is_refused_with_the_plain_forms() {
             &dir,
             None,
             &args,
-            &json!({"hook_event_name": "PreToolUse", "cwd": dir, "tool_name": "Bash",
+            &json!({"hook_event_name": "PreToolUse", "cwd": dir.as_path(), "tool_name": "Bash",
                     "tool_input": {"command": command}}),
         )
     };
@@ -768,10 +768,10 @@ fn a_reviewers_compound_command_is_refused_with_the_plain_forms() {
         &dir,
         None,
         &args,
-        &json!({"cwd": dir, "tool_name": "Read", "tool_input": {"file_path": "x"}}),
+        &json!({"cwd": dir.as_path(), "tool_name": "Read", "tool_input": {"file_path": "x"}}),
     );
     assert_eq!((code, out.as_str()), (0, ""));
-    fs::remove_dir_all(&dir).ok();
+    dir.cleanup();
 }
 
 #[test]
@@ -818,7 +818,7 @@ fn an_unreadable_edit_keeps_the_inputs_cwd_for_graph_discovery() {
         // An input naming a folder outside any graph stays silent, even
         // when the hook process itself starts inside a graph.
         let mut input = input;
-        input["cwd"] = json!(dir.0);
+        input["cwd"] = json!(dir.0.as_path());
         let (code, out, err) = hook(
             &repo,
             Some("agent-a"),
@@ -1076,7 +1076,7 @@ fn plain_codex_start_in_a_fresh_local_project_reads_mail_without_receiver_regist
     let (dir, _) = repo();
     let repo = dir.0.join("plain-codex");
     fs::create_dir(&repo).expect("fresh project");
-    git(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     mdkg(&repo, "installer", &["init", "--work", "local"]);
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "local project"]);
@@ -1213,18 +1213,10 @@ fn unlisted_hook_checkout() -> (Scratch, PathBuf, PathBuf) {
     copy_tree(&conformance.join("cases/g01-valid-basic"), &main);
     fs::remove_file(main.join("commands")).ok();
     fs::write(main.join("lib.rs"), "// lib\n").expect("lib");
-    let out = isolated(
-        Command::new("git")
-            .args(["init", "-q", "-b", "main", "--separate-git-dir"])
-            .arg(&gitdir)
-            .arg(&main),
-    )
-    .output()
-    .expect("git");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    test_git::init_with(
+        &main,
+        "main",
+        &["--separate-git-dir", gitdir.to_str().expect("fixture path")],
     );
     git(&main, &["add", "."]);
     git(&main, &["commit", "-q", "-m", "init"]);
@@ -1719,7 +1711,7 @@ fn doctor_names_the_rules_each_harness_cant_run() {
     let (dir, _) = repo();
     let repo = dir.0.join("fresh");
     fs::create_dir(&repo).expect("fresh project");
-    git(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     let home = dir.0.join("home");
     fs::create_dir_all(&home).expect("home");
     let run = |args: &[&str]| {
@@ -1886,10 +1878,7 @@ fn git_hooks_guard_agents_commits_and_pushes_and_keep_the_repositorys_own() {
     mdkg_run::install::hook_files::git_install(&repo, env!("CARGO_BIN_EXE_mdkg")).expect("install");
     assert_eq!(mdkg_run::install::hook_files::git_status(&repo), None);
     let bare = dir.0.join("origin.git");
-    git(
-        &dir.0,
-        &["init", "-q", "--bare", bare.to_str().expect("utf8")],
-    );
+    test_git::init_with(&bare, "main", &["--bare"]);
     git(
         &repo,
         &["remote", "add", "origin", bare.to_str().expect("utf8")],
@@ -1957,16 +1946,16 @@ fn git_hooks_guard_agents_commits_and_pushes_and_keep_the_repositorys_own() {
 /// config mapping the checkout to `agent-a` (#6484 major 5).
 fn graphless() -> (Scratch, PathBuf) {
     let dir = temp::dir("mdkg-cli-hook-graphless");
-    let dir = fs::canonicalize(dir).expect("canonical");
+    let dir = dir.canonical();
     let repo = dir.join("repo");
     fs::create_dir_all(repo.join("src")).expect("repo");
     fs::write(repo.join("src/lib.rs"), "// lib\n").expect("lib");
-    git(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "code"]);
     let seed = dir.join("graph-seed");
     fs::create_dir_all(seed.join(".mdkg")).expect("seed");
-    git(&seed, &["init", "-q", "-b", "seed"]);
+    test_git::init(&seed, "seed");
     fs::write(
         seed.join(".mdkg/config.json"),
         json!({"schema_version": 3, "format_version": "0.7", "graph_id": GRAPH_ID,
@@ -2035,11 +2024,12 @@ fn a_graphless_checkout_gets_the_edit_guard_on_each_harness() {
 #[test]
 fn git_hooks_allow_an_absent_graph_and_refuse_a_broken_graph_ref() {
     let dir = temp::dir("mdkg-cli-hook-absent");
-    let dir = fs::canonicalize(dir).expect("canonical");
+    let dir = dir.canonical();
     let repo = dir.join("repo");
     fs::create_dir_all(&repo).expect("repo");
-    git(&repo, &["init", "-q", "-b", "main"]);
-    let _scratch = Scratch(dir.clone());
+    test_git::init(&repo, "main");
+    let _scratch = Scratch(dir);
+    let dir = &_scratch.0;
     mdkg_run::install::hook_files::git_install(&repo, env!("CARGO_BIN_EXE_mdkg")).expect("install");
     // Unborn HEAD, then no committed config: both commit.
     for (n, who) in [(1, Some("agent-a")), (2, None), (3, Some("agent-a"))] {
@@ -2059,10 +2049,7 @@ fn git_hooks_allow_an_absent_graph_and_refuse_a_broken_graph_ref() {
     git(&repo, &["reset", "-q", "key.txt"]);
     // git.protect needs no graph either (review of f063a8b2).
     let bare = dir.join("origin.git");
-    git(
-        &dir,
-        &["init", "-q", "--bare", bare.to_str().expect("utf8")],
-    );
+    test_git::init_with(&bare, "main", &["--bare"]);
     git(
         &repo,
         &["remote", "add", "origin", bare.to_str().expect("utf8")],
@@ -2145,7 +2132,7 @@ const GRAPH_ID: &str = "0192f3a0-0000-7000-8000-00000000a11b";
 fn ref_mode(dir: &Path, repo: &Path) {
     let graph = dir.join("graph-seed");
     fs::create_dir_all(graph.join(".mdkg/design")).expect("seed");
-    git(&graph, &["init", "-q", "-b", "seed"]);
+    test_git::init(&graph, "seed");
     fs::write(
         graph.join(".mdkg/config.json"),
         format!(r#"{{"schema_version":3,"format_version":"0.7","graph_id":"{GRAPH_ID}"}}"#),
@@ -2310,10 +2297,7 @@ fn an_agents_push_to_the_graph_ref_or_a_remote_main_is_refused() {
     ref_mode(&dir.0, &repo);
     mdkg_run::install::hook_files::git_install(&repo, env!("CARGO_BIN_EXE_mdkg")).expect("install");
     let bare = dir.0.join("origin.git");
-    git(
-        &dir.0,
-        &["init", "-q", "--bare", bare.to_str().expect("utf8")],
-    );
+    test_git::init_with(&bare, "main", &["--bare"]);
     git(
         &repo,
         &["remote", "add", "origin", bare.to_str().expect("utf8")],
@@ -2347,6 +2331,15 @@ fn an_agents_push_to_the_graph_ref_or_a_remote_main_is_refused() {
             "{spec}: {err}"
         );
     }
+    git(&repo, &["branch", "-m", "mdkg-graph", "mdkg-sync"]);
+    git(&repo, &["config", "mdkg.graph.ref", "mdkg-sync"]);
+    git(
+        &repo,
+        &["config", &format!("mdkg.graph.{GRAPH_ID}.ref"), "mdkg-sync"],
+    );
+    let (code, err) = push("HEAD:mdkg-sync");
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("protected branch mdkg-sync"), "{err}");
     let (code, err) = push("HEAD:feature");
     assert_eq!(code, 0, "{err}");
 }
@@ -2359,10 +2352,7 @@ fn checkout_mode_protects_the_configured_main_ref() {
     let (dir, repo) = repo();
     mdkg_run::install::hook_files::git_install(&repo, env!("CARGO_BIN_EXE_mdkg")).expect("install");
     let bare = dir.0.join("origin.git");
-    git(
-        &dir.0,
-        &["init", "-q", "--bare", bare.to_str().expect("utf8")],
-    );
+    test_git::init_with(&bare, "main", &["--bare"]);
     git(
         &repo,
         &["remote", "add", "origin", bare.to_str().expect("utf8")],
@@ -2532,10 +2522,7 @@ fn git_hooks_refuse_a_credential_in_a_commit_or_a_push() {
     let (dir, repo) = repo();
     mdkg_run::install::hook_files::git_install(&repo, env!("CARGO_BIN_EXE_mdkg")).expect("install");
     let bare = dir.0.join("origin.git");
-    git(
-        &dir.0,
-        &["init", "-q", "--bare", bare.to_str().expect("utf8")],
-    );
+    test_git::init_with(&bare, "main", &["--bare"]);
     git(
         &repo,
         &["remote", "add", "origin", bare.to_str().expect("utf8")],
@@ -2635,10 +2622,7 @@ fn git_hooks_check_a_staged_link_by_its_own_path_and_refuse_moving_a_tag() {
     let (code, err) = git_as(&repo, Some("agent-a"), &["commit", "-qm", "link"]);
     assert_eq!(code, 0, "{err}");
     let bare = dir.0.join("origin.git");
-    git(
-        &dir.0,
-        &["init", "-q", "--bare", bare.to_str().expect("utf8")],
-    );
+    test_git::init_with(&bare, "main", &["--bare"]);
     git(
         &repo,
         &["remote", "add", "origin", bare.to_str().expect("utf8")],
@@ -2657,6 +2641,9 @@ fn git_hooks_check_a_staged_link_by_its_own_path_and_refuse_moving_a_tag() {
     assert!(err.contains("force push"), "{err}");
 }
 
+// Keep fixture scratch space available while clearing every actor marker.
+const CLEAN_HOOK_ENV: &str = r#"env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}""#;
+
 /// pre-push decides the actor from the worktree: a push of main from a
 /// lane's worktree is refused however the shell hides it (`env -i`,
 /// `git -C` from elsewhere, `builtin cd`, a `git` function), and a person
@@ -2667,10 +2654,7 @@ fn pre_push_refuses_a_lanes_push_of_main_whatever_its_environment() {
     let (dir, repo) = repo();
     mdkg_run::install::hook_files::git_install(&repo, env!("CARGO_BIN_EXE_mdkg")).expect("install");
     let bare = dir.0.join("origin.git");
-    git(
-        &dir.0,
-        &["init", "-q", "--bare", bare.to_str().expect("utf8")],
-    );
+    test_git::init_with(&bare, "main", &["--bare"]);
     git(
         &repo,
         &["remote", "add", "origin", bare.to_str().expect("utf8")],
@@ -2679,23 +2663,20 @@ fn pre_push_refuses_a_lanes_push_of_main_whatever_its_environment() {
     let r = repo.to_str().expect("utf8");
     let push = "git push -q origin work:main";
     for (how, script) in [
-        (
-            "env -i",
-            format!("cd '{r}' && env -i PATH=\"$PATH\" {push}"),
-        ),
+        ("env -i", format!("cd '{r}' && {CLEAN_HOOK_ENV} {push}")),
         (
             "git -C",
-            format!("env -i PATH=\"$PATH\" git -C '{r}' push -q origin work:main"),
+            format!("{CLEAN_HOOK_ENV} git -C '{r}' push -q origin work:main"),
         ),
         (
             "builtin cd",
-            format!("cd / && builtin cd '{r}' && env -i PATH=\"$PATH\" {push}"),
+            format!("cd / && builtin cd '{r}' && {CLEAN_HOOK_ENV} {push}"),
         ),
         (
             "a git function",
             // `env` execs the git binary, so the function never recurses
             // (GNU env can't run `command`, a shell builtin).
-            format!("git() {{ env -i PATH=\"$PATH\" git \"$@\"; }}; cd '{r}' && {push}"),
+            format!("git() {{ {CLEAN_HOOK_ENV} git \"$@\"; }}; cd '{r}' && {push}"),
         ),
         ("a person's shell", format!("cd '{r}' && {push}")),
     ] {
@@ -2726,10 +2707,7 @@ fn git_hooks_fail_closed_when_the_worktrees_identity_cant_be_read() {
     let (dir, repo) = repo();
     mdkg_run::install::hook_files::git_install(&repo, env!("CARGO_BIN_EXE_mdkg")).expect("install");
     let bare = dir.0.join("origin.git");
-    git(
-        &dir.0,
-        &["init", "-q", "--bare", bare.to_str().expect("utf8")],
-    );
+    test_git::init_with(&bare, "main", &["--bare"]);
     git(
         &repo,
         &["remote", "add", "origin", bare.to_str().expect("utf8")],
@@ -2792,10 +2770,7 @@ fn a_push_from_inside_a_live_turn_is_its_agents_wherever_it_runs() {
     let (dir, repo) = repo();
     mdkg_run::install::hook_files::git_install(&repo, env!("CARGO_BIN_EXE_mdkg")).expect("install");
     let bare = dir.0.join("origin.git");
-    git(
-        &dir.0,
-        &["init", "-q", "--bare", bare.to_str().expect("utf8")],
-    );
+    test_git::init_with(&bare, "main", &["--bare"]);
     git(
         &repo,
         &["remote", "add", "origin", bare.to_str().expect("utf8")],
@@ -2814,7 +2789,7 @@ fn a_push_from_inside_a_live_turn_is_its_agents_wherever_it_runs() {
     )
     .expect("live turn");
     let script = format!(
-        "cd / && env -i PATH=\"$PATH\" git -C '{}' push -q origin work:main",
+        "cd / && {CLEAN_HOOK_ENV} git -C '{}' push -q origin work:main",
         repo.display()
     );
     let run = |mark: &str| {
@@ -2869,10 +2844,7 @@ fn a_push_from_a_bare_repository_inside_a_live_turn_is_refused() {
             bare.to_str().expect("utf8"),
         ],
     );
-    git(
-        &dir.0,
-        &["init", "-q", "--bare", target.to_str().expect("utf8")],
-    );
+    test_git::init_with(&target, "main", &["--bare"]);
     git(
         &bare,
         &["config", "core.hooksPath", ours.to_str().expect("utf8")],
@@ -2890,7 +2862,7 @@ fn a_push_from_a_bare_repository_inside_a_live_turn_is_refused() {
     )
     .expect("live turn");
     let script = format!(
-        "env -i PATH=\"$PATH\" git -C '{}' push -q '{}' work:main",
+        "{CLEAN_HOOK_ENV} git -C '{}' push -q '{}' work:main",
         bare.display(),
         target.display()
     );
@@ -2971,7 +2943,7 @@ fn install_and_undo_git_hooks_keep_an_existing_hooks_path() {
     let (dir, _) = repo();
     let repo = dir.0.join("fresh-git");
     fs::create_dir(&repo).expect("fresh project");
-    git(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     let home = dir.0.join("home");
     fs::create_dir_all(&home).expect("home");
     let run = |args: &[&str]| {
@@ -3291,7 +3263,7 @@ fn a_plain_install_refreshes_an_old_git_hook() {
     let (dir, _) = repo();
     let repo = dir.0.join("fresh-git");
     fs::create_dir(&repo).expect("fresh project");
-    git(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     let home = dir.0.join("home");
     fs::create_dir_all(&home).expect("home");
     let run = |args: &[&str]| {
@@ -3444,7 +3416,7 @@ fn git_hooks_install_follows_the_hooks_path_git_uses() {
         let (code, _, err) = gitc(&["commit", "-qm", "person"]);
         assert_eq!(code, 0, "{err}");
     };
-    assert_eq!(gitc(&["init", "-q", "-b", "main"]).0, 0);
+    test_git::init(&repo, "main");
     assert_eq!(run(&["init", "--work", "local"])["ok"], true);
     assert_eq!(gitc(&["add", "."]).0, 0);
     assert_eq!(gitc(&["commit", "-q", "--no-verify", "-m", "local"]).0, 0);
@@ -3781,10 +3753,7 @@ fn an_agents_shell_commit_or_push_of_a_credential_is_refused_on_each_harness() {
     let (dir, repo) = repo();
     configure_codex_actor(&repo, "agent-a");
     let bare = dir.0.join("origin.git");
-    git(
-        &dir.0,
-        &["init", "-q", "--bare", bare.to_str().expect("utf8")],
-    );
+    test_git::init_with(&bare, "main", &["--bare"]);
     git(
         &repo,
         &["remote", "add", "origin", bare.to_str().expect("utf8")],
@@ -4285,7 +4254,7 @@ fn task_fresh_refuses_an_edit_to_a_local_work_node_claimed_in_the_turn() {
     let (dir, _) = repo();
     let repo = dir.0.join("local-work");
     fs::create_dir(&repo).expect("fresh project");
-    git(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     mdkg(&repo, "installer", &["init", "--work", "local"]);
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "local project"]);
@@ -4338,3 +4307,6 @@ fn task_fresh_refuses_an_edit_to_a_local_work_node_claimed_in_the_turn() {
     let out = ask();
     assert!(!out.contains("claimed in this turn"), "{out}");
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

@@ -353,7 +353,7 @@ fn launcher_git() -> std::process::Command {
 /// The launcher never runs from a checkout of main: main changes only
 /// through a reviewed merge, and under the launcher's pins mdkg commits
 /// nothing onto it. Its root is a worktree on its own branch
-/// (`.worktrees/graph` on `mdkg-graph`), which reaches main through a pull
+/// (`.worktrees/graph` on a graph branch), which reaches main through a pull
 /// request (orchestrator, 2026-10-22). Read as a full ref, so a tag named
 /// main can't hide it, and in any case where the disk ignores case.
 ///
@@ -413,7 +413,7 @@ fn refuse_main_root(repo: &Repo) -> Result<(), GraphError> {
             )
             .with_hint(format!(
                 "run it from the graph worktree: `git -C {top} worktree add .worktrees/graph -b \
-                 mdkg-graph {main}` once, then `{BIN} --root {top}/.worktrees/graph{sub} agents up \
+                 mdkg-sync {main}` once, then `{BIN} --root {top}/.worktrees/graph{sub} agents up \
                  …`",
                 top = repo.top.display(),
                 sub = match repo.prefix.trim_end_matches('/') {
@@ -596,14 +596,6 @@ fn give_worktree(
     Ok(())
 }
 
-/// A prepared agent's mail client and turn options. New state is saved only
-/// under admission; existing state is replaced under the actual turn lease.
-#[derive(Debug)]
-pub struct Watched {
-    pub mail: CliMail,
-    pub opts: TurnOptions,
-}
-
 /// Read-only preparation, captured once before any selected agent is written.
 #[derive(Debug)]
 pub struct WatchPlan {
@@ -614,6 +606,18 @@ pub struct WatchPlan {
     existing: Option<state::AgentState>,
     pub agent: state::AgentState,
     opts: TurnOptions,
+}
+
+impl WatchPlan {
+    pub(crate) fn mail(&self) -> CliMail {
+        cli_mail(
+            crate::program::this_binary(),
+            self.host.receipts,
+            &self.repo.root,
+            self.launcher.clone(),
+            &self.opts,
+        )
+    }
 }
 
 /// Plans `a`'s watch in the graph at `root` without writing anything: the
@@ -727,12 +731,12 @@ pub fn prepare_worktree(
 }
 
 /// Applies a plan: its worktree made, a new agent's state saved when
-/// `create` (or a dry run's shown), and its mail client and turn options.
+/// `create` (or a dry run's shown), and its turn options.
 pub fn apply_watch(
     mut plan: WatchPlan,
     a: &AgentArgs,
     create: bool,
-) -> Result<Watched, GraphError> {
+) -> Result<TurnOptions, GraphError> {
     let new = plan.existing.is_none();
     if mdkg_session::state::load(&plan.dir, &a.agent).map_err(graph_error)? != plan.existing
         || (new && !create && !a.dry_run)
@@ -749,14 +753,7 @@ pub fn apply_watch(
     if new && !a.dry_run {
         state::save(&plan.dir, &plan.agent).map_err(graph_error)?;
     }
-    let mail = cli_mail(
-        crate::program::this_binary(),
-        plan.host.receipts,
-        &plan.repo.root,
-        plan.launcher,
-        &plan.opts,
-    );
-    let opts = TurnOptions {
+    Ok(TurnOptions {
         flags: if a.definition || (new && a.dry_run) {
             SpecFlags {
                 definition: Some(plan.agent.spec),
@@ -769,8 +766,7 @@ pub fn apply_watch(
             }
         },
         ..plan.opts
-    };
-    Ok(Watched { mail, opts })
+    })
 }
 
 /// Refuses a git variable inherited from the caller (a git hook exports
@@ -874,7 +870,7 @@ mod tests {
                 .expect("git");
             assert!(out.status.success(), "{args:?}: {out:?}");
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&dir, "main");
         std::fs::write(
             dir.join(".mdkg/config.json"),
             "{\"schema_version\": 3, \"format_version\": \"0.7\"}\n",

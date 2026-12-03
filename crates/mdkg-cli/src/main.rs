@@ -55,6 +55,7 @@ mod queue;
 mod read;
 mod refs_foreign;
 mod registry;
+mod remote;
 mod req;
 mod review;
 mod run;
@@ -84,9 +85,11 @@ struct Cli {
     /// Act as this actor in coordination commands.
     ///
     /// The CLI defaults to $MDKG_ACTOR, then the worktree's folder name.
-    /// With no named actor, `mdkg mcp` uses launcher worktree identity and
-    /// has no folder-name fallback. In an ordinary checkout, pass `--as`
-    /// or set $MDKG_ACTOR for MCP tools that need an actor.
+    /// Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent
+    /// whose saved location or committed definition is its folder, then
+    /// the worktree pattern's name, else none: it has no folder-name
+    /// fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR
+    /// for MCP tools that need an actor.
     #[arg(
         long = "as",
         global = true,
@@ -112,17 +115,18 @@ struct Cli {
     /// The store is never created, upgraded, recovered or checkpointed.
     /// Eligible commands are `status`, `agents status`, `holds --actor`,
     /// `show`, `list`, `search`, `goal next`, `context show`, `entry standing`,
-    /// `main contains`, `main receipt`, `main wave --dry-run`, and
-    /// `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`
-    /// and `msg thread`. Other commands are refused with `store.read_only`
+    /// `orient`, `handover --dry-run`, `store verify`, `main contains`,
+    /// `main receipt`, `main wave --dry-run`,
+    /// `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`,
+    /// `msg thread` and `events wait`. Other commands are refused with `store.read_only`
     /// (exit 1).
     ///
     /// Status observations, graph index updates and mail read marks are
     /// skipped.
     ///
-    /// A coordinator read that would need to create SQLite's `-wal` or
-    /// `-shm` files can fail with `store.read_would_create` (exit 1). This
-    /// can happen with `status`, `goal next` and mail reads on a quiet repo.
+    /// A strict read of an idle WAL coordinator with neither `-wal` nor
+    /// `-shm` returns no snapshot with `store.read_idle_wal`. A wait
+    /// returns an empty observation. Commands that require a snapshot exit 1.
     /// In that case `show`, `list` and `search` skip the coordinator with
     /// a `store.read_only` warning and omit leases and states.
     #[arg(long = "read-only", global = true, help_heading = "Global options")]
@@ -414,7 +418,7 @@ enum Command {
     /// Change where work definitions live.
     #[command(subcommand)]
     Work(work::WorkCommand),
-    /// Edit a node's body when the graph lives on the graph ref.
+    /// Edit and save node bodies in checkout and graph-ref mode.
     #[command(subcommand, after_help = examples!("node edit <id>", "node save <id>"))]
     Node(coord::node_edit::NodeCommand),
     /// Inspect configuration layers and their sources.
@@ -428,6 +432,19 @@ enum Command {
     /// budget.
     #[command(after_help = examples!("pack <id>"))]
     Pack(Box<pack::PackArgs>),
+    /// Publish checkpoints and mail the next orchestrator a dated start pack.
+    Handover(Box<pack::HandoverArgs>),
+    /// Read the handover pack, or render current context and work.
+    ///
+    /// The recipient's saved pack needs no coordinator read. With --live, with
+    /// --goal, or before the first handover, orient reads current data. The
+    /// schema, records, and graph and pack caches stay unchanged. By default,
+    /// SQLite may create an empty -wal file and a -shm index on an idle WAL store.
+    ///
+    /// --read-only creates no files. If a required side file is missing, live
+    /// coordination sources show as unavailable (store.read_idle_wal).
+    /// A live connection holding both files open permits the full read.
+    Orient(pack::OrientArgs),
     /// List the graph's refs into other graphs and, given a map of graph
     /// ids to repositories, check that each names a node there.
     #[command(after_help = examples!("refs --foreign", "refs --foreign --map graphs.json --json"))]
@@ -448,13 +465,19 @@ enum Command {
         /// Report only on files changed since the branch left main.
         #[arg(long)]
         changed_only: bool,
+        /// Report historical task files matching the approved baseline as warnings.
+        #[arg(long)]
+        legacy: bool,
+        /// Print the shrink-only EARS baseline for this full starting commit ID.
+        #[arg(long, value_name = "COMMIT", conflicts_with_all = ["legacy", "changed_only"])]
+        emit_baseline: Option<String>,
     },
     /// Create a node.
     ///
     /// In a 0.7 graph its id is minted (`<type>-<uuidv7>`); in a 0.6.0 graph
     /// the shared coordinator numbers it.
     #[command(after_help = examples!(
-        "new task Fix the login timeout --status todo",
+        "new task Fix the login timeout",
         "new task \"Add retries\" --parent <goal-id> --priority 2 --json",
         "new task \"Add retries\" --status todo --body-file task.md"
     ))]
@@ -872,7 +895,7 @@ enum Command {
     /// guard.toml at the repository root names the checks and the folder
     /// of their baselines: spawn-allowlist, one-spawner, timer-allowlist,
     /// cli-op-modules, not-moved, process-table, git-spawn-budgets, layers,
-    /// file-size, clippy-lints, negative-kill, test-hygiene, interim,
+    /// file-size, script-files, clippy-lints, negative-kill, test-hygiene, interim,
     /// clippy-expect and deny-exceptions. Exit codes: 0 no violations; 2 a violation
     /// (guard.violation); 3 no guard.toml (guard.config_missing); 1 invalid
     /// configuration or input; 4 the sources can't be read.
@@ -911,9 +934,15 @@ enum Command {
     #[command(subcommand, after_help = examples!("source status", "source diff <node>"))]
     Source(source::SourceCommand),
     /// Print the JSON Schema of a command's output.
-    #[command(after_help = examples!("schema", "schema next"))]
+    ///
+    /// Run mdkg schema without a name to list schema IDs such as mdkg.msg.send.v1.
+    /// To print one schema, supply the command name, joining subcommands with
+    /// dots (msg.send for msg send).
+    ///
+    /// The listed room.* schemas belong to the deprecated room alias. Use channel and its channel.* schemas instead.
+    #[command(after_help = examples!("schema msg.send", "schema agents.status"))]
     Schema {
-        /// Command name (default: list them).
+        /// Command name in dotted form for subcommands (default: list schema IDs).
         command: Option<String>,
         /// Write every schema into this folder instead.
         #[arg(long)]
@@ -942,6 +971,8 @@ impl Command {
             Command::Work(c) => c.name(),
             Command::Config(c) => c.name(),
             Command::Context(c) => c.name(),
+            Command::Handover(_) => "handover",
+            Command::Orient(_) => "orient",
             Command::Pack(_) => "pack",
             Command::Validate { .. } => "validate",
             Command::Refs(_) => "refs",
@@ -1011,6 +1042,8 @@ impl Command {
             Command::Work(c) => c.json(),
             Command::Config(c) => c.json(),
             Command::Context(c) => c.json(),
+            Command::Handover(a) => a.json,
+            Command::Orient(a) => a.json,
             Command::Pack(a) => a.json,
             Command::Refs(a) => a.json,
             Command::Show { json, .. }
@@ -1160,6 +1193,9 @@ fn run(cli: Cli, root: &Path, gate: Option<mdkg_api::graph_ref::Authority>) -> u
         }
         Command::Index(_) => unreachable!("index runs through the registry's dispatcher"),
         Command::Graph(_) => unreachable!("graph runs through the registry's dispatcher"),
+        Command::Handover(_) | Command::Orient(_) => {
+            unreachable!("handover and orient run through the registry")
+        }
         Command::Pack(_) => unreachable!("pack runs through the registry's dispatcher"),
         Command::Refs(a) => refs_foreign::run(root, &a),
         Command::Validate { .. } => unreachable!("validate runs through the registry's dispatcher"),
@@ -1181,7 +1217,11 @@ fn run(cli: Cli, root: &Path, gate: Option<mdkg_api::graph_ref::Authority>) -> u
         | Command::Abandon { .. } => {
             unreachable!("moved coordination operations run through the registry's dispatcher")
         }
-        Command::Mcp => mcp::serve(root, actor, gate),
+        Command::Mcp => mcp::serve(
+            root,
+            mdkg_ops::caller::named(actor.as_deref(), caller().actor.as_deref()),
+            gate,
+        ),
         Command::Entry(_) => unreachable!("entry runs through the registry's dispatcher"),
         Command::Req(_) => unreachable!("req list runs through the registry's dispatcher"),
         Command::Review(_) => unreachable!("review runs through the registry's dispatcher"),
@@ -1373,23 +1413,6 @@ fn command_named(args: &[OsString]) -> &'static str {
     }
 }
 
-/// Help or `--version` text, built with the name `mdkg`, as the binary is
-/// invoked: the version line, the usage lines, the examples and any
-/// `` `mdkg …` `` in the prose.
-fn localize_help(text: &str) -> String {
-    let bin = BIN.as_str();
-    let text = mdkg_format::program::localize(text);
-    let mut out = String::new();
-    for line in text.split_inclusive('\n') {
-        let named = ["Usage: ", "  ", ""].iter().find_map(|lead| {
-            let tail = line.strip_prefix(lead)?.strip_prefix("mdkg ")?;
-            Some(format!("{lead}{bin} {tail}"))
-        });
-        out.push_str(named.as_deref().unwrap_or(line));
-    }
-    out
-}
-
 /// The traceparent this command's records carry: the flag, else a valid
 /// `$TRACEPARENT`, except that a long-running process (a server, a
 /// continuous supervisor, a watch) takes only the flag, so a variable
@@ -1447,7 +1470,7 @@ fn main() -> ExitCode {
             if BIN == mdkg_format::program::DEFAULT {
                 e.print().ok();
             } else {
-                print!("{}", localize_help(&e.render().to_string()));
+                print!("{}", output::localize_help(&e.render().to_string()));
             }
             return ExitCode::SUCCESS;
         }
@@ -1468,7 +1491,7 @@ fn main() -> ExitCode {
     // `--read-only` is an allowlist (#17282): only these reads run under it,
     // so no other command, server or subprocess can write the store, the
     // graph or git with the flag set.
-    cli.read_only |= dispatch::wave_preview(&cli.command);
+    cli.read_only |= dispatch::strict_preview_or_read(&cli.command);
     if cli.read_only && !dispatch::read_only_allowed(&cli.command) {
         let d = Diagnostic::error(
             Code::StoreReadOnly,
@@ -1521,6 +1544,12 @@ fn main() -> ExitCode {
         return ExitCode::from(merge_driver::run(a));
     }
     mdkg_api::host::set_store_policy(cli.allow_store_upgrade, cli.read_only);
+    if matches!(
+        &cli.command,
+        Command::Store(backup::StoreCommand::Snapshot { .. })
+    ) {
+        mdkg_api::host::allow_single_op_cli_capture();
+    }
     if let Command::Schema { command, out } = &cli.command {
         return ExitCode::from(schema::run(command.as_deref(), out.as_deref()));
     }
@@ -1538,7 +1567,11 @@ fn main() -> ExitCode {
     }
     // serve's commands that need no graph run here; the rest go on.
     if let Command::Serve(c) = &cli.command
-        && let Some(exit) = serve_cli::early(cli.root.as_deref(), c)
+        && let Some(exit) = serve_cli::early(
+            cli.root.as_deref(),
+            cli.actor.clone().or_else(|| caller().actor.clone()),
+            c,
+        )
     {
         return ExitCode::from(exit);
     }
@@ -1552,6 +1585,21 @@ fn main() -> ExitCode {
     // Resolve `..` and symlinks, so node paths come out relative to the
     // root however it was spelled.
     let root = std::fs::canonicalize(&root).unwrap_or(root);
+    // A routed checkout (REACH1) sends its graph operations to its graph's
+    // store on another machine, before anything here reads its graph or
+    // store; a reach config that can't be read refuses ([`remote::route`]).
+    match remote::route(&cli, &matches, &root) {
+        Ok(None) => {}
+        Ok(Some(route)) => return ExitCode::from(remote::run(cli, &matches, &root, route)),
+        Err(e) => {
+            return early_failure(
+                cli.command.name(),
+                cli.command.json(),
+                *e.diagnostic,
+                e.kind.exit_code(),
+            );
+        }
+    }
     // Topology discovery below already uses --attr-source. Diagnose an old
     // Git before that discovery, including for install --undo.
     if matches!(cli.command, Command::Install { .. })
@@ -1612,12 +1660,17 @@ fn main() -> ExitCode {
         &cli.command,
         Command::Config(_)
             | Command::Context(
-                context::ContextCommand::Pin { .. } | context::ContextCommand::Unpin { .. }
+                context::ContextCommand::Pin { .. }
+                    | context::ContextCommand::Unpin { .. }
+                    | context::ContextCommand::Render { .. }
             )
             | Command::Agents(agents::AgentsCommand::List { .. })
             | Command::Doctor(_)
             | Command::Guard(_)
             | Command::Init(_)
+            | Command::Store(
+                backup::StoreCommand::Snapshot { .. } | backup::StoreCommand::Verify { .. }
+            )
             | Command::Verify {
                 bundle: Some(_),
                 ..
@@ -1651,6 +1704,7 @@ fn main() -> ExitCode {
             Command::Agents(_) => agents::run_moved(op, &matches, global),
             Command::Verify { .. } => verify::run_moved(op, &matches, global),
             Command::Guard(_) => guard::run_moved(op, &matches, global),
+            Command::Store(_) => backup::run_moved(op, &matches, global),
             Command::Init(a) => init::run_moved(op, a, global),
             Command::Install(a) => run::run_moved(op, a, global),
             _ => doctor::run_moved(op, &matches, global),
@@ -1661,6 +1715,8 @@ fn main() -> ExitCode {
     // repository top, even from a subfolder, and an explicit --root must name
     // a registered graph (#7928). Install and migrate read the checkout's
     // prospective config, as before.
+    let stdio =
+        matches!(&cli.command, Command::Serve(serve_cli::ServeCommand::Serve(a)) if a.stdio);
     let ref_top = if matches!(&cli.command, Command::Install { .. } | Command::Migrate(_)) {
         None
     } else {
@@ -1675,8 +1731,7 @@ fn main() -> ExitCode {
             RefProbe::Broken(_) if matches!(cli.command, Command::Mcp) => None,
             // Ref mode may be configured: no checkout copy stands in.
             RefProbe::Broken(e) => {
-                let exit = e.exit_code();
-                return early_failure(cli.command.name(), cli.command.json(), *e.diagnostic, exit);
+                return serve_cli::startup_failure(&cli.command, e);
             }
         }
     };
@@ -1708,8 +1763,7 @@ fn main() -> ExitCode {
             Ok(Some(state)) => graph_repair::status_gate(&root, cli.command.name(), &state),
             Ok(None) => (),
             Err(e) => {
-                let exit = e.exit_code();
-                return early_failure(cli.command.name(), cli.command.json(), *e.diagnostic, exit);
+                return serve_cli::startup_failure(&cli.command, e);
             }
         }
     }
@@ -1720,14 +1774,15 @@ fn main() -> ExitCode {
     // Coordination commands (leases and mail) read only the committed
     // config, so a broken agent definition never refuses them (#15433,
     // #15706); every other command reads the whole authority.
-    let coordination = matches!(
-        &cli.command,
-        Command::Claim { .. }
-            | Command::Renew { .. }
-            | Command::Release { .. }
-            | Command::Lease(_)
-            | Command::Msg(_)
-    );
+    let coordination = stdio
+        || matches!(
+            &cli.command,
+            Command::Claim { .. }
+                | Command::Renew { .. }
+                | Command::Release { .. }
+                | Command::Lease(_)
+                | Command::Msg(_)
+        );
     // A root graph registered in a folder ref mode doesn't read is named
     // before the gate reads that folder (#16095, Terra #16224). An MCP
     // server still starts, with no gate read (that folder may hold no
@@ -1740,8 +1795,7 @@ fn main() -> ExitCode {
             mcp_unbound = true;
             mcp::UNBOUND.set(*e.diagnostic).ok();
         } else {
-            let exit = e.exit_code();
-            return early_failure(cli.command.name(), cli.command.json(), *e.diagnostic, exit);
+            return serve_cli::startup_failure(&cli.command, e);
         }
     }
     let gate = if ref_top.is_some() && !mcp_unbound {
@@ -1754,8 +1808,7 @@ fn main() -> ExitCode {
             Ok(authority) => Some(authority),
             Err(e) => {
                 let e = run::graph_error(e);
-                let exit = e.exit_code();
-                return early_failure(cli.command.name(), cli.command.json(), *e.diagnostic, exit);
+                return serve_cli::startup_failure(&cli.command, e);
             }
         }
     } else {
@@ -1776,21 +1829,7 @@ fn main() -> ExitCode {
     // dispatched with the checkout, after the bind below has refreshed the
     // cache and replayed any pending intent as it does for every command.
     let checkout = root.clone();
-    let skips_binding = matches!(
-        &cli.command,
-        Command::Install { .. }
-            | Command::Msg(msg::MsgCommand::List(_))
-            | Command::Mcp
-            | Command::Serve(_)
-            | Command::Agents(_)
-            | Command::Migrate(_)
-            | Command::Store(_)
-            | Command::Auth(_)
-            | Command::Version { .. }
-            | Command::Schema { .. }
-            | Command::Refs(_)
-    ) || dispatch::skips_graph_cache_preparation(&cli.command);
-    let root = if skips_binding {
+    let root = if dispatch::skips_binding(&cli.command) {
         root
     } else {
         // A `--read-only` read writes nothing in the clone: no refresh, no
@@ -1809,8 +1848,7 @@ fn main() -> ExitCode {
             Ok(Some(cache)) => cache,
             Ok(None) => root,
             Err(e) => {
-                let exit = e.exit_code();
-                return early_failure(cli.command.name(), cli.command.json(), *e.diagnostic, exit);
+                return serve_cli::startup_failure(&cli.command, e);
             }
         }
     };
@@ -1840,7 +1878,10 @@ fn main() -> ExitCode {
             &root,
             mdkg_api::setup::entry_limit(&config_cmd::caller_env()),
         ));
-        return early_failure(cli.command.name(), cli.command.json(), d, 1);
+        return serve_cli::startup_failure(
+            &cli.command,
+            mdkg_api::GraphError::new(mdkg_api::ErrorKind::Usage, d),
+        );
     }
     // A config this build can't read (a newer `schema_version` or format)
     // is refused here, before any command writes a store, a record, a
@@ -1860,19 +1901,15 @@ fn main() -> ExitCode {
         _ => config::check_version(&root),
     };
     if let Err(e) = checked {
-        let exit = e.exit_code();
-        return early_failure(cli.command.name(), cli.command.json(), *e.diagnostic, exit);
+        return serve_cli::startup_failure(&cli.command, e);
     }
     // Nobody acts as a human, a role or a turn, in any command:
     // the actor is resolved as every command resolves it (`--as`, then
     // `$MDKG_ACTOR`, then the worktree's folder name) and checked once.
     // As `Repo::actor` resolves it (coord::named_actor): a blank `--as`
     // hides `$MDKG_ACTOR`.
-    let named = cli
-        .actor
-        .clone()
-        .or_else(|| caller().actor.clone())
-        .filter(|a| !a.trim().is_empty());
+    let named =
+        mdkg_ops::caller::named(cli.actor.as_deref(), caller().actor.as_deref()).map(|(a, _)| a);
     // A named actor is used as named; only the default needs the worktree,
     // so a named one costs no git checks here ([`dispatch::actor`]).
     let mcp = matches!(cli.command, Command::Mcp);
@@ -1983,71 +2020,84 @@ fn main() -> ExitCode {
             json: cli.command.json(),
             options: dispatch::options(mdkg_api::Upgrade::for_this_process(), cli.read_only),
         };
-        return ExitCode::from(match cli.command {
-            Command::Agents(_) => agents::run_moved(op, &matches, global),
-            Command::Install(a) => run::run_moved(op, &a, global),
-            Command::Msg(m) => {
-                msg::moved::run_moved(op, msg::moved::Moved::Msg(Box::new(m)), global)
-            }
-            Command::Channel(r) => {
-                msg::moved::run_moved(op, msg::moved::Moved::Channel(r, false), global)
-            }
-            Command::Room(r) => {
-                msg::moved::run_moved(op, msg::moved::Moved::Channel(r, true), global)
-            }
-            Command::Update { .. }
-            | Command::Done { .. }
-            | Command::New(_)
-            | Command::Batch { .. }
-            | Command::Format { .. }
-            | Command::Retype { .. }
-            | Command::Next { .. }
-            | Command::Goal(_) => write::run_moved(op, &matches, global),
-            Command::Status { .. }
-            | Command::Lease(_)
-            | Command::Claim { .. }
-            | Command::Holds { .. }
-            | Command::Renew { .. }
-            | Command::Release { .. }
-            | Command::Sync { .. }
-            | Command::Abandon { .. } => coord::run_moved(op, &matches, global),
-            Command::Migrate(_) => dispatch::run_decoded(op, &matches, global, migrate_cli::print),
-            Command::Work(_) => dispatch::run_decoded(op, &matches, global, work::print_localize),
-            Command::Graph(_) => graph::run_moved(op, &matches, global),
-            Command::Scratch(_) => scratch::run_moved(op, &matches, global),
-            Command::Main(m) => code_main::run_moved(op, &matches, global, &m),
-            Command::Session(s) => session::run_moved(op, &matches, global, &s),
-            Command::Queue(q) => queue::run_moved(op, &matches, global, &q),
-            Command::Events(e) => events::run_moved(op, &matches, global, &e),
-            Command::Index(c) => derived::run_moved(op, &matches, global, &c),
-            Command::Export { .. } => export::run_moved(op, &matches, global),
-            Command::Anchor { .. } => anchor::run_moved(op, &matches, global),
-            Command::List { .. } => read::run_list(op, &matches, global),
-            Command::Show { .. } => read::run_show(op, &matches, global),
-            Command::Search(_) => search::run_moved(op, &matches, global),
-            Command::Pack(_) => pack::run_moved(op, &matches, global),
-            Command::Req(_) => req::run_moved(op, &matches, global),
-            Command::Validate {
-                quiet, warnings, ..
-            } => {
-                let shown = if quiet {
-                    read::Warnings::None
-                } else if warnings {
-                    read::Warnings::All
-                } else {
-                    read::Warnings::Summary
-                };
-                read::run_moved_validate(op, &matches, global, shown)
-            }
-            Command::Verify { .. } => verify::run_moved(op, &matches, global),
-            Command::Store(_) => backup::run_moved(op, &matches, global),
-            Command::Source(_) => source::run_moved(op, &matches, global),
-            Command::Skills(s) => skills::run_moved(op, &matches, global, &s),
-            Command::Context(c) => context::run_moved(op, &matches, global, &c),
-            Command::Entry(c) => entry::run_moved(op, &matches, global, &c),
-            Command::Node(n) => coord::node_edit::run_moved(op, global, &n),
-            _ => dispatch::run(op, &matches, global),
-        });
+        return ExitCode::from(run_moved(cli.command, op, &matches, global));
     }
     ExitCode::from(run(cli, &root, gate))
 }
+
+/// Runs `command`, which `op` names, through its family's dispatch: main's
+/// in-process run, and a routed checkout's ([`remote::run`]).
+pub(crate) fn run_moved(
+    command: Command,
+    op: &'static mdkg_api::OpSpec,
+    matches: &clap::ArgMatches,
+    global: dispatch::Global<'_>,
+) -> u8 {
+    match command {
+        Command::Agents(_) => agents::run_moved(op, matches, global),
+        Command::Install(a) => run::run_moved(op, &a, global),
+        Command::Msg(m) => msg::moved::run_moved(op, msg::moved::Moved::Msg(Box::new(m)), global),
+        Command::Channel(r) => {
+            msg::moved::run_moved(op, msg::moved::Moved::Channel(r, false), global)
+        }
+        Command::Room(r) => msg::moved::run_moved(op, msg::moved::Moved::Channel(r, true), global),
+        Command::Update { .. }
+        | Command::Done { .. }
+        | Command::New(_)
+        | Command::Batch { .. }
+        | Command::Format { .. }
+        | Command::Retype { .. }
+        | Command::Next { .. }
+        | Command::Goal(_) => write::run_moved(op, matches, global),
+        Command::Status { .. }
+        | Command::Lease(_)
+        | Command::Claim { .. }
+        | Command::Holds { .. }
+        | Command::Renew { .. }
+        | Command::Release { .. }
+        | Command::Sync { .. }
+        | Command::Abandon { .. } => coord::run_moved(op, matches, global),
+        Command::Migrate(_) => dispatch::run_decoded(op, matches, global, migrate_cli::print),
+        Command::Work(_) => dispatch::run_decoded(op, matches, global, work::print_localize),
+        Command::Graph(_) => graph::run_moved(op, matches, global),
+        Command::Scratch(_) => scratch::run_moved(op, matches, global),
+        Command::Main(m) => code_main::run_moved(op, matches, global, &m),
+        Command::Session(s) => session::run_moved(op, matches, global, &s),
+        Command::Queue(q) => queue::run_moved(op, matches, global, &q),
+        Command::Events(e) => events::run_moved(op, matches, global, &e),
+        Command::Index(c) => derived::run_moved(op, matches, global, &c),
+        Command::Export { .. } => export::run_moved(op, matches, global),
+        Command::Anchor { .. } => anchor::run_moved(op, matches, global),
+        Command::List { .. } => read::run_list(op, matches, global),
+        Command::Show { .. } => read::run_show(op, matches, global),
+        Command::Search(_) => search::run_moved(op, matches, global),
+        Command::Handover(_) => pack::handover(op, matches, global),
+        Command::Orient(_) => pack::orient(op, matches, global),
+        Command::Pack(_) => pack::run_moved(op, matches, global),
+        Command::Req(_) => req::run_moved(op, matches, global),
+        Command::Validate {
+            quiet, warnings, ..
+        } => {
+            let shown = if quiet {
+                read::Warnings::None
+            } else if warnings {
+                read::Warnings::All
+            } else {
+                read::Warnings::Summary
+            };
+            read::run_moved_validate(op, matches, global, shown)
+        }
+        Command::Verify { .. } => verify::run_moved(op, matches, global),
+        Command::Store(_) => backup::run_moved(op, matches, global),
+        Command::Source(_) => source::run_moved(op, matches, global),
+        Command::Skills(s) => skills::run_moved(op, matches, global, &s),
+        Command::Context(c) => context::run_moved(op, matches, global, &c),
+        Command::Entry(c) => entry::run_moved(op, matches, global, &c),
+        Command::Node(n) => coord::node_edit::run_moved(op, global, &n),
+        _ => dispatch::run(op, matches, global),
+    }
+}
+
+#[cfg(test)]
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

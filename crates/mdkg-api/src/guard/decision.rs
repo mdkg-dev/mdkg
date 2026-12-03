@@ -36,12 +36,14 @@
 //!   default B);
 //! - `count`: anything else that allows more: a new entry, a raised count,
 //!   ceiling or limit, a new rank, edge, exception or reconcile mark, an
-//!   oversized file's growth, and a guard.toml that disables a check,
+//!   oversized file's growth, and a guard.toml that disables other checks,
 //!   narrows its packages or widens its tests or spawner globs.
+//! - `script-files`: a tracked script path added to its baseline, the check
+//!   disabled, or the baseline removed.
 //!
 //! A bracket naming anything else approves nothing. A line with no bracket
-//! is the form from before GUARDDECISION and approves every kind, as it
-//! did.
+//! approves the original four kinds, unless it begins with the explicit
+//! `script-files` kind followed by a reason.
 
 use std::fmt;
 
@@ -52,10 +54,17 @@ pub(super) enum Kind {
     Split,
     Count,
     Expiry,
+    ScriptFiles,
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Owner, Self::Split, Self::Count, Self::Expiry];
+    const ALL: [Self; 5] = [
+        Self::Owner,
+        Self::Split,
+        Self::Count,
+        Self::Expiry,
+        Self::ScriptFiles,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -63,6 +72,7 @@ impl Kind {
             Self::Split => "split",
             Self::Count => "count",
             Self::Expiry => "expiry",
+            Self::ScriptFiles => "script-files",
         }
     }
 
@@ -120,8 +130,18 @@ fn line_kinds(line: &[u8]) -> Approvals {
     };
     let rest = rest.trim_ascii();
     let Some(tagged) = rest.strip_prefix(b"[") else {
-        let all = Kind::ALL.iter().fold(0, |bits, kind| bits | kind.bit());
-        return Approvals(if rest.is_empty() { 0 } else { all });
+        let kind = Kind::ScriptFiles;
+        if let Some(reason) = rest.strip_prefix(kind.name().as_bytes())
+            && (reason.is_empty() || reason[0].is_ascii_whitespace())
+        {
+            return Approvals(if reason.trim_ascii().is_empty() {
+                0
+            } else {
+                kind.bit()
+            });
+        }
+        let legacy = Kind::Owner.bit() | Kind::Split.bit() | Kind::Count.bit() | Kind::Expiry.bit();
+        return Approvals(if rest.is_empty() { 0 } else { legacy });
     };
     let Some(end) = tagged.iter().position(|&byte| byte == b']') else {
         return Approvals::default();

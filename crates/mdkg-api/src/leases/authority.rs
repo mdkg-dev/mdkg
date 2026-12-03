@@ -448,6 +448,18 @@ fn report_from<T: DeserializeOwned>(
     command: &str,
 ) -> Result<Report<T>, String> {
     let envelope: Value = serde_json::from_slice(out).map_err(|e| format!("not JSON: {e}"))?;
+    envelope_report(&envelope, code, command)
+}
+
+/// Another mdkg's `command` envelope, which it answered with the exit
+/// code `code`, read back into a report: a lease authority's, or the far
+/// side's of a reach transport ([`crate::reach`]). Why it isn't one, when
+/// it isn't.
+pub(crate) fn envelope_report<T: DeserializeOwned>(
+    envelope: &Value,
+    code: i32,
+    command: &str,
+) -> Result<Report<T>, String> {
     let schema = envelope.get("schema").and_then(Value::as_str);
     if schema != Some(format!("mdkg.{command}.v1").as_str()) {
         return Err(format!("schema is {schema:?}"));
@@ -458,14 +470,9 @@ fn report_from<T: DeserializeOwned>(
         .ok_or("no `ok`")?;
     let failure = match code {
         0 => None,
-        1 => Some(ErrorKind::Usage),
-        2 => Some(ErrorKind::Validation),
-        3 => Some(ErrorKind::NotFound),
-        4 => Some(ErrorKind::Failure),
-        5 => Some(ErrorKind::Conflict),
-        6 => Some(ErrorKind::Timeout),
-        7 => Some(ErrorKind::Ambiguous),
-        _ => return Err("an exit code outside 0 to 7".into()),
+        code => {
+            Some(ErrorKind::from_exit_code(code).ok_or("an exit code no mdkg failure kind has")?)
+        }
     };
     if ok != failure.is_none() {
         return Err("`ok` disagrees with the exit code".into());

@@ -1159,7 +1159,7 @@ mod tests {
             assert!(out.status.success(), "{args:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
-        git(&["init", "-q"]);
+        crate::test_git::init(&dir, "main");
         std::fs::write(dir.join("d/a.md"), "a").unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "t"]);

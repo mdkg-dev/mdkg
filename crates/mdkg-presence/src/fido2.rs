@@ -162,7 +162,10 @@ const UNSUPPORTED_HINT: &str = "this build has no FIDO2 support: musl builds can
 const UNSUPPORTED_HINT: &str = "this build has no FIDO2 support: the Linux pip wheels leave FIDO2 \
      out; install mdkg from a gnu release archive, Homebrew or `cargo install mdkg` for FIDO2 person \
      keys, or use a machine-grade file key with --allow-file-key";
-#[cfg(all(feature = "fido2", not(all(target_os = "linux", target_env = "musl"))))]
+#[cfg(all(target_os = "linux", not(target_env = "musl"), feature = "fido2"))]
+const UNSUPPORTED_HINT: &str =
+    "enrol a FIDO2 security key, or use a machine-grade file key with --allow-file-key";
+#[cfg(all(not(target_os = "linux"), feature = "fido2"))]
 const UNSUPPORTED_HINT: &str =
     "enrol a Secure Enclave key (macOS), or a machine-grade file key with --allow-file-key";
 
@@ -1486,6 +1489,28 @@ pub(crate) mod tests {
         for name in ["pip", "release archive", "Homebrew", "cargo install"] {
             assert!(hint.contains(name), "{name}: {hint}");
         }
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "musl"), feature = "fido2"))]
+    #[test]
+    fn linux_fido2_hint_names_available_key_options() {
+        let d = diagnostic(&Fido2Error::Unsupported);
+        let hint = d.hint.as_deref().expect("hint");
+        assert!(hint.contains("FIDO2 security key"), "{hint}");
+        assert!(hint.contains("--allow-file-key"), "{hint}");
+        assert!(!hint.contains("Secure Enclave"), "{hint}");
+    }
+
+    #[cfg(all(target_os = "macos", feature = "fido2"))]
+    #[test]
+    fn macos_fido2_hint_retains_secure_enclave_option() {
+        let d = diagnostic(&Fido2Error::Unsupported);
+        let hint = d.hint.as_deref().expect("hint");
+        assert!(
+            hint.contains("enrol a Secure Enclave key (macOS)"),
+            "{hint}"
+        );
+        assert!(hint.contains("--allow-file-key"), "{hint}");
     }
 
     #[test]

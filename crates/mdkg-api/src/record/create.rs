@@ -18,6 +18,7 @@ use mdkg_graph::{Config, ErrorKind, GraphError, Index, IndexNode, config, index,
 use mdkg_index::resolve::{handle_error, resolve_handle, resolve_noted};
 
 use crate::leases::graph::git;
+use crate::leases::model::blocking_lease_term;
 use crate::leases::repo::Repo;
 use crate::record::publish::Effects;
 use crate::store::{git_error, store_error};
@@ -721,8 +722,8 @@ pub fn create(
             Diagnostic::error(
                 Code::CoordLeaseHeld,
                 format!(
-                    "the new node's file is held by another lease until {} ({})",
-                    rfc3339(h.deadline),
+                    "the new node's file is held by another lease {} ({})",
+                    blocking_lease_term(h),
                     h.id
                 ),
             )
@@ -1365,6 +1366,7 @@ fn check_new_in_memory(
     };
     let node = mdkg_format::node::parse_node(content, &rel, &opts)
         .map_err(|e| GraphError::from_format(&e, &repo.root))?;
+    mdkg_graph::validate::check_task_fields(&node.frontmatter, &node.body, content, &rel)?;
     // The workspace at the repository root, which `.mdkg/` belongs to.
     let ws = config
         .workspaces
@@ -1582,8 +1584,8 @@ pub(crate) fn check_new_file_lease(
             Diagnostic::error(
                 Code::CoordLeaseHeld,
                 format!(
-                    "the new node's file is held by another lease until {} ({})",
-                    rfc3339(h.deadline),
+                    "the new node's file is held by another lease {} ({})",
+                    blocking_lease_term(h),
                     h.id
                 ),
             )

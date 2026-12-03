@@ -1016,7 +1016,7 @@ mod tests {
     fn a_skills_sync_keeps_script_modes_and_leaves_git_status_clean() {
         use std::os::unix::fs::PermissionsExt;
         let r = root("syncmode");
-        git_in(&r, &["init", "-q"]);
+        crate::test_git::init(&r, "main");
         let scripts = r.join(".mdkg/skills/build/scripts");
         fs::create_dir_all(&scripts).expect("d");
         fs::write(

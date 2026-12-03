@@ -15,14 +15,14 @@ mod common;
 const BIN: &str = env!("CARGO_BIN_EXE_mdkg");
 
 struct Fixture {
-    scratch: PathBuf,
+    scratch: common::temp::Root,
     top: PathBuf,
     graph: PathBuf,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.scratch).ok();
+        self.scratch.cleanup();
     }
 }
 
@@ -98,10 +98,10 @@ fn refused(f: &Fixture, dir: &Path, args: &[&str], code: &str) -> Value {
 /// in its own config, and main checked out in the primary checkout.
 fn fixture() -> Fixture {
     let top = common::temp::dir("mdkg-graph-commit");
-    let top = fs::canonicalize(top).expect("canonical");
+    let top = top.canonical();
     let repo = top.join("repo");
     fs::create_dir_all(&repo).expect("repo");
-    git(&repo, &["init", "-qb", "main"]);
+    common::test_git::init(&repo, "main");
     git(&repo, &["config", "user.name", "Fixture"]);
     git(&repo, &["config", "user.email", "fixture@example.invalid"]);
     let (body, code) = mdkg(&repo, &top, &["init"]);
@@ -123,6 +123,21 @@ fn fixture() -> Fixture {
 
 fn head(dir: &Path, rev: &str) -> String {
     git(dir, &["rev-parse", rev])
+}
+
+#[test]
+fn ears_graph_commit_checks_changed_tasks() {
+    let f = fixture();
+    let rel = ".mdkg/work/task.md";
+    let content = "---\nid: task-0192f3a4-0000-7000-8000-000000000007\ntype: task\ntitle: Hand edit\nstatus: todo\ncreated: 2026-12-01\nupdated: 2026-12-01\n---\n";
+    fs::create_dir_all(f.graph.join(".mdkg/work")).unwrap();
+    fs::write(f.graph.join(rel), content).unwrap();
+    let before = head(&f.graph, "HEAD");
+    let args = ["graph", "commit", rel, "-m", "Hand edit"];
+    refused(&f, &f.top, &args, "req.missing");
+    assert_eq!(head(&f.graph, "HEAD"), before);
+    fs::write(f.graph.join(rel), format!("{content}# Requirements\n- R1: The writer shall refuse invalid tasks.\n# Out of scope\nOther repositories.\n# Done when\nThe task can be committed.\n")).unwrap();
+    ok(&f, &f.top, &args);
 }
 
 #[test]
@@ -154,7 +169,7 @@ fn a_graph_commit_commits_exactly_the_named_files() {
     );
     let commit = data["commit"].as_str().expect("a commit").to_owned();
     assert_eq!(data["parent"], before.as_str());
-    assert_eq!(data["branch"], "refs/heads/mdkg-graph");
+    assert_eq!(data["branch"], "refs/heads/mdkg-sync");
     assert_eq!(head(g, "HEAD"), commit);
     assert_eq!(head(g, "HEAD^"), before);
     assert_eq!(
@@ -483,10 +498,10 @@ fn a_folder_that_cant_be_listed_refuses_the_case_check() {
 
 #[test]
 fn both_ops_refuse_in_ref_mode() {
-    let scratch = fs::canonicalize(common::temp::dir("mdkg-graph-commit-ref")).expect("dir");
+    let scratch = common::temp::dir("mdkg-graph-commit-ref").canonical();
     let repo = scratch.join("repo");
     fs::create_dir_all(&repo).expect("repo");
-    git(&repo, &["init", "-qb", "main"]);
+    common::test_git::init(&repo, "main");
     git(&repo, &["config", "user.name", "Fixture"]);
     git(&repo, &["config", "user.email", "fixture@example.invalid"]);
     git(
@@ -503,7 +518,7 @@ fn both_ops_refuse_in_ref_mode() {
         assert_ne!(code, 0, "{args:?}");
         assert_eq!(body["diagnostics"][0]["code"], "graph.ref_mode", "{body}");
     }
-    fs::remove_dir_all(&scratch).ok();
+    scratch.cleanup();
 }
 
 #[test]

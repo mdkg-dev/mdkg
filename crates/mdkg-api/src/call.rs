@@ -10,8 +10,8 @@ use mdkg_coord_sqlite::Store;
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::{ErrorKind, GraphError};
 use mdkg_ops::{
-    Backend, BackendKind, Caller, Clock, Ctx, GraphRef, Kind, OpSpec, Parts, Report, Request,
-    Scope, Transport, sub::Opened, wire::EventStream,
+    Caller, Clock, Ctx, GraphRef, Kind, OpSpec, Parts, Report, Request, Scope, Transport,
+    sub::Opened,
 };
 
 use crate::kernel::{Folder, FolderState, Graph, GraphState, Host, Switch};
@@ -26,8 +26,15 @@ const LOCAL_MACHINE: &str = "local";
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct CallInputs {
+    pub peer_status: Option<crate::reach::peer::PeerStatus>,
+    pub peer_mailbox: Option<String>,
+    pub watch_owner: Option<String>,
     pub trust: mdkg_git::WorktreeTrust,
     pub main_ref: Option<String>,
+    /// An additional full Git ref on which this room lands reviewed code.
+    /// The host supplies it from the room's configuration. A ranged review
+    /// send resolves it in the call's repository when the round opens.
+    pub review_landing_ref: Option<String>,
     pub env: crate::config::CallerEnv,
     pub clock: Option<Clock>,
     /// Whether an interface named the actor rather than using its folder default.
@@ -36,6 +43,8 @@ pub struct CallInputs {
     pub actor_override: Option<bool>,
     /// Git config paths captured by the interface for the repository trust cache.
     pub git_config_files: Option<Vec<PathBuf>>,
+    /// Host configuration for a commit that must be created without Git children.
+    pub git_commit_config: mdkg_git::plumbing::ident::CommitConfig,
     /// Whether the caller's environment sets a variable that changes how
     /// git finds a repository (`GIT_CEILING_DIRECTORIES` and the like), so
     /// discovery is left to git. The default reads no process environment.
@@ -293,7 +302,6 @@ impl Host {
             .as_ref()
             .and_then(|m| m.to_str())
             .map(str::to_owned);
-        let backend: Arc<dyn Backend> = Arc::new(NoBackend);
         Ctx::local(
             LOCAL_MACHINE.to_string(),
             None,
@@ -310,7 +318,6 @@ impl Host {
                     lease_ttl_ms,
                 }),
                 trust: inputs.trust.clone(),
-                backend,
             },
         )
         .map_err(|d| GraphError::new(ErrorKind::Usage, *d))
@@ -733,7 +740,8 @@ impl Call {
             return (unregistered(name), None);
         };
         let mut reply = None;
-        let report = self.with_snapshot(op, || {
+        let before = mdkg_coord_sqlite::wake::ring_failures_here();
+        let mut report = self.with_snapshot(op, || {
             if let Err(refused) = self.judged(op, request, typed.is_some()) {
                 return refused;
             }
@@ -754,6 +762,7 @@ impl Call {
                 None => unsupported(op),
             })
         });
+        crate::wake::report_failures(before, &mut report.diagnostics);
         (report, reply)
     }
 
@@ -1096,31 +1105,6 @@ impl GraphRef for Call {
 
     fn as_any(&self) -> &dyn Any {
         self
-    }
-}
-
-/// A call's context names no backend: its operation runs in this process,
-/// through [`Call::run`], and a library call's context never reaches one.
-/// What would is refused, not run some other way.
-#[derive(Debug)]
-pub(crate) struct NoBackend;
-
-impl Backend for NoBackend {
-    fn kind(&self) -> BackendKind {
-        BackendKind::Local
-    }
-
-    fn apply(&self, _ctx: &Ctx, op: &'static OpSpec, _request: &Request) -> Report {
-        unsupported(op)
-    }
-
-    fn stream(
-        &self,
-        _ctx: &Ctx,
-        op: &'static OpSpec,
-        _request: &Request,
-    ) -> Result<Box<dyn EventStream>, Report> {
-        Err(unsupported(op))
     }
 }
 

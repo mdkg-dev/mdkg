@@ -2,13 +2,13 @@
 //! from process-wide state (the serve edd's "The context").
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use mdkg_format::{Code, Diagnostic};
 use mdkg_git::WorktreeTrust;
 
 use crate::caller::Caller;
-use crate::wire::{Backend, Verified};
+use crate::wire::Verified;
 
 /// The interface a request came in on: for the access log only, never for
 /// policy.
@@ -19,6 +19,9 @@ pub enum Transport {
     Http,
     /// A program that links the kernel's library and calls it in process.
     Library,
+    /// A checkout on another machine, through its reach transport
+    /// (`serve --stdio`): served as HTTP is, with its caller unidentified.
+    Remote,
 }
 
 impl Transport {
@@ -28,6 +31,7 @@ impl Transport {
             Transport::Mcp => "mcp",
             Transport::Http => "http",
             Transport::Library => "library",
+            Transport::Remote => "remote",
         }
     }
 }
@@ -99,13 +103,6 @@ pub struct Parts {
     pub idempotency_key: Option<String>,
     pub clock: Clock,
     pub trust: WorktreeTrust,
-    pub backend: Arc<dyn Backend>,
-}
-
-impl fmt::Debug for dyn Backend {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}", self.kind())
-    }
 }
 
 /// One request's context. A request's `apply` runs on one thread with it.
@@ -129,8 +126,6 @@ pub struct Ctx {
     /// The worktree trust pins, scoped with `with_worktree_trust`.
     pub trust: WorktreeTrust,
     pub notices: Notices,
-    /// Where `apply` runs: this process's store, or a coordinator.
-    pub backend: Arc<dyn Backend>,
     /// The process this request's turn checks judge, when the adapter
     /// that received it named one ([`Ctx::with_caller`]).
     caller: Option<Caller>,
@@ -195,7 +190,6 @@ impl Ctx {
             clock: p.clock,
             trust: p.trust,
             notices: Notices::default(),
-            backend: p.backend,
             caller: None,
         })
     }
@@ -244,7 +238,6 @@ impl fmt::Debug for Ctx {
             .field("idempotency_key", &self.idempotency_key)
             .field("clock", &self.clock)
             .field("trust", &self.trust)
-            .field("backend", &self.backend.kind())
             .field("caller", &self.caller)
             .finish_non_exhaustive()
     }
@@ -253,29 +246,6 @@ impl fmt::Debug for Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::OpSpec;
-    use crate::wire::{BackendKind, EventStream, Report, Request};
-
-    struct Nowhere;
-
-    impl Backend for Nowhere {
-        fn kind(&self) -> BackendKind {
-            BackendKind::Local
-        }
-
-        fn apply(&self, _: &Ctx, _: &'static OpSpec, _: &Request) -> Report {
-            Report::ok(serde_json::Value::Null)
-        }
-
-        fn stream(
-            &self,
-            _: &Ctx,
-            _: &'static OpSpec,
-            _: &Request,
-        ) -> Result<Box<dyn EventStream>, Report> {
-            Err(Report::ok(serde_json::Value::Null))
-        }
-    }
 
     fn parts(actor: &str) -> Parts {
         Parts {
@@ -289,7 +259,6 @@ mod tests {
                 lease_ttl_ms: 0,
             },
             trust: WorktreeTrust::default(),
-            backend: Arc::new(Nowhere),
         }
     }
 

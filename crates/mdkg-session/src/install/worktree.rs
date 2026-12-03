@@ -1,6 +1,11 @@
 //! Plan and create agent worktrees, and prepare and advance the shared graph
 //! checkout without merging work.
 
+mod checkout_sync;
+#[cfg(test)]
+use checkout_sync::is_ancestor;
+pub use checkout_sync::{CheckoutSync, SYNC_MERGE_SUBJECT, sync_checkout};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
@@ -27,7 +32,30 @@ mod tracked;
 pub use journal::{Change as JournalChange, WriteJournal, begin as journal_graph_write};
 use tracked::tracked_in_process;
 
-const BRANCH: &str = "mdkg-graph";
+const BRANCH: &str = "mdkg-sync";
+const LEGACY_BRANCH: &str = "mdkg-graph";
+
+fn is_graph_branch(branch: &str) -> bool {
+    matches!(branch, BRANCH | LEGACY_BRANCH)
+}
+
+fn is_graph_head(head: &str) -> bool {
+    head.strip_prefix("refs/heads/")
+        .is_some_and(is_graph_branch)
+}
+
+fn graph_head(root: &Path) -> Option<String> {
+    git::symbolic_ref(root, "HEAD")
+        .ok()
+        .flatten()
+        .filter(|head| is_graph_head(head))
+}
+
+fn existing_graph_branches(root: &Path) -> impl Iterator<Item = &'static str> {
+    [BRANCH, LEGACY_BRANCH]
+        .into_iter()
+        .filter(|branch| git::has_ref(root, &format!("refs/heads/{branch}")))
+}
 /// The rule that keeps agents' worktrees out of git: a `.gitignore` line
 /// in checkout mode, a common `info/exclude` line in ref mode.
 pub const IGNORE: &str = "/.worktrees/";
@@ -854,7 +882,7 @@ fn record_identities(root: &Path) -> Result<(), RunError> {
 }
 
 /// Locate an existing graph only: durable registration wins; without one,
-/// use the standard slot or the unique checkout on mdkg-graph. Never create,
+/// use the standard slot or the unique checkout on a graph branch. Never create,
 /// advance or infer identity from an ordinary worker checkout.
 fn identity_repair_plan(root: &Path) -> Result<Option<(PathBuf, Vec<Identity>)>, RunError> {
     let common = git::common_dir(root).map_err(|e| RunError::io("can't inspect repository", e))?;
@@ -871,7 +899,7 @@ fn identity_repair_plan(root: &Path) -> Result<Option<(PathBuf, Vec<Identity>)>,
                     worktree: Some(path.clone()),
                 };
                 if mdkg_git::with_worktree_trust(&trust, || git::head(&path))
-                    .is_ok_and(|(_, branch)| branch == BRANCH)
+                    .is_ok_and(|(_, branch)| is_graph_branch(&branch))
                 {
                     candidates.push(path);
                 }
@@ -1584,6 +1612,8 @@ pub struct GraphPlan {
     root: PathBuf,
     common: PathBuf,
     main_ref: String,
+    requested_branch: Option<&'static str>,
+    new_branch: Option<&'static str>,
     no_graph_commit: bool,
     /// Checkout mode with no main branch to make the graph checkout
     /// from: deferred, never refused (row 16: install needs no main).
@@ -1592,6 +1622,24 @@ pub struct GraphPlan {
 
 impl GraphPlan {
     pub fn inspect(root: &Path, main_ref: &str) -> Result<Self, RunError> {
+        Self::inspect_branch(root, main_ref, None)
+    }
+
+    /// Plan a checkout of the branch retained by a ref-mode rollback.
+    pub fn inspect_on_branch(root: &Path, main_ref: &str, branch: &str) -> Result<Self, RunError> {
+        let branch = match branch {
+            BRANCH => BRANCH,
+            LEGACY_BRANCH => LEGACY_BRANCH,
+            _ => return Err(refused("unsupported graph checkout branch")),
+        };
+        Self::inspect_branch(root, main_ref, Some(branch))
+    }
+
+    fn inspect_branch(
+        root: &Path,
+        main_ref: &str,
+        requested_branch: Option<&'static str>,
+    ) -> Result<Self, RunError> {
         let root = primary(root)?;
         let common =
             git::common_dir(&root).map_err(|e| RunError::io("can't find git folder", e))?;
@@ -1604,15 +1652,17 @@ impl GraphPlan {
         };
         plain_folder(&path)?;
         let main_ref = main_ref.strip_prefix("refs/heads/").unwrap_or(main_ref);
-        if main_ref == BRANCH {
-            return Err(refused("mdkg-graph cannot also be the main branch"));
+        if is_graph_branch(main_ref) {
+            return Err(refused(format!(
+                "{main_ref} cannot also be the main branch"
+            )));
         }
         let unborn = !git::has_ref(&root, &format!("refs/heads/{main_ref}"));
         let missing_main =
             unborn && !git::no_commits(&root).map_err(|e| RunError::io("can't inspect HEAD", e))?;
         let config = format!("refs/heads/{main_ref}:.mdkg/config.json");
         let no_graph_commit = unborn || !object_exists(&root, &common, &config)?;
-        if path.exists() {
+        let new_branch = if path.exists() {
             let checkout = mdkg_git::check_worktree_with_trust(
                 &path,
                 &mdkg_git::WorktreeTrust {
@@ -1641,15 +1691,35 @@ impl GraphPlan {
                     Ok(())
                 },
             )?;
+            None
         } else {
-            plan_agent_worktree(&common, "graph", main_ref, &names()?, &[])?;
+            let branch = if let Some(branch) = requested_branch {
+                branch
+            } else {
+                let mut branches = existing_graph_branches(&root);
+                let branch = branches.next().unwrap_or(BRANCH);
+                if branches.next().is_some() {
+                    return Err(refused(format!(
+                        "both refs/heads/{BRANCH} and refs/heads/{LEGACY_BRANCH} exist. Choose with \
+                         `git config mdkg.graph.ref refs/heads/{BRANCH}` or \
+                         `git config mdkg.graph.ref refs/heads/{LEGACY_BRANCH}`, then run \
+                         `{BIN} install --setup <personal|professional|local>`; to stay in checkout \
+                         mode, remove the unused graph branch before rerunning install"
+                    )));
+                }
+                branch
+            };
+            plan_agent_worktree(&common, "graph", main_ref, &names(branch), &[])?;
             ignore_worktrees(&root, true)?;
-        }
+            Some(branch)
+        };
         Ok(Self {
             path,
             root,
             common,
             main_ref: main_ref.into(),
+            requested_branch,
+            new_branch,
             no_graph_commit,
             missing_main,
         })
@@ -1718,7 +1788,7 @@ impl GraphPlan {
         };
         // Recheck after the lock: another installer may have made it, or
         // main may have received its first commit since planning.
-        let plan = Self::inspect(&self.root, &self.main_ref)?;
+        let plan = Self::inspect_branch(&self.root, &self.main_ref, self.requested_branch)?;
         if plan.missing_main {
             // `MDKG_MAIN_REF` comes before the config: naming the branch
             // there alone would change nothing.
@@ -1751,25 +1821,25 @@ impl GraphPlan {
                 "graph worktree deferred: commit the initial graph, then run install again".into(),
             );
         }
-        if plan.path.exists() {
+        let Some(branch) = plan.new_branch else {
             drop(_lock);
             return plan.with_refresh_note(
                 format!("graph worktree: {} (kept)", plan.path.display()),
                 dry_run,
             );
-        }
+        };
         if dry_run {
             return Ok(format!(
-                "would create graph worktree: {} on {BRANCH}",
+                "would create graph worktree: {} on {branch}",
                 self.path.display()
             ));
         }
         ignore_worktrees(&self.root, false)?;
-        agent_worktree(&self.common, "graph", &self.main_ref, &names()?)?;
+        agent_worktree(&self.common, "graph", &self.main_ref, &names(branch))?;
         drop(_lock);
         plan.with_refresh_note(
             format!(
-                "graph worktree: {} on {BRANCH}; launch with {} --root {} agents up",
+                "graph worktree: {} on {branch}; launch with {} --root {} agents up",
                 plan.path.display(),
                 shell_word(BIN.as_str()),
                 shell_word(&plan.path.to_string_lossy())
@@ -1831,8 +1901,8 @@ impl GraphPlan {
     }
 }
 
-fn names() -> Result<Names, RunError> {
-    Names::new("mdkg-{agent}", ".worktrees/{agent}")
+fn names(branch: &str) -> Names {
+    Names::fixed(branch, ".worktrees/graph")
 }
 
 fn graph_lock(common: &Path) -> Result<File, RunError> {
@@ -2274,7 +2344,8 @@ pub fn is_graph_checkout(root: &Path) -> Result<bool, RunError> {
         check_identities(root, &records, false)?;
         return Ok(true);
     }
-    if git::head(root).is_ok_and(|(_, b)| b == BRANCH) || unregistered_graph_checkout(root)? {
+    if git::head(root).is_ok_and(|(_, b)| is_graph_branch(&b)) || unregistered_graph_checkout(root)?
+    {
         return Err(identity_error(
             "missing or mismatched identity record for this checkout",
         ));
@@ -2356,327 +2427,6 @@ fn advance_checkout(
     Ok(result)
 }
 
-/// What [`sync_checkout`] did. Commits are full ids.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CheckoutSync {
-    /// Main and the graph branch were at one commit already.
-    InStep { head: String },
-    /// The graph checkout fast-forwarded to main.
-    GraphForwarded { from: String, to: String },
-    /// Main fast-forwarded to the graph branch.
-    MainForwarded { from: String, to: String },
-    /// The two had diverged with no file changed on both sides: main was
-    /// merged into the graph branch (`merge`), then main fast-forwarded to it.
-    Merged {
-        main: String,
-        graph: String,
-        merge: String,
-    },
-}
-
-/// The subject of [`sync_checkout`]'s merge of main into the graph branch.
-pub const SYNC_MERGE_SUBJECT: &str =
-    "graph: merge main into mdkg-graph (no file changed on both sides)";
-
-/// Keeps main (`main_ref`) and the graph checkout's branch on one line of
-/// history, under the graph-worktree lock: fast-forwards whichever is
-/// behind; when they've diverged and no file changed on both sides since
-/// their merge base, merges main into the graph branch and fast-forwards
-/// main to the merge. Never forces. Any file changed on both sides refuses
-/// (`graph.checkout_diverged`), naming both heads and the files, and
-/// changes nothing.
-///
-/// A branch a worktree has checked out moves by `git merge --ff-only` in
-/// that worktree (git updates its files); a branch no worktree has checked
-/// out moves by compare-and-swap of its ref. The merge's tree is computed
-/// first as objects only (`git merge-tree --write-tree`), checked, then
-/// committed (`git commit-tree`, the graph branch first) and both branches
-/// fast-forwarded to it. Ancestry and changed files are read in-process.
-///
-/// With `only_mdkg`, main moves only when every file it would gain is
-/// under `.mdkg/`: the files that differ between main and the commit or
-/// merge tree it would move to are read under the same lock, before
-/// anything is written, and
-/// any other path refuses (`graph.checkout_outside_mdkg`, naming them) and
-/// changes nothing. The graph branch taking main's files is never refused.
-pub fn sync_checkout(
-    root: &Path,
-    main_ref: &str,
-    only_mdkg: bool,
-) -> Result<CheckoutSync, RunError> {
-    let Some(_guard) = lock_graph_writer(root)? else {
-        return Err(refused("a checkout sync runs in the graph checkout"));
-    };
-    let root = git::toplevel(root).map_err(|e| RunError::io("can't find graph checkout", e))?;
-    let common = git::common_dir(&root).map_err(|e| RunError::io("can't find git folder", e))?;
-    let main = format!(
-        "refs/heads/{}",
-        main_ref.strip_prefix("refs/heads/").unwrap_or(main_ref)
-    );
-    let m = git::commit_of(&root, &main).map_err(|e| RunError::io("can't read main", e))?;
-    let g = git::commit_of(&root, "HEAD").map_err(|e| RunError::io("can't read graph HEAD", e))?;
-    if m == g {
-        return Ok(CheckoutSync::InStep { head: g });
-    }
-    if is_ancestor(&common, &g, &m)? {
-        let synced = advance_checkout(&root, main_ref, false, true)?;
-        if let Some(reason) = synced.reason {
-            return Err(RunError::failure("io.write_failed", reason));
-        }
-        return Ok(CheckoutSync::GraphForwarded { from: g, to: m });
-    }
-    if is_ancestor(&common, &m, &g)? {
-        if only_mdkg {
-            only_under_mdkg(
-                &main,
-                &m,
-                &g,
-                &changed_names(&common, &Some(m.clone()), &g)?,
-            )?;
-        }
-        forward_branch(&common, &main, &m, &g)?;
-        return Ok(CheckoutSync::MainForwarded { from: m, to: g });
-    }
-    let base = merge_base(&common, &m, &g)?;
-    let on_main = changed_names(&common, &base, &m)?;
-    let on_graph = changed_names(&common, &base, &g)?;
-    let both: Vec<&String> = on_main.intersection(&on_graph).collect();
-    if base.is_none() || !both.is_empty() {
-        let files = both
-            .iter()
-            .map(|s| s.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(RunError::new(
-            crate::error::ErrorKind::Conflict,
-            "graph.checkout_diverged",
-            format!(
-                "main {m} and {BRANCH} {g} have diverged{}; changing nothing",
-                if base.is_none() {
-                    ", with no common history".to_owned()
-                } else {
-                    format!(" and both changed: {files}")
-                }
-            ),
-        )
-        .with_hint("Merge the two by hand, resolving the files both changed, then sync again."));
-    }
-    // The merge is computed first, as objects only (`merge-tree`), so
-    // every check judges the tree main would take, and a refusal leaves
-    // both branches, the graph checkout and its ORIG_HEAD as they were.
-    let tree = merged_tree(&root, &main, &m, &g)?;
-    if only_mdkg {
-        only_under_mdkg(
-            &main,
-            &m,
-            &format!("its merge with {BRANCH} {g} (tree {tree})"),
-            &changed_names(&common, &Some(m.clone()), &tree)?,
-        )?;
-    }
-    // Main must be able to take the merge before the merge is made: its
-    // checkout's files where the merge writes are checked first, so a
-    // failed sync changes nothing.
-    main_can_forward(&common, &main, &m, &m, &tree)?;
-    let made = output(
-        &root,
-        &[
-            "commit-tree",
-            &tree,
-            "-p",
-            &g,
-            "-p",
-            &m,
-            "-m",
-            SYNC_MERGE_SUBJECT,
-        ],
-    )?;
-    let merge = String::from_utf8_lossy(&made.stdout).trim().to_owned();
-    if !made.status.success() || merge.is_empty() {
-        return Err(RunError::failure(
-            "io.write_failed",
-            format!(
-                "git can't write the merge of main {m} into {BRANCH} {g}: {}; changing nothing",
-                String::from_utf8_lossy(&made.stderr).trim()
-            ),
-        ));
-    }
-    // The graph branch takes only the checked merge, by fast-forward in its
-    // checkout (git updates its files; a refusal writes nothing).
-    forward_branch(&common, &format!("refs/heads/{BRANCH}"), &g, &merge)?;
-    if let Err(failed) = forward_branch(&common, &main, &m, &merge) {
-        // Put the graph branch back, so the sync changes nothing.
-        let back = output(&root, &["reset", "--keep", "-q", &g]);
-        let restored = back.as_ref().is_ok_and(|o| o.status.success())
-            && git::commit_of(&root, "HEAD").is_ok_and(|head| head == g);
-        let mut failed = failed;
-        failed.message = if restored {
-            format!(
-                "{}; {BRANCH} was put back to {g}, and nothing changed",
-                failed.message
-            )
-        } else {
-            format!(
-                "{}; {BRANCH} holds the merge {merge} and couldn't be put back to {g}",
-                failed.message
-            )
-        };
-        return Err(failed);
-    }
-    Ok(CheckoutSync::Merged {
-        main: m,
-        graph: g,
-        merge,
-    })
-}
-
-/// The tree of main (`main`, at `m`) merged into the graph branch at `g`,
-/// as `git merge` would make it, written as objects only by `git
-/// merge-tree --write-tree` (no ref, index or file changes). A merge
-/// that doesn't come out clean (a rename on one side and a change on the
-/// other) refuses (`graph.checkout_diverged`), naming its files.
-fn merged_tree(root: &Path, main: &str, m: &str, g: &str) -> Result<String, RunError> {
-    let out = output(
-        root,
-        &[
-            "merge-tree",
-            "--write-tree",
-            "--name-only",
-            "--no-messages",
-            "-z",
-            g,
-            m,
-        ],
-    )?;
-    let mut fields = out.stdout.split(|b| *b == 0);
-    let tree = fields
-        .next()
-        .map(|t| String::from_utf8_lossy(t).trim().to_owned())
-        .unwrap_or_default();
-    match out.status.code() {
-        Some(0) if !tree.is_empty() => Ok(tree),
-        Some(1) => {
-            let mut files: Vec<String> = fields
-                .take_while(|f| !f.is_empty())
-                .map(|f| String::from_utf8_lossy(f).into_owned())
-                .collect();
-            files.dedup();
-            Err(RunError::new(
-                crate::error::ErrorKind::Conflict,
-                "graph.checkout_diverged",
-                format!(
-                    "{main} {m} and {BRANCH} {g} have diverged and don't merge cleanly: {}; changing nothing",
-                    files.join(", ")
-                ),
-            )
-            .with_hint("Merge the two by hand, resolving those files, then sync again."))
-        }
-        code => Err(RunError::failure(
-            "io.git_failed",
-            format!(
-                "git can't merge {main} {m} into {BRANCH} {g} (exit {}): {}",
-                code.unwrap_or(-1),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        )),
-    }
-}
-
-/// How many of the paths outside `.mdkg/` a refusal names; it counts the
-/// rest.
-const OUTSIDE_NAMED: usize = 50;
-
-/// [`sync_checkout`]'s guard: refuses (`graph.checkout_outside_mdkg`) when
-/// any of `gains`, the files main (`main`, at `m`) would gain by moving to
-/// `to`, isn't under `.mdkg/`, naming them.
-fn only_under_mdkg(
-    main: &str,
-    m: &str,
-    to: &str,
-    gains: &BTreeSet<String>,
-) -> Result<(), RunError> {
-    let outside: Vec<&str> = gains
-        .iter()
-        .map(String::as_str)
-        .filter(|p| !p.starts_with(".mdkg/"))
-        .collect();
-    if outside.is_empty() {
-        return Ok(());
-    }
-    let mut named = outside
-        .iter()
-        .take(OUTSIDE_NAMED)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if outside.len() > OUTSIDE_NAMED {
-        named.push_str(&format!(", and {} more", outside.len() - OUTSIDE_NAMED));
-    }
-    Err(RunError::new(
-        crate::error::ErrorKind::Conflict,
-        "graph.checkout_outside_mdkg",
-        format!(
-            "{main} {m} would gain files outside .mdkg/ by moving to {to}: {named}; changing nothing"
-        ),
-    )
-    .with_hint("Land those files on main through their own reviewed path, then sync again."))
-}
-
-/// Whether main's checkout, if a worktree has main checked out, can take
-/// the changes from `base` to `graph` (a commit or a tree) by
-/// fast-forward: none of
-/// those paths holds a tracked change there, or untracked or ignored
-/// content where an incoming file goes (`graph.checkout_blocked`).
-fn main_can_forward(
-    common: &Path,
-    main: &str,
-    m: &str,
-    base: &str,
-    graph: &str,
-) -> Result<(), RunError> {
-    let Some(top) = checkout_of(common, main)? else {
-        return Ok(());
-    };
-    let blocked = |why: String| {
-        RunError::new(
-            crate::error::ErrorKind::Conflict,
-            "graph.checkout_blocked",
-            format!(
-                "{main} in {} can't take the graph branch's changes: {why}; changing nothing",
-                top.display()
-            ),
-        )
-        .with_hint(format!(
-            "Commit, move or remove what's in the way (git -C {} status), then sync again.",
-            top.display()
-        ))
-    };
-    let head = git::commit_of(&top, "HEAD").map_err(|e| RunError::io("can't read HEAD", e))?;
-    if head != m {
-        return Err(blocked(format!("its HEAD is {head}, not {m}")));
-    }
-    let changes = changed_paths(&top, base, graph)?;
-    let read = git::checked_worktree(&top).map_or(Ok(None), |c| tracked_in_process(&c));
-    let changed: Vec<PathBuf> = match read.map_err(|why| blocked(why.to_string()))? {
-        Some(t) => t.staged.into_iter().chain(t.unstaged).collect(),
-        None => names_from(output(
-            &top,
-            &["diff-index", "--name-only", "-z", "HEAD", "--"],
-        )?)?,
-    };
-    let touched: Vec<String> = changes
-        .iter()
-        .filter(|c| changed.contains(&c.path))
-        .map(|c| c.path.display().to_string())
-        .collect();
-    if !touched.is_empty() {
-        return Err(blocked(format!(
-            "tracked changes to {}",
-            touched.join(", ")
-        )));
-    }
-    paths_clear(&top, &changes).map_err(blocked)
-}
-
 /// A git read against the common folder, answered in-process where
 /// [`mdkg_git::history::read`] can, else by git.
 fn common_read(common: &Path, args: &[&str]) -> Result<(i32, Vec<u8>), RunError> {
@@ -2709,67 +2459,6 @@ fn object_exists(root: &Path, common: &Path, spec: &str) -> Result<bool, RunErro
         }
     }
     Ok(output(root, &["cat-file", "-e", spec])?.status.success())
-}
-
-/// Whether the commit `a` is in the history of `b`.
-fn is_ancestor(common: &Path, a: &str, b: &str) -> Result<bool, RunError> {
-    let code = common_read(common, &ancestor_args(a, b))?.0;
-    ancestor_status(Some(code)).ok_or_else(|| {
-        RunError::failure(
-            "io.git_failed",
-            format!("git can't tell whether {a} is in {b}'s history (exit {code})"),
-        )
-    })
-}
-
-/// The merge base of `a` and `b`, or `None` when they share no history.
-fn merge_base(common: &Path, a: &str, b: &str) -> Result<Option<String>, RunError> {
-    let (code, out) = common_read(common, &["merge-base", "--end-of-options", a, b])?;
-    match code {
-        0 => Ok(Some(String::from_utf8_lossy(&out).trim().to_owned())),
-        1 => Ok(None),
-        code => Err(RunError::failure(
-            "io.git_failed",
-            format!("git can't find the merge base of {a} and {b} (exit {code})"),
-        )),
-    }
-}
-
-/// The files that differ between the commits `base` (none: nothing to
-/// compare) and `tip`.
-fn changed_names(
-    common: &Path,
-    base: &Option<String>,
-    tip: &str,
-) -> Result<BTreeSet<String>, RunError> {
-    let Some(base) = base else {
-        return Ok(BTreeSet::new());
-    };
-    let (code, out) = common_read(
-        common,
-        &[
-            "diff-tree",
-            "--ignore-submodules=none",
-            "-r",
-            "--no-commit-id",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            base,
-            tip,
-        ],
-    )?;
-    if code != 0 {
-        return Err(RunError::failure(
-            "io.git_failed",
-            format!("git can't list what changed from {base} to {tip} (exit {code})"),
-        ));
-    }
-    Ok(out
-        .split(|b| *b == 0)
-        .filter(|n| !n.is_empty())
-        .map(|n| String::from_utf8_lossy(n).into_owned())
-        .collect())
 }
 
 /// Moves the branch `name` (a full name) from `old` to `new`, a commit
@@ -3045,9 +2734,7 @@ fn paths_clear_in(
 /// that isn't UTF-8) is no graph branch, as git's failed or other answer
 /// was here.
 fn expected_head(root: &Path, commit: &str) -> Result<bool, RunError> {
-    let branch = git::symbolic_ref(root, "HEAD").ok().flatten();
-    Ok(branch.as_deref() == Some("refs/heads/mdkg-graph")
-        && git::commit_of(root, "HEAD").is_ok_and(|head| head == commit))
+    Ok(graph_head(root).is_some() && git::commit_of(root, "HEAD").is_ok_and(|head| head == commit))
 }
 
 fn checkout_ready(root: &Path, identity: bool) -> Result<(), RunError> {
@@ -3150,6 +2837,7 @@ fn advance_with_identity(
     mut merge: impl FnMut(&Path, &str) -> Result<bool, RunError>,
     identity: bool,
 ) -> Result<Option<String>, RunError> {
+    let branch = graph_head(root);
     if let Some(reason) = preflight(root, old, target, identity)? {
         return Ok(Some(reason));
     }
@@ -3160,6 +2848,9 @@ fn advance_with_identity(
     if let Some(reason) = preflight(root, old, target, identity)? {
         return Ok(Some(reason));
     }
+    if graph_head(root) != branch {
+        return Ok(Some("graph branch changed before fast-forward".into()));
+    }
     let merged = merge(root, target);
     probe(AdvancePhase::AfterMerge);
     checkout_ready(root, identity)?;
@@ -3168,11 +2859,11 @@ fn advance_with_identity(
     } else {
         old
     };
-    if !expected_head(root, expected)? {
+    if graph_head(root) != branch || !expected_head(root, expected)? {
         return Err(RunError::failure(
             "io.write_failed",
             format!(
-                "graph sync postflight failed: HEAD or mdkg-graph changed; inspect with {}",
+                "graph sync postflight failed: HEAD or the graph branch changed; inspect with {}",
                 status_command(root)
             ),
         ));
@@ -3263,14 +2954,14 @@ fn repair_status_with(root: &Path, guidance: bool) -> Result<Option<RepairStatus
                 // The caller was already checked under its own pins.
                 // Re-pinning it here would replace that cached checkout and
                 // force both this read and the next caller read to reopen it.
-                git::head(root).is_ok_and(|(_, branch)| branch == BRANCH)
+                git::head(root).is_ok_and(|(_, branch)| is_graph_branch(&branch))
             } else {
                 mdkg_git::with_worktree_trust(
                     &mdkg_git::WorktreeTrust {
                         common: Some(common.clone()),
                         worktree: Some(path.clone()),
                     },
-                    || git::head(&path).is_ok_and(|(_, branch)| branch == BRANCH),
+                    || git::head(&path).is_ok_and(|(_, branch)| is_graph_branch(&branch)),
                 )
             };
             if on_graph {
@@ -3345,9 +3036,11 @@ fn observe_checkout(
     };
     let on_graph = mdkg_git::symbolic_ref(&graph, "HEAD")
         .map_err(|e| RunError::io("can't inspect graph", e))?
-        .is_some_and(|head| head == "refs/heads/mdkg-graph");
+        .is_some_and(|head| is_graph_head(&head));
     if !on_graph {
-        states.push("HEAD is not refs/heads/mdkg-graph".into());
+        states.push(format!(
+            "HEAD is not refs/heads/{BRANCH} or refs/heads/{LEGACY_BRANCH}"
+        ));
     }
     // Read in-process: the index against HEAD, the worktree against the
     // index, and the index flags, with no git started. A layout that read
@@ -3443,7 +3136,14 @@ fn observe_checkout(
                 guidance.push(format!("Clear skip-worktree: {git} --literal-pathspecs update-index --no-skip-worktree -- {listed}"));
             }
         } else if !on_graph {
-            guidance.push(format!("Preserve any wanted edits first, then return to the graph branch: {git} switch --no-overwrite-ignore mdkg-graph; rerun doctor before restoring paths."));
+            let mut branches = existing_graph_branches(&graph);
+            if let Some(branch) = branches.next()
+                && branches.next().is_none()
+            {
+                guidance.push(format!("Preserve any wanted edits first, then return to the graph branch: {git} switch --no-overwrite-ignore {branch}; rerun doctor before restoring paths."));
+            } else {
+                guidance.push(format!("Preserve any wanted edits first, confirm which graph branch this checkout belongs to ({BRANCH} or {LEGACY_BRANCH}), then switch to it and rerun doctor before restoring paths."));
+            }
         } else if paths.iter().any(|p| p.to_str().is_none()) {
             guidance.push(
                 "Non-UTF-8 paths require manual review before restoring the index or files.".into(),
@@ -3793,9 +3493,12 @@ mod tests {
         let locked = state(&[INDEX_LOCK_STATE, TRACKED_STATE], &[node]);
         assert_eq!(locked.untrusted_config().as_deref(), Some(INDEX_LOCK_STATE));
         assert!(
-            state(&["HEAD is not refs/heads/mdkg-graph"], &[])
-                .untrusted_config()
-                .is_some()
+            state(
+                &["HEAD is not refs/heads/mdkg-sync or refs/heads/mdkg-graph"],
+                &[]
+            )
+            .untrusted_config()
+            .is_some()
         );
     }
 
@@ -3912,7 +3615,7 @@ mod tests {
             command(&graph, &["switch", "-q", "-c", "side"]);
             fs::write(graph.join(".mdkg/work/a.md"), "side\n").expect("side");
             command(&graph, &["commit", "-qam", "side"]);
-            command(&graph, &["switch", "-q", "mdkg-graph"]);
+            command(&graph, &["switch", "-q", BRANCH]);
             fs::write(graph.join(".mdkg/work/a.md"), "graph\n").expect("graph");
             command(&graph, &["commit", "-qam", "graph"]);
             let merge = std::process::Command::new("git")
@@ -4016,7 +3719,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("mdkg-graph-race-{}", uuid::Uuid::now_v7()));
         fs::create_dir_all(root.join(".mdkg")).expect("graph");
         fs::write(root.join(".mdkg/config.json"), CONFIG).expect("config");
-        command(&root, &["init", "-qb", "main"]);
+        crate::test_git::init(&root, "main");
         command(&root, &["add", ".mdkg"]);
         command(&root, &["commit", "-qm", "initial graph"]);
         GraphPlan::inspect(&root, "main")
@@ -4169,7 +3872,7 @@ mod tests {
             std::os::unix::fs::symlink("../unrelated", root.0.join("nested/linked")).expect("link");
             paths.push(PathBuf::from("nested/linked/.mdkg/config.json"));
             paths.push(PathBuf::from("missing/.mdkg/config.json"));
-            command(&root.0, &["init", "-qb", "main"]);
+            crate::test_git::init(&root.0, "main");
             command(&root.0, &["add", "."]);
             command(&root.0, &["commit", "-qm", "selected trees"]);
             let revision = command(&root.0, &["rev-parse", "HEAD^{tree}"]);
@@ -4269,7 +3972,7 @@ mod tests {
             fs::set_permissions(root.0.join("run.sh"), fs::Permissions::from_mode(0o755))
                 .expect("mode");
             std::os::unix::fs::symlink("a", root.0.join("linked")).expect("link");
-            command(&root.0, &["init", "-qb", "main"]);
+            crate::test_git::init(&root.0, "main");
             command(&root.0, &["add", "."]);
             command(&root.0, &["commit", "-qm", "one"]);
             let head = command(&root.0, &["rev-parse", "HEAD"]);
@@ -4380,7 +4083,7 @@ mod tests {
             workspaces.insert("copy".into(), serde_json::json!({"path":"copy"}));
             config["workspaces"] = workspaces.into();
             fs::write(root.0.join(".mdkg/config.json"), config.to_string()).expect("root config");
-            command(&root.0, &["init", "-qb", "main"]);
+            crate::test_git::init(&root.0, "main");
             command(&root.0, &["add", "."]);
             command(&root.0, &["commit", "-qm", "batched graphs"]);
             assert_eq!(graph_ids(&root.0).expect("bounded config batches").len(), 6);
@@ -4550,7 +4253,7 @@ mod tests {
             let (_root, graph, old, target) = setup();
             command(
                 &graph,
-                &["symbolic-ref", "refs/heads/mdkg-graph", "refs/heads/other"],
+                &["symbolic-ref", "refs/heads/mdkg-sync", "refs/heads/other"],
             );
             mdkg_git::fresh_reads();
             assert_eq!(
@@ -4564,7 +4267,7 @@ mod tests {
             assert!(
                 refused
                     .message
-                    .contains("HEAD is not refs/heads/mdkg-graph"),
+                    .contains("HEAD is not refs/heads/mdkg-sync or refs/heads/mdkg-graph"),
                 "{refused:?}"
             );
             assert_eq!(command(&graph, &["rev-parse", "refs/heads/other"]), old);
@@ -4608,7 +4311,7 @@ mod tests {
             })
             .expect_err("wrong branch freezes writes");
             assert!(error.message.contains("HEAD is not"));
-            assert_eq!(command(&graph, &["rev-parse", "mdkg-graph"]), old);
+            assert_eq!(command(&graph, &["rev-parse", BRANCH]), old);
             assert_eq!(command(&graph, &["rev-parse", "other"]), old);
             assert!(!graph.join("new-main").exists());
         });
@@ -4625,16 +4328,16 @@ mod tests {
             })
             .expect_err("postflight freezes writes");
             assert!(error.message.contains("HEAD is not"));
-            assert_eq!(command(&graph, &["rev-parse", "mdkg-graph"]), target);
+            assert_eq!(command(&graph, &["rev-parse", BRANCH]), target);
             assert_eq!(command(&graph, &["rev-parse", "other"]), old);
             let status = repair_status(&graph).expect("status").expect("frozen");
             assert!(
                 status
                     .guidance
                     .iter()
-                    .any(|g| g.contains("switch --no-overwrite-ignore mdkg-graph"))
+                    .any(|g| g.contains("switch --no-overwrite-ignore mdkg-sync"))
             );
-            command(&graph, &["switch", "mdkg-graph"]);
+            command(&graph, &["switch", BRANCH]);
             assert!(repair_status(&graph).expect("status").is_none());
         });
     }
@@ -4655,7 +4358,7 @@ mod tests {
             )
             .expect_err("postflight detects documented race");
             assert!(error.message.contains("HEAD is not"));
-            assert_eq!(command(&graph, &["rev-parse", "mdkg-graph"]), old);
+            assert_eq!(command(&graph, &["rev-parse", BRANCH]), old);
             assert_eq!(command(&graph, &["rev-parse", "other"]), target);
             assert!(repair_status(&graph).expect("status").is_some());
         });
@@ -5593,7 +5296,7 @@ mod tests {
             let (root, graph, _, _) = setup();
             fs::rename(&graph, root.0.join("saved-graph")).expect("move graph");
             fs::create_dir(&graph).expect("replacement");
-            command(&graph, &["init", "-qb", "mdkg-graph"]);
+            crate::test_git::init(&graph, "mdkg-graph");
             fs::write(graph.join("foreign"), "foreign content").expect("foreign");
             command(&graph, &["add", "foreign"]);
             command(&graph, &["commit", "-qm", "foreign repository"]);

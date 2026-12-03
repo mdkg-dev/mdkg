@@ -91,6 +91,11 @@ const CASES: &[(&str, Case)] = &[
         "the_profile_defaults_to_xdg_config",
         the_profile_defaults_to_xdg_config,
     ),
+    #[cfg(target_os = "linux")]
+    (
+        "linux_lock_defaults_to_xdg_cache_or_home",
+        linux_lock_defaults_to_xdg_cache_or_home,
+    ),
     ("protocol_and_usage", protocol_and_usage),
 ];
 
@@ -738,6 +743,27 @@ fn the_profile_defaults_to_xdg_config(f: &Fixture) {
     assert!(ran(&out, "default"), "{out:?}");
     assert_eq!(stderr(&out), "program stderr\n");
     assert!(folder.join("lock").is_file());
+}
+
+#[cfg(target_os = "linux")]
+fn linux_lock_defaults_to_xdg_cache_or_home(f: &Fixture) {
+    let prog = f.program(PROGRAM, None);
+    let home = f.root.join("home");
+    let xdg = f.root.join("xdg-cache");
+    let fallback = home.join(".cache");
+    for (xdg_setting, expected) in [(Some(xdg.as_path()), &xdg), (None, &fallback)] {
+        let mut command = f.command(&[prog.as_os_str(), os("default")], &[]);
+        command.env_remove("FIRST_LAUNCH_DIR").env("HOME", &home);
+        if let Some(setting) = xdg_setting {
+            command.env("XDG_CACHE_HOME", setting);
+        }
+        let out = command.stdin(Stdio::null()).output().unwrap();
+        assert!(ran(&out, "default"), "{out:?}");
+        assert_eq!(stderr(&out), "program stderr\n");
+        assert!(expected.join("first-launch/lock").is_file());
+        relink(&prog);
+    }
+    assert_eq!(f.launches(), [LIST, "default", LIST, "default"]);
 }
 
 fn protocol_and_usage(f: &Fixture) {

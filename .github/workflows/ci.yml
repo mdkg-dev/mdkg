@@ -44,11 +44,6 @@ jobs:
           node-version: 24
       - name: Install mdkg 0.6.0 (the oracle)
         run: npm install --global mdkg@0.6.0
-      - name: Configure git for the tests' commits
-        run: |
-          git config --global user.name "mdkg CI"
-          git config --global user.email "ci@mdkg.invalid"
-          git config --global init.defaultBranch main
       # FIDO2 person keys (mdkg-presence): hidapi builds against libudev.
       - name: Install the Linux build prerequisites
         if: runner.os == 'Linux'

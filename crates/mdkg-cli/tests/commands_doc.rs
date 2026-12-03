@@ -187,3 +187,18 @@ fn the_command_reference_matches_the_cli() {
         "docs/commands.md is stale: run scripts/commands-doc.sh"
     );
 }
+
+#[test]
+fn decide_help_names_who_can_override_the_round_cap() {
+    let text = help(&["entry", "decide"]);
+    let (_, override_help) = text.split_once("--override <round_cap>").expect("flag");
+    assert!(
+        override_help.contains("Counts only for a person's own decision or with `--for`"),
+        "{override_help}"
+    );
+}
+
+#[test]
+fn node_help_names_both_graph_modes() {
+    assert!(help(&["node"]).contains("Edit and save node bodies in checkout and graph-ref mode"));
+}

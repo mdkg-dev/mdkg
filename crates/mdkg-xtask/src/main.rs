@@ -45,6 +45,15 @@ enum Command {
         #[arg(long, value_name = "N")]
         test_threads: Option<String>,
     },
+    /// Check changed files and affected workspace packages, including local edits.
+    FastCheck {
+        /// Include committed changes since this revision.
+        #[arg(long, value_name = "SHA")]
+        base: Option<String>,
+        /// Run diff-scoped mutation tests on touched pure crates.
+        #[arg(long)]
+        mutate: bool,
+    },
     /// Build, then run `cargo nextest run <ARGS>` under the machine test
     /// lock, with the machine's limits.
     Test {
@@ -57,6 +66,8 @@ enum Command {
     },
     /// Print each machine limit, its value and its source.
     Machine,
+    /// Run the architecture guard on the current checkout.
+    Guard,
     /// The credential gate: every tracked or unignored file, and each
     /// link's text, read for credential shapes.
     Credentials,
@@ -81,6 +92,30 @@ enum Command {
     },
     /// Warm timings of mdkg read calls on one graph.
     BenchCalls(mdkg_xtask::bench::BenchArgs),
+    /// List, NUL-delimited, the paths the public export of COMMIT ships
+    /// (export-public.sh archives exactly these).
+    ExportPaths {
+        /// The exported commit, a full id.
+        #[arg(long, value_name = "COMMIT")]
+        rev: String,
+        /// The repository holding COMMIT (else this checkout).
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
+    },
+    /// Rewrite, in the export of COMMIT that OUT holds, the files whose
+    /// content the export changes: the script-files baseline's rows for
+    /// paths not shipped, and conformance/passing.txt's dropped cases.
+    ExportProject {
+        /// The exported commit, a full id.
+        #[arg(long, value_name = "COMMIT")]
+        rev: String,
+        /// The repository holding COMMIT (else this checkout).
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
+        /// The folder export-public.sh wrote.
+        #[arg(value_name = "OUT")]
+        out: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -118,8 +153,12 @@ fn main() -> ExitCode {
                     flags: Flags { jobs, test_threads },
                 },
             ),
+            Command::FastCheck { base, mutate } => {
+                mdkg_xtask::fast_check::run(&root, base.as_deref(), mutate)
+            }
             Command::Test { args } => check::test(&root, &args),
             Command::Machine => check::machine(),
+            Command::Guard => check::guard_only(&root),
             Command::Credentials => gate(mdkg_xtask::credentials::check(&root)),
             Command::Pins { check, resolve } => gate(if check {
                 mdkg_xtask::pins::check(&root)
@@ -134,6 +173,15 @@ fn main() -> ExitCode {
                 mdkg_xtask::notices::write(&root)
             }),
             Command::BenchCalls(args) => gate(mdkg_xtask::bench::run(&args)),
+            Command::ExportPaths { rev, repo } => gate(mdkg_xtask::export::list(
+                repo.as_deref().unwrap_or(&root),
+                &rev,
+            )),
+            Command::ExportProject { rev, repo, out } => gate(mdkg_xtask::export::project(
+                repo.as_deref().unwrap_or(&root),
+                &rev,
+                &out,
+            )),
         });
     match result {
         Ok(()) => ExitCode::SUCCESS,

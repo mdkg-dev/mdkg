@@ -15,9 +15,8 @@
 //!   durable, its `event:` its `type`. A failure after the start is a last
 //!   `mdkg.stream.error` frame.
 //! - **The end:** when `serve` drains, each stream gets one last
-//!   `mdkg.stream.error` frame with `api.draining`, then closes (docs/api.md:
-//!   "a stream that has to stop sends a last `mdkg.stream.error`"; Omni's
-//!   rule, orchestrator #11753). A client resumes from its last `id:`.
+//!   `mdkg.stream.error` frame with `api.draining`, then closes. A client
+//!   resumes from its last `id:` (see docs/api.md).
 //!
 //! The subscription runs on a thread of its own, blocked on the store's
 //! doorbell with no deadline, so an idle stream reads nothing on a timer;
@@ -116,6 +115,7 @@ pub fn request(head: &RequestHead) -> Result<WatchRequest, Response> {
         .query_pairs()
         .map_err(|_| bad("the query isn't well formed"))?;
     let mut req = WatchRequest::default();
+    let mut queue = None;
     for (name, value) in pairs {
         match name.as_str() {
             "after" if req.after.is_none() => {
@@ -129,6 +129,13 @@ pub fn request(head: &RequestHead) -> Result<WatchRequest, Response> {
             }
             "mailbox" if req.mailbox.is_none() => req.mailbox = Some(value),
             "agent" if req.agent.is_none() => req.agent = Some(value),
+            "queue" if queue.is_none() => {
+                queue = Some(
+                    value
+                        .parse::<bool>()
+                        .map_err(|_| bad("queue takes true or false"))?,
+                );
+            }
             "types" => req.types.extend(
                 value
                     .split(',')
@@ -136,14 +143,17 @@ pub fn request(head: &RequestHead) -> Result<WatchRequest, Response> {
                     .map(str::to_owned),
             ),
             "channel" => req.channel.push(value),
-            "after" | "mailbox" | "agent" => return Err(bad("a query parameter is repeated")),
+            "after" | "mailbox" | "agent" | "queue" => {
+                return Err(bad("a query parameter is repeated"));
+            }
             _ => {
                 return Err(bad(
-                    "the events stream takes after, types, channel, mailbox and agent",
+                    "the events stream takes after, types, channel, mailbox, agent and queue",
                 ));
             }
         }
     }
+    req.queue = queue.unwrap_or(false);
     Ok(req)
 }
 
@@ -365,16 +375,19 @@ mod tests {
     #[test]
     fn each_value_is_passed_as_data_whatever_it_starts_with() {
         let req = request(&head(
-            "after=-h&types=a,b&channel=--help&channel=c&mailbox=m",
+            "after=-h&types=a,b&channel=--help&channel=c&mailbox=m&queue=true",
         ))
         .expect("request");
         assert_eq!(req.after.as_deref(), Some("-h"));
+        assert!(req.queue);
         assert_eq!(req.types, ["a", "b"]);
         assert_eq!(req.channel, ["--help", "c"]);
         assert_eq!(req.mailbox.as_deref(), Some("m"));
         for bad in [
             "after=a&after=b",
             "mailbox=a&mailbox=b",
+            "queue=false&queue=true",
+            "queue=unknown",
             "since=1",
             "after=",
         ] {

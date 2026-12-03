@@ -7,7 +7,8 @@
 //! the user's and system's config ignored, and replacement objects off, as
 //! the hardened `git` runs with `--no-replace-objects`.
 
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, BufReader};
 use std::path::Path;
 
 use crate::{Checkout, ObjectInfo, failure};
@@ -96,6 +97,63 @@ impl Objects {
         }
         Ok(Some((info, object.detach().data)))
     }
+}
+
+/// Compare the start of a blob without inflating the rest of a loose object.
+/// The object database's decoder handles packed objects and alternates.
+pub(crate) fn blob_starts_with<const N: usize>(
+    repo: &gix::Repository,
+    id: gix::ObjectId,
+    prefix: &[u8; N],
+) -> io::Result<bool> {
+    if id == gix::ObjectId::empty_blob(repo.object_hash()) {
+        return Ok(N == 0);
+    }
+    let objects = repo.objects.store_ref().path();
+    let hex = id.to_string();
+    let (fanout, name) = hex.split_at(2);
+    let folder = objects.join(fanout);
+    for path in [objects, folder.as_path()] {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(failure("the loose object folder isn't a plain directory")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error),
+        }
+    }
+    let Some(fd) = crate::status::admin_file(&folder.join(name))? else {
+        return repo
+            .find_blob(id)
+            .map(|blob| blob.data.starts_with(prefix))
+            .map_err(read_error);
+    };
+    let mut reader = BufReader::new(File::from(fd));
+    let mut inflate = gix::zlib::Decompress::default();
+    let mut read = |bytes: &mut [u8]| -> io::Result<()> {
+        if gix::zlib::stream::inflate::read(&mut reader, &mut inflate, bytes)? == bytes.len() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::UnexpectedEof.into())
+        }
+    };
+    // "blob " plus up to 20 decimal digits of size and the NUL separator.
+    let mut header = [0; 26];
+    for byte in &mut header {
+        read(std::slice::from_mut(byte))?;
+        if *byte == 0 {
+            break;
+        }
+    }
+    let (kind, size, _) = gix::objs::decode::loose_header(&header).map_err(read_error)?;
+    if kind != gix::object::Kind::Blob {
+        return Err(failure("the index entry doesn't name a blob"));
+    }
+    if size < N as u64 {
+        return Ok(false);
+    }
+    let mut bytes = [0; N];
+    read(&mut bytes)?;
+    Ok(&bytes == prefix)
 }
 
 /// Resolves a full object id, a ref or a revision expression in-process.

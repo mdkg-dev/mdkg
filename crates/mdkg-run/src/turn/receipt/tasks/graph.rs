@@ -145,7 +145,7 @@ mod tests {
                 std::env::temp_dir().join(format!("mdkg-receipt-adapter-{}", uuid::Uuid::now_v7()));
             fs::create_dir(&dir).unwrap();
             let repo = Self(fs::canonicalize(dir).unwrap());
-            repo.git(&["init", "-q", "-b", "main"]);
+            crate::test_git::init(&repo.0, "main");
             repo
         }
         fn git(&self, args: &[&str]) -> String {

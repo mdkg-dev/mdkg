@@ -335,11 +335,11 @@ fn print_checkout_sync(d: &mdkg_api::graph_write::CheckoutSyncData) {
         .strip_prefix("refs/heads/")
         .unwrap_or(&d.main_ref);
     match d.outcome.as_str() {
-        "in_step" => println!("in step: {main} = mdkg-graph = {}", short(&d.main)),
-        "graph_forwarded" => println!("mdkg-graph fast-forwarded to {main} {}", short(&d.main)),
-        "main_forwarded" => println!("{main} fast-forwarded to mdkg-graph {}", short(&d.graph)),
+        "in_step" => println!("in step: {main} = graph branch = {}", short(&d.main)),
+        "graph_forwarded" => println!("graph branch fast-forwarded to {main} {}", short(&d.main)),
+        "main_forwarded" => println!("{main} fast-forwarded to graph branch {}", short(&d.graph)),
         _ => println!(
-            "merged {main} {} into mdkg-graph as {}; {main} fast-forwarded to it",
+            "merged {main} {} into graph branch as {}; {main} fast-forwarded to it",
             short(&d.main_before),
             short(&d.graph)
         ),

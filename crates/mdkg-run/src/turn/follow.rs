@@ -117,7 +117,7 @@ mod tests {
                 dir,
                 repo,
             };
-            f.git(&f.repo, &["init", "--quiet", "-b", "main"]);
+            crate::test_git::init(&f.repo, "main");
             f.commit(&f.repo, "a");
             let work = f.work.display().to_string();
             f.git(

@@ -406,8 +406,8 @@ pub fn claim_granted(
                     let mut d = Diagnostic::error(
                         Code::CoordLeaseHeld,
                         format!(
-                            "{label} is held by another lease until {} ({})",
-                            rfc3339(h.deadline),
+                            "{label} is held by another lease {} ({})",
+                            blocking_lease_term(h),
                             h.id
                         ),
                     )
@@ -1412,7 +1412,12 @@ pub fn holds_local(
     asked: Option<&str>,
     now: u64,
 ) -> Result<Report<HoldsData>, GraphError> {
-    repo.observe(store, now)?;
+    // A read with store writes forbidden records nothing: what it would
+    // observe (a lease due, work landed on main) stays for the next writer,
+    // and an expired lease already holds nothing below.
+    if !mdkg_coord_sqlite::store_writes_forbidden() {
+        repo.observe(store, now)?;
+    }
     let state = store.coordinator().map_err(store_error)?;
     let elsewhere = target
         .node_key

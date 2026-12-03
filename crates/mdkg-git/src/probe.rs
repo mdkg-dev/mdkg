@@ -186,7 +186,7 @@ mod tests {
                 .expect("git");
             assert!(out.status.success(), "git {args:?}");
         };
-        git(&["init", "-q", "-b", "trunk"]);
+        crate::test_git::init(&dir, "trunk");
         git(&["config", "mdkg.graph.ref", "refs/heads/mdkg-graph"]);
         // From the top, git answers `.git`, relative.
         assert_eq!(probe_graph_ref(&dir, PROBE_LIMIT), Some(true));

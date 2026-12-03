@@ -600,7 +600,7 @@ pub fn store_check(root: &Path, env: &crate::config::CallerEnv) -> Check {
     } else {
         check("store", Status::Ok, at)
     };
-    // Structured, so no reader parses the summary (Omni, #12874).
+    // Structured, so no reader parses the summary.
     Check {
         store_schema: Some(have),
         mail_schema: Some(have_mail),
@@ -615,13 +615,13 @@ pub fn legacy_projections(config: &serde_json::Value) -> bool {
 }
 
 /// The warning `install` and `doctor` give a config with no `projections`
-/// key. It changes nothing: the default is still written in 0.7.5.
+/// key. It changes nothing: the default is still written in 0.7.5 and 0.7.6.
 pub fn legacy_projections_warning() -> Diagnostic {
     Diagnostic::warning(
         Code::InstallLegacyProjections,
         format!(
             "{} has no `{}` key, so install uses the legacy default list ({}); \
-             in 0.7.6 a config without the key lists none of them",
+             in a future release a config without the key lists none of them",
             mdkg_graph::config::CONFIG_PATH,
             mdkg_session::projection::KEY,
             mdkg_session::projection::LEGACY.join(", "),
@@ -885,7 +885,7 @@ mod tests {
             assert!(out.status.success(), "git {args:?}: {out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
-        git(&["init", "--quiet", "--initial-branch=main"]);
+        crate::test_git::init(&dir, "main");
         git(&[
             "-c",
             "user.name=Doctor Test",
@@ -960,7 +960,7 @@ mod tests {
                 .expect("git");
             assert!(out.status.success(), "git {args:?}: {out:?}");
         };
-        git(&["init", "--quiet", "--initial-branch=trunk"]);
+        crate::test_git::init(&dir, "trunk");
         git(&[
             "-c",
             "user.name=Doctor Test",

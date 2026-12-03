@@ -5,16 +5,16 @@
 //! umask's mode (0755 under 022).
 
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 mod common;
 
-struct Dir(PathBuf);
+struct Dir(common::temp::Root);
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -64,16 +64,17 @@ fn mdkg(dir: &Path, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn search_first_in_a_fresh_clone_makes_the_state_folder_0700() {
-    let tmp = Dir(std::env::temp_dir().join(format!("mdkg-state-dir-{}", uuid::Uuid::now_v7())));
+    let tmp = Dir(common::temp::dir("mdkg-state-dir"));
     let origin = tmp.0.join("origin");
     std::fs::create_dir_all(&origin).expect("origin");
-    git(&origin, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&origin, "main");
     let out = mdkg(&origin, &["init", "--no-gitignore", "--json"]);
     assert!(out.status.success(), "init: {out:?}");
     git(&origin, &["add", "-A"]);
     git(&origin, &["commit", "-qm", "graph"]);
     let clone = tmp.0.join("clone");
     git(&tmp.0, &["clone", "-q", "origin", "clone"]);
+    common::test_git::set_identity(&clone);
     let state = clone.join(".git/mdkg");
     assert!(!state.exists(), "a fresh clone has no state folder");
 

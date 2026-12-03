@@ -204,7 +204,7 @@ templates' headings:
 <!-- headings:start -->
 | Type | Recommended headings |
 |---|---|
-| `task` | Overview, Requirements, Acceptance Criteria, Files Affected, Implementation Notes, Test Plan, Links / Artifacts |
+| `task` | Overview, Requirements, Negative cases, Out of scope, Limits, Done when, Acceptance Criteria, Files Affected, Implementation Notes, Test Plan, Links / Artifacts |
 | `bug` | Overview, Requirements, Reproduction Steps, Expected vs Actual, Suspected Cause, Fix Plan, Test Plan, Links / Artifacts |
 | `feat` | Overview, Requirements, Acceptance Criteria, Notes |
 | `spike` | Research Question, Requirements, Context And Constraints, Search Plan, Findings, Options And Tradeoffs, Recommendation, Follow-Up Nodes To Create, Skill Candidates, Data Structures And Algorithms Notes, UX Notes, Security Notes, mdkg.dev Launch Implications, Evidence And Sources |
@@ -230,6 +230,15 @@ templates' headings:
 <!-- headings:end -->
 
 A 0.6 graph keeps 0.6's shorter list, for the types 0.6 checked.
+
+In a 0.7 graph, an active task needs numbered requirements with `shall`,
+nonempty `Out of scope` and `Done when` sections, and completed template
+text. To review a graph's initial legacy exceptions, run
+`mdkg validate --emit-baseline <starting-commit>`. Commit the approved JSON
+as `.mdkg/ears-baseline.json`. Then `mdkg validate --legacy` reports
+matching historical tasks as warnings, and its JSON reports the number of
+legacy tasks. A tracked task leaves the baseline at its first committed
+edit. Later manifest commits may only remove entries.
 
 ## Coordination
 
@@ -520,9 +529,9 @@ up for each of them.
 
   Conversation ids in `contextId` are opaque data. A channel's is
   `room:<name>` (`msg thread --channel importer --json` gives
-  `"contextId": "room:importer"`), and existing ids stay unchanged, as API
-  v1 A21's legacy-names table requires. Read a channel with
-  `msg thread --channel <name>` rather than constructing or translating an id.
+  `"contextId": "room:importer"`), and existing ids stay unchanged. Read a
+  channel with `msg thread --channel <name>` rather than constructing or
+  translating an id.
   The `channel_commands_and_hidden_aliases_preserve_the_same_data` case in
   [`tests/msg.rs`](../crates/mdkg-cli/tests/msg.rs) checks this preservation.
 

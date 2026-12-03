@@ -64,9 +64,21 @@ fn msg(op: &'static OpSpec, cmd: &MsgCommand, legacy: bool, global: &Global<'_>,
     let name = cmd.name();
     match cmd {
         MsgCommand::Send(a) => {
-            // Typed: its file paths have no JSON form.
-            let r = typed_call::<_, mdkg_api::mail::SendData>(op, send_request(a), global.clone());
-            output::emit(name, json, compatibility(as_json(r), legacy), print_sent)
+            // Typed: its file paths have no JSON form. A routed checkout
+            // (REACH1) reads its files here and sends their contents as
+            // JSON, keeping a lost answer's `outcome: unknown`.
+            let r = match send_request(a) {
+                req if crate::remote::route_for(op).is_some() => match req.inlined() {
+                    Ok(req) => run(op, &req, global),
+                    Err(e) => Report::failed(e),
+                },
+                req => as_json(typed_call::<_, mdkg_api::mail::SendData>(
+                    op,
+                    req,
+                    global.clone(),
+                )),
+            };
+            output::emit(name, json, compatibility(r, legacy), print_sent)
         }
         MsgCommand::Forward(a) => {
             let r = call_with(op, forward_request(a), on(global), named(global));
@@ -112,11 +124,11 @@ fn msg(op: &'static OpSpec, cmd: &MsgCommand, legacy: bool, global: &Global<'_>,
                 lease_requests: a.lease_requests,
             };
             let r = typed::<InboxData>(op, run(op, &req, global));
-            let listed = listed(r.data.as_ref().map(|d| &d.messages));
+            let listed = listed(r.data.iter().flat_map(|d| &d.messages));
             let mailbox = req.mailbox.clone();
             let code = output::emit(name, json, compatibility(r, legacy), print_inbox);
             if marks && !a.defer_mark {
-                mark(op, global, mailbox, listed);
+                return mark(op, global, mailbox, listed).unwrap_or(code);
             }
             code
         }
@@ -135,6 +147,10 @@ fn msg(op: &'static OpSpec, cmd: &MsgCommand, legacy: bool, global: &Global<'_>,
                 limit: f.limit,
                 timeout: Some(a.timeout),
                 watch: a.watch.clone(),
+                done: a.done,
+                thread: a.thread.clone(),
+                reply_to: a.reply_to.clone(),
+                signal: a.signal.clone(),
                 no_mark: a.no_mark,
                 // Marked below once the listing is out, unless the caller
                 // marks it itself.
@@ -145,11 +161,16 @@ fn msg(op: &'static OpSpec, cmd: &MsgCommand, legacy: bool, global: &Global<'_>,
             // every graph write waiting: the wait reads only the store.
             crate::coord::graph_git::unbind();
             let r = typed::<InboxData>(op, run(op, &req, global));
-            let listed = listed(r.data.as_ref().map(|d| &d.messages));
+            let listed = listed(
+                r.data
+                    .iter()
+                    .flat_map(|d| &d.messages)
+                    .filter(|m| m.parts.is_some()),
+            );
             let mailbox = req.mailbox.clone();
             let code = output::emit(name, json, compatibility(r, legacy), print_inbox);
             if marks {
-                mark(op, global, mailbox, listed);
+                return mark(op, global, mailbox, listed).unwrap_or(code);
             }
             code
         }
@@ -217,10 +238,10 @@ fn msg(op: &'static OpSpec, cmd: &MsgCommand, legacy: bool, global: &Global<'_>,
                 defer_mark: !a.no_mark,
             };
             let r = typed::<ThreadData>(op, run(op, &req, global));
-            let listed = listed(r.data.as_ref().map(|d| &d.messages));
+            let listed = listed(r.data.iter().flat_map(|d| &d.messages));
             let code = output::emit(name, json, compatibility(r, legacy), print_thread);
             if marks {
-                mark(op, global, None, listed);
+                return mark(op, global, None, listed).unwrap_or(code);
             }
             code
         }
@@ -396,6 +417,8 @@ fn ack_request(a: &AckArgs) -> AckRequest {
         kind: a.kind.clone(),
         mailbox: a.mailbox.clone(),
         outcome: a.outcome.clone(),
+        attempt: a.attempt.clone(),
+        disposition: a.disposition.clone(),
     }
 }
 
@@ -537,10 +560,8 @@ fn print_thread(d: &ThreadData) {
 }
 
 /// Each listed message as `<seq>/<digest>/<id>`, the form a mark takes.
-fn listed(messages: Option<&Vec<super::MessageRecord>>) -> Vec<String> {
+fn listed<'a>(messages: impl Iterator<Item = &'a super::MessageRecord>) -> Vec<String> {
     messages
-        .into_iter()
-        .flatten()
         .map(|m| format!("{}/{}/{}", m.seq, m.digest, m.message_id))
         .collect()
 }
@@ -549,24 +570,60 @@ fn listed(messages: Option<&Vec<super::MessageRecord>>) -> Vec<String> {
 /// (printing that failed would have stopped the command before this), in
 /// `mailbox` or the reader's own mailboxes. Best effort: a mark that fails
 /// leaves the mail unshown, so its ack is refused until it's listed again,
-/// never the other way round.
-fn mark(op: &'static OpSpec, global: &Global<'_>, mailbox: Option<String>, listed: Vec<String>) {
+/// never the other way round. A lost reply reports its unknown outcome.
+pub(crate) fn mark(
+    op: &'static OpSpec,
+    global: &Global<'_>,
+    mailbox: Option<String>,
+    listed: Vec<String>,
+) -> Option<u8> {
     if listed.is_empty() {
-        return;
+        return None;
     }
-    let Some(inbox) = crate::registry::find("msg.inbox").filter(|_| op.handler.is_some()) else {
-        return;
-    };
+    let inbox = crate::registry::find("msg.inbox").filter(|_| op.handler.is_some())?;
     let req = InboxRequest {
         mailbox,
         mark_shown: listed,
         ..InboxRequest::default()
     };
-    let _ = run(inbox, &req, global);
+    report_mark(run(inbox, &req, global))
+}
+
+fn report_mark(report: Report<Value>) -> Option<u8> {
+    let unknown = report.failure == Some(mdkg_api::ErrorKind::Unavailable)
+        && report
+            .data
+            .as_ref()
+            .is_some_and(|d| d["outcome"] == "unknown");
+    // The listing already owns stdout, including in JSON mode.
+    unknown.then(|| output::emit("msg.inbox", false, report, |_| {}))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unknown_mark_overrides_the_listing_exit_code() {
+        use mdkg_api::{ErrorKind, GraphError};
+        use mdkg_format::{Code, Diagnostic};
+        use serde_json::json;
+
+        let id = "0192f3a0-0000-7000-8000-000000000001";
+        let unavailable = || {
+            super::Report::failed(GraphError::new(
+                ErrorKind::Unavailable,
+                Diagnostic::error(
+                    Code::RemoteUnreachable,
+                    format!("the request {id} may have run"),
+                ),
+            ))
+        };
+        assert_eq!(super::report_mark(super::Report::ok(json!({}))), None);
+        assert_eq!(super::report_mark(unavailable()), None);
+        let mut report = unavailable();
+        report.data = Some(json!({"outcome": "unknown", "request_id": id}));
+        assert_eq!(super::report_mark(report), Some(69));
+    }
+
     /// Review 1 F3: a body file's path that isn't UTF-8 is refused, never
     /// changed into another path.
     #[cfg(unix)]

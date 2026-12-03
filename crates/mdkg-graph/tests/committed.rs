@@ -22,7 +22,7 @@ impl Repo {
     fn new_format(format: &str) -> Self {
         let repo = Self(std::env::temp_dir().join(format!("mdkg-committed-{}", Uuid7::now())));
         std::fs::create_dir_all(&repo.0).expect("fixture directory");
-        repo.git(&["init", "-q", "--object-format", format]);
+        test_git::init_with(&repo.0, "main", &["--object-format", format]);
         repo.git(&["config", "user.name", "Snapshot test"]);
         repo.git(&["config", "user.email", "snapshot@example.invalid"]);
         repo.write(".mdkg/config.json", "{}");
@@ -797,3 +797,6 @@ fn strict_load_refuses_what_tolerant_mode_skips_and_another_graph_id() {
     read_at(&r.0, &linked, "").expect("tolerant reader skips the link");
     strict(&linked, GRAPH).expect_err("strict reader refuses the link");
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

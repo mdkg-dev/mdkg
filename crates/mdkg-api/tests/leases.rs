@@ -25,7 +25,7 @@ impl Fixture {
         let root = std::fs::canonicalize(root).expect("fixture path");
         std::fs::create_dir_all(root.join(".mdkg")).expect("graph folder");
         std::fs::write(root.join(".mdkg/config.json"), "{}\n").expect("graph config");
-        git(&root, &["init", "-q", "-b", "integration"]);
+        test_git::init(&root, "integration");
         git(
             &root,
             &[
@@ -552,7 +552,7 @@ fn holds_and_a_clean_release_on_a_held_path_start_no_process() {
     assert_eq!(data["released"][0]["scope"], "src/lib.rs", "{data}");
 }
 
-/// The lease inputs an in-process host (Omni's hook route, say) captures
+/// The lease inputs an in-process host captures
 /// for `actor` at its own edge: no environment read.
 fn host_inputs(actor: &str) -> mdkg_api::leases::inputs::Inputs {
     mdkg_api::leases::inputs::Inputs {
@@ -580,7 +580,7 @@ fn now_ms() -> u64 {
     u64::try_from(since.as_millis()).expect("milliseconds that fit")
 }
 
-/// 1a04 R5's consumer fixture, shaped like Omni's hook route: it reaches
+/// 1a04 R5's consumer fixture, shaped like a host hook route: it reaches
 /// the checkout walker only through mdkg-api's two exports. `changes` gives
 /// each class; `audit` gives the changed paths no lease of the actor's
 /// covers (an ignored folder never counts), opens nothing it needn't, and
@@ -1006,7 +1006,7 @@ fn a_folder_claim_sees_a_nested_repository_in_its_case_checks() {
         if top.join("SRC").exists() {
             git(top, &["rm", "-q", "src/lib.rs"]);
             std::fs::create_dir_all(top.join("src/Lib.rs")).expect("src/Lib.rs");
-            git(&top.join("src/Lib.rs"), &["init", "-q"]);
+            test_git::init(&top.join("src/Lib.rs"), "main");
         }
     });
     if !fx.0.join("SRC").exists() {
@@ -1041,3 +1041,6 @@ fn a_folder_claim_refuses_a_staged_case_only_rename() {
         "{text}"
     );
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

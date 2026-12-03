@@ -479,7 +479,7 @@ mod tests {
             let path = std::env::temp_dir().join(format!("mdkg-receiver-{}", Uuid::now_v7()));
             fs::create_dir_all(path.join(".mdkg")).unwrap();
             let path = fs::canonicalize(path).unwrap();
-            Self::git(&path, &["init", "-q", "-b", "main"]);
+            crate::test_git::init_with(&path, "main", &["--template="]);
             let fixture = Self(path);
             fixture.config("{}");
             fixture

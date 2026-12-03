@@ -50,7 +50,7 @@ fn write(dir: &Path, path: &str, text: &str) {
 /// branch changing a library, an integration test and a document. Returns
 /// the base commit.
 fn oracle_fixture(dir: &Path) -> String {
-    git(dir, &["init", "-q", "-b", "main"]);
+    test_git::init(dir, "main");
     write(
         dir,
         ".mdkg/config.json",
@@ -276,3 +276,6 @@ fn no_mdkg_executable_or_planted_tool_is_started() {
     let bin = scratch("sentinels");
     plan_in_child(&s.0, &base, Some(&bin.0));
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

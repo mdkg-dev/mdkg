@@ -999,15 +999,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mdkg-scan-{}", uuid::Uuid::now_v7()));
         let repo = dir.join("repo");
         std::fs::create_dir_all(&repo).expect("repo");
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&repo)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .status()
-            .expect("git")
-            .success();
-        assert!(ok);
+        crate::test_git::init(&repo, "main");
         let common = repo.join(".git");
         let turns = crate::hooks::dir(&common).join("turns");
         std::fs::create_dir_all(&turns).expect("turns");
@@ -1431,7 +1423,7 @@ mod tests {
             assert!(out.status.success(), "{args:?}");
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
-        git(&["init", "-q"]);
+        crate::test_git::init(&dir, "main");
         std::fs::write(dir.join("d/node.md"), "node\n").expect("node");
         // A literal backslash is a plain byte of a part (review 1 F4).
         std::fs::write(dir.join("d/a\\b.md"), "slash\n").expect("backslash node");

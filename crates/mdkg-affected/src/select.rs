@@ -502,6 +502,72 @@ fn apply<'a>(
     }
 }
 
+// Local callers already have Cargo metadata. Return the literal rule names
+// for them to resolve, without discovering packages or starting Cargo again.
+struct RuleNames;
+
+impl Adapter for RuleNames {
+    fn name(&self) -> &'static str {
+        "rust"
+    }
+
+    fn kind(&self) -> MatchKind {
+        MatchKind::Rust
+    }
+
+    fn map(&mut self, _: &str, _: bool) -> Result<Mapping, String> {
+        Ok(Mapping::NotMine)
+    }
+
+    fn resolve(&mut self, names: &[String]) -> Result<BTreeSet<Target>, String> {
+        Ok(names.iter().cloned().map(Target::Rust).collect())
+    }
+
+    fn resolve_tests(&mut self, targets: &[RustTarget]) -> Result<TestResolution, String> {
+        Ok(TestResolution {
+            found: targets.iter().cloned().map(Target::RustTest).collect(),
+            missing: vec![],
+        })
+    }
+}
+
+/// Selects the Rust targets named by config rules for repository-relative
+/// paths outside Cargo packages. The caller resolves names against its local
+/// metadata. `None` requires the whole workspace (including global, unmatched,
+/// content-dependent, and suite-only edits). An explicit `none` adds no tests.
+pub fn rust_rule_selection<'a>(
+    config_json: &str,
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> Result<Option<Selected>, String> {
+    let config = super::config::parse(config_json)?;
+    let mut engine = Engine {
+        config: &config,
+        head: None,
+        base: None,
+        go: None,
+        rust: Some(&mut RuleNames),
+        narrowing: Narrowing::default(),
+    };
+    let mut targets = BTreeSet::new();
+    for path in paths {
+        let Some(path) = path.to_str() else {
+            return Ok(None);
+        };
+        let verdict = engine.judge(path, false);
+        if !verdict.reasons.is_empty()
+            || (!verdict.selects.is_empty()
+                && verdict
+                    .selects
+                    .iter()
+                    .all(|t| matches!(t, Target::Suite(_))))
+        {
+            return Ok(None);
+        }
+        targets.extend(verdict.selects);
+    }
+    Ok(Some(selection(&targets)))
+}
+
 /// Groups targets into the output's selection, sorted and deduplicated.
 pub fn selection(targets: &BTreeSet<Target>) -> Selected {
     let mut go: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();

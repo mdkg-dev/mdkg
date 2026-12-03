@@ -15,17 +15,17 @@ mod common;
 
 const T1: &str = ".mdkg/work/task-1-basic.md";
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-done-main");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn isolated(cmd: &mut Command) -> &mut Command {
@@ -100,7 +100,7 @@ fn single(dir: &Scratch) -> PathBuf {
     fs::remove_file(repo.join("commands")).ok();
     fs::remove_file(repo.join("README.md")).ok();
     fs::write(repo.join("a.txt"), "a\n").expect("file");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     repo
@@ -635,7 +635,7 @@ fn a_format_07_retry_under_the_lease_commits_at_most_once_more() {
             serde_json::json!({ "root": { "path": ".", "enabled": true, "mdkg_dir": ".mdkg" } });
     }
     fs::write(&path, config.to_string()).expect("write config");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     let wt = dir.0.join("wt");

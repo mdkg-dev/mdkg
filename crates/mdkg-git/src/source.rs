@@ -60,12 +60,26 @@ pub struct SourceRepo {
     repo: gix::Repository,
     /// The common git folder, canonical.
     common: PathBuf,
-    /// A checkout's top folder, canonical; `None` for a repository opened
-    /// by its path.
-    top: Option<PathBuf>,
+    /// The checked worktree, when the repository was opened through one.
+    checkout: Option<crate::Checkout>,
     /// Opened by [`SourceRepo::confined`]: names resolve only as
     /// [`SourceRepo::confined_name`] allows.
     confined: bool,
+}
+
+/// A regular file entry in a checkout's index.
+#[derive(Debug)]
+pub struct IndexedFile<'a> {
+    pub path: PathBuf,
+    id: gix::ObjectId,
+    repo: &'a SourceRepo,
+}
+
+impl IndexedFile<'_> {
+    /// Test the indexed blob's prefix without opening its working copy.
+    pub fn starts_with<const N: usize>(&self, prefix: &[u8; N]) -> io::Result<bool> {
+        objects::blob_starts_with(&self.repo.repo, self.id, prefix)
+    }
 }
 
 impl std::fmt::Debug for SourceRepo {
@@ -116,8 +130,8 @@ impl SourceRepo {
         let repo = objects::repo_for(&checkout)?.ok_or_else(reftable)?;
         Ok(Self {
             repo,
-            common: checkout.common,
-            top: Some(checkout.top),
+            common: checkout.common.clone(),
+            checkout: Some(checkout),
             confined: false,
         })
     }
@@ -141,7 +155,7 @@ impl SourceRepo {
         Ok(Self {
             repo: objects::kept(&git_dir)?,
             common,
-            top: None,
+            checkout: None,
             confined: false,
         })
     }
@@ -219,18 +233,17 @@ impl SourceRepo {
         if std::fs::symlink_metadata(common.join("reftable")).is_ok() {
             return Err(reftable());
         }
-        if git_dir != common {
-            let found = crate::discover::at_top(&top)
-                .and_then(Result::ok)
-                .filter(|found| found.0 == git_dir && found.1 == common)
-                .ok_or_else(denied)?;
-            let trust = crate::WorktreeTrust::current();
+        let found = crate::discover::at_top(&top)
+            .and_then(Result::ok)
+            .filter(|found| found.0 == git_dir && found.1 == common)
+            .ok_or_else(denied)?;
+        let trust = crate::WorktreeTrust::current();
+        let checkout =
             crate::validate_checkout(&top, &trust, found, |_| None).map_err(|_| denied())?;
-        }
         Ok(Self {
             repo: objects::open_repo(&git_dir)?,
             common,
-            top: Some(top),
+            checkout: Some(checkout),
             confined: true,
         })
     }
@@ -331,7 +344,33 @@ impl SourceRepo {
     /// A checkout's top folder, canonical; `None` for a repository opened
     /// by its path ([`SourceRepo::open`]).
     pub fn top(&self) -> Option<&Path> {
-        self.top.as_deref()
+        self.checkout
+            .as_ref()
+            .map(|checkout| checkout.top.as_path())
+    }
+
+    /// The checkout's regular index entries, including regular entries
+    /// at conflict stages. No content, symlink target or submodule is read.
+    pub fn index_regular_files(&self) -> io::Result<Vec<IndexedFile<'_>>> {
+        use crate::status::{self, Budget, Spent};
+        use gix::index::entry::Mode;
+
+        let checkout = self
+            .checkout
+            .as_ref()
+            .ok_or_else(|| failure("index paths require a checkout"))?;
+        let mut spent = Spent::new(Budget::UNLIMITED);
+        let (index, _) = status::decode_index(&self.repo, checkout, &mut spent)?;
+        Ok(index
+            .entries()
+            .iter()
+            .filter(|entry| matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE))
+            .map(|entry| IndexedFile {
+                path: status::path_of(entry.path(&index)),
+                id: entry.id,
+                repo: self,
+            })
+            .collect())
     }
 
     /// The repository's common git folder, canonical.
@@ -953,10 +992,9 @@ fn git_dir_of(path: &Path) -> io::Result<PathBuf> {
 /// entry is a plain file or folder, or a link to a folder (a shared hooks
 /// folder, which the reader never opens), and every entry under `refs/`
 /// and `objects/` is a plain file or folder. `commondir` and `gitdir`
-/// belong only in a linked worktree's own folder; neither folder has a
-/// `.git`, `config.worktree` or alternates. The rest of `.git` (the
-/// index, logs, hooks, tools' scratch) isn't walked: the reader never
-/// opens it.
+/// belong only in a linked worktree's own folder; neither folder has
+/// `config.worktree` or alternates. Nested `.git` entries are ignored.
+/// The index, logs, hooks and tools' scratch aren't walked.
 fn confined_dirs(git_dir: &Path, common: &Path) -> io::Result<()> {
     let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
     let mut folders = vec![(common, false)];
@@ -968,10 +1006,13 @@ fn confined_dirs(git_dir: &Path, common: &Path) -> io::Result<()> {
         for entry in std::fs::read_dir(folder)? {
             let entry = entry?;
             let name = entry.file_name();
+            if name == ".git" {
+                continue;
+            }
             let kind = entry.file_type()?;
             let refused = match name.to_str() {
                 Some("commondir" | "gitdir") => !worktree,
-                Some(".git" | "config.worktree") => true,
+                Some("config.worktree") => true,
                 Some("refs" | "objects") => !kind.is_dir(),
                 _ if kind.is_symlink() => {
                     !std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir())
@@ -1103,17 +1144,18 @@ impl SourceRepo {
     }
 
     /// [`history::own_commits_in`]: `head`'s own commits since `base`, and
-    /// the main commits they build on, given `main` (all full commit
-    /// ids). `None` for grafts or replace refs.
-    pub fn own_commits(
+    /// the landed commits they build on, given the landed tips (all full
+    /// commit ids). With no tips, walks the first-parent line. `None` for
+    /// grafts or replace refs.
+    pub fn own_commits<'a>(
         &self,
         base: &str,
         head: &str,
-        main: Option<&str>,
+        landed: impl IntoIterator<Item = &'a str>,
     ) -> io::Result<Option<history::OwnCommits>> {
         let id = |hex: &str| gix::ObjectId::from_hex(hex.as_bytes()).map_err(read_error);
-        let main = main.map(id).transpose()?;
-        history::own_commits_in(&self.repo, id(base)?, id(head)?, main)
+        let tips = landed.into_iter().map(id).collect::<io::Result<Vec<_>>>()?;
+        history::own_commits_in(&self.repo, id(base)?, id(head)?, tips)
     }
 
     /// The code base's ref as [`crate::code_main_ref`] names it, read

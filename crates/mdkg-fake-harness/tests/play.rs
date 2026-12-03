@@ -360,7 +360,7 @@ fn the_record_holds_each_invocations_argv_allowlisted_env_and_stdin_with_paths_a
 fn a_credential_in_the_environment_never_reaches_the_record() {
     let d = Dir::new("leak");
     // Assembled, never whole in source.
-    let secret = format!("sk-{}-{}", "test", std::process::id() * 7919);
+    let secret = format!("sk-{}-{}", "test", u64::from(std::process::id()) * 7919);
     for record_env in [
         None,
         Some(vec!["SECRET_TOKEN".to_string(), "MDKG_*".into()]),

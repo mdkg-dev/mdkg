@@ -820,15 +820,7 @@ mod tests {
     fn turns(agent: &str, turns: u64, lines: u64) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mdkg-logs-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).expect("dir");
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&dir)
-            .args(["init", "-q", "-b", "main"])
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .expect("git");
-        assert!(out.status.success(), "git init");
+        crate::test_git::init(&dir, "main");
         let run = state::run_dir(&dir).expect("run dir");
         for number in 1..=turns {
             let turn_id = uuid::Uuid::now_v7().to_string();
@@ -841,6 +833,7 @@ mod tests {
                 host: "here".into(),
                 pid: std::process::id(),
                 pid_started_at: None,
+                pid_start_token: None,
                 cause: None,
                 session_start: None,
             };

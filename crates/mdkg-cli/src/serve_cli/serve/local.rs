@@ -19,6 +19,7 @@
 //! The networked listeners (mdkg-serve's `Service`, its Gate, enrolment
 //! and TLS) stay in the tree, unwired: nothing here reaches them.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixListener;
@@ -127,6 +128,54 @@ impl std::fmt::Debug for Token {
     }
 }
 
+/// Only receipt writes and acknowledgements for the same mailbox exclude each other.
+#[derive(Debug, Default)]
+pub struct DeliveryLocks(Mutex<HashMap<String, DeliveryEntry>>);
+
+#[derive(Debug, Default)]
+struct DeliveryEntry {
+    lock: Arc<Mutex<()>>,
+    users: usize,
+}
+
+impl DeliveryLocks {
+    pub fn mailbox(&self, actor: &str, mailbox: Option<&str>) -> DeliveryLock<'_> {
+        let key = mailbox.filter(|name| !name.is_empty()).unwrap_or(actor);
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = entries.entry(key.to_owned()).or_default();
+        entry.users += 1;
+        DeliveryLock {
+            locks: self,
+            key: key.to_owned(),
+            lock: Arc::clone(&entry.lock),
+        }
+    }
+}
+
+/// Holding a handle keeps the entry alive, including while waiting for its mutex.
+pub struct DeliveryLock<'a> {
+    locks: &'a DeliveryLocks,
+    key: String,
+    lock: Arc<Mutex<()>>,
+}
+
+impl DeliveryLock<'_> {
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Drop for DeliveryLock<'_> {
+    fn drop(&mut self) {
+        let mut entries = self.locks.0.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = entries.get_mut(&self.key).expect("live mailbox handle");
+        entry.users -= 1;
+        if entry.users == 0 {
+            entries.remove(&self.key);
+        }
+    }
+}
+
 /// One request, read whole.
 #[derive(Debug)]
 pub struct Request<'a> {
@@ -135,6 +184,8 @@ pub struct Request<'a> {
     pub body: &'a [u8],
     /// When the call it runs must stop.
     pub cancel: &'a Cancel,
+    /// Shared by all connections so an ack can wait for in-flight delivery marks.
+    pub marking: &'a DeliveryLocks,
 }
 
 /// When a request's call must stop (B4). A long poll is a read, so it stops as soon as its
@@ -151,6 +202,8 @@ pub struct Cancel {
     /// Bytes were dropped so: the connection closes after the answer, as
     /// it does for a pipelined request the codec buffered.
     dropped: AtomicBool,
+    /// Receipt prepared by the kernel handler for this request only.
+    pub(super) mail: Mutex<Option<(String, mdkg_api::mail::reads::InboxRequest)>>,
 }
 
 impl Cancel {
@@ -158,6 +211,7 @@ impl Cancel {
         self.poll.store(false, Ordering::SeqCst);
         self.long_poll.store(false, Ordering::SeqCst);
         self.dropped.store(false, Ordering::SeqCst);
+        self.mail.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
     /// The drain's cut: a long poll stops; any other call's connection
@@ -183,6 +237,7 @@ impl From<Response> for Reply {
 /// their own.
 pub trait Dispatch: Send + Sync {
     fn handle(&self, req: &Request<'_>) -> Reply;
+    fn delivered(&self, _actor: String, _mark: mdkg_api::mail::reads::InboxRequest, _peer: Peer) {}
 }
 
 /// The local listener's own facts, for `GET /`.
@@ -203,6 +258,12 @@ pub struct Routes {
 }
 
 impl Dispatch for Routes {
+    fn delivered(&self, actor: String, mark: mdkg_api::mail::reads::InboxRequest, peer: Peer) {
+        if let Some(ops) = &self.ops {
+            ops.mark_delivered(actor, mark, peer);
+        }
+    }
+
     fn handle(&self, req: &Request<'_>) -> Reply {
         // Each request reads the repository fresh (#13066 D2).
         mdkg_git::fresh_reads();
@@ -376,6 +437,8 @@ pub enum Drained {
 
 /// One `serve`'s local listener.
 pub struct Local {
+    /// Orders acknowledgements after receipts for wait responses already written.
+    marking: DeliveryLocks,
     dispatch: Arc<dyn Dispatch>,
     turn: TurnCheck,
     /// The loopback listener's token, when it listens.
@@ -404,6 +467,7 @@ impl Local {
         token: Option<Token>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            marking: DeliveryLocks::default(),
             dispatch,
             turn,
             token,
@@ -566,7 +630,26 @@ impl Local {
                     n == "connection"
                         && v.split(',').any(|t| t.trim().eq_ignore_ascii_case("close"))
                 });
-            let written = http.write_response(&response, close, WRITE);
+            let mark = conn
+                .cancel
+                .mail
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            let written = {
+                let mailbox = mark
+                    .as_ref()
+                    .map(|(actor, req)| self.marking.mailbox(actor, req.mailbox.as_deref()));
+                let _marking = mailbox.as_ref().map(DeliveryLock::lock);
+                let written = http.write_response(&response, close, WRITE);
+                if written.is_ok()
+                    && !conn.cancel.poll.load(Ordering::SeqCst)
+                    && let Some((actor, mark)) = mark
+                {
+                    self.dispatch.delivered(actor, mark, peer);
+                }
+                written
+            };
             conn.done();
             if written.is_err() || close {
                 return;
@@ -703,6 +786,7 @@ impl Local {
             head,
             body: &body,
             cancel: &conn.cancel,
+            marking: &self.marking,
         };
         let dispatch = self.dispatch.clone();
         let done = AtomicBool::new(false);
@@ -948,6 +1032,30 @@ impl Local {
 mod tests {
     use super::*;
 
+    #[test]
+    fn delivery_handles_share_the_selected_mailbox_until_the_last_handle_drops() {
+        let table = DeliveryLocks::default();
+        let receipt = table.mailbox("reader", None);
+        let ack = table.mailbox("reader", Some(""));
+        let named = table.mailbox("other", Some("reader"));
+        let other = table.mailbox("reader", Some("role:reviewer"));
+        let held = receipt.lock();
+        assert!(matches!(
+            ack.lock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        assert!(matches!(
+            named.lock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        assert!(other.lock.try_lock().is_ok());
+        drop(held);
+        drop((receipt, other));
+        assert_eq!(table.0.lock().unwrap().len(), 1);
+        drop((ack, named));
+        assert!(table.0.lock().unwrap().is_empty());
+    }
+
     fn head(method: &str, path: &str) -> RequestHead {
         RequestHead {
             method: method.into(),
@@ -981,6 +1089,7 @@ mod tests {
             head: &head("GET", "/"),
             body: b"",
             cancel: &Cancel::default(),
+            marking: &Default::default(),
         }));
         assert_eq!(r.status, 200);
         let v: Value = serde_json::from_slice(&r.body).expect("json");
@@ -999,6 +1108,7 @@ mod tests {
             head: &head("POST", "/v1/leases"),
             body: b"{}",
             cancel: &Cancel::default(),
+            marking: &Default::default(),
         }));
         assert_eq!(r.status, 501);
         let v: Value = serde_json::from_slice(&r.body).expect("json");
@@ -1029,6 +1139,7 @@ mod tests {
                 head: &head("GET", "/"),
                 body: b"",
                 cancel: &Cancel::default(),
+                marking: &Default::default(),
             });
         }
         assert!(mdkg_git::fresh_reads_count() >= before + 2);

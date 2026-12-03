@@ -49,7 +49,7 @@ use serde_json::Value;
 
 use crate::coord::Repo;
 use mdkg_api::hook::git::LazyPin;
-use mdkg_api::hook::live::Live;
+use mdkg_api::hook::live::{Live, Reaching};
 use mdkg_api::hook::mail::printable;
 use mdkg_api::hook::native::{self, Event, HarnessEvent, Input, Outcome, Rendered};
 use mdkg_api::hook::{builtins, event, rules};
@@ -271,7 +271,7 @@ impl Harness {
 }
 
 /// A pair the harness has no response for prints what it always has here
-/// (`Unsupported::legacy`); Omni's service gives it the row's blocking form
+/// (`Unsupported::legacy`); the host service gives it the row's blocking form
 /// (B0 §4 b).
 fn render(h: Harness, event: Event, o: &Outcome) -> Rendered {
     h.0.adapter()
@@ -529,7 +529,8 @@ fn decide(root: &Path, actor: Option<String>, a: &Call, input: &Input) -> Decisi
             _ => bound,
         },
         // Mail may use a plain session's effective actor; an edit still
-        // requires a canonical mapping or a live session binding.
+        // requires a canonical mapping or a live session binding, on a
+        // routed checkout too, where the owner checks its lease.
         Ok(None) if a.harness == Harness::Codex && edits => {
             return refuse("mdkg can't read this session's binding");
         }
@@ -557,6 +558,7 @@ fn decide(root: &Path, actor: Option<String>, a: &Call, input: &Input) -> Decisi
         input.cwd.clone(),
     );
     let canonical = canonical_event(a, input, &actor);
+    let reaching = Reaching::of(&live, root);
     let host = Host {
         call: a,
         input,
@@ -564,6 +566,7 @@ fn decide(root: &Path, actor: Option<String>, a: &Call, input: &Input) -> Decisi
         live: &live,
         launcher_turn,
         since_ms: session_start(root, a, input, observed_at),
+        reaching: reaching.as_ref(),
     };
     let outcome = outcome(&builtins::decide(&canonical, &host));
     let recording = record_thread(root, a, input, &actor, &outcome, observed_at).and_then(|()| {
@@ -635,9 +638,15 @@ struct Host<'a> {
     launcher_turn: bool,
     /// Where this session began, for `lease.done`.
     since_ms: u64,
+    /// The store's owner, when the checkout reaches its graph's store on
+    /// another machine.
+    reaching: Option<&'a Reaching<'a>>,
 }
 
 impl builtins::HookHost for Host<'_> {
+    fn routed(&self) -> Option<&dyn builtins::Reached> {
+        self.reaching.map(|r| r as &dyn builtins::Reached)
+    }
     fn mail(&self) -> &dyn builtins::MailSource {
         self.live
     }

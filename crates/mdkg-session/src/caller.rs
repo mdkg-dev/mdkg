@@ -244,12 +244,11 @@ fn vouch_parent(pid: u32, trusted: &Trusted, what: &str) -> Result<(), RunError>
              folder it names"
         )));
     }
-    if !crate::seam::procs::running(pid) {
-        return Err(unreadable(
-            "the caller has exited, or isn't this user's process",
-        ));
-    }
-    Ok(())
+    require_running(
+        what,
+        "the caller has exited, or isn't this user's process",
+        crate::seam::procs::running(pid),
+    )
 }
 
 /// Checks that a program linking the kernel's library may have a call
@@ -277,13 +276,22 @@ pub fn vouch_call(pid: u32, host: &Path, trusted: &Trusted) -> Result<(), RunErr
             }
         });
     }
-    if pid <= 1 || pid == std::process::id() || !crate::seam::procs::running(pid) {
-        return Err(unreadable(
-            WHAT,
-            "the caller has exited, or isn't another process of this user's",
-        ));
+    let why = "the caller has exited, or isn't another process of this user's";
+    if pid <= 1 || pid == std::process::id() {
+        return Err(unreadable(WHAT, why));
     }
-    Ok(())
+    require_running(WHAT, why, crate::seam::procs::running(pid))
+}
+
+fn require_running(what: &str, why: &str, running: std::io::Result<bool>) -> Result<(), RunError> {
+    match running {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(unreadable(what, why)),
+        Err(error) => Err(RunError::failure(
+            CODE_CALLER_UNREADABLE,
+            format!("{what} was refused: {error}; nothing ran"),
+        )),
+    }
 }
 
 /// `run.caller_untrusted`: `what` (the flag, or a library call) was
@@ -322,6 +330,19 @@ fn program(pid: u32) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::seam::procs::folder;
+
+    #[test]
+    fn unsupported_caller_liveness_reports_the_platform_refusal() {
+        let error = require_running(
+            "a call for another process",
+            "the caller has exited",
+            Err(std::io::ErrorKind::Unsupported.into()),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, CODE_CALLER_UNREADABLE);
+        assert!(error.message.contains("unsupported"), "{error}");
+        assert!(error.hint.is_none());
+    }
 
     #[test]
     fn a_process_folder_is_read_in_place() {

@@ -14,6 +14,17 @@ use crate::error::GraphError;
 use crate::graph_checks;
 use crate::templates;
 
+/// A tag withdraws a node when it is a reserved word or that word
+/// followed by a hyphen and a reason, such as `archived-realign1117`.
+pub fn withdrawal_reason(tag: &str) -> Option<&'static str> {
+    match tag.split('-').next()? {
+        "archive" | "archived" => Some("archived"),
+        "folded" => Some("folded"),
+        "superseded" => Some("superseded"),
+        _ => None,
+    }
+}
+
 /// One indexed node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexNode {

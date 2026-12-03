@@ -1,4 +1,4 @@
-//! `msg.ack` in process (MSGACKINPROC): a linked host such as Omni acks
+//! `msg.ack` in process (MSGACKINPROC): a linked host acks
 //! through the registry's handler, the same function the CLI, MCP and
 //! serve run, with no mdkg process. An ack is the same on every
 //! interface; a repeat is a no-op; an unknown id and another actor's
@@ -44,7 +44,7 @@ impl Fixture {
                 .to_string(),
             );
         }
-        git(&root, &["init", "-q", "-b", "main"]);
+        test_git::init(&root, "main");
         git(&root, &["add", "."]);
         git(&root, &["commit", "-qm", "fixture"]);
         Self { root }
@@ -147,8 +147,69 @@ impl Fixture {
         Ok(call.run(op.name, &Request { op: op.name, body }))
     }
 
+    fn read_only_call(&self, op: &str, inputs: CallInputs) -> mdkg_api::Call {
+        let spec = mdkg_api::find(op).expect("registered operation");
+        Kernel::new(Options::default())
+            .open_for(
+                &self.root,
+                OpenOptions::default().read_only(true),
+                spec,
+                &inputs,
+            )
+            .expect("read-only graph")
+            .call_via_with(
+                Caller::this_process(),
+                Some("w1".into()),
+                Transport::Library,
+                None,
+                inputs,
+            )
+            .expect("read-only call")
+    }
+
     fn store(&self) -> PathBuf {
         self.root.join(".git/mdkg/coord.sqlite")
+    }
+
+    /// `msg.wait` on `body` through the JSON handler as `actor`, in a
+    /// library call from this process with the call's `inputs`.
+    fn wait(&self, actor: &str, inputs: CallInputs, body: Value) -> Report {
+        let op = mdkg_api::find("msg.wait").expect("wait's row");
+        let caller = Caller {
+            actor: None,
+            ..Caller::this_process()
+        };
+        Kernel::new(Options::default())
+            .open_for(
+                &self.root,
+                OpenOptions::default(),
+                op,
+                &CallInputs::default(),
+            )
+            .expect("the graph")
+            .call_via_with(
+                caller,
+                Some(actor.to_owned()),
+                Transport::Library,
+                None,
+                inputs,
+            )
+            .expect("a call")
+            .run(op.name, &Request { op: op.name, body })
+    }
+
+    /// Whether this process keeps `mailbox`'s watch `name` between arms
+    /// (TWOM-U1K2): its lease's arm is marked kept.
+    fn kept(&self, mailbox: &str, name: &str) -> bool {
+        rusqlite::Connection::open(self.store())
+            .expect("store")
+            .query_row(
+                "SELECT arm FROM watch_leases WHERE mailbox = ?1 AND name = ?2",
+                [mailbox, name],
+                |r| r.get::<_, String>(0),
+            )
+            .expect("a lease")
+            .starts_with("kept:")
     }
 
     /// Sets the store's `meta` row `key` to `value`.
@@ -211,6 +272,257 @@ fn ids(ids: &[&str]) -> AckRequest {
     }
 }
 
+#[test]
+fn mail_and_events_read_only_waits_return_idle_without_advancing() {
+    let f = Fixture::new();
+    f.send("w2", "w1", "m-idle");
+    let path = f.store();
+    let before = std::fs::read(&path).unwrap();
+    for (op, body) in [
+        ("msg.wait", json!({"mailbox":"w1","after":19,"timeout":0})),
+        (
+            "events.wait",
+            json!({"mailbox":"w1","after":"start","timeout":0}),
+        ),
+    ] {
+        let spec = mdkg_api::find(op).unwrap();
+        let call = f.read_only_call(op, CallInputs::default());
+        let result = call.run(
+            op,
+            &Request {
+                op: spec.name,
+                body,
+            },
+        );
+        assert_eq!(result.failure, None, "{:?}", result.diagnostics);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == mdkg_format::Code::StoreReadIdleWal
+                    && d.severity == mdkg_format::Severity::Info)
+        );
+        let data = result.data.unwrap();
+        if op == "events.wait" {
+            assert!(data["event"].is_null());
+            assert_eq!(data["cursor"], "start");
+        } else {
+            assert_eq!(data["messages"], json!([]));
+            assert_eq!(data["cursor"], 19);
+        }
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    for side in ["coord.sqlite-wal", "coord.sqlite-shm"] {
+        assert!(!path.with_file_name(side).exists());
+    }
+    assert_eq!(f.read("w1"), ["m-idle"]);
+}
+
+#[test]
+fn read_only_event_wait_honors_its_deadline_on_an_idle_wal() {
+    let f = Fixture::new();
+    f.send("w2", "w3", "m-old");
+    let call = f.read_only_call("events.wait", CallInputs::default());
+    let start = std::time::Instant::now();
+    let result = call.run(
+        "events.wait",
+        &Request {
+            op: "events.wait",
+            body: json!({"after":"start", "timeout":1}),
+        },
+    );
+    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+    assert_eq!(result.failure, None, "{:?}", result.diagnostics);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == mdkg_format::Code::StoreReadIdleWal
+                && d.severity == mdkg_format::Severity::Info)
+    );
+    let data = result.data.unwrap();
+    assert_eq!(data["cursor"], "start");
+    assert!(data["event"].is_null());
+    let store = f.store();
+    for side in ["coord.sqlite-wal", "coord.sqlite-shm"] {
+        assert!(!store.with_file_name(side).exists());
+    }
+    assert!(!mdkg_coord_sqlite::wake::folder(&store).exists());
+}
+
+#[test]
+fn read_only_waits_deliver_when_a_writer_opens_an_idle_store() {
+    use std::time::{Duration, Instant};
+    for op in ["msg.wait", "events.wait"] {
+        let f = Fixture::new();
+        f.send("w2", "w3", "m-old");
+        std::thread::scope(|scope| {
+            let (ready, opened) = std::sync::mpsc::channel();
+            let fixture = &f;
+            let reader = scope.spawn(move || {
+                let call = fixture.read_only_call(op, CallInputs::default());
+                let body = if op == "events.wait" {
+                    json!({"after":"start","types":["mdkg.message.sent"],"mailbox":"w1","timeout":10})
+                } else {
+                    json!({"after":0,"mailbox":"w1","timeout":10})
+                };
+                ready.send(()).unwrap();
+                call.run(op, &Request { op, body })
+            });
+            opened.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            let start = Instant::now();
+            // Keep the writer live so the read-only probe can see the commit.
+            let writer = rusqlite::Connection::open(f.store()).unwrap();
+            writer
+                .execute_batch("SELECT * FROM sqlite_schema LIMIT 1")
+                .unwrap();
+            f.send("w2", "w1", "m-new");
+            let result = reader.join().unwrap();
+            assert!(start.elapsed() < Duration::from_secs(8));
+            assert_eq!(result.failure, None, "{:?}", result.diagnostics);
+            let data = result.data.unwrap();
+            let message = if op == "events.wait" {
+                &data["event"]["data"]["message"]
+            } else {
+                &data["messages"][0]
+            };
+            assert_eq!(message["messageId"], "m-new", "{data}");
+            drop(writer);
+        });
+    }
+}
+
+#[test]
+fn an_idle_read_only_wait_can_be_cancelled() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    use std::time::Duration;
+
+    let f = Fixture::new();
+    f.send("w2", "w3", "m-old");
+    for op in ["msg.wait", "events.wait"] {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut inputs = CallInputs::default();
+        inputs.cancel = Some(Arc::clone(&cancel));
+        let call = f.read_only_call(op, inputs);
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                mdkg_api::sub::cancel(&cancel);
+            });
+            call.run(
+                op,
+                &Request {
+                    op,
+                    body: json!({"timeout": 3}),
+                },
+            )
+        });
+        assert_eq!(refusal(&result).0, "api.draining");
+    }
+}
+
+#[test]
+fn an_event_wait_keeps_its_deadline_when_the_writer_closes() {
+    use std::time::{Duration, Instant};
+    let f = Fixture::new();
+    f.send("w2", "w3", "m-old");
+    let writer = rusqlite::Connection::open(f.store()).unwrap();
+    writer
+        .execute_batch("SELECT * FROM sqlite_schema LIMIT 1")
+        .unwrap();
+    let call = f.read_only_call("events.wait", CallInputs::default());
+    let start = Instant::now();
+    let result = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(writer);
+        });
+        call.run(
+            "events.wait",
+            &Request {
+                op: "events.wait",
+                body: json!({"mailbox": "w1", "after":"start", "timeout":1}),
+            },
+        )
+    });
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert_eq!(result.failure, None, "{:?}", result.diagnostics);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == mdkg_format::Code::StoreReadIdleWal
+                && d.severity == mdkg_format::Severity::Info)
+    );
+    let data = result.data.unwrap();
+    assert_eq!(data["cursor"], "start");
+    assert!(data["event"].is_null());
+}
+
+#[test]
+fn mail_clamped_arm_and_attempt_ack_after_redelivery() {
+    let f = Fixture::new();
+    f.send("w2", "w1", "m-arm");
+    let req = json!({"watch":"loop","timeout":600,"defer_mark":true});
+    let first = f
+        .wait("w1", CallInputs::default(), req.clone())
+        .data
+        .unwrap();
+    assert_eq!(first["armed_for_secs"], 120);
+    let ack = |attempt: &Value| {
+        f.ack_json(
+            "w1",
+            Transport::Library,
+            json!({"ids":["m-arm"],"attempt":attempt}),
+        )
+    };
+    assert_eq!(refusal(&ack(&first["attempt"])).0, "msg.not_shown");
+    // A transport lost its first reply. The next arm delivers the same
+    // body under its own token, which the recipient can acknowledge.
+    let next = f
+        .wait(
+            "w1",
+            CallInputs::default(),
+            json!({"watch":"loop","timeout":600}),
+        )
+        .data
+        .unwrap();
+    assert_eq!(next["messages"][0]["messageId"], "m-arm");
+    assert_ne!(first["attempt"], next["attempt"]);
+    assert_eq!(ack(&next["attempt"]).failure, None);
+    let idle = f.wait(
+        "w1",
+        CallInputs::default(),
+        json!({"watch":"loop","timeout":0}),
+    );
+    assert_eq!(refusal(&idle).0, "msg.wait_timeout");
+    assert_eq!(idle.diagnostics[0].facts.armed_for_secs, Some(0));
+}
+
+#[test]
+fn mail_events_wait_confirms_only_the_recipients_full_delivery() {
+    let f = Fixture::new();
+    f.send("w2", "w1", "m-event");
+    let wait = |actor: &str, transport, defer_mark| {
+        let body = json!({"mailbox":"w1", "after":"start","types":"mdkg.message.sent","timeout":0, "defer_mark":defer_mark});
+        let op = mdkg_api::find("events.wait").unwrap();
+        f.call(actor, transport)
+            .run(op.name, &Request { op: op.name, body })
+            .data
+            .unwrap()
+    };
+    assert!(wait("w3", Transport::Library, false)["delivery"].is_null());
+    for (transport, defer_mark) in [(Transport::Mcp, false), (Transport::Library, true)] {
+        let deferred = wait("w1", transport, defer_mark);
+        assert_eq!(deferred["delivery"]["mailbox"], "w1");
+        assert_eq!(refusal(&f.ack("w1", &ids(&["m-event"]))).0, "msg.not_shown");
+    }
+    let given = wait("w1", Transport::Library, false);
+    assert_eq!(given["event"]["data"]["message"]["messageId"], "m-event");
+    assert_eq!(f.ack("w1", &ids(&["m-event"])).failure, None);
+}
+
 /// R1: the registry binds msg.ack to its handler, which the CLI, MCP,
 /// serve and a linked host all run.
 #[test]
@@ -221,7 +533,7 @@ fn msg_ack_has_its_handler_in_the_registry() {
     assert!(op.idempotent, "an ack is safe to retry");
 }
 
-/// R1: the same ack in process (typed, as Omni calls it), through the
+/// R1: the same ack in process (typed, from a linked host), through the
 /// JSON handler (serve) and over MCP gives the same data.
 #[test]
 fn an_ack_is_the_same_on_every_interface() {
@@ -384,6 +696,88 @@ fn an_ack_names_ids_or_through() {
     }
 }
 
+/// TWOM-U1K2 R1, R2 (review 2 F6, A2, A5) & TWOM-U2-HUB: a timeout leaves
+/// the watch's lease with this process between arms. A request refused
+/// before it arms (an invalid signal, or a cursor past the newest message
+/// checked atomically before taking the lease) never touched it, so it
+/// releases nothing; a cancelled arm releases its own lease as it ends; a
+/// page keeps it, and `done` releases it, however the rest of the request
+/// reads.
+#[test]
+fn only_the_arm_or_done_releases_a_kept_watch() {
+    let f = Fixture::new();
+    let arm = json!({"watch": "loop", "timeout": 0});
+    let timed_out = f.wait("w1", CallInputs::default(), arm.clone());
+    assert_eq!(refusal(&timed_out).0, "msg.wait_timeout");
+    assert!(f.kept("w1", "loop"));
+    let refused = f.wait(
+        "w1",
+        CallInputs::default(),
+        json!({"watch": "loop", "timeout": 0, "signal": "Not A Signal"}),
+    );
+    assert_eq!(refusal(&refused).0, "usage.invalid_arguments");
+    assert!(
+        f.kept("w1", "loop"),
+        "a request that never armed holds nothing"
+    );
+    // A cursor past the newest message is validated atomically before
+    // taking the lease, so the kept lease stays intact.
+    let refused = f.wait(
+        "w1",
+        CallInputs::default(),
+        json!({"watch": "loop", "timeout": 0, "after": 999}),
+    );
+    assert_eq!(refusal(&refused).0, "usage.invalid_arguments");
+    assert!(
+        f.kept("w1", "loop"),
+        "an out-of-range cursor is refused before arming"
+    );
+    // A cancelled re-arm with mail waiting releases the lease.
+    f.send("w2", "w1", "m-1");
+    let mut inputs = CallInputs::default();
+    inputs.cancel = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        true,
+    )));
+    f.wait("w1", inputs, arm.clone());
+    assert!(!f.kept("w1", "loop"), "a cancelled arm releases it");
+    // An uncancelled page keeps it; `done` releases it, even with a page
+    // size an ordinary wait refuses.
+    let page = f.wait("w1", CallInputs::default(), arm);
+    assert_eq!(page.failure, None, "{:?}", page.diagnostics);
+    assert!(f.kept("w1", "loop"));
+    let done = f.wait(
+        "w1",
+        CallInputs::default(),
+        json!({"watch": "loop", "done": true, "limit": 0}),
+    );
+    assert_eq!(done.failure, None, "{:?}", done.diagnostics);
+    assert!(!f.kept("w1", "loop"));
+    // A1: a role's watch is completed only by the role's holder.
+    let foreign = f.wait(
+        "w1",
+        CallInputs::default(),
+        json!({"watch": "loop", "done": true, "mailbox": "role:reviewer"}),
+    );
+    assert!(foreign.failure.is_some(), "{:?}", foreign.diagnostics);
+}
+
+/// TWOM-U1K2 review 1 F5: a wait that doesn't complete its watch sends no
+/// `done`, so a hub that predates it still takes the request.
+#[test]
+fn a_wait_request_omits_done_unless_it_completes() {
+    let plain = mdkg_api::mail::reads::WaitRequest {
+        watch: Some("loop".into()),
+        ..Default::default()
+    };
+    let body = serde_json::to_value(&plain).expect("JSON");
+    assert_eq!(body.get("done"), None, "{body}");
+    let done = mdkg_api::mail::reads::WaitRequest {
+        done: true,
+        ..plain
+    };
+    assert_eq!(serde_json::to_value(&done).expect("JSON")["done"], true);
+}
+
 /// Review 1 F1: a cancelled call writes nothing, however long it waited:
 /// the store checks the cancel under its write lock, before the commit.
 #[test]
@@ -485,3 +879,6 @@ fn through_takes_a_whole_valued_double() {
     assert_eq!(whole.failure, None, "{:?}", whole.diagnostics);
     assert_eq!(whole.data.expect("data")["acked"][0]["messageId"], "m-1");
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

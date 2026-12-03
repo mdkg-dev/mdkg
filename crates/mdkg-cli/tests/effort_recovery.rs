@@ -61,7 +61,7 @@ impl Fixture {
             graph: dir.join("repo/.worktrees/graph"),
             dir,
         };
-        f.git(&["init", "-q", "-b", "main"]);
+        test_git::init(&f.repo, "main");
         let out = f.cli(&f.repo, &["init", "--work", "local"]);
         assert!(out.status.success(), "{out:?}");
         f.git(&["add", ".mdkg"]);
@@ -203,3 +203,6 @@ fn recovery_hint_handles_saved_and_inline_state_without_a_manual_definition_comm
         assert!(resumed.status.success(), "{resumed:?}");
     }
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use mdkg_api::{Code, Kernel, OpenOptions, Options, Transport};
 
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;
+
 /// A throwaway checkout holding a graph, removed when dropped.
 struct Fixture(PathBuf);
 
@@ -15,13 +18,7 @@ impl Fixture {
         let fx = Self::folder(name);
         std::fs::create_dir_all(fx.0.join(".mdkg")).unwrap();
         std::fs::write(fx.0.join(".mdkg/config.json"), "{}\n").unwrap();
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&fx.0)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "git init");
+        test_git::init(&fx.0, "main");
         fx
     }
 
@@ -927,6 +924,54 @@ fn a_typed_run_reaches_only_its_registry_handler() {
     assert_eq!(json.data.expect("data")["said"], "hi");
 }
 
+/// SESSIONTIPCLEAR in process, as a linked host calls it: a typed
+/// `session.transition` with `clear_harness_session` reaches the one
+/// handler, which refuses it with no reason and, with one, leaves the
+/// session no harness session; an end that omits both keeps it.
+#[test]
+fn a_typed_session_end_clears_its_harness_session_in_process() {
+    use mdkg_api::session::{MovedData, OpenRequest, TransitionRequest};
+    let fx = Fixture::new("tip-clear");
+    let kernel = kernel();
+    let graph = kernel.open(fx.root(), OpenOptions::default()).unwrap();
+    let call = graph.call(me(Some("svc"))).unwrap();
+    let open = |key: &str| {
+        let req = OpenRequest {
+            key: key.into(),
+            kind: "worker".into(),
+            owner: Some("external".into()),
+            harness_session: Some("h1".into()),
+            ..OpenRequest::default()
+        };
+        let moved = call.run_as::<_, MovedData>("session.open", req);
+        assert_eq!(moved.failure, None, "{:?}", moved.diagnostics);
+        moved.data.expect("data").session.session
+    };
+    let end = |session: &str, clear: bool, reason: Option<&str>| {
+        let req = TransitionRequest {
+            session: session.into(),
+            to: "done".into(),
+            reason: Some("abandoned".into()),
+            clear_harness_session: clear,
+            harness_session_reason: reason.map(Into::into),
+            ..TransitionRequest::default()
+        };
+        call.run_as::<_, MovedData>("session.transition", req)
+    };
+    let (a, b) = (open("a"), open("b"));
+    let refused = end(&a, true, None);
+    assert_eq!(refused.failure, Some(mdkg_api::ErrorKind::Usage));
+    assert_eq!(refused.diagnostics[0].code, Code::UsageInvalidArguments);
+    let cleared = end(&a, true, Some("resume_conflict")).data.expect("data");
+    assert_eq!(cleared.session.harness_session, None);
+    assert_eq!(
+        cleared.session.harness_session_reason.as_deref(),
+        Some("resume_conflict")
+    );
+    let kept = end(&b, false, None).data.expect("data");
+    assert_eq!(kept.session.harness_session.as_deref(), Some("h1"));
+}
+
 /// An operation with no handler ([`TEST_OPS`]): every kernel row has
 /// one now.
 fn unmoved_op() -> &'static mdkg_api::OpSpec {
@@ -1082,7 +1127,7 @@ fn writer_op() -> &'static mdkg_api::OpSpec {
 /// KM1b R1 and R3: a read-only graph runs its store work and its calls
 /// under the switch the CLI's `--read-only` sets for its process, so it
 /// writes nothing and creates nothing. A store nothing holds has no side
-/// files, and is refused with `store.read_would_create`; a held one opens,
+/// files, and is refused with `store.read_idle_wal`; a held one opens,
 /// a call's write is refused, and the bytes and side files stay as they
 /// were. A graph that isn't read-only, on the same thread, writes as
 /// before: the switch holds only for the read-only graph's work.
@@ -1097,7 +1142,7 @@ fn a_read_only_graph_writes_nothing_and_creates_nothing() {
     let quiet = fx.snapshot();
     assert!(!quiet.1 && !quiet.2, "nothing holds the store");
     let e = kernel.open(fx.root(), read_only).unwrap_err();
-    assert_eq!(code(&e), Code::StoreReadWouldCreate, "{e:?}");
+    assert_eq!(code(&e), Code::StoreReadIdleWal, "{e:?}");
     assert_eq!(fx.snapshot(), quiet, "nothing created or changed");
     // Opened for a report (RULINGS1118), the store is skipped instead: the
     // report runs and warns, and an operation that isn't one is refused
@@ -1119,12 +1164,12 @@ fn a_read_only_graph_writes_nothing_and_creates_nothing() {
         report.diagnostics
     );
     let refused = call.run(echo_op().name, &request(serde_json::json!({"say": "x"})));
-    assert_eq!(refused.diagnostics[0].code, Code::StoreReadWouldCreate);
+    assert_eq!(refused.diagnostics[0].code, Code::StoreReadIdleWal);
     let next = mdkg_api::find("goal.next").unwrap();
     let e = kernel
         .open_for(fx.root(), read_only, next, &inputs)
         .unwrap_err();
-    assert_eq!(code(&e), Code::StoreReadWouldCreate, "{e:?}");
+    assert_eq!(code(&e), Code::StoreReadIdleWal, "{e:?}");
     assert_eq!(fx.snapshot(), quiet, "nothing created or changed");
 
     let live = fx.hold();
@@ -1736,6 +1781,25 @@ fn status_opens_the_store_read_only_once_per_call() {
     }
 }
 
+#[test]
+fn status_fixture_works_without_global_git_config() {
+    let home = Fixture::folder("git-empty-home");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "status_opens_the_store_read_only_once_per_call"])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").expect("PATH for git"))
+        .env("HOME", home.root())
+        .env("TMPDIR", std::env::temp_dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("run status fixture");
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+        "{out:?}"
+    );
+}
+
 fn assert_one_read_only_open_per_call(name: &str, body: serde_json::Value) {
     let kernel = kernel();
     let op = mdkg_api::find(name).unwrap();
@@ -1752,7 +1816,10 @@ fn assert_one_read_only_open_per_call(name: &str, body: serde_json::Value) {
     // the common folder's, which the handler finds by its own route.
     let git = |args: &[&str]| {
         let ok = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").expect("PATH for git"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)
             .current_dir(fx.root())
             .status()
@@ -1761,7 +1828,7 @@ fn assert_one_read_only_open_per_call(name: &str, body: serde_json::Value) {
         assert!(ok, "git {args:?}");
     };
     git(&["add", ".mdkg/config.json"]);
-    git(&["commit", "-qm", "graph"]);
+    test_git::commit(fx.root(), &["-qm", "graph"]);
     git(&["worktree", "add", "-q", "wt"]);
     let wt = fx.root().join("wt");
     for (root, store, has_store) in [
@@ -2015,6 +2082,104 @@ fn lease_and_queue_claims_refuse_bundled_task_placeholders() {
     );
 }
 
+/// LEASEREQ-TEMPLATE: a lease request about `task-1`, a legacy task whose
+/// body is the bundled template, by `asker`; `holder` claimed it first
+/// when `held`, while its body was still filled in. Then the asker's
+/// claim of it.
+fn request_template_task(
+    name: &str,
+    status: &str,
+    held: bool,
+) -> (
+    mdkg_api::Report<serde_json::Value>,
+    mdkg_api::Report<serde_json::Value>,
+) {
+    use serde_json::json;
+
+    let fx = Fixture::new(name);
+    let work = fx.root().join(".mdkg/work");
+    std::fs::create_dir_all(&work).unwrap();
+    let template = mdkg_graph::bundled::BUNDLED_DEFAULT
+        .iter()
+        .find(|(kind, _)| *kind == "task")
+        .unwrap()
+        .1;
+    let write = |body: &str| {
+        std::fs::write(
+            work.join("task-1.md"),
+            format!("---\nid: task-1\ntype: task\ntitle: task-1\nstatus: {status}\ncreated: 2026-11-27\nupdated: 2026-11-27\n---{body}"),
+        )
+        .unwrap();
+    };
+    write("\n# Overview\n\nShip a fix.\n");
+    let kernel = kernel();
+    let graph = kernel.open(fx.root(), OpenOptions::default()).unwrap();
+    let run = |actor, op, body| {
+        let call = graph.call(me(Some(actor))).unwrap();
+        call.run(op, &mdkg_api::Request { op, body })
+    };
+    if held {
+        let claimed = run("holder", "lease.claim", json!({"target": "task-1"}));
+        assert_eq!(claimed.failure, None, "{claimed:?}");
+    }
+    write(template.splitn(3, "---").nth(2).unwrap());
+    let asked = run(
+        "asker",
+        "lease.request",
+        json!({"target": "task-1", "reason": "the wave closes"}),
+    );
+    let claim = run("asker", "lease.claim", json!({"target": "task-1"}));
+    (asked, claim)
+}
+
+/// The request reached `holder`, and the asker's claim is still refused.
+fn assert_reaches_holder(
+    (asked, claim): (
+        mdkg_api::Report<serde_json::Value>,
+        mdkg_api::Report<serde_json::Value>,
+    ),
+) {
+    assert_eq!(asked.failure, None, "{asked:?}");
+    let data = asked.data.expect("request data");
+    let requests = data["requests"].as_array().expect("requests");
+    assert_eq!(requests.len(), 1, "{data}");
+    assert_eq!(requests[0]["lease"]["owner"], "holder", "{data}");
+    assert!(claim.failure.is_some(), "{claim:?}");
+    assert_eq!(claim.diagnostics[0].code.as_str(), "claim.template_body");
+}
+
+/// A lease request isn't a claim: a held task whose body is still the
+/// bundled template reaches its holder.
+#[test]
+fn a_lease_request_for_a_held_template_body_task_reaches_its_holder() {
+    assert_reaches_holder(request_template_task("request-template-held", "todo", true));
+}
+
+/// A done one does too, as any done task's request does.
+#[test]
+fn a_lease_request_for_a_done_template_body_task_reaches_its_holder() {
+    assert_reaches_holder(request_template_task("request-template-done", "done", true));
+}
+
+/// A done one nobody holds answers `coord.no_lease`, as any node does,
+/// with the placeholders hint in place of "claim it"; a claim is refused.
+#[test]
+fn a_lease_request_for_an_unheld_done_template_body_task_answers_no_lease() {
+    let (free, claim) = request_template_task("request-template-free", "done", false);
+    assert!(free.failure.is_some(), "{free:?}");
+    let refusal = &free.diagnostics[0];
+    assert_eq!(refusal.code.as_str(), "coord.no_lease", "{free:?}");
+    assert!(
+        refusal
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains("replace the placeholders")),
+        "{free:?}"
+    );
+    assert!(claim.failure.is_some(), "{claim:?}");
+    assert_eq!(claim.diagnostics[0].code.as_str(), "claim.template_body");
+}
+
 #[test]
 fn req_list_runs_through_its_handler_in_process() {
     let fx = Fixture::new("req-list");
@@ -2103,33 +2268,6 @@ fn req_list_runs_through_its_handler_in_process() {
     assert_eq!(report.failure, Some(mdkg_api::ErrorKind::NotFound));
 }
 
-/// A backend for a context the tests build themselves: it serves nothing.
-struct Nowhere;
-
-impl mdkg_ops::Backend for Nowhere {
-    fn kind(&self) -> mdkg_ops::BackendKind {
-        mdkg_ops::BackendKind::Local
-    }
-
-    fn apply(
-        &self,
-        _: &mdkg_ops::Ctx,
-        _: &'static mdkg_api::OpSpec,
-        _: &mdkg_api::Request,
-    ) -> mdkg_api::Report {
-        mdkg_api::Report::ok(serde_json::Value::Null)
-    }
-
-    fn stream(
-        &self,
-        _: &mdkg_ops::Ctx,
-        _: &'static mdkg_api::OpSpec,
-        _: &mdkg_api::Request,
-    ) -> Result<Box<dyn mdkg_ops::wire::EventStream>, mdkg_api::Report> {
-        Err(mdkg_api::Report::ok(serde_json::Value::Null))
-    }
-}
-
 /// TYPEDPRIVATE review 1 F1: the registry is the only route to a handler.
 /// A name no row has is refused. A spec a host builds itself, reusing a
 /// registered row's name with a handler of its own, never runs its
@@ -2184,7 +2322,6 @@ fn a_handler_runs_only_through_the_registry() {
                 lease_ttl_ms: 0,
             },
             trust: mdkg_git::WorktreeTrust::default(),
-            backend: std::sync::Arc::new(Nowhere),
         },
     )
     .expect("a context");

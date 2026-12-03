@@ -4,24 +4,24 @@
 //! branches is still refused as misnamed.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-unborn");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn isolated(cmd: &mut Command) -> &mut Command {
@@ -76,7 +76,7 @@ fn work_starts_before_the_first_commit() {
     let dir = scratch();
     let repo = dir.0.join("repo");
     fs::create_dir_all(&repo).expect("repo");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     let (code, out) = run(&repo, &["init"]);
     assert_eq!(code, 0, "{out}");
     common::claimable_work_template(&repo, "task");
@@ -93,7 +93,7 @@ fn a_missing_main_beside_other_branches_is_still_refused() {
     let dir = scratch();
     let repo = dir.0.join("repo");
     fs::create_dir_all(&repo).expect("repo");
-    sh(&repo, &["init", "-q", "-b", "master"]);
+    common::test_git::init(&repo, "master");
     let (code, out) = run(&repo, &["init"]);
     assert_eq!(code, 0, "{out}");
     sh(&repo, &["add", "-A"]);
@@ -112,7 +112,7 @@ fn a_detached_head_with_commits_isnt_taken_for_unborn() {
     let dir = scratch();
     let repo = dir.0.join("repo");
     fs::create_dir_all(&repo).expect("repo");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     let (code, out) = run(&repo, &["init"]);
     assert_eq!(code, 0, "{out}");
     sh(&repo, &["add", "-A"]);

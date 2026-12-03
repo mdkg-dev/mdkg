@@ -14,24 +14,18 @@ mod common;
 const GRAPH: &str = "refs/heads/mdkg-graph";
 const KEY: &str = "coordination.messages.ack_grace_days";
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // The graph cache is read-only by design.
-        Command::new("chmod")
-            .args(["-R", "u+w"])
-            .arg(&self.0)
-            .status()
-            .ok();
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 impl Scratch {
     fn new() -> Self {
         let dir = common::temp::dir("mdkg-config-set");
-        let dir = fs::canonicalize(dir).expect("canonical");
+        let dir = dir.canonical();
         fs::create_dir_all(dir.join("home")).expect("home");
         fs::create_dir_all(dir.join("repo")).expect("repo");
         Self(dir)
@@ -103,7 +97,7 @@ impl Scratch {
     }
 
     fn build_repository(&self, repo: &Path) {
-        self.git_in(repo, &["init", "-q", "-b", "trunk"]);
+        common::test_git::init(repo, "trunk");
         self.git_in(repo, &["config", "user.name", "Config Test"]);
         self.git_in(repo, &["config", "user.email", "config@example.invalid"]);
         fs::write(repo.join("code.rs"), "fn main() {}\n").expect("code");
@@ -1132,7 +1126,7 @@ fn the_legacy_projections_hint_writes_the_key_in_either_mode() {
         assert_eq!(code, 0, "checkout {checkout}: {out}");
         // The graph ref in ref mode, the graph checkout's branch otherwise.
         assert_eq!(
-            s.committed("mdkg-graph")["projections"],
+            s.committed(if checkout { "mdkg-sync" } else { GRAPH })["projections"],
             list,
             "checkout {checkout}"
         );
@@ -1461,7 +1455,7 @@ fn a_config_that_isnt_json_as_written_is_refused_and_kept_in_either_mode() {
     }
 }
 
-/// The mailboxes key Omni's room setup writes (R1ROUTE2).
+/// The mailboxes key a host writes during room setup (R1ROUTE2).
 const ROUTING: &str = "coordination.reviews.routing_mailboxes";
 
 /// Where `s`'s committed config is read: the graph ref, or the checkout's
@@ -1471,7 +1465,7 @@ fn tip(s: &Scratch, checkout: bool) -> String {
 }
 
 /// `config.set` run in this process, through the kernel's registry, as an
-/// in-process host (Omni) runs it: a folder call on the repository, as
+/// in-process host runs it: a folder call on the repository, as
 /// `actor`, with the scratch home as its environment.
 fn in_process(s: &Scratch, actor: &str, op: &str, body: Value) -> mdkg_api::Report {
     in_process_with(s, mdkg_api::OpenOptions::default(), actor, op, body)
@@ -1574,7 +1568,7 @@ fn over_mcp(s: &Scratch, actor: &str, tool: &str, arguments: Value) -> Result<Va
 
 /// CONFIGSETAPI: `config set` is one kernel operation (`config.set`)
 /// behind the CLI, an in-process host and MCP. Setting the review routing
-/// mailboxes to `["omni"]` writes the same committed config through each,
+/// mailboxes to `["host"]` writes the same committed config through each,
 /// in either mode, and answers the same data.
 #[test]
 fn routing_mailboxes_set_in_process_or_over_mcp_is_the_clis_change() {
@@ -1595,7 +1589,7 @@ fn routing_mailboxes_set_in_process_or_over_mcp_is_the_clis_change() {
             "config",
             "set",
             ROUTING,
-            r#"["omni"]"#,
+            r#"["host"]"#,
             "--json",
         ]);
         assert_eq!(code, 0, "{out}");
@@ -1605,7 +1599,7 @@ fn routing_mailboxes_set_in_process_or_over_mcp_is_the_clis_change() {
         let want = file(&cli, &after);
         assert_eq!(
             cli.committed(&after)["coordination"]["reviews"]["routing_mailboxes"],
-            serde_json::json!(["omni"])
+            serde_json::json!(["host"])
         );
 
         let kernel = Scratch::new();
@@ -1615,7 +1609,7 @@ fn routing_mailboxes_set_in_process_or_over_mcp_is_the_clis_change() {
             &kernel,
             "config-writer",
             "config.set",
-            serde_json::json!({ "key": ROUTING, "value": r#"["omni"]"# }),
+            serde_json::json!({ "key": ROUTING, "value": r#"["host"]"# }),
         );
         assert_eq!(report.failure, None, "{:?}", report.diagnostics);
         let data = report.data.expect("data");
@@ -1629,7 +1623,7 @@ fn routing_mailboxes_set_in_process_or_over_mcp_is_the_clis_change() {
             &mcp,
             "config-writer",
             "config_set",
-            serde_json::json!({ "key": ROUTING, "value": r#"["omni"]"# }),
+            serde_json::json!({ "key": ROUTING, "value": r#"["host"]"# }),
         )
         .expect("the server starts");
         assert_eq!(envelope["ok"], true, "{envelope}");
@@ -1644,7 +1638,7 @@ fn routing_mailboxes_set_in_process_or_over_mcp_is_the_clis_change() {
         assert_eq!(shown["schema"], "mdkg.config.show.v1", "{shown}");
         assert_eq!(
             shown["data"]["values"]["coordination"]["reviews"]["routing_mailboxes"],
-            serde_json::json!(["omni"]),
+            serde_json::json!(["host"]),
             "{shown}"
         );
         let (code, cli_show) = mcp.mdkg(&["config", "show", "--json"]);
@@ -1682,8 +1676,8 @@ fn a_refused_set_is_refused_the_same_on_every_interface() {
         }
         let refs = s.refs();
         for (actor, key, value, want) in [
-            ("human:peer", ROUTING, r#"["omni"]"#, "msg.human_actor"),
-            ("role:ops", ROUTING, r#"["omni"]"#, "msg.reserved_actor"),
+            ("human:peer", ROUTING, r#"["host"]"#, "msg.human_actor"),
+            ("role:ops", ROUTING, r#"["host"]"#, "msg.reserved_actor"),
             (
                 "config-writer",
                 "graph_id",
@@ -1756,7 +1750,7 @@ fn a_person_may_dry_run_a_set_in_either_mode() {
             "config",
             "set",
             ROUTING,
-            r#"["omni"]"#,
+            r#"["host"]"#,
             "--dry-run",
             "--json",
         ]);
@@ -1767,7 +1761,7 @@ fn a_person_may_dry_run_a_set_in_either_mode() {
             &s,
             "human:peer",
             "config.set",
-            serde_json::json!({ "key": ROUTING, "value": r#"["omni"]"#, "dry_run": true }),
+            serde_json::json!({ "key": ROUTING, "value": r#"["host"]"#, "dry_run": true }),
         );
         assert_eq!(report.failure, None, "{:?}", report.diagnostics);
         assert_eq!(
@@ -1790,7 +1784,7 @@ fn a_person_may_dry_run_a_set_in_either_mode() {
             &s,
             "human:peer",
             "config.set",
-            serde_json::json!({ "key": ROUTING, "value": r#"["omni"]"# }),
+            serde_json::json!({ "key": ROUTING, "value": r#"["host"]"# }),
         );
         assert_eq!(report.diagnostics[0].code.as_str(), "msg.human_actor");
         assert_eq!(s.refs(), refs, "checkout mode {checkout}");
@@ -1820,7 +1814,7 @@ fn the_config_writer_upgrades_the_store_only_when_its_host_allows() {
             .expect("an older store");
         let before = fs::read(&db).expect("store bytes");
         let refs = s.refs();
-        let body = serde_json::json!({ "key": ROUTING, "value": r#"["omni"]"# });
+        let body = serde_json::json!({ "key": ROUTING, "value": r#"["host"]"# });
         let refused = in_process(&s, "config-writer", "config.set", body.clone());
         assert_eq!(
             refused.diagnostics[0].code.as_str(),
@@ -1841,7 +1835,7 @@ fn the_config_writer_upgrades_the_store_only_when_its_host_allows() {
         assert_ne!(s.refs(), refs, "checkout mode {checkout}");
         assert_eq!(
             s.committed(&tip(&s, checkout))["coordination"]["reviews"]["routing_mailboxes"],
-            serde_json::json!(["omni"])
+            serde_json::json!(["host"])
         );
     }
 }

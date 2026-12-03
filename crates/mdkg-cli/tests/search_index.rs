@@ -2,26 +2,26 @@
 //! `graph`, `pack`, and `next` on the ready set, in throwaway repositories.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         if std::env::var_os("MDKG_KEEP_SCRATCH").is_none() {
-            fs::remove_dir_all(&self.0).ok();
+            self.0.cleanup();
         }
     }
 }
 
 fn scratch(name: &str) -> Scratch {
     let dir = common::temp::dir(&format!("mdkg-cli-index-{name}"));
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn isolated(cmd: &mut Command) -> &mut Command {
@@ -154,7 +154,7 @@ fn repo(name: &str) -> Scratch {
             "Proofs.\n",
         ),
     );
-    git(&s.0, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&s.0, "main");
     git(&s.0, &["add", "-A"]);
     git(&s.0, &["commit", "-qm", "init"]);
     s
@@ -512,7 +512,7 @@ fn message_pack_reuses_budget_for_thread_bound_nodes_requirements_and_decisions(
         .replace("status: todo", &format!("status: {status}"));
         fs::write(r.0.join(format!(".mdkg/design/{status}.md")), text).unwrap();
     }
-    git(&r.0, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&r.0, "main");
     git(&r.0, &["add", "."]);
     git(&r.0, &["commit", "-qm", "fixture"]);
     ok(

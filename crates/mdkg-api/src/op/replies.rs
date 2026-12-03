@@ -26,6 +26,7 @@ fn every_reply_the_cli_decodes_round_trips() {
     each! { reply, wrong:
         agents::list::ListData,
         backup::RestoreData,
+        backup::SnapshotData,
         backup::SnapshotsData,
         chain::AnchorData,
         chain::ExportData,

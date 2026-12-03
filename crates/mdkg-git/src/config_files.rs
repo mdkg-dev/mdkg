@@ -47,6 +47,20 @@ impl EnvOverlay {
         self
     }
 
+    /// Ignore a replacement system config and preserve an explicit
+    /// `GIT_CONFIG_NOSYSTEM=1`.
+    pub fn without_system_config_override(self) -> Self {
+        let skip = self
+            .var("GIT_CONFIG_NOSYSTEM")
+            .is_some_and(|value| value == "1");
+        let overlay = self.remove("GIT_CONFIG_SYSTEM");
+        if skip {
+            overlay.set("GIT_CONFIG_NOSYSTEM", "1")
+        } else {
+            overlay.remove("GIT_CONFIG_NOSYSTEM")
+        }
+    }
+
     /// `git` with this overlay's variables set and removed.
     pub fn apply(&self, mut git: crate::Git) -> crate::Git {
         for (name, value) in &self.vars {

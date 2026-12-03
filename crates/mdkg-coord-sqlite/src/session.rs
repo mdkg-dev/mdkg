@@ -409,8 +409,14 @@ pub struct TransitionSpec {
     /// How the open turn ended, when this move ends it.
     pub exit: Option<String>,
     pub harness_session: Option<String>,
-    /// Why `harness_session` was replaced: required to replace one.
+    /// Why `harness_session` was replaced or cleared: required to replace
+    /// one, and to clear it.
     pub harness_session_reason: Option<String>,
+    /// Clears `harness_session` to none, recording
+    /// `harness_session_reason`: a harness session the caller gave up (a
+    /// resume that conflicted), where leaving `harness_session` out keeps
+    /// the old one.
+    pub clear_harness_session: bool,
     pub cwd: Option<String>,
     pub branch: Option<String>,
     pub head: Option<String>,
@@ -1021,6 +1027,15 @@ impl TransitionSpec {
         if let Some(r) = &self.harness_session_reason {
             check_token("harness_session_reason", r)?;
         }
+        if self.clear_harness_session {
+            if self.harness_session.is_some() {
+                return Err(SessionError::Field {
+                    field: "clear_harness_session",
+                    why: "is not given with harness_session".into(),
+                });
+            }
+            need("harness_session_reason", &self.harness_session_reason)?;
+        }
         if self.wait_on.is_some() && to != State::Waiting {
             return Err(SessionError::Field {
                 field: "wait_on",
@@ -1333,7 +1348,12 @@ impl Store {
             }
             _ => {}
         }
-        if let Some(new) = &spec.harness_session
+        if spec.clear_harness_session {
+            session.harness_session = None;
+            session
+                .harness_session_reason
+                .clone_from(&spec.harness_session_reason);
+        } else if let Some(new) = &spec.harness_session
             && session
                 .harness_session
                 .as_ref()
@@ -2350,6 +2370,83 @@ mod tests {
         let moved = store.session_transition("svc", 1, &rotate, 9).unwrap();
         assert_eq!(moved.session.harness_session.as_deref(), Some("h2"));
         assert_eq!(moved.session.turn, 3);
+    }
+
+    /// SESSIONTIPCLEAR: an end that leaves the harness session out keeps
+    /// the session's tip; an end that clears it leaves none, with its
+    /// reason, so the next turn names a new one with no replace reason.
+    #[test]
+    fn an_end_clears_the_harness_session_only_when_it_says_so() {
+        let (_d, mut store) = store();
+        store.session_boot("svc", "boot-a", None, 1).unwrap();
+        let id = open(&mut store, 1, "a", None).session_id;
+        let run = |store: &mut Store, key: &str, turn: u64, now: u64| {
+            let mut s = to(store, 1, &id, State::Starting);
+            s.key = Some(key.into());
+            if turn == 1 {
+                s.harness_session = Some("h1".into());
+            }
+            store.session_transition("svc", 1, &s, now).unwrap();
+            let mut r = to(store, 1, &id, State::Running);
+            r.turn = Some(turn);
+            r.pid = Some(4242);
+            r.pid_start = Some("1".into());
+            r.boot_id = Some("boot-a".into());
+            store.session_transition("svc", 1, &r, now + 1).unwrap();
+        };
+        run(&mut store, "l1", 1, 2);
+        // An end that omits the harness session keeps it.
+        let mut wait = to(&mut store, 1, &id, State::Waiting);
+        wait.reason = Some("answer".into());
+        let kept = store.session_transition("svc", 1, &wait, 4).unwrap();
+        assert_eq!(kept.session.harness_session.as_deref(), Some("h1"));
+        assert_eq!(kept.session.harness_session_reason, None);
+        run(&mut store, "l2", 2, 5);
+        // A clear names no harness session, and needs a reason.
+        let mut end = to(&mut store, 1, &id, State::Interrupted);
+        end.reason = Some("resume_conflict".into());
+        end.exit = Some("resume_conflict".into());
+        end.clear_harness_session = true;
+        end.harness_session = Some("h2".into());
+        end.harness_session_reason = Some("resume_conflict".into());
+        assert!(matches!(
+            store.session_transition("svc", 1, &end, 7),
+            Err(SessionError::Field {
+                field: "clear_harness_session",
+                ..
+            })
+        ));
+        end.harness_session = None;
+        end.harness_session_reason = None;
+        assert!(matches!(
+            store.session_transition("svc", 1, &end, 7),
+            Err(SessionError::Field {
+                field: "harness_session_reason",
+                ..
+            })
+        ));
+        let (row, _) = store.session_show(&id).unwrap().unwrap();
+        assert_eq!(row.harness_session.as_deref(), Some("h1"), "refused");
+        // The clear leaves none, with its reason, on the row and its read.
+        end.harness_session_reason = Some("resume_conflict".into());
+        let cleared = store.session_transition("svc", 1, &end, 7).unwrap();
+        assert_eq!(cleared.session.harness_session, None);
+        assert_eq!(
+            cleared.session.harness_session_reason.as_deref(),
+            Some("resume_conflict")
+        );
+        let (row, _) = store.session_show(&id).unwrap().unwrap();
+        assert_eq!(row.harness_session, None);
+        assert_eq!(
+            row.harness_session_reason.as_deref(),
+            Some("resume_conflict")
+        );
+        // The next turn names a new harness session: nothing to replace.
+        let mut fresh = to(&mut store, 1, &id, State::Starting);
+        fresh.key = Some("l3".into());
+        fresh.harness_session = Some("h3".into());
+        let moved = store.session_transition("svc", 1, &fresh, 8).unwrap();
+        assert_eq!(moved.session.harness_session.as_deref(), Some("h3"));
     }
 
     #[test]

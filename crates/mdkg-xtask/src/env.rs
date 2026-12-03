@@ -1,10 +1,14 @@
 //! The environment xtask gives its children: a trusted PATH, git's
-//! isolation in affected runs, the runner chain and the tests' symlinked
-//! temporary folder.
+//! configuration, the runner chain and the tests' symlinked temporary folder.
 
 use std::ffi::{OsStr, OsString};
+use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+
+use mdkg_session::install::at::{Folder, Kind, entries};
+use rustix::fs::{self as at, AtFlags, Mode, OFlags};
 
 /// The runner xtask supplies to its macOS test commands, as an executable built from the checkout.
 pub const RUNNER: &str = "mdkg-first-launch";
@@ -50,6 +54,41 @@ pub const GIT_ISOLATION: &[(&str, &str)] = &[
     ("GIT_ALLOW_PROTOCOL", "file"),
     ("GIT_TERMINAL_PROMPT", "0"),
 ];
+
+pub(crate) const GIT_USER_NAME: &str = "mdkg CI";
+pub(crate) const GIT_USER_EMAIL: &str = "ci@mdkg.invalid";
+
+/// Write the Git config shared by full checks and the fresh CI home.
+pub(crate) fn seed_git_config(path: &Path) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let config = format!(
+        "[user]\n\tname = {GIT_USER_NAME}\n\temail = {GIT_USER_EMAIL}\n\tuseConfigOnly = true\n[init]\n\tdefaultBranch = main\n"
+    );
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(config.as_bytes())
+}
+
+/// The full check's Git config, valid for as long as its children can run.
+#[derive(Debug)]
+pub(crate) struct GitSeed {
+    _folder: PrivateTmp,
+    pub path: PathBuf,
+}
+
+impl GitSeed {
+    pub(crate) fn new() -> std::io::Result<Self> {
+        let folder = PrivateTmp::in_temp_dir()?;
+        let path = folder.path.join(".gitconfig");
+        seed_git_config(&path)?;
+        Ok(Self {
+            _folder: folder,
+            path,
+        })
+    }
+}
 
 /// The two macOS triples' runner variables.
 pub const ARM_RUNNER: &str = "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER";
@@ -126,54 +165,290 @@ pub fn runner_chain(host_x86: bool, caller: &Chain, executable: &str) -> Chain {
 
 /// A temporary folder the tests see through a symlink (`TMPDIR`), on
 /// every platform, so a path bug only a symlinked folder shows (macOS's
-/// `/var` is one) fails here. Its base is short, under `/tmp`: a Unix
+/// `/var` is one) fails here. Its base is short, under `/tmp` or `/var/tmp`: a Unix
 /// socket path must fit 104 bytes on macOS. Removed on drop.
 #[derive(Debug)]
 pub struct LinkedTmp {
-    base: PathBuf,
+    _base: PrivateTmp,
     /// The link the tests get as `TMPDIR`.
     pub linked: PathBuf,
 }
 
 impl LinkedTmp {
-    pub fn new() -> std::io::Result<Self> {
+    pub fn new() -> io::Result<Self> {
+        Self::new_from_candidates([Path::new("/tmp"), Path::new("/var/tmp")])
+    }
+
+    fn new_from_candidates<'a>(candidates: impl IntoIterator<Item = &'a Path>) -> io::Result<Self> {
+        let mut error = io::Error::other("no clean temporary parent outside a .git ancestor");
+        for parent in candidates {
+            let resolved = match parent.canonicalize() {
+                Ok(path) => path,
+                Err(e) => {
+                    error = e;
+                    continue;
+                }
+            };
+            if has_git_ancestor(parent) || has_git_ancestor(&resolved) {
+                continue;
+            }
+            // Use the shorter spelling for TMPDIR after checking both paths.
+            match Self::in_parent(parent) {
+                Ok(tmp) => return Ok(tmp),
+                Err(e) => error = e,
+            }
+        }
+        Err(error)
+    }
+
+    fn in_parent(parent: &Path) -> io::Result<Self> {
+        let base = PrivateTmp::new(parent)?;
+        let linked = base.path.join("linked");
+        std::fs::create_dir(base.path.join("real"))?;
+        std::os::unix::fs::symlink("real", &linked)?;
+        if !(linked.is_symlink() && linked.is_dir()) {
+            return Err(std::io::Error::other("can't make the symlinked TMPDIR"));
+        }
+        Ok(Self {
+            _base: base,
+            linked,
+        })
+    }
+}
+
+fn has_git_ancestor(path: &Path) -> bool {
+    path.ancestors().any(|dir| {
+        !matches!(dir.join(".git").symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    })
+}
+
+#[derive(Debug)]
+pub(super) struct PrivateTmp {
+    pub(super) path: PathBuf,
+    parent: OwnedFd,
+    dir: Folder,
+}
+
+const DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+impl PrivateTmp {
+    pub(super) fn in_temp_dir() -> std::io::Result<Self> {
+        Self::new(&std::env::temp_dir().canonicalize()?)
+    }
+
+    fn new(parent: &Path) -> std::io::Result<Self> {
+        // We only resolve names in the parent. Its permissions may allow
+        // creation and removal without allowing listing, and /tmp may be a link.
+        let parent_flags = DIR_FLAGS - OFlags::NOFOLLOW;
+        #[cfg(target_os = "linux")]
+        let parent_flags = parent_flags | OFlags::PATH;
+        #[cfg(target_os = "macos")]
+        let parent_flags = {
+            // Darwin <sys/fcntl.h> defines O_SEARCH as O_EXEC | O_DIRECTORY.
+            const O_EXEC: OFlags = OFlags::from_bits_retain(0x4000_0000);
+            parent_flags | O_EXEC
+        };
+        let parent_fd = at::open(parent, parent_flags, Mode::empty())?;
         let pid = std::process::id();
         let mut attempt = 0u32;
-        let base = loop {
+        loop {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.subsec_nanos())
                 .unwrap_or(0);
-            let candidate = PathBuf::from(format!("/tmp/mck.{pid:x}{nanos:x}{attempt}"));
-            match std::fs::create_dir(&candidate) {
-                Ok(()) => break candidate,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => {
-                    attempt += 1;
+            let name = format!("mck.{pid:x}{nanos:x}{attempt}");
+            match at::mkdirat(&parent_fd, &name, Mode::RWXU) {
+                Ok(()) => {
+                    let dir = at::openat(&parent_fd, &name, DIR_FLAGS, Mode::empty()).inspect_err(
+                        |_| {
+                            let _ = at::unlinkat(&parent_fd, &name, AtFlags::REMOVEDIR);
+                        },
+                    )?;
+                    return Ok(Self {
+                        path: parent.join(name),
+                        parent: parent_fd,
+                        dir: Folder {
+                            fd: dir,
+                            rel: PathBuf::new(),
+                        },
+                    });
                 }
-                Err(e) => return Err(e),
+                Err(rustix::io::Errno::EXIST) if attempt < 16 => attempt += 1,
+                Err(e) => return Err(e.into()),
             }
-        };
-        let made = LinkedTmp {
-            linked: base.join("linked"),
-            base,
-        };
-        std::fs::create_dir(made.base.join("real"))?;
-        std::os::unix::fs::symlink("real", &made.linked)?;
-        if !(made.linked.is_symlink() && made.linked.is_dir()) {
-            return Err(std::io::Error::other("can't make the symlinked TMPDIR"));
         }
-        Ok(made)
+    }
+
+    fn remove(&self, warn: &mut dyn FnMut(&Path, io::Error)) -> io::Result<()> {
+        let name = self.path.file_name().expect("generated temp name");
+        let root = at::fstat(&self.dir.fd)?;
+        let check_identity = || {
+            same_directory(
+                &root,
+                at::statat(&self.parent, name, AtFlags::SYMLINK_NOFOLLOW)?,
+            )
+        };
+        check_identity()?;
+        empty_tmp_dir(&self.dir, &self.path, root.st_dev, warn)?;
+        check_identity()?;
+        Ok(at::unlinkat(&self.parent, name, AtFlags::REMOVEDIR)?)
     }
 }
 
-impl Drop for LinkedTmp {
+impl Drop for PrivateTmp {
     fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.base) {
+        let mut warn = |path: &Path, e: io::Error| {
             eprintln!(
                 "warning: couldn't remove check temp folder: {}: {e}",
-                self.base.display()
+                path.display()
             );
+        };
+        if let Err(e) = self.remove(&mut warn) {
+            warn(&self.path, e);
         }
+    }
+}
+
+fn same_directory(expected: &at::Stat, actual: at::Stat) -> io::Result<()> {
+    if (expected.st_dev, expected.st_ino) == (actual.st_dev, actual.st_ino) {
+        Ok(())
+    } else {
+        Err(io::Error::other("check temp directory was replaced"))
+    }
+}
+
+/// Unlinking a file needs write and search permission on its parent.
+/// Only directories get permission changes, so external hard links keep their mode.
+fn empty_tmp_dir(
+    dir: &Folder,
+    base: &Path,
+    device: at::Dev,
+    warn: &mut dyn FnMut(&Path, io::Error),
+) -> io::Result<()> {
+    let stat = at::fstat(&dir.fd)?;
+    let mode = Mode::from_raw_mode(stat.st_mode);
+    if !mode.contains(Mode::RWXU) {
+        at::fchmod(&dir.fd, mode | Mode::RWXU)?;
+    }
+    for (name, kind) in entries(dir)? {
+        let result = if kind == Kind::Dir {
+            remove_tmp_dir(dir, &name, base, device, warn)
+        } else {
+            at::unlinkat(&dir.fd, &name, AtFlags::empty()).map_err(Into::into)
+        };
+        if let Err(e) = result
+            && !matches!(
+                at::statat(&dir.fd, &name, AtFlags::SYMLINK_NOFOLLOW),
+                Err(rustix::io::Errno::NOENT)
+            )
+        {
+            warn(&base.join(&dir.rel).join(name), e);
+        }
+    }
+    Ok(())
+}
+
+fn remove_tmp_dir(
+    parent: &Folder,
+    name: &OsStr,
+    base: &Path,
+    device: at::Dev,
+    warn: &mut dyn FnMut(&Path, io::Error),
+) -> io::Result<()> {
+    let parent_fd = &parent.fd;
+    let stat = at::statat(parent_fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if stat.st_dev != device {
+        return Err(io::Error::other("refusing to cross a filesystem boundary"));
+    }
+    let open = || open_child_dir(parent_fd, name, DIR_FLAGS);
+    let fd = match open() {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            restore_directory_access(parent_fd, name, &stat)?;
+            open()?
+        }
+        result => result?,
+    };
+    same_directory(&stat, at::fstat(&fd)?)?;
+    let dir = Folder {
+        fd,
+        rel: parent.rel.join(name),
+    };
+    empty_tmp_dir(&dir, base, device, warn)?;
+    same_directory(
+        &stat,
+        at::statat(parent_fd, name, AtFlags::SYMLINK_NOFOLLOW)?,
+    )?;
+    Ok(at::unlinkat(parent_fd, name, AtFlags::REMOVEDIR)?)
+}
+
+fn open_child_dir(parent: &OwnedFd, name: &OsStr, flags: OFlags) -> io::Result<OwnedFd> {
+    #[cfg(target_os = "linux")]
+    {
+        // A bind mount can have the same device number as its parent.
+        match at::openat2(
+            parent,
+            name,
+            flags,
+            Mode::empty(),
+            at::ResolveFlags::NO_XDEV,
+        ) {
+            Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM) => {}
+            result => return Ok(result?),
+        }
+    }
+    let fd = at::openat(parent, name, flags, Mode::empty())?;
+    #[cfg(target_os = "linux")]
+    {
+        // Older kernels and some sandboxes lack openat2. Compare the two
+        // opened handles' mount IDs before using the child.
+        use std::os::fd::AsRawFd as _;
+        let mount = |dir: &OwnedFd| -> io::Result<String> {
+            std::fs::read_to_string(format!("/proc/self/fdinfo/{}", dir.as_raw_fd()))?
+                .lines()
+                .find(|line| line.starts_with("mnt_id:"))
+                .map(str::to_owned)
+                .ok_or_else(|| io::Error::other("cannot identify temp directory mount"))
+        };
+        if mount(parent)? != mount(&fd)? {
+            return Err(io::Error::other("refusing to cross a filesystem boundary"));
+        }
+    }
+    Ok(fd)
+}
+
+/// A mode-000 directory needs owner access even to open it for enumeration.
+fn restore_directory_access(parent: &OwnedFd, name: &OsStr, stat: &at::Stat) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        // fchmod cannot operate directly on an O_PATH descriptor.
+        use std::os::fd::AsRawFd as _;
+        let fd = open_child_dir(parent, name, DIR_FLAGS | OFlags::PATH)?;
+        let pinned = at::fstat(&fd)?;
+        same_directory(stat, pinned)?;
+        Ok(at::chmod(
+            format!("/proc/self/fd/{}", fd.as_raw_fd()),
+            Mode::from_raw_mode(pinned.st_mode) | Mode::RWXU,
+        )?)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Darwin <sys/fcntl.h>. The trailing slash requires a directory; ANY
+        // rejects a symlink even before that slash, unlike SYMLINK_NOFOLLOW.
+        const AT_SYMLINK_NOFOLLOW_ANY: AtFlags = AtFlags::from_bits_retain(0x0800);
+        Ok(at::chmodat(
+            parent,
+            Path::new(name).join(""),
+            Mode::from_raw_mode(stat.st_mode) | Mode::RWXU,
+            AT_SYMLINK_NOFOLLOW_ANY,
+        )?)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (parent, name, stat);
+        Err(io::ErrorKind::PermissionDenied.into())
     }
 }
 
@@ -301,13 +576,144 @@ mod tests {
     fn the_tests_temporary_folder_is_a_short_symlink() {
         let tmp = LinkedTmp::new().unwrap();
         assert!(tmp.linked.is_symlink() && tmp.linked.is_dir());
+        assert_eq!(tmp.linked.read_link().unwrap(), Path::new("real"));
         assert!(
             tmp.linked.as_os_str().len() < 40,
             "{}",
             tmp.linked.display()
         );
-        let base = tmp.base.clone();
+        let base = tmp.linked.parent().unwrap().to_owned();
         drop(tmp);
         assert!(!base.exists());
+    }
+
+    #[test]
+    fn linked_tmp_skips_git_ancestors_in_lexical_and_resolved_paths() {
+        let fixture = LinkedTmp::new().unwrap();
+        let poisoned = fixture.linked.join("poisoned");
+        let nested = poisoned.join("nested");
+        let clean = fixture.linked.join("clean");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir(poisoned.join(".git")).unwrap();
+        std::fs::create_dir(&clean).unwrap();
+        let link_in = fixture.linked.join("link-in");
+        let link_out = poisoned.join("link-out");
+        std::os::unix::fs::symlink(&nested, &link_in).unwrap();
+        std::os::unix::fs::symlink(&clean, &link_out).unwrap();
+
+        let tmp = LinkedTmp::new_from_candidates([
+            nested.as_path(),
+            link_in.as_path(),
+            link_out.as_path(),
+            clean.as_path(),
+        ])
+        .unwrap();
+        assert_eq!(tmp.linked.parent().unwrap().parent(), Some(clean.as_path()));
+        assert_eq!(tmp.linked.read_link().unwrap(), Path::new("real"));
+        assert!(tmp.linked.is_dir());
+        assert!(tmp.linked.join("control.sock").as_os_str().len() < 104);
+    }
+
+    #[test]
+    fn private_temp_works_under_a_writable_non_listable_parent() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let outer = LinkedTmp::new().unwrap();
+        let parent = outer.linked.join("write-and-search");
+        fs::create_dir(&parent).unwrap();
+        let sibling = parent.join("sibling");
+        fs::write(&sibling, "keep").unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o300)).unwrap();
+
+        let temp = PrivateTmp::new(&parent).unwrap();
+        let path = temp.path.clone();
+        fs::write(path.join("scratch"), "remove").unwrap();
+        drop(temp);
+
+        assert!(!path.try_exists().unwrap());
+        assert_eq!(fs::metadata(&parent).unwrap().mode() & 0o777, 0o300);
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), "keep");
+    }
+
+    #[test]
+    fn drop_removes_read_only_graph_caches() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = LinkedTmp::new().unwrap();
+        let base = tmp.linked.parent().unwrap().to_owned();
+        let cache = base.join("real/repo/.git/mdkg/graph/cache");
+        let nested = cache.join(".mdkg");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("node.md"), "fixture").unwrap();
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o555)).unwrap();
+        drop(tmp);
+
+        let removed = !base.try_exists().unwrap();
+        if !removed {
+            // Also clean the fixture when exercising the broken implementation.
+            fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::set_permissions(&nested, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::remove_dir_all(&base).unwrap();
+        }
+        assert!(removed, "check left {}", cache.display());
+    }
+
+    #[test]
+    fn cleanup_reports_the_retained_path_and_removes_siblings() {
+        let tmp = LinkedTmp::new().unwrap();
+        let base = &tmp._base;
+        let real = base.path.join("real");
+        let sibling = base.path.join("sibling");
+        std::fs::write(&sibling, "remove me").unwrap();
+        // Model a mounted child on a different device without mounting a filesystem.
+        let other_device = at::fstat(&base.dir.fd).unwrap().st_dev.wrapping_add(1);
+        let mut warnings = Vec::new();
+        empty_tmp_dir(&base.dir, &base.path, other_device, &mut |path, error| {
+            warnings.push((path.to_owned(), error.to_string()));
+        })
+        .unwrap();
+        assert!(real.is_dir());
+        assert!(!sibling.try_exists().unwrap());
+        assert_eq!(
+            warnings,
+            [(real, "refusing to cross a filesystem boundary".into())]
+        );
+    }
+
+    #[test]
+    fn cleanup_preserves_external_link_targets() {
+        use std::fs;
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let outside = LinkedTmp::new().unwrap();
+        let dir = outside.linked.join("outside");
+        let file = dir.join("sentinel");
+        fs::create_dir(&dir).unwrap();
+        fs::write(&file, "keep").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+        let tmp = LinkedTmp::new().unwrap();
+        let base = tmp.linked.parent().unwrap().to_owned();
+        symlink(&dir, tmp.linked.join("dir-link")).unwrap();
+        symlink(&file, tmp.linked.join("file-link")).unwrap();
+        fs::hard_link(&file, tmp.linked.join("hard-link")).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        // A name can also change between a failed open and permission repair.
+        let base_fd = &tmp._base.dir.fd;
+        let real_fd = at::openat(base_fd, "real", DIR_FLAGS, Mode::empty()).unwrap();
+        let original_dir = at::fstat(&real_fd).unwrap();
+        for name in ["dir-link", "file-link", "hard-link"] {
+            assert!(restore_directory_access(&real_fd, OsStr::new(name), &original_dir).is_err());
+        }
+        drop(tmp);
+
+        let dir_mode = fs::metadata(&dir).unwrap().mode() & 0o777;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(dir_mode, 0o555);
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o444);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "keep");
+        assert!(!base.try_exists().unwrap());
     }
 }

@@ -10,16 +10,16 @@ use serde_json::{Value, json};
 mod common;
 
 struct Fixture {
-    dir: PathBuf,
+    dir: common::temp::Root,
     root: PathBuf,
     home: PathBuf,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("mdkg-config-cli-{}", uuid::Uuid::now_v7()));
+        let dir = common::temp::dir("mdkg-config-cli");
         fs::create_dir_all(dir.join("project")).expect("create fixture");
-        let dir = fs::canonicalize(dir).expect("canonical fixture");
+        let dir = dir.canonical();
         Self {
             root: dir.join("project"),
             home: dir.join("home"),
@@ -37,7 +37,7 @@ impl Fixture {
             "config-commands-project",
             &[],
             |repo| {
-                self.git_in(repo, &["init", "-q", "-b", "main"]);
+                common::test_git::init(repo, "main");
                 fs::create_dir_all(repo.join(".mdkg")).expect("graph");
                 fs::write(
                     repo.join(".mdkg/config.json"),
@@ -158,13 +158,7 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        // A ref-mode graph cache is read-only by design.
-        Command::new("chmod")
-            .args(["-R", "u+w"])
-            .arg(&self.dir)
-            .status()
-            .ok();
-        fs::remove_dir_all(&self.dir).expect("remove fixture");
+        self.dir.cleanup();
     }
 }
 
@@ -555,7 +549,7 @@ fn show_labels_optional_defaults_and_agents_without_definition_files_as_ignored(
         let shown = f.show();
         let warnings = shown["data"]["warnings"].as_array().unwrap();
         assert!(warnings.iter().any(|v| v.as_str().unwrap().contains(
-            "agents.defaults from user and machine-local layers are not applied in 0.7.0"
+            "agents.defaults from user and machine-local layers are ignored; project defaults still apply"
         )));
         assert!(warnings.iter().any(|v| {
             v.as_str()
@@ -1317,7 +1311,7 @@ fn cli_refuses_identity_in_optional_layers_and_a_bare_project_root() {
 impl Fixture {
     /// A graph `mdkg init` made, committed on main.
     fn initialized(&self) {
-        self.git(&["init", "-q", "-b", "main"]);
+        common::test_git::init(&self.root, "main");
         let out = self.output(&["init"]);
         assert!(
             out.status.success(),
@@ -1753,7 +1747,7 @@ fn setup_ignores_another_refs_root_folder_record() {
     assert_eq!(code, 0, "{v}");
     assert_eq!(
         f.git_out(&["config", "--local", "mdkg.graph.ref"]),
-        "refs/heads/mdkg-graph"
+        "refs/heads/mdkg-sync"
     );
     let (code, v) = f.json(&["install", "--json"]);
     assert_eq!(code, 0, "{v}");

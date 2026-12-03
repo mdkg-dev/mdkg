@@ -248,6 +248,7 @@ pub(super) fn ready(
     root: &Path,
     actor: Option<String>,
     a: &UpRequest,
+    supervisor_id: &str,
 ) -> Result<Ready, GraphError> {
     let (host, show) = (iface.host, iface.show);
     let repo = (host.open)(root)?;
@@ -565,17 +566,28 @@ pub(super) fn ready(
     }
     let mut agents = Vec::new();
     let mut mails = Vec::new();
-    for p in plans {
-        let mut mail = crate::CliMail::new(
-            crate::program::this_binary(),
-            repo.root.clone(),
-            actor.clone().unwrap_or_else(|| p.name.clone()),
-        );
-        mail.trusted_common = Some(common.clone());
-        mail.trusted_worktree = Some(repo.top.clone());
-        let (mut opts, mut mail) = if let Some((args, plan)) = p.headless {
+    for (i, p) in plans.into_iter().enumerate() {
+        let mut mail = if let Some((_, plan)) = &p.headless {
+            plan.mail()
+        } else {
+            let mut mail = crate::CliMail::new(
+                crate::program::this_binary(),
+                repo.root.clone(),
+                actor.clone().unwrap_or_else(|| p.name.clone()),
+            );
+            mail.trusted_common = Some(common.clone());
+            mail.trusted_worktree = Some(repo.top.clone());
+            mail
+        };
+        // Admission and every subsequent turn use this supervisor's holder
+        // for the locked watch.
+        if let Some(watch) = progress.get(i).and_then(|saved| saved.record()) {
+            mail.holder =
+                supervise::registry::turn_holder(&mail.launcher, supervisor_id, &watch.watch_id);
+        }
+        let mut opts = if let Some((args, plan)) = p.headless {
             let new = saved_state(&dir, &p.name)?.is_none();
-            let w = if a.dry_run || !new {
+            let mut opts = if a.dry_run || !new {
                 crate::watch::apply_watch(plan, &args, false)?
             } else {
                 receiver::with_mode(
@@ -596,7 +608,6 @@ pub(super) fn ready(
                 )
                 .map_err(run_error)??
             };
-            let mut opts = w.opts;
             opts.definition_commit = supervise::reload::definition_commit(
                 &repo.top,
                 &repo.prefix,
@@ -627,20 +638,17 @@ pub(super) fn ready(
                     merge,
                 });
             }
-            (opts, w.mail)
+            opts
         } else {
-            (
-                crate::TurnOptions {
-                    graph_root: Some(repo.root.clone()),
-                    common_dir: Some(common.clone()),
-                    trusted_worktree: Some(repo.top.clone()),
-                    launcher_root: Some(repo.top.clone()),
-                    mdkg: crate::watch::server_program(a.binary.as_deref())?,
-                    gate: crate::watch::gate_program()?,
-                    ..Default::default()
-                },
-                mail,
-            )
+            crate::TurnOptions {
+                graph_root: Some(repo.root.clone()),
+                common_dir: Some(common.clone()),
+                trusted_worktree: Some(repo.top.clone()),
+                launcher_root: Some(repo.top.clone()),
+                mdkg: crate::watch::server_program(a.binary.as_deref())?,
+                gate: crate::watch::gate_program()?,
+                ..Default::default()
+            }
         };
         opts.wake_kinds = agent::wake_kinds(cfg, &p.name).map_err(run_error)?;
         opts.fresh_per_task = p.policy.session == crate::policy::Session::FreshPerTask;

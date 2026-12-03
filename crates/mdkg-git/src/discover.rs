@@ -783,9 +783,10 @@ mod tests {
         let top = s.0.join("main");
         let common = s.0.join("store");
         fs::create_dir(&top).unwrap();
-        git(
+        crate::test_git::init_with(
             &top,
-            &["init", "-q", "--separate-git-dir", common.to_str().unwrap()],
+            "main",
+            &["--separate-git-dir", common.to_str().unwrap()],
         );
         let gitfile = top.join(".git");
         let moved = top.join("gitfile");
@@ -803,7 +804,7 @@ mod tests {
         let home = s.0.join("home");
         fs::create_dir(&top).unwrap();
         fs::create_dir(&home).unwrap();
-        git(&top, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         git(&top, &["config", "include.path", "~/git-include"]);
         fs::write(home.join("git-include"), "[core]\n\tfilemode = false\n").unwrap();
         let common = top.join(".git");
@@ -835,19 +836,20 @@ mod tests {
         let s = scratch();
         let main = s.0.join("main");
         fs::create_dir(&main).unwrap();
-        git(&main, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&main, "main");
         commit(&main);
         git(&main, &["worktree", "add", "-q", "../linked", "-b", "side"]);
         let separate = s.0.join("separate");
         fs::create_dir(&separate).unwrap();
-        git(
+        crate::test_git::init_with(
             &separate,
-            &["init", "-q", "--separate-git-dir", "../separate.git"],
+            "main",
+            &["--separate-git-dir", "../separate.git"],
         );
         commit(&separate);
         let wide = s.0.join("wide");
         fs::create_dir(&wide).unwrap();
-        git(&wide, &["init", "-q", "--object-format=sha256"]);
+        crate::test_git::init_with(&wide, "main", &["--object-format=sha256"]);
         commit(&wide);
         for top in [&main, &s.0.join("linked"), &separate, &wide] {
             for dir in [top.clone(), top.join("sub"), top.join("sub/deeper")] {
@@ -863,7 +865,7 @@ mod tests {
         let s = scratch();
         let repo = s.0.join("repo");
         fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo);
         assert!(locate(&repo).is_some());
         assert_eq!(
@@ -883,13 +885,13 @@ mod tests {
         let s = scratch();
         let repo = s.0.join("repo");
         fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo);
         // Inside the git folder.
         assert_eq!(locate(&repo.join(".git/refs")), None);
         // A bare repository.
         let bare = s.0.join("bare.git");
-        git(&s.0, &["init", "-q", "--bare", "bare.git"]);
+        crate::test_git::init_with(&bare, "main", &["--bare"]);
         assert_eq!(locate(&bare), None);
         // A bare setting with no `core.worktree`.
         git(&repo, &["config", "core.bare", "true"]);
@@ -905,7 +907,7 @@ mod tests {
         let s = scratch();
         let repo = s.0.join("repo");
         fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo);
         git(&repo, &["worktree", "add", "-q", "../linked", "-b", "side"]);
         let linked = s.0.join("linked");
@@ -1082,7 +1084,7 @@ mod tests {
         let s = scratch();
         let repo = s.0.join("repo");
         fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo);
         let other = s.0.join("other");
         fs::create_dir_all(other.join("in")).unwrap();
@@ -1132,7 +1134,7 @@ mod tests {
         let s = scratch();
         let repo = s.0.join("repo");
         fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo);
         fs::write(s.0.join("file"), "x").unwrap();
         let config = repo.join(".git/config");
@@ -1175,7 +1177,7 @@ mod tests {
         let s = scratch();
         let repo = s.0.join("repo");
         fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo);
         git(&repo, &["worktree", "add", "-q", "../linked", "-b", "side"]);
         let linked = s.0.join("linked");
@@ -1229,7 +1231,7 @@ mod tests {
         let s = scratch();
         let sup = s.0.join("super");
         fs::create_dir(&sup).unwrap();
-        git(&sup, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&sup, "main");
         let sub = sup.join("sub");
         fs::create_dir(&sub).unwrap();
         fs::create_dir(sup.join(".git/modules")).unwrap();
@@ -1268,11 +1270,11 @@ mod tests {
         let s = scratch();
         let repo = s.0.join("repo");
         fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo);
         let other = s.0.join("other");
         fs::create_dir(&other).unwrap();
-        git(&other, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&other, "main");
         commit(&other);
         let plain = s.0.join("plain");
         fs::create_dir(&plain).unwrap();
@@ -1319,7 +1321,7 @@ mod tests {
         let s = scratch();
         let repo = s.0.join("repo");
         fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo);
         let config = repo.join(".git/config");
         let base = fs::read_to_string(&config).unwrap();
@@ -1370,7 +1372,7 @@ mod tests {
         let s = scratch();
         let repo = s.0.join("repo");
         fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo);
         let config = repo.join(".git/config");
         let base = fs::read_to_string(&config).unwrap();
@@ -1455,7 +1457,7 @@ mod tests {
         let s = scratch();
         let repo = s.0.join("repo");
         fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo);
         let gd = repo.join(".git");
         let config = gd.join("config");
@@ -1610,7 +1612,7 @@ mod tests {
         let s = scratch();
         let repo = s.0.join("repo");
         fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo);
         git(&repo, &["worktree", "add", "-q", "../linked", "-b", "side"]);
         let linked = s.0.join("linked");

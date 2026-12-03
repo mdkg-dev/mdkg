@@ -263,6 +263,29 @@ pub(crate) fn rounds_in(entries: &[Entry], closed_only: bool) -> Vec<Round> {
     out
 }
 
+/// `rounds` less each whose head or base is no longer in the object
+/// store, as a rewritten branch's pruned head leaves it: such a round
+/// covers nothing here, so it never refuses a verify or a gate another
+/// round settles (ENTRYREBIND, reviews' F3 and F5). The one rule both
+/// read. Only a full commit id ([`full_oid`]) that names nothing is
+/// dropped: a range stored otherwise stays, so the checks that refuse it
+/// still fail closed.
+pub(crate) fn present_rounds(rounds: Vec<Round>, env: &dyn Env) -> Result<Vec<Round>, EntryError> {
+    let present = |sha: &str| match env.commit(sha) {
+        Ok(_) => Ok(true),
+        Err(EntryError::UnknownCommit(_)) if full_oid(sha) => Ok(false),
+        Err(EntryError::UnknownCommit(_)) => Ok(true),
+        Err(other) => Err(other),
+    };
+    let mut out = Vec::with_capacity(rounds.len());
+    for r in rounds {
+        if present(&r.head)? && present(&r.base)? {
+            out.push(r);
+        }
+    }
+    Ok(out)
+}
+
 /// Which starts the gate's walks take (GATEWALK): [`Starts::AtGate`],
 /// the stored ones plus [`anchor_now`]'s; or [`Starts::Stored`], the
 /// stored ones alone, which is the gate as it was before GATEWALK. Where
@@ -293,14 +316,15 @@ pub(crate) type Witnesses = std::collections::BTreeMap<String, Witness>;
 
 /// [`rounds_in`], with each round [`anchor_now`] promotes started as
 /// [`PROMOTED`], and the witness of each promotion by round id. Without a
-/// promotion the rounds are exactly [`rounds_in`]'s.
+/// promotion the rounds are exactly [`rounds_in`]'s that are
+/// [`present_rounds`].
 pub(crate) fn rounds_now(
     ledger: &Connection,
     entries: &[Entry],
     closed_only: bool,
     env: &dyn Env,
 ) -> Result<(Vec<Round>, Witnesses), EntryError> {
-    let mut rounds = rounds_in(entries, closed_only);
+    let mut rounds = present_rounds(rounds_in(entries, closed_only), env)?;
     let mut witnesses = Witnesses::new();
     let mut tips: Option<Vec<String>> = None;
     for r in rounds.iter_mut().filter(|r| r.anchored.is_none()) {

@@ -104,31 +104,79 @@ fn commit_in(top: &Path, req: &CommitRequest) -> Result<CommitData, GraphError> 
         worktree::lock_graph_for_commit(&graph, &named).map_err(|e| e.into_graph_error())?;
     let ident = mdkg_graph::refwrite::identity::commit_identity(&graph)
         .map_err(|e| crate::leases::graph::graph_error(e.code(), e.to_string()))?;
+    commit_files(&graph, &req.paths, &named, message, &ident)
+}
+
+/// Publish one new checkpoint. The caller holds the checkout's writer
+/// guard across node creation and this commit when a checkout is registered.
+pub(crate) fn commit_checkpoint(
+    graph: &Path,
+    path: &str,
+    id: &str,
+    config: &mdkg_git::plumbing::ident::CommitConfig,
+) -> Result<(), GraphError> {
+    let paths = [path.to_owned()];
+    let named = named_paths(graph, &paths)?;
+    commit_files(
+        graph,
+        &paths,
+        &named,
+        format!("mdkg: orchestrator handover {id}"),
+        &checkpoint_identity(graph, config)?,
+    )
+    .map(drop)
+}
+
+/// The identity [`commit_checkpoint`] commits as, so a handover can refuse
+/// before writing anything. Only configuration files supply it.
+pub(crate) fn checkpoint_identity(
+    graph: &Path,
+    config: &mdkg_git::plumbing::ident::CommitConfig,
+) -> Result<mdkg_git::plumbing::Ident, GraphError> {
+    mdkg_git::plumbing::ident::configured(graph, config)
+        .map_err(|e| crate::leases::graph::graph_error("graph.identity_unset", e.to_string()))
+}
+
+fn commit_files(
+    graph: &Path,
+    paths: &[String],
+    named: &[PathBuf],
+    message: String,
+    ident: &mdkg_git::plumbing::Ident,
+) -> Result<CommitData, GraphError> {
     let checkout = graph.display().to_string();
     if crate::credentials::looks_secret(&message) {
         return Err(secret_refusal("the commit message"));
     }
     // The secret scan git's hooks run, on what's committed: each line a
     // named file adds to HEAD's copy. The in-process commit runs no hook.
-    let mut secret_in: Option<PathBuf> = None;
-    let made = commit_named(&graph, &named, &message, &ident, &mut |seen| {
-        if let Some(data) = seen.data
-            && added_lines_look_secret(data, seen.head)
-        {
-            secret_in = Some(seen.path.to_path_buf());
-            return Err(std::io::Error::other(
-                "a named file looks like it holds a credential",
-            ));
+    let mut refusal = None;
+    let made = commit_named(graph, named, &message, ident, &mut |seen| {
+        if let Some(data) = seen.data {
+            if added_lines_look_secret(data, seen.head) {
+                refusal = Some(secret_refusal(&seen.path.display().to_string()));
+            } else if Some(data) != seen.head
+                && seen.mode != Some(mdkg_git::commit::FileMode::Symlink)
+            {
+                refusal = check_committed_task(graph, seen.path, data).err();
+            }
+            if refusal.is_some() {
+                return Err(io::Error::other("named file refused"));
+            }
         }
         Ok(())
     });
-    if let Some(path) = secret_in {
-        return Err(secret_refusal(&path.display().to_string()));
+    if let Some(error) = refusal {
+        return Err(error);
     }
     let made = match made {
         Ok(made) => made,
         Err(Stopped::Refused(e) | Stopped::Failed(e)) => {
             return Err(GraphError::failure(Code::IoGitFailed, e.to_string()));
+        }
+        // A failed swap left unsettled: nothing was committed for sure.
+        Err(Stopped::Unsettled(left)) => {
+            return Err(GraphError::failure(Code::IoGitFailed, left.to_string()));
         }
         // The graph writer is a host: it refuses what the kernel's commit
         // doesn't write, and never hands it to git (B0 §6).
@@ -147,8 +195,47 @@ fn commit_in(top: &Path, req: &CommitRequest) -> Result<CommitData, GraphError> 
         branch: made.branch,
         commit: made.commit,
         parent: made.parent,
-        paths: req.paths.clone(),
+        paths: paths.to_vec(),
     })
+}
+
+/// A raw graph commit may carry a hand-edited task. Only lint real node
+/// documents: templates, skills and other Markdown may also have frontmatter.
+fn check_committed_task(graph: &Path, path: &Path, data: &[u8]) -> Result<(), GraphError> {
+    let Some(rel) = path.strip_prefix(".mdkg").ok().and_then(Path::to_str) else {
+        return Ok(());
+    };
+    if !mdkg_graph::discovery::is_node_document(rel, u64::MAX) {
+        return Ok(());
+    }
+    let path = path.to_string_lossy();
+    let text = String::from_utf8_lossy(data);
+    let Ok(parsed) = mdkg_format::frontmatter::parse_with(
+        &text,
+        &path,
+        mdkg_format::frontmatter::Lexical::Ascii,
+    ) else {
+        return Ok(());
+    };
+    if parsed
+        .frontmatter
+        .get("type")
+        .and_then(mdkg_format::Value::as_str)
+        == Some("task")
+    {
+        let config = mdkg_graph::config::load(graph)?;
+        if config.format == mdkg_format::node::FormatVersion::V07
+            && mdkg_graph::discovery::is_node_document(rel, config.limits.max_depth)
+        {
+            mdkg_graph::validate::check_task_fields(
+                &parsed.frontmatter,
+                &parsed.body,
+                &text,
+                &path,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// The in-process commit of the named graph files at the head the graph
@@ -186,6 +273,7 @@ fn commit_named(
         message,
         ident,
         max_bytes: u64::MAX,
+        require_changed_tree: false,
     };
     mdkg_git::commit::commit_at(graph, &request, check, &mut |_| Ok(()))
 }
@@ -489,6 +577,69 @@ mod tests {
             assert_eq!(e.diagnostic.code, Code::GraphWriteInvalid, "{bad}");
         }
         assert!(named_paths(&dir, &[]).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    /// KCOMMITGAPS R3 reaches the graph commit too: with core.ignoreCase
+    /// on, a non-ASCII file under `.mdkg/` refuses, nothing committed.
+    #[test]
+    fn a_graph_commit_refuses_a_non_ascii_name_with_ignore_case_on() {
+        let dir = std::env::temp_dir().join(format!("mdkg-graph-nonascii-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join(".mdkg/work")).unwrap();
+        crate::test_git::init(&dir, "mdkg-graph");
+        git(&dir, &["config", "core.ignoreCase", "true"]);
+        std::fs::write(dir.join(".mdkg/work/a.md"), "a\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "start"]);
+        let name = PathBuf::from(".mdkg/work/\u{e9}.md");
+        std::fs::write(dir.join(&name), "e\n").unwrap();
+        let ident = mdkg_git::plumbing::Ident {
+            name: "T".into(),
+            email: "t@example.invalid".into(),
+            offset_minutes: 0,
+            reflog_seconds: None,
+        };
+        let tip = || mdkg_git::commit::expected_head(&dir).unwrap().commit;
+        let before = tip();
+        let made = commit_named(
+            &dir,
+            std::slice::from_ref(&name),
+            "m\n",
+            &ident,
+            &mut |_| Ok(()),
+        );
+        let why = match made {
+            Err(Stopped::Refused(e)) => e
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<mdkg_git::commit::Refusal>())
+                .cloned(),
+            other => panic!("not refused: {other:?}"),
+        };
+        assert_eq!(
+            why,
+            Some(mdkg_git::commit::Refusal::NonAscii { path: name })
+        );
+        assert_eq!(tip(), before);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

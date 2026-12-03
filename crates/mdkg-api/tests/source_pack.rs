@@ -112,7 +112,7 @@ fn fixture() -> (Temp, PathBuf) {
     let top = temp.0.join("this");
     std::fs::create_dir_all(top.join("docs")).expect("docs");
     let top = top.canonicalize().expect("canonical");
-    git(&top, &["init", "-q", "-b", "trunk"]);
+    test_git::init(&top, "trunk");
     git(&top, &["config", "user.name", "t"]);
     git(&top, &["config", "user.email", "t@example.invalid"]);
     std::fs::write(top.join("docs/guide.md"), HOSTILE).expect("guide");
@@ -691,3 +691,6 @@ fn reads_of_remote_sources_start_no_process_and_open_no_connection() {
         other => panic!("a read reached the remote: {other:?}"),
     }
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

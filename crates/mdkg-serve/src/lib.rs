@@ -3,7 +3,7 @@
 //!
 //! `serve` owns transport facts only (S19, R27): who signed a request, for
 //! which graph and boot, how fresh it is, how large, and how often. Every
-//! state decision is the kernel's, behind [`mdkg_ops::Backend`].
+//! state decision is the kernel's (`mdkg-api`).
 //!
 //! The boundaries other lanes fill in are traits here: HTTP framing and TLS
 //! (`mdkg-wire`), Ed25519 and person-signature verification, and the

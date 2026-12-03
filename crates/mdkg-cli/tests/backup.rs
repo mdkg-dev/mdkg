@@ -11,17 +11,17 @@ use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-backup");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn copy_tree(src: &Path, dest: &Path) {
@@ -55,11 +55,8 @@ fn repo(dir: &Scratch, name: &str) -> PathBuf {
     copy_tree(&conformance.join("base"), &repo);
     copy_tree(&conformance.join("cases/g01-valid-basic"), &repo);
     fs::remove_file(repo.join("commands")).ok();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "."],
-        &["commit", "-q", "-m", "init"],
-    ] {
+    common::test_git::init(&repo, "main");
+    for args in [&["add", "."][..], &["commit", "-q", "-m", "init"]] {
         let out = isolated(Command::new("git").arg("-C").arg(&repo).args(args))
             .output()
             .expect("git");
@@ -150,11 +147,11 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
         .flatten()
         .find(|d| d["code"] == "coord.store_upgraded")
         .unwrap_or_else(|| panic!("no upgrade notice: {out}"));
-    let copy = db.with_file_name("coord.sqlite.pre-1+msg5-to-7+msg5.sqlite");
+    let copy = db.with_file_name("coord.sqlite.pre-1+msg5-to-8+msg5.sqlite");
     assert!(
         notice["message"]
             .as_str()
-            .is_some_and(|m| m.contains("coord.sqlite.pre-1+msg5-to-7+msg5.sqlite")),
+            .is_some_and(|m| m.contains("coord.sqlite.pre-1+msg5-to-8+msg5.sqlite")),
         "{out}"
     );
     assert!(copy.exists());
@@ -187,7 +184,7 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
             &[
                 "store",
                 "restore",
-                "coord.sqlite.pre-1+msg5-to-7+msg5.sqlite",
+                "coord.sqlite.pre-1+msg5-to-8+msg5.sqlite",
             ],
         );
         assert_eq!(
@@ -208,11 +205,11 @@ fn an_upgrade_copies_the_store_and_a_restore_puts_it_back() {
         &[
             "store",
             "restore",
-            "coord.sqlite.pre-1+msg5-to-7+msg5.sqlite",
+            "coord.sqlite.pre-1+msg5-to-8+msg5.sqlite",
         ],
     );
     assert_eq!(code, 0, "{out}");
-    assert_eq!(out["data"]["replaced"], "7+msg5", "{out}");
+    assert_eq!(out["data"]["replaced"], "8+msg5", "{out}");
     assert_eq!(out["data"]["restored"], "1+msg5", "{out}");
     assert!(
         codes(&out).contains(&"coord.store_restored".to_string()),
@@ -378,7 +375,7 @@ fn store_state(db: &Path) -> (Vec<u8>, Vec<u8>, Vec<String>) {
 }
 
 /// REFUSEUPGRADE: under the host's switch (`MDKG_REFUSE_STORE_UPGRADE`,
-/// which Omni sets on every mdkg process it starts), a build that would
+/// which the host sets on every mdkg process it starts), a build that would
 /// upgrade an older store on its own, or told to with
 /// `--allow-store-upgrade`, refuses it on every writable open with
 /// `store.upgrade_refused`, naming the host's activation, and the store's

@@ -248,8 +248,11 @@ fn goal_text(goal: Option<&Value>, leases: &[LeaseRecord], node: Option<&Value>)
         println!(
             "{}",
             output::shown(&format!(
-                "lease {} on {} by {} until {}",
-                l.id, l.scope, l.owner, l.until
+                "lease {} on {} by {} {}",
+                l.id,
+                l.scope,
+                l.owner,
+                crate::coord::lease_term_text(l, None)
             ))
         );
     }

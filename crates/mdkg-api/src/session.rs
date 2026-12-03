@@ -103,8 +103,14 @@ pub struct TransitionRequest {
     /// How the open turn ended, for a move that ends it.
     pub exit: Option<String>,
     pub harness_session: Option<String>,
-    /// Why the harness session was replaced: required to replace one.
+    /// Why the harness session was replaced or cleared: required to
+    /// replace one, and to clear it.
     pub harness_session_reason: Option<String>,
+    /// Clear the harness session to none, with `harness_session_reason`
+    /// (a resume that conflicted, say). Leaving `harness_session` out
+    /// keeps the session's old one.
+    #[serde(default, deserialize_with = "flag")]
+    pub clear_harness_session: bool,
     pub cwd: Option<String>,
     pub branch: Option<String>,
     pub head: Option<String>,
@@ -587,6 +593,7 @@ pub(crate) fn transition(call: &Call, req: &TransitionRequest) -> Report<MovedDa
             exit: req.exit.clone(),
             harness_session: req.harness_session.clone(),
             harness_session_reason: req.harness_session_reason.clone(),
+            clear_harness_session: req.clear_harness_session,
             cwd: req.cwd.clone(),
             branch: req.branch.clone(),
             head: req.head.clone(),

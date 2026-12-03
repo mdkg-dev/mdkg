@@ -115,8 +115,19 @@ pub(crate) fn show_text(v: &Value) -> String {
                         // A nested record, such as a lease, prints its
                         // fields under its name, escaped, never as JSON.
                         if val.as_object().is_some_and(|o| !o.is_empty()) {
-                            let nested = std::iter::once(output::shown_path(&format!("{k}:")))
-                                .chain(crate::entry::field_lines("  ", val));
+                            let mut fields = crate::entry::field_lines("  ", val);
+                            if key == "coordination"
+                                && k == "lease"
+                                && let Some(until) = fields.iter_mut().find(|line| {
+                                    line.strip_prefix("  until: ").is_some_and(
+                                        mdkg_api::view::LeaseBrief::is_session_held_deadline,
+                                    )
+                                })
+                            {
+                                *until = format!("  until: {}", crate::coord::NO_LEASE_TERM);
+                            }
+                            let nested =
+                                std::iter::once(output::shown_path(&format!("{k}:"))).chain(fields);
                             // Coordination records keep every non-ASCII
                             // character escaped, as below (review of
                             // 6baee0b9).
@@ -245,6 +256,13 @@ pub(crate) fn run_moved_validate(
 /// `shown` says, then the verdict.
 fn print_validate(report: Report<ValidateData>, shown: Warnings) -> u8 {
     let code = report.exit_code();
+    if let Some(baseline) = report.data.as_ref().and_then(|d| d.baseline.as_ref()) {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(baseline).expect("baseline JSON")
+        );
+        return code;
+    }
     let is_warning = |d: &&mdkg_format::Diagnostic| d.severity == mdkg_format::Severity::Warning;
     for d in report.diagnostics.iter().filter(|d| !is_warning(d)) {
         output::eprint_diagnostic(d);
@@ -322,6 +340,7 @@ mod tests {
             "{text}"
         );
         assert!(lines.contains(&"state: review"), "{text}");
+        assert!(lines.contains(&"  until: 2026-11-03T14:55:05Z"), "{text}");
         assert!(!text.contains("{\""), "{text}");
         assert!(!text.contains('\u{1b}'), "{text}");
         // A pending branch with an invisible joiner shows it escaped.
@@ -332,6 +351,18 @@ mod tests {
         let text = show_text(&v);
         assert!(text.contains("  branch: main\\u{34f}"), "{text}");
         assert!(!text.contains('\u{34f}'), "{text}");
+    }
+
+    #[test]
+    fn show_text_labels_a_session_lease_without_a_term() {
+        let until = mdkg_format::time::rfc3339(mdkg_coord::lease::HELD_BY_SESSION);
+        let v = serde_json::json!({
+            "id": "task-1", "type": "task", "title": "T", "status": "todo",
+            "coordination": {"lease": {"id": "lease-1", "owner": "alice", "until": until}},
+        });
+        let text = show_text(&v);
+        assert!(text.contains("  until: no term (session-held)"), "{text}");
+        assert!(!text.contains(&until), "{text}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The launcher trace corpus: what the frozen launcher (mdkg-run, run as
 //! `mdkg agents up`) did in each scenario, recorded once at a pinned commit
-//! against the fake harness (`mdkg-fake-harness`). The Omni-next launcher
+//! against the fake harness (`mdkg-fake-harness`). The replacement launcher
 //! must reproduce it. It is a migration oracle (DKERNELFIRST): frozen,
 //! owned by one task, with an expiry, and deleted with mdkg-run at the
 //! cutover. No test ever runs mdkg-run against it.
@@ -620,6 +620,7 @@ fn check_read(path: &Path, call: &KernelCall) -> Result<(), String> {
             .as_u64()
             .map(|l| usize::try_from(l).unwrap_or(usize::MAX)),
         now_ms: now,
+        ..InboxQuery::default()
     };
     let senders = list(&input["senders"]);
     let mut store = Store::open_read_only(path)

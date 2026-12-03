@@ -729,7 +729,7 @@ pub fn show(
                 .replace("~1", "/")
                 .replace("~0", "~");
             if name == "defaults" {
-                notices.insert("agents.defaults from user and machine-local layers are not applied in 0.7.0; project defaults still apply".to_string());
+                notices.insert("agents.defaults from user and machine-local layers are ignored; project defaults still apply".to_string());
             } else if !authored_names.contains(&name) {
                 notices.insert(format!(
                     "agent {:?} is inactive: no graph definition exists for it",

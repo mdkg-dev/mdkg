@@ -20,6 +20,8 @@ use super::local::{Dispatch, Identity, Request, root};
 use super::run::{self, Signals};
 use super::start::{self, Answer, Env, Options};
 
+mod mail;
+
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
         .arg("-C")
@@ -90,7 +92,7 @@ impl Fixture {
         config["graph_id"] = mdkg_format::Uuid7::now().to_string().into();
         config["workspaces"] = json!({"root": {"path": ".", "enabled": true, "mdkg_dir": ".mdkg"}});
         std::fs::write(&path, config.to_string()).expect("write config");
-        git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "init"]);
         Self {

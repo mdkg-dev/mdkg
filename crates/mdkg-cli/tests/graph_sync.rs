@@ -12,24 +12,18 @@ mod common;
 
 const GRAPH: &str = "refs/heads/mdkg-graph";
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // The graph cache is read-only by design.
-        Command::new("chmod")
-            .args(["-R", "u+w"])
-            .arg(&self.0)
-            .status()
-            .ok();
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 impl Scratch {
     fn new() -> Self {
         let dir = common::temp::dir("mdkg-graph-sync");
-        let dir = fs::canonicalize(dir).expect("canonical");
+        let dir = dir.canonical();
         for d in ["home", "repo", "hooks"] {
             fs::create_dir_all(dir.join(d)).expect("folder");
         }
@@ -152,9 +146,9 @@ impl Scratch {
     fn setup() -> Self {
         let s = Self::new();
         for bare in ["code.git", "mine.git"] {
-            s.git_in(&s.0, &["init", "-q", "--bare", "-b", "main", bare]);
+            common::test_git::init_with(&s.0.join(bare), "main", &["--bare"]);
         }
-        s.git(&["init", "-q", "-b", "main"]);
+        common::test_git::init(&s.repo(), "main");
         s.git(&["config", "user.name", "Sync Test"]);
         s.git(&["config", "user.email", "sync@example.invalid"]);
         // Hooks of the fixture's own, never the user's.
@@ -603,7 +597,7 @@ fn a_changed_destination_is_refused_by_sync_and_doctor() {
     let s = Scratch::setup();
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
     assert_eq!(code, 0, "{v}");
-    s.git_in(&s.0, &["init", "-q", "--bare", "elsewhere.git"]);
+    common::test_git::init_with(&s.0.join("elsewhere.git"), "main", &["--bare"]);
     s.git(&[
         "remote",
         "set-url",
@@ -1316,7 +1310,7 @@ fn the_launcher_never_pushes_to_a_changed_destination() {
     let s = Scratch::setup();
     let (code, v) = s.mdkg(&["graph", "remote", "approve", "--json"]);
     assert_eq!(code, 0, "{v}");
-    s.git_in(&s.0, &["init", "-q", "--bare", "elsewhere.git"]);
+    common::test_git::init_with(&s.0.join("elsewhere.git"), "main", &["--bare"]);
     s.git(&[
         "remote",
         "set-url",
@@ -1341,7 +1335,7 @@ fn approval_reads_the_config_the_push_uses() {
     // it goes. Approval must read that same configuration, not the
     // alternate global file this process names (`/dev/null` here).
     let s = Scratch::setup();
-    s.git_in(&s.0, &["init", "-q", "--bare", "elsewhere.git"]);
+    common::test_git::init_with(&s.0.join("elsewhere.git"), "main", &["--bare"]);
     let mine = s.0.join("mine.git").display().to_string();
     let elsewhere = s.0.join("elsewhere.git").display().to_string();
     fs::write(

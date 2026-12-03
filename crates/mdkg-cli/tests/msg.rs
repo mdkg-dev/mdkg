@@ -8,30 +8,27 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 mod common;
+use common::test_git;
 
 const TTL: u64 = 1_000;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::short("mdkg-cli-msg");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn isolated(cmd: &mut Command) -> &mut Command {
     common::without_launcher_env(cmd)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
         .env("MDKG_LEASE_TTL_MS", TTL.to_string())
         .env("MDKG_WAIT_POLL_MS", "20")
 }
@@ -70,7 +67,7 @@ fn two_worktrees() -> (Scratch, PathBuf, PathBuf) {
 fn short_two_worktrees() -> (Scratch, PathBuf, PathBuf) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = common::temp::create_in(Path::new("/tmp"), "mdkg-bell", &NEXT).expect("scratch");
-    two_worktrees_in(Scratch(fs::canonicalize(dir).expect("canonical")))
+    two_worktrees_in(Scratch(dir.canonical()))
 }
 
 fn two_worktrees_in(dir: Scratch) -> (Scratch, PathBuf, PathBuf) {
@@ -81,9 +78,9 @@ fn two_worktrees_in(dir: Scratch) -> (Scratch, PathBuf, PathBuf) {
     copy_tree(&conformance.join("cases/g01-valid-basic"), &repo);
     fs::remove_file(repo.join("commands")).ok();
     fs::remove_file(repo.join("README.md")).ok();
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
-    sh(&repo, &["commit", "-q", "-m", "init"]);
+    test_git::commit(&repo, &["-q", "-m", "init"]);
     let wa = dir.0.join("wt-a");
     let wb = dir.0.join("wt-b");
     for (branch, wt) in [("a", &wa), ("b", &wb)] {
@@ -461,7 +458,9 @@ fn a_named_watch_resumes_where_it_stopped_and_gets_the_mail_sent_meanwhile() {
     );
     assert_ne!(code, 0, "{out}");
     assert_eq!(codes(&out), vec!["store.read_only".to_string()]);
-    let read_only = ok(
+    // TWOM-U1K A1: a named watch holds its lease, which `--read-only` can't
+    // take, so it's refused rather than delivering beside the lease's holder.
+    let (code, out) = run(
         &wb,
         "b",
         13,
@@ -475,7 +474,16 @@ fn a_named_watch_resumes_where_it_stopped_and_gets_the_mail_sent_meanwhile() {
             "0",
         ],
     );
-    assert_eq!(waited(&read_only).0, vec![second, third]);
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(codes(&out), vec!["store.read_only".to_string()]);
+    // A plain wait still reads under `--read-only`.
+    let read_only = ok(
+        &wb,
+        "b",
+        14,
+        &["--read-only", "msg", "wait", "--timeout", "0", "--no-mark"],
+    );
+    assert_eq!(waited(&read_only).0, vec![first, second, third]);
     holder.kill().ok();
     holder.wait().ok();
 }
@@ -646,6 +654,296 @@ fn a_named_watch_gets_every_message_once_while_mail_arrives_during_its_arms() {
     }
     let sent = sender.join().expect("sender");
     assert_eq!(got, sent, "each message once, in order");
+}
+
+/// TWOM-U1K R1, N1, N2: a named watch's lease is held on the hub across
+/// processes while a wait waits. A second waiter in another process, with
+/// another filter, is refused busy; the first wait's delivery releases the
+/// lease, so the next arm takes it at once and gets the unacked mail again
+/// under its own attempt. An ack or failure report naming an attempt that
+/// didn't deliver the message is fenced, with nothing written; one naming
+/// the attempt that did, in any spelling, acks it.
+#[test]
+fn a_watch_has_one_waiter_across_processes_and_binds_acks_to_their_attempt() {
+    let (_dir, wa, wb) = short_two_worktrees();
+    let spawn_first = || {
+        isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+            .arg("--root")
+            .arg(&wb)
+            .args(["--as", "b", "msg", "wait", "--watch", "w"])
+            .args(["--timeout", "60", "--json"])
+            .env("MDKG_NOW_MS", "1000")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("first waiter")
+    };
+    let mut first = spawn_first();
+    // A second waiter with another filter: busy once the first has armed.
+    // Before that, it takes and releases the lease itself, and a first
+    // waiter that armed meanwhile was refused busy and arms again. The same
+    // hub clock as the first's, so a lease one released has ended for the
+    // other.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        assert!(std::time::Instant::now() < until, "never refused busy");
+        if first.try_wait().expect("first waiter").is_some() {
+            let out = first.wait_with_output().expect("first waiter ends");
+            let ended: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+            assert_eq!(codes(&ended), vec!["msg.watch_busy".to_string()], "{ended}");
+            first = spawn_first();
+            continue;
+        }
+        let args = ["msg", "wait", "--watch", "w", "--kind", "handoff"];
+        let (code, out) = run(&wb, "b", 1000, &[&args[..], &["--timeout", "0"]].concat());
+        if code == 5 {
+            assert_eq!(codes(&out), vec!["msg.watch_busy".to_string()], "{out}");
+            break;
+        }
+        assert_eq!((code, codes(&out)), (6, vec!["msg.wait_timeout".into()]));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let sent = note_to_b(&wa, 1002, "wake");
+    let out = first.wait_with_output().expect("first waiter ends");
+    assert!(out.status.success(), "{out:?}");
+    let got: Value = serde_json::from_slice(&out.stdout).expect("JSON");
+    assert_eq!(waited(&got).0, vec![sent]);
+    let attempt = got["data"]["attempt"].as_str().expect("attempt").to_owned();
+    let id = ids(&got).remove(0);
+    // Released on delivery: the next arm takes the watch at once (same hub
+    // time) and, the mail unacked, gets it again under its own attempt.
+    let again = ok(
+        &wb,
+        "b",
+        1000,
+        &["msg", "wait", "--watch", "w", "--timeout", "0"],
+    );
+    assert_eq!(ids(&again), vec![id.clone()]);
+    let other = again["data"]["attempt"]
+        .as_str()
+        .expect("attempt")
+        .to_owned();
+    assert_ne!(other, attempt);
+    // Another message, delivered under a third attempt.
+    let second = note_to_b(&wa, 1003, "second");
+    let third = ok(
+        &wb,
+        "b",
+        1004,
+        &["msg", "wait", "--watch", "w", "--timeout", "0"],
+    );
+    assert_eq!(waited(&third).0, vec![sent, second]);
+    let second_id = ids(&third).remove(1);
+    // An attempt that never delivered `second` is fenced, for an ack and a
+    // failure report alike, and nothing is written.
+    for extra in [&[][..], &["--disposition", "failed"][..]] {
+        let mut args = vec![
+            "msg",
+            "ack",
+            second_id.as_str(),
+            "--attempt",
+            attempt.as_str(),
+        ];
+        args.extend(extra);
+        let (code, out) = run(&wb, "b", 1005, &args);
+        assert_eq!((code, codes(&out)), (5, vec!["msg.watch_fenced".into()]));
+    }
+    let inbox = ok(&wb, "b", 1006, &["msg", "inbox", "--no-mark"]);
+    assert_eq!(ids(&inbox), vec![id.clone(), second_id]);
+    // The attempt that did deliver it acks it, however it's spelled.
+    let (name, arm) = attempt.rsplit_once('/').expect("token");
+    let upper = format!("{name}/{}", arm.to_ascii_uppercase());
+    let acked = ok(&wb, "b", 1007, &["msg", "ack", &id, "--attempt", &upper]);
+    assert_eq!(acked["data"]["acked"][0]["messageId"], id.as_str());
+}
+
+/// TWOM-U1K R3, F4: a watch that narrows its filter and carries the
+/// cursor its matches earned into a broader filter, across restarts,
+/// still gets the earlier unresolved delivery the narrow filter skipped:
+/// an arm with another filter than the last restarts from the
+/// filter-independent prefix.
+#[test]
+fn a_watch_whose_filter_changes_restarts_from_its_prefix_and_strands_nothing() {
+    let (_dir, wa, wb) = short_two_worktrees();
+    let early = note_to_b(&wa, 1, "early note");
+    let handoff = ok(
+        &wa,
+        "a",
+        2,
+        &[
+            "msg", "send", "--to", "b", "--kind", "handoff", "--text", "h",
+        ],
+    )["data"]["message"]["seq"]
+        .as_u64()
+        .expect("seq");
+    let arm = |now, extra: &[&str]| {
+        let mut args = vec!["msg", "wait", "--watch", "w", "--timeout", "0", "--no-mark"];
+        args.extend(extra);
+        run(&wb, "b", now, &args)
+    };
+    let (code, narrow) = arm(3, &["--kind", "handoff"]);
+    assert_eq!(code, 0, "{narrow}");
+    let (seqs, cursor) = waited(&narrow);
+    assert_eq!((seqs, cursor), (vec![handoff], handoff));
+    // The narrow filter's cursor, carried into a broader one: the arm
+    // restarts from the prefix, so the early note isn't stranded.
+    let after = cursor.to_string();
+    let (code, broad) = arm(4, &["--after", &after]);
+    assert_eq!(code, 0, "{broad}");
+    assert_eq!(waited(&broad).0, vec![early, handoff]);
+    // Restarted again, with the same broad filter and no cursor: the
+    // position it kept is still before the early note.
+    let (code, restarted) = arm(5, &[]);
+    assert_eq!(code, 0, "{restarted}");
+    assert_eq!(waited(&restarted).0, vec![early, handoff]);
+    // A3: the broad arm's reply lost, it's retried carrying the narrow
+    // cursor again: the watch, armed with two filters, keeps no cursor
+    // past the early note.
+    for now in [6, 7] {
+        let (code, retried) = arm(now, &["--after", &after]);
+        assert_eq!(code, 0, "{retried}");
+        assert_eq!(waited(&retried).0, vec![early, handoff]);
+    }
+}
+
+/// TWOM-U1K F6: a CLI waiter killed while it waits (SIGKILL, so nothing
+/// of it runs) leaves its lease behind, and the next arm takes it at once,
+/// its holder process gone, instead of waiting for the lease to lapse.
+#[test]
+fn a_killed_waiters_lease_is_taken_at_once_by_its_replacement() {
+    let (_dir, _wa, wb) = short_two_worktrees();
+    let spawn_waiter = || {
+        isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+            .arg("--root")
+            .arg(&wb)
+            .args([
+                "--as",
+                "b",
+                "msg",
+                "wait",
+                "--watch",
+                "w",
+                "--timeout",
+                "60",
+            ])
+            .arg("--json")
+            .env("MDKG_NOW_MS", "1000")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("waiter")
+    };
+    let probe = || {
+        run(
+            &wb,
+            "b",
+            1000,
+            &["msg", "wait", "--watch", "w", "--timeout", "0"],
+        )
+    };
+    let mut waiter = spawn_waiter();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        assert!(std::time::Instant::now() < until, "never refused busy");
+        if waiter.try_wait().expect("waiter").is_some() {
+            // It armed while a probe held the watch: arm it again.
+            waiter = spawn_waiter();
+            continue;
+        }
+        let (code, out) = probe();
+        if code == 5 {
+            assert_eq!(codes(&out), vec!["msg.watch_busy".to_string()], "{out}");
+            break;
+        }
+        assert_eq!(code, 6, "{out}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    waiter.kill().expect("kill the waiter");
+    waiter.wait().expect("the waiter ends");
+    // Same hub time, well inside the dead waiter's lease: not busy.
+    let (code, out) = probe();
+    assert_eq!((code, codes(&out)), (6, vec!["msg.wait_timeout".into()]));
+}
+
+/// TWOM-U1K R2, R3, R4, N3: a filtered named watch finds a match beyond a
+/// page of misses; the watch's position never passes the earlier misses,
+/// so the next arm without a filter gets the first one, and after a plain
+/// ack (no arm moved the position) the next arm resumes at the earliest
+/// unresolved delivery. Explicit failures, once per attempt, park a
+/// message at the configured N with one notice, and later arms skip it.
+#[test]
+fn a_filtered_watch_strands_no_miss_and_parks_a_message_after_failures() {
+    let (_dir, wa, wb) = short_two_worktrees();
+    let send = |now: u64, id: &str, extra: &[&str]| {
+        let mut args = vec!["msg", "send", "--to", "b", "--kind", "note", "--id", id];
+        args.extend(["--text", "x"]);
+        args.extend(extra);
+        ok(&wa, "a", now, &args)["data"]["message"]["seq"]
+            .as_u64()
+            .expect("seq")
+    };
+    let first = send(1, "m0", &[]);
+    for n in 1..55 {
+        send(1 + n, &format!("m{n}"), &[]);
+    }
+    let reply = send(100, "r0", &["--reply-to", "m0"]);
+    let arm = |now: u64, extra: &[&str]| {
+        let mut args = vec!["msg", "wait", "--watch", "w", "--timeout", "0"];
+        args.extend(["--limit", "1"]);
+        args.extend(extra);
+        let out = ok(&wb, "b", now, &args);
+        let attempt = out["data"]["attempt"].as_str().expect("attempt").to_owned();
+        (ids(&out), waited(&out).0, attempt)
+    };
+    // The match comes from beyond the first page of misses.
+    let (got, seqs, attempt) = arm(101, &["--reply-to", "m0"]);
+    assert_eq!((got, seqs), (vec!["r0".to_string()], vec![reply]));
+    ok(&wb, "b", 102, &["msg", "ack", "r0", "--attempt", &attempt]);
+    // The misses aren't stranded: the next arm, unfiltered, starts at m0.
+    let (got, seqs, _) = arm(103, &[]);
+    assert_eq!((got, seqs), (vec!["m0".to_string()], vec![first]));
+    // A plain ack, with no arm after it to move the position: the next
+    // arm resumes at the earliest unresolved delivery.
+    ok(&wb, "b", 104, &["msg", "ack", "m0"]);
+    let (got, _, _) = arm(105, &[]);
+    assert_eq!(got, vec!["m1".to_string()]);
+    // Three failed attempts (the default N) of m1 park it; a repeated
+    // report of one attempt doesn't count twice.
+    let mut parked = Value::Null;
+    for n in 0..3 {
+        let (got, _, attempt) = arm(110 + n, &["--kind", "note"]);
+        assert_eq!(got, vec!["m1".to_string()]);
+        let fail = [
+            "msg",
+            "ack",
+            "m1",
+            "--attempt",
+            &attempt,
+            "--disposition",
+            "failed",
+        ];
+        let out = ok(&wb, "b", 120 + n, &fail);
+        assert_eq!(out["data"]["failed"][0]["failures"], n + 1, "{out}");
+        if n == 0 {
+            let again = ok(&wb, "b", 121, &fail);
+            assert_eq!(again["data"]["failed"][0]["failures"], 1, "{again}");
+        }
+        parked = out;
+    }
+    let notice = parked["data"]["failed"][0]["notice"]
+        .as_str()
+        .expect("one notice")
+        .to_owned();
+    assert_eq!(parked["data"]["failed"][0]["parked"], true);
+    let (got, _, _) = arm(130, &["--kind", "note"]);
+    assert_eq!(got, vec!["m2".to_string()]);
+    let notices = ok(
+        &wb,
+        "b",
+        131,
+        &["msg", "inbox", "--kind", "notice", "--no-mark"],
+    );
+    assert_eq!(ids(&notices), vec![notice]);
 }
 
 #[test]
@@ -1463,7 +1761,7 @@ fn retention_comes_from_the_config() {
         serde_json::from_str(&fs::read_to_string(&path).expect("config")).expect("json");
     config["coordination"] = json!({"messages": {"retention": "durable"}});
     fs::write(&path, serde_json::to_string_pretty(&config).expect("json")).expect("write");
-    sh(&wa, &["commit", "-qam", "config"]);
+    test_git::commit(&wa, &["-qam", "config"]);
     let sent = ok(
         &wa,
         "a",
@@ -1480,7 +1778,7 @@ fn retention_comes_from_the_config() {
 
     config["coordination"] = json!({"messages": {"retention": "forever"}});
     fs::write(&path, serde_json::to_string_pretty(&config).expect("json")).expect("write");
-    sh(&wa, &["commit", "-qam", "config"]);
+    test_git::commit(&wa, &["-qam", "config"]);
     let (code, out) = run(
         &wa,
         "a",
@@ -2115,7 +2413,7 @@ fn roles_and_turns_stay_exclusive_under_a_shared_default() {
             serde_json::from_str(&fs::read_to_string(&path).expect("config")).expect("json");
         config["coordination"] = json!({"leases": {"default": "shared"}});
         fs::write(&path, serde_json::to_string_pretty(&config).expect("json")).expect("write");
-        sh(wt, &["commit", "-qam", "lease policy"]);
+        test_git::commit(wt, &["-qam", "lease policy"]);
     }
     let shared = ok(&wa, "a", 0, &["claim", "--new", "gen/"]);
     assert_eq!(
@@ -2159,7 +2457,7 @@ fn the_ack_grace_is_configured_and_checked() {
     for bad in [json!(3651), json!(-1), json!("7"), json!(1.5)] {
         config["coordination"] = json!({"messages": {"ack_grace_days": bad}});
         fs::write(&path, config.to_string()).expect("write");
-        sh(&wa, &["commit", "-qam", "grace"]);
+        test_git::commit(&wa, &["-qam", "grace"]);
         let (code, out) = run(&wa, "b", 4, &["msg", "ack", "g1"]);
         assert_eq!(
             (code, codes(&out)),
@@ -2184,12 +2482,12 @@ fn the_ack_grace_is_configured_and_checked() {
     }
     config["coordination"] = json!({"messages": {"ack_grace_days": 0}});
     fs::write(&path, config.to_string()).expect("write");
-    sh(&wa, &["commit", "-qam", "grace"]);
+    test_git::commit(&wa, &["-qam", "grace"]);
     let acked = ok(&wa, "b", 5, &["msg", "ack", "g1"]);
     assert_eq!(acked["data"]["purged"], json!(["g1"]));
     config["coordination"] = json!({"messages": {"ack_grace_days": 1}});
     fs::write(&path, config.to_string()).expect("write");
-    sh(&wa, &["commit", "-qam", "grace"]);
+    test_git::commit(&wa, &["-qam", "grace"]);
     let acked = ok(&wa, "b", 6, &["msg", "ack", "g2"]);
     assert_eq!(acked["data"]["purged"], json!([]));
     let day: u64 = 24 * 60 * 60 * 1000;
@@ -2247,7 +2545,7 @@ fn ack_grace_reads_committed_authority() {
     // Committed on branch a: what `config show` reports is what runs there,
     // and branch b, which doesn't commit it, keeps the default.
     set_grace(&wa, json!(0));
-    sh(&wa, &["commit", "-qam", "grace 0"]);
+    test_git::commit(&wa, &["-qam", "grace 0"]);
     assert_eq!(shown_grace(&wa), json!(0));
     let acked = ok(&wa, "b", 7, &["msg", "ack", "g2"]);
     assert_eq!(acked["data"]["purged"], json!(["g2"]), "{acked}");
@@ -2262,9 +2560,9 @@ fn initialized(ref_mode: bool) -> (Scratch, PathBuf, PathBuf) {
     let repo = dir.0.join("repo");
     fs::create_dir_all(&repo).expect("repo");
     fs::write(repo.join("code.rs"), "fn main() {}\n").expect("code");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
-    sh(&repo, &["commit", "-q", "-m", "code"]);
+    test_git::commit(&repo, &["-q", "-m", "code"]);
     if ref_mode {
         sh(
             &repo,
@@ -2274,7 +2572,7 @@ fn initialized(ref_mode: bool) -> (Scratch, PathBuf, PathBuf) {
     ok(&repo, "launcher", 1, &["init"]);
     if !ref_mode {
         sh(&repo, &["add", "."]);
-        sh(&repo, &["commit", "-q", "-m", "graph"]);
+        test_git::commit(&repo, &["-q", "-m", "graph"]);
     }
     let wt = dir.0.join("wt");
     sh(
@@ -2310,12 +2608,12 @@ fn ack_grace_reads_the_registered_graph_checkout() {
     }
     ok(&wt, "b", 5, &["msg", "inbox"]);
     set_grace(&wt, json!("7"));
-    sh(&wt, &["commit", "-qam", "bad grace"]);
+    test_git::commit(&wt, &["-qam", "bad grace"]);
     let acked = ok(&wt, "b", 6, &["msg", "ack", "c1"]);
     assert_eq!(acked["data"]["purged"], json!([]), "{acked}");
     let graph = repo.join(".worktrees/graph");
     set_grace(&graph, json!(0));
-    sh(&graph, &["commit", "-qam", "grace 0"]);
+    test_git::commit(&graph, &["-qam", "grace 0"]);
     assert_eq!(shown_grace(&wt), json!(0));
     let acked = ok(&wt, "b", 7, &["msg", "ack", "c2"]);
     assert_eq!(acked["data"]["purged"], json!(["c2"]), "{acked}");
@@ -2651,7 +2949,7 @@ fn on_graph_ref(scratch: &Path, repo: &Path, edit: impl FnOnce(&Path)) {
         ],
     );
     edit(&dir);
-    sh(&dir, &["commit", "-qam", "config"]);
+    test_git::commit(&dir, &["-qam", "config"]);
     let rev = |dir: &Path, name: &str| {
         let out = isolated(
             Command::new("git")
@@ -2691,15 +2989,15 @@ fn doctor_and_validate_judge_the_authority_mail_reads() {
     ok(&repo, "launcher", 2, &["install"]);
     let graph = repo.join(".worktrees/graph");
     set_grace(&graph, json!(3651));
-    sh(&graph, &["commit", "-qam", "bad grace"]);
+    test_git::commit(&graph, &["-qam", "bad grace"]);
     let (status, code) = judged(&wt);
     assert_eq!(status, "error");
     assert_ne!(code, 0);
     // The reverse: the authority's is fine, the invoking branch's isn't.
     set_grace(&graph, json!(7));
-    sh(&graph, &["commit", "-qam", "grace"]);
+    test_git::commit(&graph, &["-qam", "grace"]);
     set_grace(&wt, json!(3651));
-    sh(&wt, &["commit", "-qam", "bad grace here"]);
+    test_git::commit(&wt, &["-qam", "bad grace here"]);
     let (status, code) = judged(&wt);
     assert_ne!(status, "error");
     assert_eq!(code, 0);
@@ -2762,7 +3060,7 @@ fn claims_read_the_authoritys_lease_policy() {
             serde_json::from_str(&fs::read_to_string(&path).expect("config")).expect("json");
         config["coordination"] = json!({ "leases": leases });
         fs::write(&path, config.to_string()).expect("write");
-        sh(dir, &["commit", "-qam", "lease policy"]);
+        test_git::commit(dir, &["-qam", "lease policy"]);
     };
     // Shared on the invoking branch only: not the authority's.
     policy(
@@ -2920,7 +3218,7 @@ fn humans_ack_their_own_mail_and_rooms_guard_their_members() {
         serde_json::from_str(&fs::read_to_string(&path).expect("config")).expect("json");
     config["coordination"] = json!({"messages": {"human_hold_days": 0}});
     fs::write(&path, serde_json::to_string_pretty(&config).expect("json")).expect("write");
-    sh(&wa, &["commit", "-qam", "config"]);
+    test_git::commit(&wa, &["-qam", "config"]);
     let (code, out) = run(
         &wa,
         "a",
@@ -2930,7 +3228,7 @@ fn humans_ack_their_own_mail_and_rooms_guard_their_members() {
     assert_eq!((code, codes(&out)), (4, vec!["config.invalid".to_string()]));
     config["coordination"] = json!({"messages": {"human_hold_days": 2}});
     fs::write(&path, serde_json::to_string_pretty(&config).expect("json")).expect("write");
-    sh(&wa, &["commit", "-qam", "config"]);
+    test_git::commit(&wa, &["-qam", "config"]);
     ok(
         &wa,
         "a",
@@ -6753,12 +7051,22 @@ fn pending_ignores_self_nudges_and_accepts_the_addressed_role_actor() {
 
 /// Runs `msg wait` as `actor` with `env` set on top of the usual
 /// isolation, in the background.
-fn spawn_wait(
-    worktree: &Path,
-    actor: &str,
-    args: &[&str],
-    env: &[(&str, &str)],
-) -> std::process::Child {
+// A waiter can still write its store when an assertion unwinds. Reap it
+// before the scratch repository's destructor runs.
+struct Waiter(Option<std::process::Child>);
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            if let Err(error) = child.wait() {
+                eprintln!("failed to reap fixture waiter {}: {error}", child.id());
+            }
+        }
+    }
+}
+
+fn spawn_wait(worktree: &Path, actor: &str, args: &[&str], env: &[(&str, &str)]) -> Waiter {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
     isolated(&mut cmd)
         .arg("--root")
@@ -6769,13 +7077,16 @@ fn spawn_wait(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.stdout(std::process::Stdio::piped())
+    let child = cmd
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .expect("wait")
+        .expect("wait");
+    Waiter(Some(child))
 }
 
-fn envelope_of(child: std::process::Child) -> (i32, Value) {
+fn envelope_of(mut waiter: Waiter) -> (i32, Value) {
+    let child = waiter.0.take().expect("waiter is still owned");
     let out = child.wait_with_output().expect("wait ends");
     let v: Value = serde_json::from_slice(&out.stdout).expect("JSON envelope");
     (out.status.code().unwrap_or(-1), v)
@@ -6933,8 +7244,12 @@ fn a_wait_in_a_deep_repository_rings_through_a_short_folder() {
     use mdkg_coord_sqlite::wake::{Place, place};
     use std::os::unix::fs::PermissionsExt;
     let outer = scratch();
-    let deep = outer.0.join("d".repeat(120));
-    fs::create_dir_all(&deep).expect("deep");
+    let deep = common::temp::create_in(
+        &outer.0,
+        &"d".repeat(120),
+        &std::sync::atomic::AtomicU64::new(0),
+    )
+    .expect("deep");
     let runtime = outer.0.join("rt");
     fs::create_dir(&runtime).expect("runtime");
     fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).expect("0700");
@@ -6982,8 +7297,8 @@ fn a_finished_wait_leaves_no_socket() {
 }
 
 /// Under `--read-only` a wait makes nothing beside the store. On a
-/// quiescent store (no process holds it open, so no `-wal`) it's refused
-/// with `store.read_would_create` before reading, and neither the side
+/// quiescent store (no process holds it open, so no `-wal`) it reports
+/// `store.read_idle_wal` on a probe or after its deadline, and neither the side
 /// files nor the doorbell folder appear. On a live store (one a running
 /// process holds open), with no doorbell folder there yet, it polls and
 /// says so, and still makes no folder.
@@ -7008,26 +7323,44 @@ fn a_read_only_wait_makes_nothing_beside_the_store() {
     let store = shared_store(&wb);
     let beside = mdkg_coord_sqlite::wake::folder(&store);
     let side = |end: &str| PathBuf::from(format!("{}{end}", store.display())).exists();
-    let wait = || {
+    let wait = |timeout| {
         envelope_of(spawn_wait(
             &wb,
             "b",
-            &["--read-only", "--timeout", "1", "--after", "999999"],
+            &["--read-only", "--timeout", timeout, "--after", "999999"],
             &[],
         ))
     };
 
-    // Quiescent: refused, and nothing is made.
+    // Quiescent: the idle page keeps the requested cursor.
     assert!(!side("-wal") && !side("-shm"), "the sender closed it");
-    let (code, out) = wait();
-    assert_eq!(code, 1, "{out}");
-    assert_eq!(codes(&out), vec!["store.read_would_create"], "{out}");
+    let (code, out) = wait("0");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(codes(&out), vec!["store.read_idle_wal"], "{out}");
+    assert_eq!(out["data"]["cursor"], 999999);
     assert!(!side("-wal") && !side("-shm"), "no side files made");
+    assert!(!beside.exists(), "{beside:?}");
+
+    let start = std::time::Instant::now();
+    let (code, out) = wait("1");
+    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+    assert_eq!(code, 6, "{out}");
+    let mut got = codes(&out);
+    got.sort();
+    assert_eq!(
+        got,
+        vec![
+            "msg.wait_timeout",
+            "msg.wake_polling",
+            "store.read_idle_wal"
+        ]
+    );
+    assert!(!side("-wal") && !side("-shm"));
     assert!(!beside.exists(), "{beside:?}");
 
     // Live: it polls, says so, and makes no doorbell folder.
     let live = common::hold_store(&store);
-    let (code, out) = wait();
+    let (code, out) = wait("1");
     drop(live);
     assert_eq!(code, 6, "{out}");
     let mut got = codes(&out);
@@ -7074,7 +7407,6 @@ fn a_send_that_rings_no_one_is_found_at_the_safety_poll_and_said() {
         ],
     );
     let (code, out) = envelope_of(waiter);
-    let _ = fs::remove_dir_all(moved);
     assert_eq!(code, 0, "{out}");
     assert_eq!(ids(&out), vec!["unrung".to_string()]);
     assert_eq!(codes(&out), vec!["msg.wake_missed".to_string()], "{out}");
@@ -7158,7 +7490,7 @@ fn commit_files(worktree: &Path, files: &[(&str, &str)], messages: Option<Value>
         fs::write(&path, serde_json::to_string_pretty(&config).expect("json")).expect("write");
     }
     sh(worktree, &["add", "-A", "."]);
-    sh(worktree, &["commit", "-qm", "fixture"]);
+    test_git::commit(worktree, &["-qm", "fixture"]);
 }
 
 fn send_note(worktree: &Path, actor: &str, now: u64, to: &[&str]) -> (i32, Value) {

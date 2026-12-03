@@ -394,34 +394,35 @@ fn dependency_paths(manifest: &str, table: &dyn toml_edit::TableLike) -> Result<
     Ok(())
 }
 
-/// Whether a Cargo config only sets target runners and codegen flags, which
-/// change how test programs are built and started but not which code they
-/// contain: `target.<triple or cfg>.runner`, and `target.<...>.rustflags`
-/// made only of allow-listed `-C` options (`-L` or `--extern` could pull in
-/// code the dependency graph doesn't show, and `-C link-arg` or `-C linker`
-/// could link or run a repository file). Any other key, or a file that
-/// doesn't parse, can redirect dependencies (paths, patch, source
-/// replacement). `top` is the checkout the config is in: a runner may
-/// name none of its files outside `.cargo/`.
+/// Accept Cargo subcommand aliases, target runners, and allow-listed `-C`
+/// flags. Aliases are CLI shortcuts and cannot shadow Cargo's built-ins.
+/// Runners may name repository files only inside `.cargo/`. Other settings
+/// fail closed because the metadata graph may omit inputs they introduce.
 fn only_runners_and_codegen_flags(top: &Path, checkouts: &[PathBuf], text: &str) -> bool {
     let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
         return false;
     };
     doc.iter().all(|(key, item)| {
-        key == "target"
-            && item.as_table_like().is_some_and(|targets| {
-                targets.iter().all(|(_, target)| {
-                    target.as_table_like().is_some_and(|keys| {
-                        keys.iter().all(|(key, value)| match key {
-                            "runner" => {
-                                runner_outside_repository_or_in_cargo_dir(top, checkouts, value)
-                            }
-                            "rustflags" => codegen_flags_only(value),
-                            _ => false,
-                        })
+        let Some(table) = item.as_table_like() else {
+            return false;
+        };
+        match key {
+            "alias" => table
+                .iter()
+                .all(|(_, value)| string_or_string_array(value).is_some()),
+            "target" => table.iter().all(|(_, target)| {
+                target.as_table_like().is_some_and(|keys| {
+                    keys.iter().all(|(key, value)| match key {
+                        "runner" => {
+                            runner_outside_repository_or_in_cargo_dir(top, checkouts, value)
+                        }
+                        "rustflags" => codegen_flags_only(value),
+                        _ => false,
                     })
                 })
-            })
+            }),
+            _ => false,
+        }
     })
 }
 
@@ -1037,7 +1038,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cargo_config_may_only_set_runners_and_allowed_codegen_flags() {
+    fn a_cargo_config_may_only_set_aliases_runners_and_allowed_codegen_flags() {
         let checkout = Checkout::new("runners");
         let top = checkout.0.as_path();
         let canonical = std::fs::canonicalize(top).expect("top");
@@ -1045,6 +1046,7 @@ mod tests {
         let allowed_absolute = runner(&canonical.join(".cargo/first-launch.sh"));
         let refused_absolute = runner(&canonical.join("runner.sh"));
         for allowed in [
+            "[alias]\nxtask = 'run -p xtask --'\ncheck-all = ['check', '--workspace']",
             allowed_absolute.as_str(),
             "[target.x]\nrunner = [\"/bin/sh\", \".cargo/first-launch.sh\"]\n",
             "[target.x]\nrunner = [\"valgrind\", \"--leak-check=full\"]\n",
@@ -1063,6 +1065,11 @@ mod tests {
             );
         }
         for refused in [
+            "alias = 'run'",
+            "[alias]\nxtask = 7",
+            "[alias]\nxtask = ['run', false]",
+            "[alias.xtask]\ncommand = 'run'",
+            "[alias]\nxtask = 'run'\n[net]\noffline = true",
             "paths = [\"crates/core\"]\n",
             "[patch.crates-io]\ncore = { path = \"x\" }\n",
             "[source.crates-io]\nreplace-with = \"vendored\"\n",
@@ -1104,6 +1111,48 @@ mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    #[test]
+    fn repository_xtask_alias_preserves_selective_test_planning() {
+        let checkout = Checkout::new("xtask-alias");
+        let top = &checkout.0;
+        let config = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cargo/config.toml"),
+        )
+        .expect("repository cargo config");
+        assert!(only_runners_and_codegen_flags(top, &[], &config));
+        std::fs::write(top.join(".cargo/config.toml"), &config).unwrap();
+        std::fs::write(
+            top.join("Cargo.toml"),
+            "[package]\nname = 'sample'\nversion = '0.1.0'\nedition = '2024'\n[workspace]",
+        )
+        .unwrap();
+        std::fs::create_dir(top.join("src")).unwrap();
+        std::fs::write(top.join("src/lib.rs"), "").unwrap();
+        std::fs::create_dir(top.join("tests")).unwrap();
+        std::fs::write(top.join("tests/sample.rs"), "#[test] fn sample() {}").unwrap();
+        let tracked = [
+            "Cargo.toml",
+            ".cargo/config.toml",
+            "src/lib.rs",
+            "tests/sample.rs",
+        ]
+        .map(String::from);
+        let real = std::fs::canonicalize(&checkout.0).expect("checkout");
+        let mut adapter =
+            RustAdapter::discover(&real, &real, &tracked, &[], &Tools::inherited()).unwrap();
+        let Mapping::Selects(targets) = adapter.map("tests/sample.rs", false).unwrap() else {
+            panic!("expected a selective plan for the integration test");
+        };
+        assert_eq!(
+            targets,
+            [Target::RustTest(RustTarget {
+                package: "sample".into(),
+                kind: RustTargetKind::Test("sample".into()),
+            })]
+            .into()
+        );
     }
 
     /// The config is read from a private snapshot, but a runner's absolute

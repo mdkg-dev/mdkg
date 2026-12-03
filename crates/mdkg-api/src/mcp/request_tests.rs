@@ -196,7 +196,7 @@ fn every_generated_tool_input_schema_accepts_only_decodable_field_shapes() {
             }
         }
     }
-    assert_eq!(checked, 49);
+    assert_eq!(checked, 51);
     mismatches.sort();
     mismatches.dedup();
     assert!(

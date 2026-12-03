@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use mdkg_format::{Code, Diagnostic};
 use mdkg_graph::{ErrorKind, GraphError};
-use mdkg_ops::Report;
+use mdkg_ops::{GraphRef as _, Report, Transport};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +63,12 @@ pub struct WaitRequest {
     /// rounds it reviews or requested, and mail delivered to its mailbox.
     #[serde(default)]
     pub agent: Option<String>,
+    /// Select only changes to this graph's work queue.
+    #[serde(default, deserialize_with = "crate::op::flag")]
+    pub queue: bool,
+    /// Let the caller confirm a delivered mail body once its reply reaches the reader.
+    #[serde(default, deserialize_with = "crate::op::flag")]
+    pub defer_mark: bool,
     /// Give up after this many seconds and answer no event; 600 when not
     /// given, and at most 600.
     #[serde(default, deserialize_with = "crate::op::count")]
@@ -70,10 +76,44 @@ pub struct WaitRequest {
     pub timeout: Option<u64>,
 }
 
+/// The inbox mark a transport applies after its reply reaches the reader.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MailDelivery {
+    pub mailbox: String,
+    /// The sequence, digest and id checked together by `msg.inbox`.
+    pub listed: String,
+}
+
+fn mail_delivery(call: &Call, watch: &EventWatch, event: &StreamEvent) -> Option<MailDelivery> {
+    let mailbox = watch.mailbox.as_deref().or(watch.agent.as_deref())?;
+    if call.read_only()
+        || mdkg_coord_sqlite::store_writes_forbidden()
+        || call.actor() != Some(mailbox)
+        || event.kind != mdkg_format::event_type::MESSAGE_SENT
+        || !event
+            .subjects
+            .contains(&mdkg_coord_sqlite::events::path("mailboxes", mailbox))
+        || crate::mail::actor::reader(call, Some(mailbox))
+            .ok()?
+            .as_str()
+            != mailbox
+    {
+        return None;
+    }
+
+    Some(MailDelivery {
+        mailbox: mailbox.to_owned(),
+        listed: crate::mail::reads::delivered_body(&event.data["message"])?,
+    })
+}
+
 /// What a wait answers: the first event it selected, or none at its
 /// timeout, and where to wait from next.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WaitData {
+    /// For transports that confirm delivery after writing the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<MailDelivery>,
     /// The first event after the cursor that the selection takes; `null`
     /// when none came before the timeout.
     pub event: Option<StreamEvent>,
@@ -97,6 +137,7 @@ fn selection(req: &WaitRequest) -> Result<EventWatch, GraphError> {
         channels: req.channel.clone(),
         mailbox: req.mailbox.clone(),
         agent: req.agent.clone(),
+        queue: req.queue,
         after: req.after.clone(),
         name: None,
     };
@@ -113,9 +154,24 @@ pub(crate) fn wait(call: &Call, req: &WaitRequest) -> Report<WaitData> {
         Err(e) => return crate::op::failed(e),
     };
     let secs = req.timeout.unwrap_or_else(default_secs);
-    let mut sub = match super::open(call, &watch, false) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut sub = match super::open(call, &watch, Some(secs)) {
         Ok(sub) => sub,
-        Err(refused) => {
+        Err(mut refused) => {
+            if secs == 0
+                && let Some(idle) = refused
+                    .diagnostics
+                    .iter_mut()
+                    .find(|d| d.code == Code::StoreReadIdleWal)
+            {
+                idle.severity = mdkg_format::Severity::Info;
+                let mut report = Report::ok(WaitData {
+                    cursor: req.after.clone(),
+                    ..Default::default()
+                });
+                report.diagnostics = refused.diagnostics;
+                return report;
+            }
             let head = refused.data.as_ref().and_then(|r| r.head.clone());
             return refusal(refused, head);
         }
@@ -123,21 +179,45 @@ pub(crate) fn wait(call: &Call, req: &WaitRequest) -> Report<WaitData> {
     // The graph's files were read to open the log; the wait reads only the
     // store from here, so it holds no graph lock while it waits.
     super::release_files(call);
-    let deadline = Instant::now() + Duration::from_secs(secs);
     let next = sub.next(deadline);
     let notes = sub.take_notes();
     let mut report = match next {
-        Ok(Some(Item::Event(event))) => Report::ok(WaitData {
-            cursor: Some(event.cursor.clone()),
-            event: Some(event),
-            head: None,
-        }),
+        Ok(Some(Item::Event(event))) => {
+            let delivery = mail_delivery(call, &watch, &event);
+            if !req.defer_mark
+                && call.transport() == Transport::Library
+                && let Some(mark) = &delivery
+            {
+                let marked = crate::mail::reads::inbox(
+                    call,
+                    &crate::mail::reads::InboxRequest {
+                        mailbox: Some(mark.mailbox.clone()),
+                        mark_shown: vec![mark.listed.clone()],
+                        ..Default::default()
+                    },
+                );
+                if marked.failure.is_some() {
+                    return refusal(marked, None);
+                }
+            }
+            Report::ok(WaitData {
+                delivery,
+                cursor: Some(event.cursor.clone()),
+                event: Some(event),
+                head: None,
+            })
+        }
         // Nothing new by the deadline (`Item::Idle`): wait on from where
         // the reads got to, past the events the selection left out, so a
         // backlog longer than a deadline's reading is read on, never again.
         Ok(Some(_)) => Report::ok(WaitData {
+            delivery: None,
             event: None,
-            cursor: Some(sub.read_to().unwrap_or_else(|| "start".to_owned())),
+            cursor: if notes.iter().any(|d| d.code == Code::StoreReadIdleWal) {
+                req.after.clone()
+            } else {
+                Some(sub.read_to().unwrap_or_else(|| "start".to_owned()))
+            },
             head: None,
         }),
         // Only a cancel stops a wait: the log never ends.

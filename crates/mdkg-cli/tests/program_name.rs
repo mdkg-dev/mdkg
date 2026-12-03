@@ -13,11 +13,11 @@ use std::process::Command;
 
 use serde_json::Value;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -146,7 +146,7 @@ fn a_lease_conflict_hint_names_both_commands() {
             .success();
         assert!(ok, "git {args:?}");
     };
-    git(&["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     let root = repo.to_str().expect("utf-8").to_string();
     let (code, out, err) = run(&rc, &["--root", &root, "init"]);
     assert_eq!(code, 0, "{out}{err}");
@@ -175,15 +175,7 @@ fn an_mcp_call_s_hint_names_the_binary_as_invoked() {
     let (dir, rc) = installed_as_rc();
     let repo = dir.0.join("repo");
     fs::create_dir_all(&repo).expect("repo");
-    let ok = Command::new("git")
-        .arg("-C")
-        .arg(&repo)
-        .args(["init", "-q", "-b", "main"])
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .status()
-        .expect("git")
-        .success();
-    assert!(ok);
+    common::test_git::init(&repo, "main");
     let root = repo.to_str().expect("utf-8").to_string();
     let (code, out, err) = run(&rc, &["--root", &root, "init"]);
     assert_eq!(code, 0, "{out}{err}");
@@ -382,11 +374,8 @@ fn a_migration_plan_s_apply_line_names_the_binary_as_invoked() {
         .expect("cp")
         .success();
     assert!(ok);
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "-A"],
-        &["commit", "-qm", "init"],
-    ] {
+    common::test_git::init(&graph, "main");
+    for args in [&["add", "-A"][..], &["commit", "-qm", "init"]] {
         // No inherited repository or index redirect reaches the fixture's
         // git (review of f02a3c6a).
         let ok = Command::new("git")

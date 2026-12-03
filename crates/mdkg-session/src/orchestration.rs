@@ -346,6 +346,15 @@ impl Names {
         })
     }
 
+    /// Literal names for the managed graph checkout. Agent patterns
+    /// still go through `new` and require their placeholder.
+    pub(crate) fn fixed(branch: &str, worktree: &str) -> Self {
+        Self {
+            branch: branch.into(),
+            worktree: worktree.into(),
+        }
+    }
+
     /// The names in a parsed `.mdkg/config.json`: the defaults for keys it
     /// doesn't set.
     pub fn from_config(config: &Value) -> Result<Self, RunError> {
@@ -421,7 +430,7 @@ mod tests {
             );
         };
         let main = dir.join("main");
-        git(&main, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&main, "main");
         let config = |branch: &str| {
             serde_json::json!({
                 "schema_version": 3, "format_version": "0.7",

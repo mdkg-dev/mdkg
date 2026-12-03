@@ -260,7 +260,7 @@ pub fn up(root: &Path, actor: Option<String>, a: &UpRequest, iface: &Interface<'
         definitions,
         store,
         sync_waited,
-    } = match ready(iface, root, actor, a) {
+    } = match ready(iface, root, actor, a, &supervisor_id) {
         Ok(r) => r,
         Err(e) => {
             if let Some(token) = &token {

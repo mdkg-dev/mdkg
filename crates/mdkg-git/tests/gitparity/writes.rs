@@ -5,6 +5,7 @@
 //! must" leaves the write to git, which is git's answer by construction.
 
 use std::fs;
+use std::io::Write as _;
 use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -14,11 +15,15 @@ use mdkg_git::commit::{Named, Op, Request, Stopped, commit_at};
 
 use super::corpus::{Corpus, Repo};
 use super::inputs::Facts;
-use super::probe::{Observed, Outcome, Report, lossless, observe};
+use super::probe::{Observed, Outcome, Report, lossless, observe, observe_answer};
 use super::scrub::Home;
 
 pub const UPDATE_CLAIMS: &[&str] = &["plumbing::update_ref"];
-pub const COMMIT_CLAIMS: &[&str] = &["plumbing::commit_tree", "plumbing::ident::Stamp::now"];
+pub const COMMIT_CLAIMS: &[&str] = &[
+    "plumbing::commit_tree",
+    "plumbing::ident::Stamp::now",
+    "plumbing::ident::configured",
+];
 pub const REBUILD_CLAIMS: &[&str] = &["plumbing::rebuild_prepared_commit"];
 pub const NAMED_CLAIMS: &[&str] = &["commit::commit_at"];
 
@@ -542,12 +547,7 @@ fn commit_fill(s: &str, facts: &Facts) -> Option<String> {
 }
 
 /// The clock is checked independently. The fixed zone's offset is from Git.
-fn stamp(corpus: &Corpus, report: &mut Report) {
-    let repo = corpus
-        .repos
-        .iter()
-        .find(|r| r.name == "plain")
-        .expect("plain repository");
+fn stamp(repo: &Repo, report: &mut Report) {
     let ours = observe(|| {
         let (stamp, bounds) = timed(mdkg_git::plumbing::ident::Stamp::now);
         stamp.map(|now| {
@@ -565,8 +565,50 @@ fn stamp(corpus: &Corpus, report: &mut Report) {
     );
 }
 
+/// git -c user.useConfigOnly=true var GIT_COMMITTER_IDENT, with no identity
+/// overrides in the environment. Compare the identity and zone, omitting now.
+fn configured_identity(repo: &Repo, report: &mut Report) {
+    use mdkg_git::plumbing::ident::{CommitConfig, configured};
+
+    let copy = repo.copy("configured-ident");
+    let mut local = fs::OpenOptions::new()
+        .append(true)
+        .open(copy.repo.common.join("config"))
+        .expect("local config");
+    writeln!(local, "\n[user]\nname = Local User").expect("set local user name");
+    let global = copy.dir.join("caller.gitconfig");
+    let settings = CommitConfig {
+        files: vec![global.clone()],
+        ..Default::default()
+    };
+    for (label, config) in [
+        ("no configured email", ""),
+        (
+            "local user name and global committer email",
+            "[user]\nname = Global User\nemail = user@example.invalid\n[committer]\nemail = committer@example.invalid\n",
+        ),
+    ] {
+        fs::write(&global, config).expect("set caller config");
+        let ours = observe_answer(|| {
+            Outcome::from_result(configured(copy.repo.dir(), &settings), |id| {
+                Outcome::Value(format!(
+                    "{} <{}> (offset {} min)",
+                    id.name, id.email, id.offset_minutes
+                ))
+            })
+        });
+        report.recorded("plumbing::ident::configured", repo, label, ours);
+    }
+}
+
 pub fn run_commit(corpus: &Corpus, report: &mut Report) {
-    stamp(corpus, report);
+    let plain = corpus
+        .repos
+        .iter()
+        .find(|r| r.name == "plain")
+        .expect("plain repository");
+    stamp(plain, report);
+    configured_identity(plain, report);
     for repo in &corpus.repos {
         let facts = Facts::of(repo);
         for case in COMMITS {
@@ -961,6 +1003,7 @@ fn named_commit(
         message: "named\n",
         ident: who,
         max_bytes: u64::MAX,
+        require_changed_tree: false,
     };
     commit_at(top, &request, &mut |_| Ok(()), &mut |_| Ok(()))
 }
@@ -1017,6 +1060,8 @@ pub fn run_named(corpus: &Corpus, report: &mut Report) {
                     Err(Stopped::Refused(_) | Stopped::Failed(_)) => {
                         Some(Outcome::Value(kept(a, "refused")))
                     }
+                    // No case fails a swap: a partial transaction fails the case.
+                    Err(Stopped::Unsettled(left)) => panic!("an unsettled swap: {left}"),
                 }
             });
             let handed_off = observed.outcome.is_none();
@@ -1099,6 +1144,7 @@ pub fn run_named_preflight(corpus: &Corpus, report: &mut Report) {
             let actual = match named_commit(a.dir(), &["a.md"], &who) {
                 Err(Stopped::Unsupported(_)) => "handed to git",
                 Err(Stopped::Refused(_) | Stopped::Failed(_)) => "refused",
+                Err(Stopped::Unsettled(left)) => panic!("an unsettled swap: {left}"),
                 Ok(_) => "answered in process",
             };
 

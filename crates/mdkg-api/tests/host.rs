@@ -42,7 +42,7 @@ impl Fixture {
         std::fs::write(root.join(".mdkg/config.json"), "{}\n").expect("graph config");
         std::fs::write(root.join("src/lib.rs"), "\n").expect("a source file");
         std::fs::write(root.join("src/other.rs"), "\n").expect("another");
-        git(&root, &["init", "-q", "-b", "main"]);
+        test_git::init(&root, "main");
         git(&root, &["add", "-A"]);
         git(
             &root,
@@ -316,6 +316,7 @@ fn a_host_linking_only_the_api_serves_an_mcp_tool_and_a_hook() {
         ops: mdkg_api::OPS,
         actor: Some("lane-a".into()),
         no_actor: None,
+        actor_note: None,
         no_mailbox: None,
         progress_every: mcp::PROGRESS_EVERY,
         timeout_cap: None,
@@ -564,3 +565,6 @@ mod git_signature_types {
         },
     };
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

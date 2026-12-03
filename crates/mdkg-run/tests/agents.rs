@@ -24,13 +24,7 @@ impl Fixture {
         std::fs::create_dir_all(dir.join(".mdkg")).unwrap();
         let fx = Self(std::fs::canonicalize(dir).unwrap());
         std::fs::write(fx.0.join(".mdkg/config.json"), "{}\n").unwrap();
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&fx.0)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "git init");
+        test_git::init(&fx.0, "main");
         fx
     }
 
@@ -405,3 +399,6 @@ fn agents_prepare_and_use_key_run_on_a_call_and_refuse_before_writing() {
         unhosted.diagnostics
     );
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

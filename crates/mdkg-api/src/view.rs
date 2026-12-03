@@ -20,6 +20,13 @@ pub struct LeaseBrief {
     pub until: String,
 }
 
+impl LeaseBrief {
+    /// Whether the deadline represents a session-held lease with no term.
+    pub fn is_session_held_deadline(until: &str) -> bool {
+        until == rfc3339(mdkg_coord::lease::HELD_BY_SESSION)
+    }
+}
+
 /// A version of a node sequenced but not yet on main.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct PendingBrief {
@@ -448,7 +455,10 @@ pub fn effective_or_warn(
             // A read-only read skipped a store it couldn't read without
             // writing: the skipped write is the read-only switch's
             // (RULINGS1118); the message keeps the reason.
-            if d.code == mdkg_format::Code::StoreReadWouldCreate {
+            if matches!(
+                d.code,
+                mdkg_format::Code::StoreReadWouldCreate | mdkg_format::Code::StoreReadIdleWal
+            ) {
                 d.code = mdkg_format::Code::StoreReadOnly;
             }
             d.message = format!(

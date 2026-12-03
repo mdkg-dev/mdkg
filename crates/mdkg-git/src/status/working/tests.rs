@@ -16,7 +16,7 @@ impl Repo {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("repo")).unwrap();
         let repo = Repo(base.canonicalize().unwrap().join("repo"));
-        repo.git(&["-c", "init.templateDir=", "init", "--quiet"]);
+        crate::test_git::init_with(&repo.0, "main", &["--template="]);
         repo
     }
 
@@ -118,7 +118,7 @@ fn what_only_git_could_answer_is_refused() {
     std::fs::create_dir_all(repo.0.join("nested/.git")).unwrap();
     assert_eq!(repo.files().unwrap(), [b"a.txt".to_vec()]);
     std::fs::remove_dir_all(repo.0.join("nested")).unwrap();
-    repo.git(&["-c", "init.templateDir=", "init", "--quiet", "nested"]);
+    crate::test_git::init_with(&repo.0.join("nested"), "main", &["--template="]);
     let err = repo.files().expect_err("a nested repository");
     assert!(err.contains("nested repository"), "{err}");
     std::fs::remove_dir_all(repo.0.join("nested")).unwrap();

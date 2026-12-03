@@ -112,7 +112,7 @@ impl Setup {
         let main = base.join("repo");
         let work = base.join("work");
         fs::create_dir_all(&main).expect("repo dir");
-        git(&main, &["init", "--quiet", "--initial-branch=base"]);
+        test_git::init(&main, "base");
         fs::write(main.join(".gitignore"), "fake-harness.json\n*.jsonl\n").expect("ignore");
         git(&main, &["add", ".gitignore"]);
         git(
@@ -259,3 +259,6 @@ fn a_claude_worker_turn_against_the_rust_fake_replies_or_fails_cleanly() {
             .is_file()
     );
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

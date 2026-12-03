@@ -87,6 +87,8 @@ pub struct EventWatch {
     /// requested, its supervisor's), and messages delivered to its
     /// mailbox, which is its name.
     pub agent: Option<String>,
+    /// Select only changes to this graph's work queue.
+    pub queue: bool,
     /// Without a name: just after this opaque event cursor, `start` for
     /// the whole history, or `None` for new events only. With one: kept
     /// as the watch's position first, then resumed after.
@@ -146,6 +148,7 @@ impl EventWatch {
     /// Whether the watch selects an event of type `kind` about `subjects`.
     pub fn selects(&self, kind: &str, subjects: &[String]) -> bool {
         (self.types.is_empty() || self.types.iter().any(|t| type_matches(t, kind)))
+            && (!self.queue || kind.starts_with("mdkg.queue."))
             && (self.channels.is_empty()
                 || self
                     .channels
@@ -174,6 +177,9 @@ impl EventWatch {
             list
         };
         let (types, channels) = (sorted(&self.types), sorted(&self.channels));
+        if self.queue {
+            return json!([1, types, channels, self.mailbox, self.agent, "queue"]).to_string();
+        }
         match &self.agent {
             None => json!([1, types, channels, self.mailbox]),
             Some(agent) => json!([1, types, channels, self.mailbox, agent]),
@@ -312,6 +318,9 @@ struct Log {
     checkpoints: Checkpoints,
     /// Open while reads succeed and follow on from each other.
     reader: Option<Reader>,
+    /// A one-shot wait can keep waiting without a readable WAL snapshot.
+    wait: bool,
+    saw_idle_wal: bool,
     /// The cursor the subscription passes when its next read follows on
     /// from the last page this source gave: the reader can go on.
     given: Option<String>,
@@ -328,24 +337,20 @@ struct Log {
     clock: fn() -> u64,
 }
 
-impl Source for Log {
-    type Event = StreamEvent;
-
-    fn read(&mut self, after: Option<&str>) -> Result<Vec<StreamEvent>, Report<()>> {
-        let failed = |error: ReadError, root: &Path, failure: &mut Option<String>| {
-            let (error, head) = read_error(error, root);
-            *failure = head;
-            crate::op::failed(error)
-        };
+impl Log {
+    fn read_page(&mut self, after: Option<&str>) -> Result<Vec<StreamEvent>, ReadError> {
         if self.reader.is_none() || self.given.as_deref() != after {
             self.reader = None;
             let reader = Reader::open_with(
                 &self.path,
                 &self.graph,
-                Some(after.unwrap_or("start")),
+                if self.wait {
+                    after
+                } else {
+                    Some(after.unwrap_or("start"))
+                },
                 self.checkpoints.clone(),
-            )
-            .map_err(|e| failed(e, &self.root, &mut self.failure))?;
+            )?;
             self.reader = Some(reader);
             self.given = after.map(str::to_owned);
         }
@@ -356,13 +361,7 @@ impl Source for Log {
         // subscription's cursor. One page a read: a page it leaves all out,
         // with more behind it, says so ([`Source::reading_on`]), and the
         // subscription reads on after its stop and its deadline.
-        let page = match reader.poll(PAGE) {
-            Ok(page) => page,
-            Err(e) => {
-                self.reader = None;
-                return Err(failed(e, &self.root, &mut self.failure));
-            }
-        };
+        let page = reader.poll(PAGE)?;
         let (more, log_head) = (page.more, page.head);
         let mut selected: Vec<StreamEvent> = page
             .events
@@ -390,6 +389,29 @@ impl Source for Log {
             ));
         }
         Ok(selected)
+    }
+}
+
+impl Source for Log {
+    type Event = StreamEvent;
+
+    fn read(&mut self, after: Option<&str>) -> Result<Vec<StreamEvent>, Report<()>> {
+        match self.read_page(after) {
+            Ok(page) => Ok(page),
+            Err(ReadError::Store(mdkg_coord_sqlite::StoreError::ReadIdleWal)) if self.wait => {
+                // An empty page makes the subscription block on its doorbell.
+                // Keep any existing reader's replay position for the next wake.
+                self.reading_on = false;
+                self.saw_idle_wal = true;
+                Ok(Vec::new())
+            }
+            Err(e) => {
+                self.reader = None;
+                let (error, head) = read_error(e, &self.root);
+                self.failure = head;
+                Err(crate::op::failed(error))
+            }
+        }
     }
 
     fn cursor(&self, event: &StreamEvent) -> String {
@@ -427,6 +449,15 @@ impl Source for Log {
             .lock()
             .map(|mut notes| std::mem::take(&mut *notes))
             .unwrap_or_default();
+        if std::mem::take(&mut self.saw_idle_wal) {
+            let error = crate::store::store_error_in(
+                mdkg_coord_sqlite::StoreError::ReadIdleWal,
+                Some(&self.root),
+            );
+            let mut idle = *error.diagnostic;
+            idle.severity = Severity::Info;
+            notes.push(idle);
+        }
         if let Some(why) = self.reader.as_mut().and_then(Reader::take_passed_over) {
             notes.push(Diagnostic::new(
                 Code::MsgReplayPassedOver,
@@ -588,12 +619,17 @@ fn resumed(armed: EventArmed) -> Result<String, (GraphError, Option<String>)> {
 /// position, or a new one from the head, and keeps nothing; a named
 /// watch's `after` there is refused, since keeping it writes.
 pub(crate) fn subscribe(call: &Call, watch: &EventWatch) -> Subscribed<StreamEvent, WatchRefusal> {
-    open(call, watch, true)
+    open(call, watch, None)
 }
 
 /// A stream binds an unbound graph ref for its open and follows the head
 /// if the watch selects its moves. [`wait`] only reads the log's events.
-fn open(call: &Call, watch: &EventWatch, stream: bool) -> Subscribed<StreamEvent, WatchRefusal> {
+fn open(
+    call: &Call,
+    watch: &EventWatch,
+    timeout: Option<u64>,
+) -> Subscribed<StreamEvent, WatchRefusal> {
+    let stream = timeout.is_none();
     let refuse = |(error, head): (GraphError, Option<String>)| {
         let mut report = crate::op::failed(error);
         report.data = head.map(|head| WatchRefusal { head: Some(head) });
@@ -642,9 +678,18 @@ fn open(call: &Call, watch: &EventWatch, stream: bool) -> Subscribed<StreamEvent
                 Some(name) => Some(arm(call, watch, name)?),
                 None => watch.after.clone(),
             };
-            // Opened here, so a cursor the log refuses is this report's.
-            let reader = Reader::open_with(&path, &graph, after.as_deref(), checkpoints(call))
-                .map_err(|e| read_error(e, call.folder()))?;
+            // Resolve the starting cursor at open. A timed wait on an idle WAL
+            // resolves it on the first readable look after arming instead.
+            let reader = match Reader::open_with(&path, &graph, after.as_deref(), checkpoints(call))
+            {
+                Ok(reader) => Some(reader),
+                Err(ReadError::Store(mdkg_coord_sqlite::StoreError::ReadIdleWal))
+                    if timeout.is_some_and(|secs| secs > 0) =>
+                {
+                    None
+                }
+                Err(e) => return Err(read_error(e, call.folder())),
+            };
             let head =
                 if stream && watch.selects(head::HEAD_CHANGED, &[events::path("graphs", &graph)]) {
                     Some(head_of(call, mode.map(Arc::as_ref)).map_err(|e| (e, None))?)
@@ -659,7 +704,10 @@ fn open(call: &Call, watch: &EventWatch, stream: bool) -> Subscribed<StreamEvent
         report.diagnostics.append(&mut binding_notes);
         report
     })?;
-    let cursor = reader.cursor();
+    let cursor = match &reader {
+        Some(reader) => reader.cursor(),
+        None => watch.after.clone(),
+    };
     let notes = Arc::new(Mutex::new(binding_notes));
     let started = Arc::new(OnceLock::new());
     let followed = head.as_ref().map(|(top, refname)| {
@@ -679,7 +727,9 @@ fn open(call: &Call, watch: &EventWatch, stream: bool) -> Subscribed<StreamEvent
         graph,
         watch: watch.clone(),
         checkpoints: checkpoints(call),
-        reader: Some(reader),
+        saw_idle_wal: reader.is_none(),
+        reader,
+        wait: !stream,
         given: cursor.clone(),
         head: followed,
         notes: Arc::clone(&notes),
@@ -750,6 +800,9 @@ pub struct WatchRequest {
     /// messages delivered to its mailbox.
     #[serde(default)]
     pub agent: Option<String>,
+    /// Select only changes to this graph's work queue.
+    #[serde(default, deserialize_with = "crate::op::flag")]
+    pub queue: bool,
     /// The watch's name: the store keeps how far it got for the call's
     /// actor and this selection, moved as each event is handled (the next
     /// is asked for), and it resumes there when opened again.
@@ -780,6 +833,7 @@ impl WatchRequest {
             channels: self.channel.clone(),
             mailbox: self.mailbox.clone(),
             agent: self.agent.clone(),
+            queue: self.queue,
             after: if self.from_start {
                 Some("start".to_owned())
             } else {
@@ -914,6 +968,25 @@ mod tests {
             ..watch()
         };
         assert_ne!(channel.selection(), typed.selection());
+    }
+
+    #[test]
+    fn queue_filter_composes_with_agent_and_keeps_its_own_cursor() {
+        let request: WatchRequest =
+            serde_json::from_value(json!({"queue":true, "agent":"worker"})).unwrap();
+        let watch = request.selection().unwrap();
+        let subjects = vec![events::path("agents", "worker")];
+        assert!(watch.selects("mdkg.queue.claimed", &subjects));
+        assert!(!watch.selects("mdkg.queue.open", &[]));
+        assert!(!watch.selects("mdkg.lease.claimed", &subjects));
+        assert_ne!(
+            watch.selection(),
+            EventWatch {
+                queue: false,
+                ..watch
+            }
+            .selection()
+        );
     }
 
     #[test]

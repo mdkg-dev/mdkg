@@ -5,16 +5,16 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -54,8 +54,8 @@ fn mdkg(dir: &Path, args: &[&str]) -> (i32, String) {
 /// A 0.7 graph with one task that carries a legacy id.
 fn graph() -> (Scratch, String) {
     let dir = common::temp::dir("mdkg-cli-migrated-view");
-    let dir = fs::canonicalize(dir).expect("canonical");
-    git(&dir, &["init", "-q", "-b", "main"]);
+    let dir = dir.canonical();
+    common::test_git::init(&dir, "main");
     let (code, out) = mdkg(&dir, &["init", "--work", "shared", "--json"]);
     assert_eq!(code, 0, "{out}");
     git(&dir, &["add", "-A"]);
@@ -66,7 +66,19 @@ fn graph() -> (Scratch, String) {
         ("Audit the runtime", "task-4"),
         ("Audit the store", "task-5"),
     ] {
-        let (code, out) = mdkg(&dir, &["new", "task", title, "--status", "todo", "--json"]);
+        let (code, out) = mdkg(
+            &dir,
+            &[
+                "new",
+                "task",
+                title,
+                "--status",
+                "todo",
+                "--body-file",
+                common::ACTIVE_TASK_FILE,
+                "--json",
+            ],
+        );
         assert_eq!(code, 0, "{out}");
         let v: Value = serde_json::from_str(&out).expect("json");
         let id = v["data"]["node"]["id"].as_str().expect("id").to_string();

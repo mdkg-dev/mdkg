@@ -34,10 +34,15 @@ use crate::store::{Store, StoreError};
 
 pub mod answered;
 mod fault;
+mod park;
+mod retention;
 pub use fault::{
     CLEAR_RECORD, FAULT_SCHEMA, FAULT_SENDER, FaultCleared, FaultOut, FaultSent, FaultTally,
     fault_rows_read,
 };
+pub(crate) use park::PARK_SCHEMA;
+pub use park::{Failed, Fence, PARK_SCHEMA_ID, PARK_SENDER};
+pub use retention::Retention;
 
 /// The mail tables' own version, in `meta` as `msg_schema`. "2" added
 /// `msg_messages.request_digest`, "3" `msg_deliveries.acked_via`, "4"
@@ -165,52 +170,7 @@ pub const RESERVED_KINDS: &[&str] = &["receipt", "fault"];
 /// `fault.<fault_id>.r<k>` (A26).
 pub const FAULT_ID_PREFIX: &str = "fault.";
 
-/// How long a message's body stays, fixed at send.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Retention {
-    /// Deleted once every delivery is acked, or, with a `human:*`
-    /// recipient, once every other delivery is acked and the human hold is
-    /// over.
-    PurgeOnAck,
-    /// Deleted this many days after sending, acked or not.
-    Ttl(u32),
-    /// Kept.
-    Durable,
-}
-
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-
-impl Retention {
-    /// `purge_on_ack`, `ttl:<days>` (1 or more) or `durable`.
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "purge_on_ack" => Some(Self::PurgeOnAck),
-            "durable" => Some(Self::Durable),
-            _ => s
-                .strip_prefix("ttl:")
-                .and_then(|d| d.parse().ok())
-                .filter(|d| *d > 0)
-                .map(Self::Ttl),
-        }
-    }
-
-    fn purge_after(self, sent_ms: u64) -> Option<u64> {
-        match self {
-            Self::Ttl(days) => Some(sent_ms.saturating_add(u64::from(days) * DAY_MS)),
-            _ => None,
-        }
-    }
-}
-
-impl std::fmt::Display for Retention {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::PurgeOnAck => f.write_str("purge_on_ack"),
-            Self::Ttl(d) => write!(f, "ttl:{d}"),
-            Self::Durable => f.write_str("durable"),
-        }
-    }
-}
 
 /// Where a message goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -350,6 +310,18 @@ pub struct InboxQuery {
     pub all: bool,
     pub limit: Option<usize>,
     pub now_ms: u64,
+    /// Only messages in this conversation (their `context_id`).
+    pub thread: Option<String>,
+    /// Only messages that reference this message id (a reply to it).
+    pub reply_to: Option<String>,
+    /// Only typed signals of this name: a `note` with a `data` part whose
+    /// object has a string `name` equal to it, a whole-number `version` and
+    /// a `payload` (the host signal envelope). Anything else, data parts
+    /// included, is left out before the page is cut.
+    pub signal: Option<String>,
+    /// Leave out deliveries parked after repeated failures
+    /// ([`Store::fail_delivery`]): what a wait reads.
+    pub unparked: bool,
 }
 
 /// A message as a listing showed it, for [`Store::mark_shown`]: the
@@ -435,6 +407,9 @@ pub enum MailError {
     /// The call was cancelled before the write committed
     /// ([`Store::set_cancel`]): nothing was written.
     Cancelled,
+    /// An ack or failure report named an attempt of a watch holder that
+    /// another holder has since displaced: nothing was written.
+    Fenced,
     /// The sender names a conversation, or replies to a message, it isn't
     /// part of. Uniform, and names neither.
     NotInConversation,
@@ -469,6 +444,10 @@ impl std::fmt::Display for MailError {
             Self::NotHolder(id) => write!(f, "none of your mailboxes received {id}"),
             Self::NotShown(id) => write!(f, "{id} hasn't been shown to you yet"),
             Self::Cancelled => write!(f, "the call was cancelled, so nothing was written"),
+            Self::Fenced => write!(
+                f,
+                "the attempt's watch holder was displaced, so nothing was written"
+            ),
             Self::NoRecipients => write!(f, "the message has no recipients"),
             Self::NotInConversation => write!(f, "that conversation isn't one you're part of"),
             Self::ReservedId => write!(f, "fault.* message ids are reserved to mdkg"),
@@ -913,7 +892,16 @@ pub(crate) const ANSWER_REFS_SQL: &str =
 
 // The answer set is evaluated once per statement, not once per delivery.
 // Filter kinds in SQL before considering answers; ordinary inboxes skip it.
-fn inbox_select() -> String {
+// A wait's thread, reply and signal predicates (?6 to ?8) are in the same
+// SQL, so a page only ever counts mail they match: an unmatched message
+// never takes a page's place ahead of a later match. With `unparked`, a
+// delivery parked after repeated failures is left out too.
+fn inbox_select(unparked: bool) -> String {
+    let parked = if unparked {
+        "AND NOT EXISTS (SELECT 1 FROM msg_parked p WHERE p.mailbox = d.mailbox AND p.seq = d.seq)"
+    } else {
+        ""
+    };
     format!(
         "SELECT DISTINCT d.seq, m.kind, m.room IS NOT NULL, m.sender
         FROM msg_deliveries d JOIN msg_messages m ON m.seq = d.seq
@@ -921,7 +909,19 @@ fn inbox_select() -> String {
           AND (?4 IS NULL OR m.room = ?4)
           AND (NOT ?5 OR (m.kind IN ('question', 'decision') AND m.message_id NOT IN (
               SELECT message_id FROM ({ANSWER_REFS_SQL})
-          )))"
+          )))
+          AND (?6 IS NULL OR m.context_id = ?6)
+          AND (?7 IS NULL OR EXISTS (SELECT 1 FROM json_each(m.reference_ids) r
+                                     WHERE r.type = 'text' AND r.value = ?7))
+          AND (?8 IS NULL OR m.kind = 'note' AND EXISTS (
+              SELECT 1 FROM msg_bodies b, json_each(b.parts) part
+              WHERE b.seq = m.seq
+                AND json_type(part.value, '$.data.payload') IS NOT NULL
+                AND json_extract(part.value, '$.kind') = 'data'
+                AND json_type(part.value, '$.data.name') = 'text'
+                AND json_extract(part.value, '$.data.name') = ?8
+                AND json_type(part.value, '$.data.version') = 'integer'))
+          {parked}"
     )
 }
 
@@ -1895,10 +1895,19 @@ impl Store {
         let after = q.after.unwrap_or(0);
         let mut seqs: Vec<u64> = Vec::new();
         {
-            let mut stmt = tx.prepare(&inbox_select())?;
+            let mut stmt = tx.prepare(&inbox_select(q.unparked))?;
             for mailbox in &q.mailboxes {
                 let rows = stmt.query_map(
-                    params![mailbox, sql_ms(after), q.all, q.room, unanswered],
+                    params![
+                        mailbox,
+                        sql_ms(after),
+                        q.all,
+                        q.room,
+                        unanswered,
+                        q.thread,
+                        q.reply_to,
+                        q.signal
+                    ],
                     |r| {
                         Ok((
                             r.get::<_, i64>(0)?,
@@ -2855,6 +2864,72 @@ mod snapshot_clock_tests {
     thread_local! {
         static LOCK_ATTEMPT: std::cell::RefCell<Option<mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
     }
+    #[test]
+    fn a_full_database_rolls_back_send_and_shown_and_recovers_with_the_same_id() {
+        let dir = super::snapshot_temp::dir("mail-capacity");
+        let path = dir.join("coord.sqlite");
+        let mut store = Store::open_with(&path, 1000, crate::Upgrade::Allow).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TABLE fill_page (value BLOB);
+            CREATE TRIGGER send_fill AFTER INSERT ON msg_messages BEGIN
+              INSERT INTO fill_page VALUES (zeroblob(65536)); END;
+            CREATE TRIGGER mark_fill AFTER UPDATE OF shown_ms ON msg_deliveries BEGIN
+              INSERT INTO fill_page VALUES (zeroblob(65536)); END;",
+            )
+            .unwrap();
+        let outgoing = Outgoing {
+            message_id: "retry".into(),
+            context_id: None,
+            kind: "note".into(),
+            sender: "s".into(),
+            via: None,
+            sender_mailboxes: vec!["s".into()],
+            to: To::Mailboxes(vec!["box".into()]),
+            reference_ids: vec![],
+            parts: serde_json::json!([{"kind":"text","text":"hello"}]),
+            retention: Retention::PurgeOnAck,
+            human_hold_days: 2,
+            now_ms: 1,
+        };
+        let full = |e: MailError| {
+            assert!(
+                matches!(e,MailError::Store(StoreError::Sqlite(
+            rusqlite::Error::SqliteFailure(code,_) )) if code.extended_code == rusqlite::ffi::SQLITE_FULL),
+                "{e:?}"
+            )
+        };
+        store.conn.execute_batch("PRAGMA max_page_count=1").unwrap();
+        full(store.send(&outgoing).unwrap_err());
+        store
+            .conn
+            .execute_batch("PRAGMA max_page_count=100000")
+            .unwrap();
+        let (msg, _) = store.send(&outgoing).unwrap();
+        assert_eq!(store.send(&outgoing).unwrap().0.seq, msg.seq);
+        let page = [Shown::of(&msg)];
+        store.conn.execute_batch("PRAGMA max_page_count=1").unwrap();
+        full(store.mark_shown(&page, &["box".into()], 2).unwrap_err());
+        let shown: Option<i64> = store
+            .conn
+            .query_row(
+                "SELECT shown_ms FROM msg_deliveries WHERE mailbox='box'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(shown, None);
+        store
+            .conn
+            .execute_batch("PRAGMA max_page_count=100000")
+            .unwrap();
+        store.mark_shown(&page, &["box".into()], 3).unwrap();
+        store.verify().unwrap();
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn retry_snapshot_lock(_attempt: i32) -> bool {
         LOCK_ATTEMPT.with(|slot| {
             if let Some(sender) = slot.borrow_mut().take() {
@@ -3059,9 +3134,18 @@ mod pending_cost_tests {
                 CASE WHEN x%10=1 AND x>1 THEN json_array('item-'||(x-1)) ELSE '[]' END,
                 '', '', 0, 'durable', x FROM n;
             INSERT INTO msg_deliveries(seq,mailbox,state) SELECT seq,'reader','acked' FROM msg_messages;").unwrap();
-        let mut stmt = conn.prepare(&inbox_select()).unwrap();
+        let mut stmt = conn.prepare(&inbox_select(false)).unwrap();
         let mut rows = stmt
-            .query(params!["reader", 0, true, None::<&str>, true])
+            .query(params![
+                "reader",
+                0,
+                true,
+                None::<&str>,
+                true,
+                None::<&str>,
+                None::<&str>,
+                None::<&str>
+            ])
             .unwrap();
         let mut count = 0;
         while rows.next().unwrap().is_some() {

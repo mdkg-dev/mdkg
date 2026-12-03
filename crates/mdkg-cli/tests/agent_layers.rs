@@ -1,4 +1,7 @@
 //! Effective settings exercised through isolated public CLI calls and fake harnesses.
+#[path = "common/temp.rs"]
+mod temp;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -6,7 +9,7 @@ use std::process::{Command, Output};
 use serde_json::{Value, json};
 
 struct Fixture {
-    dir: PathBuf,
+    dir: temp::Root,
     repo: PathBuf,
     graph: PathBuf,
 }
@@ -67,16 +70,16 @@ impl Fixture {
         self.write(&self.repo.join(".git/mdkg/config.local.json"), local);
     }
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("mdkg-agent-layers-{}", uuid::Uuid::now_v7()));
+        let dir = temp::dir("mdkg-agent-layers");
         fs::create_dir_all(dir.join("repo")).expect("fixture repository directory");
         fs::create_dir(dir.join("home")).expect("fixture home directory");
-        let dir = fs::canonicalize(dir).expect("canonical fixture path");
+        let dir = dir.canonical();
         let f = Self {
             repo: dir.join("repo"),
             graph: dir.join("repo/.worktrees/graph"),
             dir,
         };
-        f.git(&f.repo, &["init", "-q", "-b", "main"]);
+        test_git::init(&f.repo, "main");
         let out = f.cli(&f.repo, &["init", "--work", "local"]);
         assert!(out.status.success(), "{out:?}");
         fs::write(
@@ -126,7 +129,7 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.dir).ok();
+        self.dir.cleanup();
     }
 }
 
@@ -1016,3 +1019,6 @@ fn use_key_redacts_a_configured_credential_on_the_cli_and_over_mcp() {
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     assert!(stdout.contains("[redacted]"), "{stdout}");
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

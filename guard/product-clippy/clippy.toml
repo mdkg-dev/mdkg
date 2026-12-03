@@ -2,7 +2,8 @@
 # The guard checks each diagnostic against the approved per-site ledger.
 # dec-01a215d3-911a approves up to 152 library environment reads,
 # 53 product raw command constructors. dec-01a21630-6293 corrects the
-# product directory-read baseline to 122.
+# product directory-read baseline to 122; dec-01a21fa1-7a33 raises it to
+# 123 (the commit name check's folder listing).
 too-many-lines-threshold = 150
 disallowed-methods = [
     "std::env::var",

@@ -1605,31 +1605,6 @@ fn a_host_row_with_another_key_refuses_the_start() {
     assert!(mk().with_host("m-ok", key_of("m-ok")).is_ok());
 }
 
-/// A backend for building contexts: nothing here applies an operation.
-struct NoBackend;
-
-impl mdkg_ops::Backend for NoBackend {
-    fn kind(&self) -> mdkg_ops::BackendKind {
-        mdkg_ops::BackendKind::Local
-    }
-    fn apply(
-        &self,
-        _: &mdkg_ops::Ctx,
-        _: &'static mdkg_ops::registry::OpSpec,
-        _: &mdkg_ops::Request,
-    ) -> mdkg_ops::Report {
-        mdkg_ops::Report::ok(serde_json::Value::Null)
-    }
-    fn stream(
-        &self,
-        _: &mdkg_ops::Ctx,
-        _: &'static mdkg_ops::registry::OpSpec,
-        _: &mdkg_ops::Request,
-    ) -> Result<Box<dyn mdkg_ops::wire::EventStream>, mdkg_ops::Report> {
-        Err(mdkg_ops::Report::ok(serde_json::Value::Null))
-    }
-}
-
 fn parts(actor: &str) -> mdkg_ops::Parts {
     mdkg_ops::Parts {
         actor: actor.into(),
@@ -1642,7 +1617,6 @@ fn parts(actor: &str) -> mdkg_ops::Parts {
             lease_ttl_ms: 0,
         },
         trust: Default::default(),
-        backend: Arc::new(NoBackend),
     }
 }
 

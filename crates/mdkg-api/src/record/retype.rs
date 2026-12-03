@@ -373,6 +373,12 @@ pub(crate) fn retype(call: &Call, req: &RetypeRequest) -> Report<RetypeData> {
                 }
                 e
             })?;
+            mdkg_graph::validate::check_task_fields(
+                &parsed.frontmatter,
+                &parsed.body,
+                &after,
+                &n.path,
+            )?;
             after_nodes.push((
                 n.qid.clone(),
                 IndexNode::from_parsed(parsed, &n.ws, n.path.clone()),

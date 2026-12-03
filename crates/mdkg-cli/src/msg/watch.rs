@@ -42,6 +42,9 @@ pub struct WatchArgs {
     /// rounds it reviews or requested, and its mail.
     #[arg(long, value_name = "NAME")]
     agent: Option<String>,
+    /// Select only changes to this graph's work queue.
+    #[arg(long)]
+    queue: bool,
     /// Keep this watch's position in the store under this name, for your
     /// actor and this selection: each event counts as handled once the
     /// next is written, and a watch opened again with the same name
@@ -77,6 +80,7 @@ impl WatchArgs {
             channel: self.channel.clone(),
             mailbox: self.mailbox.clone(),
             agent: self.agent.clone(),
+            queue: self.queue,
             watch: self.watch.clone(),
             heartbeat_secs: self.heartbeat_secs,
         }

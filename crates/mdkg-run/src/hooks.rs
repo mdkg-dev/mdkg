@@ -753,17 +753,7 @@ mod tests {
     }
 
     fn init_worktree(path: &Path) {
-        std::fs::create_dir_all(path).expect("worktree");
-        let status = std::process::Command::new("git")
-            .args(["init", "-q", "--template="])
-            .arg(path)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .status()
-            .expect("git init");
-        assert!(status.success());
+        crate::test_git::init_with(path, "main", &["--template="]);
     }
 
     #[test]

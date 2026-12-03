@@ -1,6 +1,6 @@
 //! The kernel's process table, process identity, working directory and
 //! boot identity reads. These use libproc and sysctl on macOS and `/proc`
-//! on Linux, in process.
+//! on Linux, in process. Other targets report unsupported reads.
 //!
 //! A recorded start time reads as `ps -o lstart=` prints it in UTC with
 //! the C locale ("Thu Nov 12 14:52:12 2026"), so records written by
@@ -25,6 +25,9 @@ use std::path::PathBuf;
 
 use super::classify::Proc;
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+use unsupported as os;
+
 /// The working folder of `pid`, read in-process (no process is started):
 /// `/proc/<pid>/cwd` on Linux, `proc_pidinfo`'s vnode path on macOS.
 /// `None` when it can't be read, the process is gone, or it's another
@@ -40,9 +43,13 @@ pub fn folder(pid: u32) -> Option<PathBuf> {
         let len = path.iter().position(|b| *b == 0).unwrap_or(path.len());
         (len > 0).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&path[..len])))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        os::folder(pid)
     }
 }
 
@@ -78,6 +85,108 @@ pub fn environment_value(pid: u32, key: &str) -> Result<Option<String>, String> 
         .ok_or_else(|| format!("process {pid}'s environment can't be read"))
 }
 
+/// Whether `pid` is this user's own systemd user manager (`systemd
+/// --user`), the one place a person-only ancestry walk may stop above an
+/// environment it can't read (SVCANCESTRY, task-01a22acd-48c6).
+///
+/// Why the walk needs it: the walk reads each ancestor's turn mark and
+/// stops only at the first process, and an environment of this user's
+/// that it can't read fails it closed. A command run as a systemd user
+/// service has the user manager as its parent. The manager
+/// runs as this user but holds `CAP_WAKE_ALARM` (user@.service grants
+/// it), so the kernel's ptrace access check refuses its
+/// `/proc/<pid>/environ` and every walk from a service refused.
+///
+/// How it's known, from the kernel and never from an environment: the
+/// parent is pid 1, it runs as this user (each of the four ids on
+/// `/proc/<pid>/status`'s `Uid:` line), and `/proc/<pid>/cgroup` is
+/// exactly the one line `0::/user.slice/user-<uid>.slice/user@<uid>.service/init.scope`.
+/// Anything else it reads isn't the manager. For a child of pid 1, a
+/// read that fails (its status, its cgroup, or this process's own user)
+/// is an error, never a "no", so a person-only walk refuses rather than
+/// go on to read that process's environment (review F1). A user
+/// process can't pass as it: one started under the manager has the
+/// manager, a subreaper, as its parent (or ancestor) and never pid 1, and
+/// one outside it (a login session's scope) can't move into `init.scope`,
+/// because a move needs write access to the common ancestor's
+/// `cgroup.procs`, and `user-<uid>.slice` is root's.
+///
+/// Why it can't be an agent turn: pid 1 starts the manager, with an
+/// environment from pid 1 and PAM; mdkg's launcher never starts it and
+/// never sets its environment, so it can't carry a turn mark. Its parent
+/// is pid 1, where the walk ends anyway: stopping here only skips the
+/// manager's own environment, which the kernel may not show.
+///
+/// The residual this accepts: from inside a turn, `systemd-run --user`
+/// can now start a command whose ancestry is only the manager, which
+/// passes where it refused before. A double fork that reparents to pid 1
+/// already left the turn's ancestry the same way, so this adds no new
+/// kind of escape (the walk guards against mistakes, not a hostile agent).
+///
+/// Linux only; `Ok(false)` elsewhere.
+pub fn user_manager(pid: u32) -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    {
+        os::user_manager(pid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        Ok(false)
+    }
+}
+
+/// [`user_manager`] over its reads: `parent` (its parent, `None` when
+/// unknown), `own` (this process's user) and `read` (one of its
+/// `/proc/<pid>/` files, `None` when that can't be read). Only a child of
+/// pid 1 has the rest read, and any of those reads failing is an error.
+#[cfg(any(test, target_os = "linux"))]
+fn read_user_manager(
+    pid: u32,
+    parent: Option<u32>,
+    own: impl FnOnce() -> Option<u32>,
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<bool, String> {
+    let parent = parent.ok_or_else(|| format!("process {pid}'s parent is unknown"))?;
+    if parent != 1 {
+        // Every ancestor is asked: read the rest only at the top.
+        return Ok(false);
+    }
+    let file =
+        |name: &str| read(name).ok_or_else(|| format!("process {pid}'s {name} can't be read"));
+    let status = file("status")?;
+    let cgroup = file("cgroup")?;
+    let own = own().ok_or("this process's user can't be read")?;
+    Ok(status_uid(&status).is_some_and(|owner| is_user_manager(parent, owner, own, &cgroup)))
+}
+
+/// [`user_manager`]'s rule over what it read: `parent` and `owner` of the
+/// process, `own` (this process's user), and its `/proc/<pid>/cgroup`.
+#[cfg(any(test, target_os = "linux"))]
+fn is_user_manager(parent: u32, owner: u32, own: u32, cgroup: &str) -> bool {
+    let line = cgroup.strip_suffix('\n').unwrap_or(cgroup);
+    parent == 1
+        && owner == own
+        && line == format!("0::/user.slice/user-{own}.slice/user@{own}.service/init.scope")
+}
+
+/// The user a `/proc/<pid>/status` names, only when its real, effective,
+/// saved and filesystem ids are that one user.
+#[cfg(any(test, target_os = "linux"))]
+fn status_uid(status: &str) -> Option<u32> {
+    let ids = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    let ids = ids
+        .split_whitespace()
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    match ids.as_slice() {
+        [uid, rest @ ..] if rest.len() == 3 && rest.iter().all(|id| id == uid) => Some(*uid),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn find_value<'a>(entries: impl Iterator<Item = &'a [u8]>, key: &str) -> Option<String> {
     let mut entries = entries;
     entries.find_map(|entry| {
@@ -121,8 +230,15 @@ pub(super) struct Snapshot {
 /// The table, or why it can't be read. Never a partial table that would
 /// show a process gone: only a process that ended while the table was
 /// read (`kill(pid, 0)` finds none) is left out, as `ps` leaves it out.
-pub(super) fn table() -> Result<Snapshot, String> {
-    os::table()
+pub(super) fn table() -> std::io::Result<Snapshot> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        os::table().map_err(std::io::Error::other)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        os::table()
+    }
 }
 
 /// The pids in process group `group`, other users' included, or `None`
@@ -156,6 +272,23 @@ pub enum Lookup {
     /// It runs but couldn't be read in place: a sandbox refused the read,
     /// or it's another user's process. Never proof that it's gone.
     Refused,
+    /// This platform has no process identity reader.
+    #[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
+    Unsupported,
+}
+
+impl Lookup {
+    fn running(self) -> std::io::Result<bool> {
+        match self {
+            Self::Found(identity) => Ok(!identity.zombie),
+            Self::Absent | Self::Refused => Ok(false),
+            #[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
+            Self::Unsupported => Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "process identity is unsupported on this platform",
+            )),
+        }
+    }
 }
 
 /// The identity of the process `pid`: libproc on macOS, `/proc` on Linux.
@@ -166,19 +299,86 @@ pub fn identity(pid: u32) -> Lookup {
 
 /// Whether the caller can signal a readable process that hasn't exited.
 /// Signal zero alone also reaches a zombie, so check its identity too.
-pub(crate) fn running(pid: u32) -> bool {
-    signal_zero(pid).is_ok() && matches!(identity(pid), Lookup::Found(i) if !i.zombie)
+pub(crate) fn running(pid: u32) -> std::io::Result<bool> {
+    if signal_zero(pid).is_err() {
+        return Ok(false);
+    }
+    identity(pid).running()
 }
 
-/// A live process's start token, with each platform's native precision.
-pub(crate) fn start_token(pid: u32) -> std::io::Result<Option<String>> {
+fn read_identity(pid: u32) -> std::io::Result<Option<Identity>> {
     match identity(pid) {
-        Lookup::Found(i) => Ok(Some(i.start.to_string())),
+        Lookup::Found(i) => Ok(Some(i)),
         Lookup::Absent => Ok(None),
         Lookup::Refused => Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!("process {pid}'s start time can't be read in place"),
         )),
+        #[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
+        Lookup::Unsupported => Err(std::io::ErrorKind::Unsupported.into()),
+    }
+}
+
+/// A live process's start token, with each platform's native precision.
+pub(crate) fn start_token(pid: u32) -> std::io::Result<Option<String>> {
+    Ok(read_identity(pid)?.map(|i| i.start.to_string()))
+}
+
+/// Start evidence from one kernel lookup, for turn and supervisor records.
+#[derive(Debug, Clone)]
+pub struct ProcessStart {
+    pub text: String,
+    pub token: StartToken,
+}
+
+/// Native ticks (Linux) or microseconds (macOS), and the boot when readable.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StartToken {
+    pub native: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<String>,
+}
+
+impl ProcessStart {
+    pub fn current() -> Option<&'static Self> {
+        static START: std::sync::OnceLock<Option<ProcessStart>> = std::sync::OnceLock::new();
+        START
+            .get_or_init(|| Self::read(std::process::id()).ok().flatten())
+            .as_ref()
+    }
+
+    pub fn read(pid: u32) -> std::io::Result<Option<Self>> {
+        Ok(read_identity(pid)?.map(|i| Self {
+            text: i.started,
+            token: StartToken {
+                native: i.start,
+                boot_id: crate::host::this_boot(),
+            },
+        }))
+    }
+
+    /// Different native starts prove PID reuse even within one displayed
+    /// second. Equal native starts on an unknown boot still need the
+    /// recorded text, since Linux counts ticks from boot.
+    pub fn compare(
+        &self,
+        text: Option<&str>,
+        token: Option<&StartToken>,
+    ) -> Option<super::classify::Starts> {
+        use super::classify::{Starts, compare_starts};
+        if let Some(then) = token {
+            if then.native != self.token.native {
+                return Some(Starts::Other);
+            }
+            if let (Some(old), Some(now)) = (&then.boot_id, &self.token.boot_id) {
+                return Some(if old == now {
+                    Starts::Same
+                } else {
+                    Starts::Other
+                });
+            }
+        }
+        text.map(|then| compare_starts(then, &self.text))
     }
 }
 
@@ -240,6 +440,7 @@ fn signal_zero(pid: u32) -> rustix::io::Result<()> {
 
 /// Whether no process is in group `group`: `kill(-group, 0)` says
 /// `ESRCH`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn group_absent(group: u32) -> bool {
     i32::try_from(group)
         .ok()
@@ -252,7 +453,7 @@ fn group_absent(group: u32) -> bool {
 /// A `/proc/<pid>/stat` line's parent, group, state and start time (in
 /// clock ticks after boot). The command, in parentheses, can hold any
 /// text, so the fields are read after its last `)`.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg(any(test, target_os = "linux"))]
 fn parse_stat(stat: &str) -> Option<(u32, u32, bool, u64)> {
     let rest: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
     // rest[0] is field 3 (state); field n is rest[n - 3].
@@ -265,7 +466,7 @@ fn parse_stat(stat: &str) -> Option<(u32, u32, bool, u64)> {
 
 /// A start time `ticks` clock ticks (`hz` a second) after the boot at
 /// `boot`, as [`lstart`] prints it.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg(any(test, target_os = "linux"))]
 fn proc_start(boot: i64, hz: u64, ticks: u64) -> String {
     lstart(boot + (ticks / hz.max(1)) as i64)
 }
@@ -275,7 +476,7 @@ fn proc_start(boot: i64, hz: u64, ticks: u64) -> String {
 /// listed fails the table; a process that can't be read is left out only
 /// when it has ended, and otherwise is a process with no row. A `stat`
 /// that doesn't parse fails the table unless its process has ended.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg(any(test, target_os = "linux"))]
 fn proc_table(
     boot: i64,
     hz: u64,
@@ -616,7 +817,7 @@ mod os {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 mod os {
     use super::{Identity, Lookup, Snapshot};
 
@@ -635,12 +836,14 @@ mod os {
         rustix::param::clock_ticks_per_second()
     }
 
-    fn stat(pid: u32) -> std::io::Result<String> {
-        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+    /// One of a process's own `/proc/<pid>/` files: `stat`, and the
+    /// `status` and `cgroup` [`user_manager`] reads.
+    fn stat(pid: u32, file: &str) -> std::io::Result<String> {
+        std::fs::read_to_string(format!("/proc/{pid}/{file}"))
     }
 
     pub(super) fn parent(pid: u32) -> Option<u32> {
-        super::parse_stat(&stat(pid).ok()?).map(|(parent, _, _, _)| parent)
+        super::parse_stat(&stat(pid, "stat").ok()?).map(|(parent, _, _, _)| parent)
     }
 
     pub(super) fn environment_value(pid: u32, key: &str) -> Option<Option<String>> {
@@ -655,6 +858,16 @@ mod os {
         }
     }
 
+    pub(super) fn user_manager(pid: u32) -> Result<bool, String> {
+        use std::os::unix::fs::MetadataExt as _;
+        super::read_user_manager(
+            pid,
+            parent(pid),
+            || Some(std::fs::metadata("/proc/self").ok()?.uid()),
+            |file| stat(pid, file).ok(),
+        )
+    }
+
     pub(super) fn table() -> Result<Snapshot, String> {
         let boot = boot_time().ok_or("cannot read the boot time")?;
         let entries =
@@ -663,7 +876,7 @@ mod os {
             boot,
             hz(),
             entries.map(|e| e.map(|e| e.file_name())),
-            stat,
+            |pid| stat(pid, "stat"),
             super::absent,
         )
     }
@@ -675,7 +888,7 @@ mod os {
     }
 
     pub(super) fn identity(pid: u32) -> Lookup {
-        match stat(pid) {
+        match stat(pid, "stat") {
             Ok(stat) => match (boot_time(), super::parse_stat(&stat)) {
                 (Some(boot), Some((_, _, zombie, ticks))) => Lookup::Found(Identity {
                     started: super::proc_start(boot, hz(), ticks),
@@ -693,10 +906,61 @@ mod os {
     }
 }
 
+#[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
+mod unsupported {
+    use super::{Lookup, PathBuf, Snapshot};
+
+    pub(super) fn folder(_: u32) -> Option<PathBuf> {
+        None
+    }
+
+    pub(super) fn parent(_: u32) -> Option<u32> {
+        None
+    }
+
+    pub(super) fn environment_value(_: u32, _: &str) -> Option<Option<String>> {
+        None
+    }
+
+    pub(super) fn table() -> std::io::Result<Snapshot> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "process table is unsupported on this platform",
+        ))
+    }
+
+    pub(super) fn group_members(_: u32) -> Option<Vec<u32>> {
+        None
+    }
+
+    pub(super) fn identity(_: u32) -> Lookup {
+        Lookup::Unsupported
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn unsupported_process_reads_never_report_absence() {
+        let pid = std::process::id();
+        assert_eq!(unsupported::folder(pid), None);
+        assert_eq!(unsupported::parent(pid), None);
+        assert_eq!(unsupported::environment_value(pid, "MDKG_TEST_MARK"), None);
+        assert_eq!(unsupported::group_members(pid), None);
+        let lookup = unsupported::identity(pid);
+        assert_eq!(lookup, Lookup::Unsupported);
+        assert_eq!(
+            lookup.running().unwrap_err().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+        assert!(
+            matches!(unsupported::table(), Err(e) if e.kind() == std::io::ErrorKind::Unsupported)
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn mark_fixture_command() -> std::process::Command {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--ignored", "--exact", "seam::procs::tests::mark_fixture"])
@@ -705,6 +969,7 @@ mod tests {
         cmd
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn parent_and_named_environment_are_read_without_spawning() {
         const KEY: &str = "MDKG_TEST_PROCESS_MARK";
@@ -722,6 +987,120 @@ mod tests {
         assert_eq!(parent, Some(std::process::id()));
         assert_eq!(mark, Ok(Some("a test mark with spaces".into())));
         assert_eq!(missing, Ok(None));
+    }
+
+    #[test]
+    fn only_the_kernel_identified_user_manager_is_one() {
+        let line = "0::/user.slice/user-1000.slice/user@1000.service/init.scope";
+        let with_newline = format!("{line}\n");
+        assert!(is_user_manager(1, 1000, 1000, &with_newline));
+        assert!(is_user_manager(1, 1000, 1000, line));
+        // Each input that fails keeps the walk's refusal.
+        assert!(!is_user_manager(2, 1000, 1000, &with_newline), "parent");
+        assert!(!is_user_manager(0, 1000, 1000, &with_newline), "parent");
+        assert!(!is_user_manager(1, 0, 1000, &with_newline), "owner");
+        assert!(!is_user_manager(1, 1001, 1000, &with_newline), "owner");
+        for cgroup in [
+            // Another user's manager, and a path naming two users.
+            "0::/user.slice/user-1001.slice/user@1001.service/init.scope\n",
+            "0::/user.slice/user-1000.slice/user@1001.service/init.scope\n",
+            // A unit under the manager, a login session, a nested scope.
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.service\n",
+            "0::/user.slice/user-1000.slice/session-3.scope\n",
+            "0::/user.slice/user-1000.slice/user@1000.service/init.scope/x\n",
+            // A hybrid hierarchy's extra lines, padding, nothing at all.
+            "1:name=systemd:/user.slice\n0::/user.slice/user-1000.slice/user@1000.service/init.scope\n",
+            "0::/user.slice/user-1000.slice/user@1000.service/init.scope\n\n",
+            " 0::/user.slice/user-1000.slice/user@1000.service/init.scope\n",
+            "",
+        ] {
+            assert!(!is_user_manager(1, 1000, 1000, cgroup), "{cgroup:?}");
+        }
+    }
+
+    #[test]
+    fn a_status_names_its_user_only_when_every_id_is_that_user() {
+        let status = |ids: &str| format!("Name:\tsystemd\nUid:\t{ids}\nGid:\t5\t5\t5\t5\n");
+        assert_eq!(status_uid(&status("1000\t1000\t1000\t1000")), Some(1000));
+        for ids in [
+            "0\t1000\t1000\t1000",
+            "1000\t0\t1000\t1000",
+            "1000\t1000\t0\t1000",
+            "1000\t1000\t1000\t0",
+            "1000\t1000\t1000",
+            "1000\t1000\t1000\t1000\t1000",
+            "1000\tx\t1000\t1000",
+            "",
+        ] {
+            assert_eq!(status_uid(&status(ids)), None, "{ids:?}");
+        }
+        assert_eq!(status_uid("Name:\tsystemd\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn processes_that_are_not_the_user_manager_read_as_not_it() {
+        // This test and pid 1 (its parent is 0) aren't it; a pid that
+        // can't exist can't be read, an error.
+        assert_eq!(user_manager(std::process::id()), Ok(false));
+        assert_eq!(user_manager(1), Ok(false));
+        assert!(user_manager(u32::MAX).is_err());
+    }
+
+    #[test]
+    fn a_failed_read_of_a_pid_1_child_is_an_error_not_a_no() {
+        let status = "Uid:\t1000\t1000\t1000\t1000\n".to_string();
+        let cgroup = "0::/user.slice/user-1000.slice/user@1000.service/init.scope\n".to_string();
+        let files = |status: Option<&String>, cgroup: Option<&String>| {
+            let (status, cgroup) = (status.cloned(), cgroup.cloned());
+            move |name: &str| match name {
+                "status" => status.clone(),
+                "cgroup" => cgroup.clone(),
+                _ => None,
+            }
+        };
+        let own = || Some(1000);
+        let all = files(Some(&status), Some(&cgroup));
+        assert_eq!(read_user_manager(30, Some(1), own, &all), Ok(true));
+        // F1: each failed read of a pid-1 child refuses.
+        let no_cgroup = files(Some(&status), None);
+        assert_eq!(
+            read_user_manager(30, Some(1), own, no_cgroup),
+            Err("process 30's cgroup can't be read".into())
+        );
+        let no_status = files(None, Some(&cgroup));
+        assert_eq!(
+            read_user_manager(30, Some(1), own, no_status),
+            Err("process 30's status can't be read".into())
+        );
+        assert_eq!(
+            read_user_manager(30, Some(1), || None, &all),
+            Err("this process's user can't be read".into())
+        );
+        assert_eq!(
+            read_user_manager(30, None, own, &all),
+            Err("process 30's parent is unknown".into())
+        );
+        // Below the top nothing else is read, and nothing can fail.
+        let unreadable = files(None, None);
+        assert_eq!(
+            read_user_manager(30, Some(29), || None, unreadable),
+            Ok(false)
+        );
+        // What it read, and isn't the manager, is a plain no.
+        let other = "0::/user.slice/user-1000.slice/session-3.scope\n".to_string();
+        let session = files(Some(&status), Some(&other));
+        assert_eq!(read_user_manager(30, Some(1), own, session), Ok(false));
+        let mixed = "Uid:\t0\t1000\t1000\t1000\n".to_string();
+        let setuid = files(Some(&mixed), Some(&cgroup));
+        assert_eq!(read_user_manager(30, Some(1), own, setuid), Ok(false));
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn no_process_is_the_user_manager_off_linux() {
+        assert_eq!(user_manager(1), Ok(false));
+        assert_eq!(user_manager(std::process::id()), Ok(false));
     }
 
     #[cfg(target_os = "macos")]
@@ -790,6 +1169,7 @@ mod tests {
 
     /// The kernel reads the start of a newly launched process in the
     /// legacy UTC format, while the process is still alive.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_child_start_time_is_read_in_place() {
         let unix_seconds = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
@@ -815,11 +1195,12 @@ mod tests {
     /// One process's identity: its executable, and an exited child not
     /// yet reaped read as a zombie with its start time, then absent once
     /// reaped.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn identity_and_liveness_distinguish_running_zombie_and_reaped() {
-        assert!(running(std::process::id()));
-        assert!(!running(0));
-        assert!(!running(u32::MAX));
+        assert!(running(std::process::id()).unwrap());
+        assert!(!running(0).unwrap());
+        assert!(!running(u32::MAX).unwrap());
         let Lookup::Found(me) = identity(std::process::id()) else {
             panic!("this process unread");
         };
@@ -841,13 +1222,14 @@ mod tests {
         };
         assert!(lstart_secs(&zombie.started).is_some(), "{}", zombie.started);
         assert_eq!(signal_zero(pid), Ok(()));
-        assert!(!running(pid));
+        assert!(!running(pid).unwrap());
         child.wait().unwrap();
-        assert!(!running(pid));
+        assert!(!running(pid).unwrap());
         assert_eq!(identity(pid), Lookup::Absent);
         assert_eq!(identity(u32::MAX >> 1), Lookup::Absent);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_table_reads_our_process_and_its_child_in_place() {
         let pid = std::process::id();
@@ -936,6 +1318,7 @@ mod tests {
 
     /// A group's members: an empty list only when the kernel confirms no
     /// process is in the group.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_group_reads_empty_only_when_no_process_is_in_it() {
         let mut child = std::process::Command::new("true").spawn().unwrap();

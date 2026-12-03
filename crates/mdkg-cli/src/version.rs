@@ -62,22 +62,12 @@ pub struct VersionData {
 
 pub fn data() -> VersionData {
     VersionData {
-        // A17: each is added when its feature ships. `events` and `msg.watch`
-        // ship with the stream's signal ending (A18); `serve.local` with
-        // `mdkg serve`'s socket (its start envelope names the same);
-        // `node.extensions` with the `extensions` field of node reads;
-        // `refs.foreign` with `refs --foreign` and its `--map` check;
-        // `msg.relay_in` with `msg relay-in`.
-        capabilities: Some(vec![
-            "agents.delivery.digest".into(),
-            "channels".into(),
-            "events".into(),
-            "msg.relay_in".into(),
-            "msg.watch".into(),
-            "node.extensions".into(),
-            "refs.foreign".into(),
-            "serve.local".into(),
-        ]),
+        capabilities: Some(
+            mdkg_ops::CAPABILITIES
+                .iter()
+                .map(|&name| name.into())
+                .collect(),
+        ),
         version: env!("CARGO_PKG_VERSION").into(),
         commit: if HERE {
             env!("MDKG_BUILD_COMMIT")

@@ -30,7 +30,13 @@ use gix::refs::{FullName, Target};
 use crate::history::{self, Named, Output};
 use crate::{failure, objects, refs};
 
-use self::reflog::{PlannedReflogs, PreparedRefUpdate};
+#[cfg(test)]
+pub(crate) use self::reflog::{
+    AFTER_RELEASE, FAIL_CLEANUP, FAIL_SWAP, FailSwap, HELD_WHEN_REFUSED, LOCKS_AT_ROLLBACK,
+    SHORT_WRITE,
+};
+pub(crate) use self::reflog::{Landed, ReflogLeft};
+use self::reflog::{PlannedReflogs, PreparedRefUpdate, Recovery, RetakeLock};
 
 pub mod ident;
 mod reflog;
@@ -1302,6 +1308,14 @@ pub enum Updated {
 /// by git. An error when the update can't be made,
 /// a ref that no longer holds `old` (or, for a create, exists) included;
 /// the caller reads the ref again to tell a lost race from a failure.
+///
+/// A failed ref transaction is never reported as made, even with the ref
+/// found at the new value afterwards (another writer may have put it
+/// there). Its reflog lines are taken back when the ref is found at the
+/// old value, under every ref lock taken again, each log only while it
+/// ends with exactly that line; any other log is left as it is and the
+/// error says so. This one path differs from git, whose files backend
+/// leaves the line after a failed rename (KCOMMITGAPS B1).
 pub fn update_ref(
     common: &Path,
     name: &str,
@@ -1327,8 +1341,49 @@ pub fn update_ref(
     else {
         return Ok(Updated::Git);
     };
-    transaction.finish(name)?;
-    Ok(Updated::Done)
+    match transaction.finish() {
+        Ok(()) => Ok(Updated::Done),
+        // Known made: the transaction's commit returned success.
+        Err(failed) if failed.completed => Ok(Updated::Done),
+        // A failed commit is never taken as made, even with the ref at
+        // the new value: another writer may have put it there.
+        Err(failed) => Err(failure(format!("{name} can't be updated: {failed}"))),
+    }
+}
+
+/// What a full ref names, read fresh from disk (packed refs reread).
+/// Nothing is peeled, so no object is read.
+pub(crate) enum RefIs {
+    Missing,
+    Object(gix::ObjectId),
+    Symbolic,
+}
+
+impl std::fmt::Debug for RefIs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str("Missing"),
+            Self::Object(id) => write!(f, "Object({id})"),
+            Self::Symbolic => f.write_str("Symbolic"),
+        }
+    }
+}
+
+pub(crate) fn ref_is(repo: &gix::Repository, name: &str) -> io::Result<RefIs> {
+    // No packed refs is fine: then every ref is a loose file.
+    if let Err(e) = repo.refs.force_refresh_packed_buffer()
+        && std::fs::symlink_metadata(repo.common_dir().join("packed-refs")).is_ok()
+    {
+        return Err(failure(format!("packed refs can't be read: {e}")));
+    }
+    let found = repo
+        .try_find_reference(name)
+        .map_err(|e| failure(format!("{name} can't be read: {e}")))?;
+    Ok(match found.as_ref().map(gix::Reference::target) {
+        None => RefIs::Missing,
+        Some(gix::refs::TargetRef::Object(id)) => RefIs::Object(id.to_owned()),
+        Some(gix::refs::TargetRef::Symbolic(_)) => RefIs::Symbolic,
+    })
 }
 
 /// Use gix for CAS and ref locks. Its Disable mode skips even existing
@@ -1459,11 +1514,31 @@ pub(crate) fn prepare_ref_update<'repo>(
         name: full,
         deref: false,
     };
-    if through_head {
-        edits.push(leaf);
-    } else {
-        edits.insert(0, leaf);
+    // The leaf goes last, after each symbolic link (HEAD first): gix locks
+    // in edit order, an unchanged update locks the leaf again after
+    // `prepare`, and a failed commit takes them again, so all three take
+    // the links before the leaf (git's own order too: it locks refs sorted
+    // by name, `HEAD` before `refs/`).
+    edits.push(leaf);
+    // Every ref the transaction locks, to lock again after a failed commit,
+    // in the order gix-ref 0.69.1 takes them in `prepare`: the packed refs'
+    // lock first (store/file/transaction/prepare.rs:306-336), then each
+    // ref in the order of the edits (prepare.rs:343-347). The packed refs'
+    // lock goes in front once `prepare` shows it took it. One order for
+    // every lock this transaction takes or takes again (KCOMMITGAPS F8):
+    // with the packed refs first, a writer holding a ref lock never waits
+    // for one this recovery holds.
+    let mut locks = Vec::with_capacity(edits.len() + 1);
+    for edit in &edits {
+        let base = self::ref_base(repo, &edit.name);
+        let path = edit.name.to_path().map_err(io::Error::other)?;
+        locks.push(RetakeLock {
+            resource: base.join(path),
+            boundary: base.to_path_buf(),
+            timeout: timeout("core.filesRefLockTimeout", 100),
+        });
     }
+    let new_id = change_ids.map(|(_, new)| new);
     let transaction = store
         .transaction()
         .prepare(
@@ -1472,6 +1547,21 @@ pub(crate) fn prepare_ref_update<'repo>(
             timeout("core.packedRefsTimeout", 1000),
         )
         .map_err(|e| failure(format!("{name} can't be updated: {e}")))?;
+    // gix takes the packed refs' lock in `prepare` whenever the file
+    // exists, even for an edit of a loose ref, and holds it to the end: its
+    // lock file is there now only because this transaction holds it (a
+    // lock held elsewhere fails `prepare`).
+    let packed = repo.common_dir().join("packed-refs");
+    if repo.common_dir().join("packed-refs.lock").exists() {
+        locks.insert(
+            0,
+            RetakeLock {
+                resource: packed,
+                boundary: repo.common_dir().to_path_buf(),
+                timeout: timeout("core.packedRefsTimeout", 1000),
+            },
+        );
+    }
     // A create, checked under the ref's lock and the packed refs' (held
     // from `prepare` whenever the file exists): a ref that exists is
     // refused whatever it holds, and a name another ref's conflicts with
@@ -1533,7 +1623,16 @@ pub(crate) fn prepare_ref_update<'repo>(
     } else {
         None
     };
-    reflogs.prepare(transaction, unchanged_ref_lock).map(Some)
+    let recovery = Recovery {
+        repo,
+        name: name.to_owned(),
+        old: old_id,
+        new: new_id,
+        locks,
+    };
+    reflogs
+        .prepare(transaction, unchanged_ref_lock, recovery)
+        .map(Some)
 }
 
 /// Snapshot the symbolic links involved in a ref update. The ref

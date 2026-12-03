@@ -760,6 +760,7 @@ fn check_preview(
     for (rel, content) in files {
         let node = mdkg_format::node::parse_node(content, rel, &opts)
             .map_err(|e| GraphError::from_format(&e, &repo.root))?;
+        mdkg_graph::validate::check_task_fields(&node.frontmatter, &node.body, content, rel)?;
         if node.identity.is_some() {
             return Err(GraphError::failure(
                 Code::NodeIdentityUnsupported,

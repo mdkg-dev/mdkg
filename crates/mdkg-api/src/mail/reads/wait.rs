@@ -76,9 +76,35 @@ pub struct WaitRequest {
     pub timeout: Option<u64>,
     /// Keep this watch's position in the store under this name, so a
     /// wait armed again resumes where it was. With `after`, keeps that
-    /// position first. A named watch reads one mailbox.
+    /// position first. A named watch reads one mailbox. One waiter holds a
+    /// mailbox's watch at a time, whatever its filter: another is
+    /// `msg.watch_busy` while the first waits, and between its arms while
+    /// its process runs, until it completes the watch (`done`). An arm
+    /// with another filter than the watch's last starts after its acked
+    /// or parked prefix.
     #[serde(default)]
     pub watch: Option<String>,
+    /// With `watch`: complete the watch instead of waiting. Its lease,
+    /// which this process keeps between arms, is released, so the next
+    /// waiter in any process takes it at once; an empty page answers.
+    /// Another process's live lease is `msg.watch_busy`. Omitted when
+    /// false, so a hub that predates it still takes the request.
+    #[serde(
+        default,
+        deserialize_with = "flag",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub done: bool,
+    /// Only mail in this conversation (a `contextId`).
+    #[serde(default)]
+    pub thread: Option<String>,
+    /// Only replies to this message id (mail that references it).
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    /// Only typed signals of this name: a `note` with a `data` part whose
+    /// object carries this `name`, a whole-number `version` and a `payload`.
+    #[serde(default)]
+    pub signal: Option<String>,
     /// List without counting as shown.
     #[serde(default, deserialize_with = "flag")]
     pub no_mark: bool,
@@ -88,6 +114,47 @@ pub struct WaitRequest {
     pub defer_mark: bool,
 }
 
+/// `msg wait --done`: completes the named watch `watch` on `mailbox` (the
+/// actor's own unless named), releasing its lease for this process or peer owner;
+/// answers an empty page at `after`.
+fn complete(
+    call: &Call,
+    mut store: mdkg_coord_sqlite::Store,
+    actor: &str,
+    mailbox: Option<&str>,
+    watch: Option<&str>,
+    after: Option<u64>,
+) -> Result<InboxData, GraphError> {
+    let Some(name) = watch else {
+        return Err(GraphError::usage(
+            Code::UsageInvalidArguments,
+            "`done` completes a named watch, so it needs `watch`",
+        )
+        .with_hint("pass the watch's name with `watch` (--watch)"));
+    };
+    if mdkg_coord_sqlite::store_writes_forbidden() {
+        return Err(GraphError::usage(
+            Code::StoreReadOnly,
+            "completing a named watch releases its lease, and --read-only writes nothing",
+        ));
+    }
+    let mailbox = mailbox.unwrap_or(actor);
+    crate::mail::watching::complete_watch(
+        &mut store,
+        actor,
+        mailbox,
+        name,
+        call.inputs.watch_owner.as_deref(),
+        call.graph()?.store()?,
+        &|| call.now_ms(),
+    )?;
+    Ok(InboxData {
+        mailboxes: vec![mailbox.to_owned()],
+        cursor: after.unwrap_or(0),
+        ..InboxData::default()
+    })
+}
+
 /// `msg wait` on the call's graph, as its actor: the first page of mail
 /// the request selects, marked shown unless it marks nothing or defers its
 /// mark; `msg.wait_timeout` when none comes in time.
@@ -95,8 +162,26 @@ pub(crate) fn wait(call: &Call, req: &WaitRequest) -> Report<InboxData> {
     // How the wait waited (a doorbell that polls) is said either way, after
     // the refusal when it ends in one.
     let mut notes = Vec::new();
-    let mut report = match waited(call, req, &mut notes) {
+    let waited = waited(call, req, &mut notes);
+    let mut report = match waited {
         Ok(data) => Report::ok(data),
+        Err(e)
+            if e.code() == Code::StoreReadIdleWal
+                && req.timeout == Some(0)
+                && req.watch.is_none()
+                && !req.done =>
+        {
+            // No snapshot, hence no new cursor. A read-only observer retries
+            // from its last handled position once a writer is present.
+            let mut report = Report::ok(InboxData {
+                cursor: req.after.unwrap_or(0),
+                ..InboxData::default()
+            });
+            let mut idle = *e.diagnostic;
+            idle.severity = mdkg_format::Severity::Info;
+            report.diagnostics.push(idle);
+            report
+        }
         Err(e) => failed(e),
     };
     report.diagnostics.extend(notes);
@@ -110,6 +195,26 @@ fn waited(
 ) -> Result<InboxData, GraphError> {
     let mut req = req.clone();
     let mcp = over_mcp(call);
+    // Completing a watch reads no mail, so no page or filter of the
+    // request is checked first: a holder's `done` is never refused for an
+    // argument it doesn't use (TWOM-U1K2 review 2 A5).
+    if req.done {
+        let mailbox = if mcp {
+            Some(actor::name(call).to_owned())
+        } else {
+            req.mailbox.clone()
+        };
+        let actor = actor::reader(call, mailbox.as_deref())?;
+        let store = super::store(call)?;
+        return complete(
+            call,
+            store,
+            &actor,
+            mailbox.as_deref(),
+            req.watch.as_deref(),
+            req.after,
+        );
+    }
     if mcp {
         // The actor's own mailbox, never a role it holds; a page the tool
         // sized; marked by the server once its reply is out.
@@ -131,7 +236,6 @@ fn waited(
     )?;
     let limit = check_limit(req.limit)?;
     let pure = super::marks_nothing(req.no_mark);
-    let (store, warning) = reading_store(call, req.no_mark)?;
     let mailbox = req.mailbox.as_deref();
     let actor = actor::reader(call, mailbox)?;
     let marks = !crate::mail::reads_for_another(&actor, mailbox);
@@ -152,7 +256,7 @@ fn waited(
         .unwrap_or(DEFAULT_ACK_GRACE_DAYS);
     // The query is built and checked once; each look reads the clock
     // afresh.
-    let query = inbox_query(
+    let mut query = inbox_query(
         room,
         mailbox,
         &req.kind,
@@ -163,6 +267,27 @@ fn waited(
         false,
         call.now_ms(),
     )?;
+    for id in [&req.thread, &req.reply_to].into_iter().flatten() {
+        crate::mail::check_message_id(id)?;
+    }
+    if let Some(signal) = &req.signal {
+        crate::mail::check_signal_name(signal)?;
+    }
+    // Filtered in the read itself, before its page is cut, in every look
+    // and fetch; a parked delivery is never waited for again.
+    query.thread = req.thread.clone();
+    query.reply_to = req.reply_to.clone();
+    query.signal = req.signal.clone();
+    query.unparked = true;
+    let timeout = req.timeout.unwrap_or_else(default_secs);
+    let (store, warning) = match reading_store(call, req.no_mark) {
+        Ok((store, warning)) => (Some(store), warning),
+        Err(e) if e.code() == Code::StoreReadIdleWal && timeout > 0 && req.watch.is_none() => {
+            crate::mail::watching::note_idle(e, notes);
+            (None, None)
+        }
+        Err(e) => return Err(e),
+    };
     let clock = || call.now_ms();
     let waited = crate::mail::wait(
         store,
@@ -175,8 +300,11 @@ fn waited(
         mailbox,
         &req.from,
         &query,
-        req.watch.as_deref(),
-        req.timeout.unwrap_or_else(default_secs),
+        crate::mail::Watch {
+            name: req.watch.as_deref(),
+            owner: call.inputs.watch_owner.as_deref(),
+        },
+        timeout,
         call.wake_safety_poll(),
         call.inputs.cancel.as_deref(),
         notes,
@@ -192,10 +320,16 @@ fn waited(
         Err(e) => return Err(e),
     };
     if marks && warning.is_none() && !pure && !req.defer_mark && !data.messages.is_empty() {
-        // Best effort: a mark that fails leaves the mail unshown, so its
-        // ack is refused until it's listed again, never the other way.
-        let seqs: Vec<_> = data.messages.iter().map(shown).collect();
-        store.mark_shown(&seqs, &data.mailboxes, call.now_ms()).ok();
+        // A returned body can now be acknowledged under its attempt.
+        let seqs: Vec<_> = data
+            .messages
+            .iter()
+            .filter(|m| m.parts.is_some())
+            .map(shown)
+            .collect();
+        store
+            .mark_shown(&seqs, &data.mailboxes, call.now_ms())
+            .map_err(crate::mail::mail_error)?;
     }
     notes.extend(warning);
     Ok(data)

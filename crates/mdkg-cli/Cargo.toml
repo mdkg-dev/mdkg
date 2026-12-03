@@ -1,6 +1,6 @@
 [package]
 name = "mdkg"
-version = "0.7.5"
+version = "0.7.6"
 description = "Shared memory and traffic control for coding agents"
 edition.workspace = true
 license.workspace = true
@@ -17,29 +17,24 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-mdkg-coord = { path = "../mdkg-coord", version = "0.7.5" }
-mdkg-coord-sqlite = { path = "../mdkg-coord-sqlite", version = "0.7.5" }
-mdkg-log = { path = "../mdkg-log", version = "0.7.5" }
-mdkg-format = { path = "../mdkg-format", version = "0.7.5" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.6" }
 # The ref-mode probe reads a refused repository's common config through
 # its isolated config parser (orchestrator #11014).
-mdkg-git = { path = "../mdkg-git", version = "0.7.5" }
-mdkg-graph = { path = "../mdkg-graph", version = "0.7.5" }
+mdkg-git = { path = "../mdkg-git", version = "0.7.6" }
 # The operation registry, and the backend trait serve runs requests through.
-mdkg-api = { path = "../mdkg-api", version = "0.7.5" }
-mdkg-ops = { path = "../mdkg-ops", version = "0.7.5" }
-mdkg-run = { path = "../mdkg-run", version = "0.7.5" }
-mdkg-session = { path = "../mdkg-session", version = "0.7.5" }
+mdkg-api = { path = "../mdkg-api", version = "0.7.6" }
+mdkg-ops = { path = "../mdkg-ops", version = "0.7.6" }
+mdkg-run = { path = "../mdkg-run", version = "0.7.6" }
+mdkg-session = { path = "../mdkg-session", version = "0.7.6" }
 # serve: its lock and state files and the socket's peer checks, and the
 # HTTP/1.1 codec it shares with the client.
-mdkg-serve = { path = "../mdkg-serve", version = "0.7.5", default-features = false }
-mdkg-wire = { path = "../mdkg-wire", version = "0.7.5" }
-# doctor reads the coordinator store's version read-only, never upgrading it;
-# migrate snapshots the store with SQLite's backup API.
-rusqlite.workspace = true
+mdkg-serve = { path = "../mdkg-serve", version = "0.7.6", default-features = false }
+mdkg-wire = { path = "../mdkg-wire", version = "0.7.6" }
 # migrate swaps the new .mdkg in with one rename call (RENAME_EXCHANGE / RENAME_SWAP);
-# `agents events --follow` asks `poll` whether its reader closed stdout.
-rustix = { workspace = true, features = ["event"] }
+# `agents events --follow` asks `poll` whether its reader closed stdout;
+# git-serve waits on git's exit (waitid) and stops its group (CHILDEXIT,
+# the D1 ruling of 2026-11-27: already built in through mdkg-git, no new crate).
+rustix = { workspace = true, features = ["event", "process"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -47,15 +42,13 @@ serde_json.workspace = true
 # SIGINT or SIGTERM: the workspace forbids unsafe code, and signal-hook's flag
 # registration is a safe API. No features.
 signal-hook = { version = "=0.3.18", default-features = false }
-# doctor reads the Codex MCP config.
-toml_edit.workspace = true
-# init mints the graph's graph_id.
+# git-serve parses request identifiers as UUIDs.
 uuid.workspace = true
 
 # build.rs prints `--version`'s build time with the shared RFC 3339
 # formatter (P2HELPERS D1); no default features, so no id minting.
 [build-dependencies]
-mdkg-format = { path = "../mdkg-format", version = "0.7.5", default-features = false }
+mdkg-format = { path = "../mdkg-format", version = "0.7.6", default-features = false }
 
 # FIDO2 person keys, on by default. The Linux PyPI wheels build without it
 # (--no-default-features), so they bundle no system libraries; their
@@ -63,6 +56,16 @@ mdkg-format = { path = "../mdkg-format", version = "0.7.5", default-features = f
 [features]
 default = ["fido2"]
 fido2 = ["mdkg-serve/fido2"]
+
+# Test-only dependencies for CLI integration and drift suites (moved from
+# [dependencies] under dec-01a2382d-b8d0 so product targets never link them).
+[dev-dependencies]
+mdkg-coord = { path = "../mdkg-coord", version = "0.7.6" }
+mdkg-coord-sqlite = { path = "../mdkg-coord-sqlite", version = "0.7.6" }
+mdkg-graph = { path = "../mdkg-graph", version = "0.7.6" }
+mdkg-log = { path = "../mdkg-log", version = "0.7.6" }
+rusqlite.workspace = true
+toml_edit.workspace = true
 
 # The idle acceptance tests count a process's children from the OS
 # (libproc on macOS, `/proc` on Linux): already mdkg-run's, MIT.

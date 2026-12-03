@@ -30,7 +30,7 @@ impl Repo {
         let dir = std::env::temp_dir().join(format!("mdkg-cache-{}", Uuid7::now()));
         std::fs::create_dir_all(&dir).expect("fixture");
         let repo = Self(dir.canonicalize().expect("canonical"));
-        repo.git(&["init", "-q", "-b", "trunk"]);
+        test_git::init(&repo.0, "trunk");
         repo.git(&["config", "user.name", "Cache Test"]);
         repo.git(&["config", "user.email", "cache@example.invalid"]);
         repo.git(&["commit", "-q", "--allow-empty", "-m", "code"]);
@@ -1747,3 +1747,6 @@ fn current_vouches_only_for_a_cache_at_the_tip() {
     repo.git(&["symbolic-ref", GRAPH, "refs/heads/trunk"]);
     assert!(Cache::current(&common).is_none(), "symbolic");
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

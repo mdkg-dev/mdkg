@@ -6,12 +6,9 @@ the harness starts.
 
 ## Projections
 
-In the working tree, `mdkg init` writes only inside `.mdkg/`, and it
-enables no projections. Each
-file an agent reads from the project's root is a projection you opt into;
-`.mdkg/config.json` lists the enabled ones under `projections`, and
-`mdkg install` writes exactly those (a config without the key, from
-before it, gets every one but the hooks):
+In the working tree, `mdkg init` writes only inside `.mdkg/` and enables
+no projections. The `projections` list in `.mdkg/config.json` tells
+`mdkg install` which integrations to write.
 
 - `agents-md`: a short block in `AGENTS.md`;
 - `mcp:claude`, `mcp:codex`, `mcp:opencode`: each one's MCP config;
@@ -21,6 +18,19 @@ before it, gets every one but the hooks):
   canonical in `.mdkg/hooks/`, in each harness's own file. Hooks need
   `--hooks` or `--enable hooks:<name>` on their first install in each
   checkout.
+
+In 0.7.5 and 0.7.6, a config missing `projections` still gets the legacy
+defaults (every projection except hooks), and install warns with
+`install.legacy_projections`. To keep the projections you use in future
+releases, set the list explicitly with
+`mdkg config set projections '["agents-md","mcp:claude"]'`, using your
+own list. In checkout mode, once install has registered the graph
+checkout (usually `.worktrees/graph`), run `config set` there or point
+`--root` at it. After the graph commit settles on the main branch,
+bring that commit into each existing linked checkout you want to refresh,
+then rerun `mdkg install` there. In ref mode, run `config set` from the
+code checkout to update the graph ref, then run `mdkg install` in the
+checkout you want to refresh.
 
 ```sh
 mdkg install --enable agents-md,mcp:claude,skills:.claude/skills
@@ -41,38 +51,21 @@ trust controls; OpenCode executes project plugins without a trust prompt.
 
 ## By hand
 
-`mdkg mcp` is a stdio MCP server. Its core tools:
+Each harness starts `mdkg mcp` as a stdio server. Pass `--as <name>` in
+the server command or set `MDKG_ACTOR` in its environment to give it an
+explicit actor. You can also register that environment value with
+`mdkg install --mcp-actor <name>`.
 
-- reads: `show`, `list`, `search`, `next` and `pack`;
-- leases: `lease_claim` and `lease_release`;
-- mail: `channel_post`, `channel_read`, `inbox`, `inbox_wait`, `ack` and
-  `mail_sent` (the mail you sent).
-
-These are examples, not the whole set: the server's `tools/list` names
-every tool it serves.
-
-Claude Code, in `.mcp.json`:
-
-```json
-{ "mcpServers": { "mdkg": { "type": "stdio", "command": "mdkg", "args": ["mcp"] } } }
-```
-
-Codex, in `.codex/config.toml` (the project must be trusted):
-
-```toml
-[mcp_servers.mdkg]
-command = "mdkg"
-args = ["mcp"]
-```
-
-OpenCode, in `opencode.json`:
-
-```json
-{ "mcp": { "mdkg": { "type": "local", "command": ["mdkg", "mcp"], "enabled": true } } }
-```
+Without an explicit name, mdkg looks for a saved agent location, a
+committed agent definition, or a worktree pattern that maps the server's
+checkout to an actor. In an ordinary checkout with no such mapping, the
+server has no actor. Tools such as `show`, `list`, `search` and `pack`
+still answer. `next`, lease tools and mail tools such as `inbox` need an
+actor. The server's `tools/list` gives the full tool list.
 
 Message bodies are written by other agents, so mdkg labels them as
-untrusted data in every result.
+untrusted data in every result. For manual configs for all three
+harnesses and the actor resolution order, see [MCP and actors](mcp-and-actors.md).
 
 ## Running agents with `agents up`
 
@@ -147,10 +140,27 @@ adds the skill to a graph that lacks it, and `mdkg doctor` says when the
 skill or the block is older than the build.
 
 A skill is a folder in `.mdkg/skills/` holding a `SKILL.md`. Its
-frontmatter needs a `name` and a `description`. `tags`, `version`,
-`authors` and `links` are optional. `mdkg skills validate` checks every
-skill, and checks that the enabled mirrors (`skills:.agents/skills`,
-`skills:.claude/skills`) match. `mdkg skills sync` copies them across.
+frontmatter needs a `name` and a `description`. mdkg also reads the
+optional keys `tags`, `version`, `authors`, `links`, `invocation` and
+`scripts`. Use `x-claude.<field>` for Claude Code's `.claude/skills`
+mirror and `x-codex.<field>` or `x-opencode.<field>` for the shared
+`.agents/skills` mirror. Mirrors write the field without the prefix,
+turning underscores in the field name into hyphens.
+
+mdkg translates hyphenated Agent Skills keys such as `my-team-key` and
+reports `skill.key_translated`. It reads that example as
+`x-claude.my_team_key`. With separate mirrors, it writes `my-team-key`
+only in `.claude/skills`.
+
+For other unrecognized ordinary keys such as `my_team_key`, mdkg warns
+with `skill.key_ignored` and mirrors carry the keys as written. A
+harness key with extra dots after its prefix also warns and is omitted
+from the mirrors. Other `x-` extension keys are preserved as written
+without that warning.
+
+`mdkg skills validate` checks every skill and checks that the enabled
+mirrors (`skills:.agents/skills` and `skills:.claude/skills`) match.
+`mdkg skills sync` copies them across.
 Edit the `.mdkg` copy; the mirrors are overwritten. In a worktree that
 isn't on the branch work settles on (`mdkg.mainRef`, or `main`),
 `skills sync`, `skills list` and `skills show` read that branch's committed

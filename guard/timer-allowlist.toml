@@ -37,8 +37,13 @@ expires = 2026-12-31
 file = "crates/mdkg-api/src/leases/authority.rs"
 functions = { delegate = 3 }
 reason = "waits on the authority program to its deadline; its deadline bounds the wait for the authority program's answer"
-owner = "task-01a1d2a6-2116-7625-a326-1ba9cba48972"
-expires = 2026-12-10
+permanent = "External authority subprocess requires a bounded deadline wait (dec-01a2382d-b8d0)."
+
+[[site]]
+file = "crates/mdkg-api/src/reach.rs"
+functions = { exchange = 1 }
+reason = "waits for a reach transport's answer no longer than the operation's own deadline (its wait plus the call's budget), then ends the link; the spawn purpose `Transport` (REACH1)"
+permanent = "A routed checkout reaches its graph's store only through its transport (TRANSPORTOK, root dec-01a227ab-156c-7019-994a-f3531d578deb, under dec-01a21ae7-3992)"
 
 [[site]]
 file = "crates/mdkg-api/src/entries/env.rs"
@@ -72,36 +77,35 @@ expires = 2026-12-31
 file = "crates/mdkg-api/src/mcp.rs"
 functions = { close = 1, long_poll = 1 }
 reason = "the MCP server's shutdown grace for calls in flight, and a long poll's progress notice every PROGRESS_EVERY for clients that time out idle calls (a CLI call's before it moved in process) (ZEROINTERVAL)"
-owner = "task-01a20e79-dfb0-75aa-9261-07e99d7d481f"
-expires = 2026-12-10
+permanent = "MCP shutdown grace and bounded long-poll progress notices keep idle client calls alive (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-cli/src/serve_cli/git_serve.rs"
 functions = { connect = 2, install_hooks = 1, take_fence = 2 }
-reason = "waits on git's server and its children; deadlines bound the whole connection (the fence's wait and git's run) and the fence lock's retry. The lock-wait cleanup owns take_fence and install_hooks. The child-exit wait migration owns connect."
+reason = "connect: one deadline bounds the whole connection (the fence's wait and git's run), and one receive, woken by git's exit (an observer blocked in waitid), waits until it; no poll (CHILDEXIT R1, the D2 ruling of 2026-11-27). take_fence and install_hooks: the fence lock's retry, owned by the lock-wait cleanup."
 owner = "task-01a20e78-af56-76fb-af36-baec04248bb5"
 expires = 2026-12-17
 
 [[site]]
 file = "crates/mdkg-cli/src/serve_cli/serve/events.rs"
 functions = { follow = 1, next = 1 }
-reason = "the connection's writer waits on its stream's frames, to see a client go; follow's deadline bounds a wait on sub.next by IDLE_BLOCK"
-owner = "task-01a1e836-76ee-7740-9e05-1d932ab05595"
-expires = 2026-12-10
+reason = "the connection's writer waits on its stream's frames, to see a client go; follow's deadline bounds a wait on sub.next by IDLE_BLOCK; removal condition: retired by SERVE-MOVE server-loop migration (dec-01a2382d-b8d0)"
+owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b"
+expires = 2026-12-20
 
 [[site]]
 file = "crates/mdkg-cli/src/serve_cli/serve/local.rs"
 functions = { answer = 1, drain = 9, run_tcp = 2, run_unix = 2 }
-reason = "the local server's accept and watch polls; drain's four deadlines bound the in-flight drain, the busy reap, the streams' last frame and the stream reap"
-owner = "task-01a1e836-76ee-7740-9e05-1d932ab05595"
-expires = 2026-12-10
+reason = "the local server's accept and watch polls; drain's four deadlines bound the in-flight drain, the busy reap, the streams' last frame and the stream reap; removal condition: retired by SERVE-MOVE server-loop migration (dec-01a2382d-b8d0)"
+owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b"
+expires = 2026-12-20
 
 [[site]]
 file = "crates/mdkg-cli/src/serve_cli/serve/run.rs"
 functions = { run = 2, sleep_while = 1 }
-reason = "the server run loop's poll, and its stepped sleep while a flag holds"
-owner = "task-01a1e836-76ee-7740-9e05-1d932ab05595"
-expires = 2026-12-10
+reason = "the server run loop's poll, and its stepped sleep while a flag holds; removal condition: retired by SERVE-MOVE server-loop migration (dec-01a2382d-b8d0)"
+owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b"
+expires = 2026-12-20
 
 [[site]]
 file = "crates/mdkg-coord-sqlite/src/store.rs"
@@ -234,9 +238,9 @@ expires = 2026-12-17
 [[site]]
 file = "crates/mdkg-serve/src/listen.rs"
 functions = { drain = 3, pause_after = 1, start = 1 }
-reason = "the listener's grace, drain and tick waits"
-owner = "task-01a1e836-76ee-7740-9e05-1d932ab05595"
-expires = 2026-12-10
+reason = "the listener's grace, drain and tick waits; removal condition: retired by SERVE-MOVE server-loop migration (dec-01a2382d-b8d0)"
+owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b"
+expires = 2026-12-20
 
 [[site]]
 file = "crates/mdkg-serve/src/state.rs"
@@ -248,9 +252,9 @@ expires = 2026-12-17
 [[site]]
 file = "crates/mdkg-serve/src/tail.rs"
 functions = { next_unchecked = 2, watch_grants = 1 }
-reason = "the tail's grant check and follow interval; its deadline bounds a wait for the next frame by the heartbeat"
-owner = "task-01a1e836-76ee-7740-9e05-1d932ab05595"
-expires = 2026-12-10
+reason = "the tail's grant check and follow interval; its deadline bounds a wait for the next frame by the heartbeat; removal condition: retired by SERVE-MOVE server-loop migration (dec-01a2382d-b8d0)"
+owner = "task-01a23830-a02e-77cf-8404-71f6e421f82b"
+expires = 2026-12-20
 
 [[site]]
 file = "crates/mdkg-wire/src/codec.rs"
@@ -299,9 +303,9 @@ expires = 2026-12-17
 [[site]]
 file = "crates/mdkg-cli/src/dispatch.rs"
 functions = { follow = 3 }
-reason = "bounds a wait on sub.next: the printer's idle interval, or a never-reached NO_IDLE deadline (IDLE_WAIT on overflow)"
+reason = "bounds a wait on sub.next: the printer's idle interval, or a never-reached NO_IDLE deadline (IDLE_WAIT on overflow); removal condition: retired when CLI follow-stream deadlines move into mdkg-api (dec-01a2382d-b8d0)"
 owner = "task-01a1d2a6-50db-7350-943e-5d9433912ca1"
-expires = 2026-12-10
+expires = 2026-12-31
 
 [[site]]
 file = "crates/mdkg-run/src/agents/events.rs"

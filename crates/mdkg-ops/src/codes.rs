@@ -96,6 +96,7 @@ pub fn http_status<T>(op: Option<&OpSpec>, report: &Report<T>) -> u16 {
         ErrorKind::Failure => 500,
         ErrorKind::Conflict => 409,
         ErrorKind::Timeout => 408,
+        ErrorKind::Unavailable => 503,
     })
 }
 

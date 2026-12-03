@@ -11,11 +11,11 @@ use serde_json::{Value, json};
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -40,7 +40,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-no-probe")).expect("dir"));
+        let dir = Scratch(common::temp::dir("mdkg-cli-no-probe").canonical());
         let repo = dir.0.join("repo");
         let bin = dir.0.join("bin");
         let calls = dir.0.join("calls.log");
@@ -67,7 +67,7 @@ impl Fixture {
             calls,
             path,
         };
-        fixture.git(&["init", "-q", "-b", "main"]);
+        common::test_git::init(&fixture.repo, "main");
         fs::write(fixture.repo.join("code.rs"), "fn main() {}\n").expect("code");
         fixture.git(&["add", "."]);
         fixture.git(&["commit", "-q", "-m", "code"]);

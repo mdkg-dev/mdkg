@@ -3,6 +3,114 @@
 //! computed in-process: the seconds since the epoch and this process's
 //! local time zone (`TZ`, as git takes it).
 
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Host inputs for native Git commits. Configuration files are listed in
+/// increasing precedence before the repository and worktree configuration.
+#[derive(Clone, Debug, Default)]
+pub struct CommitConfig {
+    pub files: Vec<PathBuf>,
+    pub home: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
+    /// Inline Git configuration can affect branch tracking.
+    pub has_inline_config: bool,
+}
+
+/// Resolve the graph committer from Git configuration without executing Git.
+/// Only config files contribute identity. Inherited identity and inline Git
+/// config overrides do not select the author of a checkpoint.
+pub fn configured(repo: &Path, settings: &CommitConfig) -> io::Result<super::Ident> {
+    use gix::config::{
+        File, Source,
+        file::{Metadata, includes, init},
+    };
+
+    let (git_dir, common, _, _) = crate::discover::at_top(repo)
+        .ok_or_else(|| crate::failure("cannot resolve this checkout in process"))?
+        .map_err(crate::failure)?;
+    let mut paths = Vec::new();
+    for path in &settings.files {
+        let path = if path.is_relative() {
+            let cwd = settings.cwd.as_deref().ok_or_else(|| {
+                crate::failure("relative Git configuration needs the caller directory")
+            })?;
+            let root = match crate::discover::locate(cwd) {
+                Some(layout) => layout.map_err(crate::failure)?.2,
+                None if cwd.ancestors().any(|p| p.join(".git").exists()) => {
+                    return Err(crate::failure(
+                        "cannot resolve relative Git configuration in process",
+                    ));
+                }
+                None => cwd.to_path_buf(),
+            };
+            root.join(path)
+        } else {
+            path.to_owned()
+        };
+        paths.push(Metadata::from(Source::User).at(path));
+    }
+    paths.push(Metadata::from(Source::Local).at(common.join("config")));
+    let branch = crate::head_ref(&git_dir)?
+        .map(gix::refs::FullName::try_from)
+        .transpose()
+        .map_err(|_| crate::failure("invalid HEAD branch"))?;
+    let options = init::Options {
+        includes: includes::Options::follow(
+            gix::config::path::interpolate::Context {
+                home_dir: settings.home.as_deref(),
+                ..Default::default()
+            },
+            includes::conditional::Context {
+                git_dir: Some(&git_dir),
+                branch_name: branch.as_ref().map(AsRef::as_ref),
+            },
+        )
+        .strict(),
+        ..Default::default()
+    };
+    let read = |paths: &mut dyn Iterator<Item = Metadata>| {
+        File::from_paths_metadata_buf(paths, &mut Vec::new(), false, options)
+            .map_err(|_| crate::failure("could not read Git commit identity configuration"))
+    };
+    let mut config =
+        read(&mut paths.into_iter())?.ok_or_else(|| crate::failure("missing Git configuration"))?;
+    if config
+        .boolean("extensions.worktreeConfig")
+        .map_err(|_| crate::failure("invalid extensions.worktreeConfig"))?
+        .unwrap_or(false)
+        && let Some(worktree) = read(&mut std::iter::once(
+            Metadata::from(Source::Worktree).at(git_dir.join("config.worktree")),
+        ))?
+    {
+        config
+            .append(worktree)
+            .map_err(|_| crate::failure("invalid worktree configuration"))?;
+    }
+    let field = |which: &str, fallback: &str| {
+        config
+            .string(which)
+            .or_else(|| config.string(fallback))
+            .and_then(|v| String::from_utf8(v.into()).ok())
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| crate::failure(format!("missing or invalid Git {fallback}")))
+    };
+    let stamp = Stamp::now()
+        .ok_or_else(|| crate::failure("cannot resolve the configured time zone in process"))?;
+    let ident = super::Ident {
+        name: field("committer.name", "user.name")?,
+        email: field("committer.email", "user.email")?,
+        offset_minutes: stamp.offset_minutes,
+        reflog_seconds: None,
+    };
+    if !ident.stored_as_is() {
+        return Err(crate::failure(
+            "configured identity is not a valid Git signature",
+        ));
+    }
+    Ok(ident)
+}
+
 /// A moment as git writes it in an identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stamp {

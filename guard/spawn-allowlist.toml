@@ -19,8 +19,7 @@ clippy_calls = [
 ]
 functions = { command = 1 }
 reason = "git diff for `affected`'s changed paths. Not mdkg-git's runner: affected reads with no global or system config, no inherited GIT_* variable and the git on PATH, and checks no worktree, so the selection reads only the two commits; mdkg-git has no helper with those settings"
-owner = "task-01a1fce8-e66e-7766-adf6-43a465ba3759"
-expires = 2026-12-10
+permanent = "Developer tool command: mdkg-affected runs isolated git diff between two commits with no global or system config (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-affected/src/go.rs"
@@ -29,8 +28,7 @@ clippy_calls = [
 ]
 functions = { load = 1 }
 reason = "`go list` for Go packages a change affects (a developer command)"
-owner = "task-01a1fce8-e66e-7766-adf6-43a465ba3759"
-expires = 2026-12-10
+permanent = "Developer tool command: mdkg-affected invokes go list for Go workspace packages (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-affected/src/rust.rs"
@@ -39,8 +37,7 @@ clippy_calls = [
 ]
 functions = { load = 1 }
 reason = "`cargo metadata` for the workspace graph (a developer command)"
-owner = "task-01a1fce8-e66e-7766-adf6-43a465ba3759"
-expires = 2026-12-10
+permanent = "Developer tool command: mdkg-affected invokes cargo metadata for Rust workspace packages (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-api/src/git_env.rs"
@@ -62,9 +59,9 @@ clippy_calls = [
     "std::process::Command::new|10|let out = std::process::Command::new(crate::program::this_binary())",
 ]
 functions = { send_wake_note = 1 }
-reason = "sends a wake note through this binary (`agents` wake)"
-owner = "task-01a1d2a6-50db-7350-943e-5d9433912ca1"
-expires = 2026-12-10
+reason = "sends a wake note through this binary (`agents` wake); removal condition: deleted when mdkg-run launcher retires (dec-01a2382d-b8d0)"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-31
 
 [[site]]
 file = "crates/mdkg-api/src/leases/authority.rs"
@@ -74,8 +71,16 @@ clippy_calls = [
 ]
 functions = { delegate = 1, kill_group = 1 }
 reason = "runs the configured authority program, and kills it at its deadline"
-owner = "task-01a1d2a6-2116-7625-a326-1ba9cba48972"
-expires = 2026-12-10
+permanent = "External authority hook executes the configured user authority program and enforces its deadline (dec-01a2382d-b8d0)."
+
+[[site]]
+file = "crates/mdkg-api/src/reach.rs"
+clippy_calls = [
+    "std::process::Command::new|18|let mut command = Command::new(&argv[0]);",
+]
+functions = { open = 1 }
+reason = "the spawn purpose `Transport` (REACH1): a reach transport's one argv, from the machine-local config only (never a node, mail or request), started through the process registry, one per CLI call and one per MCP session"
+permanent = "A routed checkout reaches its graph's store only through its transport (TRANSPORTOK, root dec-01a227ab-156c-7019-994a-f3531d578deb, under dec-01a21ae7-3992)"
 
 [[site]]
 file = "crates/mdkg-api/src/config/set.rs"
@@ -243,19 +248,16 @@ clippy_calls = [
 ]
 functions = { git = 1 }
 reason = "git for the served hook"
-owner = "task-01a1fce8-e461-730d-b768-34cdc5da0ca8"
-expires = 2026-12-10
+permanent = "Served Git hook invokes the configured git binary for push validation (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-cli/src/serve_cli/git_serve.rs"
 clippy_calls = [
     "std::process::Command::new|14|let mut cmd = Command::new(&config.git);",
-    "std::process::Command::new|0|Command::new(kill)",
 ]
-functions = { connect = 1, kill_group = 1 }
-reason = "git's own server for `serve`'s git transport, and its kill"
-owner = "task-01a1fce8-e461-730d-b768-34cdc5da0ca8"
-expires = 2026-12-10
+functions = { connect = 1 }
+reason = "git's own server for `serve`'s git transport"
+permanent = "Git transport server invokes git's own server binary (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-api/src/work/apply.rs"
@@ -274,18 +276,18 @@ expires = 2026-12-31
 [[site]]
 file = "crates/mdkg-coord-sqlite/src/git.rs"
 functions = { blob_digests = 1, checkout_file = 1, commit_paths = 2, git = 1, restore_index = 1, same_under = 1, stack_on = 1, unchanged_since_head = 1 }
-reason = "the store's git helpers (blobs, index, commits)"
+reason = "the store's git helpers (blobs, index, commits); removal condition: retired as checkout gix writes and store git helpers move in-process (dec-01a2382d-b8d0)"
 # Moving checkout writes to gix retires the commit_paths starts and lowers this row.
 # Moving the other store helpers off Git subprocesses removes the rest of the row.
 owner = "task-01a1fce8-e237-700e-8fd0-6f9d99d3243e"
-expires = 2026-12-10
+expires = 2026-12-31
 
 [[site]]
 file = "crates/mdkg-git/src/history.rs"
 functions = { is_ancestor_in_common = 1 }
-reason = "ancestry only for history layouts the in-process reader does not support (moved from mdkg-coord-sqlite's git.rs, P2HELPERS)"
+reason = "ancestry only for history layouts the in-process reader does not support (moved from mdkg-coord-sqlite's git.rs, P2HELPERS); removal condition: retired when unsupported-layout ancestry fallback is closed or replaced (dec-01a2382d-b8d0)"
 owner = "task-01a1fce8-e237-700e-8fd0-6f9d99d3243e"
-expires = 2026-12-10
+expires = 2026-12-31
 
 [[site]]
 file = "crates/mdkg-git/src/lib.rs"
@@ -322,8 +324,7 @@ expires = 2026-12-31
 file = "crates/mdkg-graph/src/source.rs"
 functions = { git_fetch = 1, git_remote_commit = 1 }
 reason = "explicit source fetch, outdated and update only (the hardened git runner for 0.7.6 with the source fetch opt-in: no hooks, no submodules, https, ssh and local paths only, fsck on transfer, ssh in BatchMode; DECISION of 2026-11-15). Reads of fetched commits are in-process; in-process gix HTTPS is measured for 0.7.7"
-owner = "task-01a1fce8-e461-730d-b768-34cdc5da0ca8"
-expires = 2026-12-10
+permanent = "Network Git source fetch and remote commit probe through the hardened git runner (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-graph/src/sync.rs"
@@ -343,8 +344,7 @@ expires = 2026-12-31
 file = "crates/mdkg-graph/src/sync/net.rs"
 functions = { config_command = 1, network_command = 1 }
 reason = "graph sync's fetch and push through the git runner's network command"
-owner = "task-01a1fce8-e461-730d-b768-34cdc5da0ca8"
-expires = 2026-12-10
+permanent = "Network Git fetch and push through the hardened git runner's network command (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-run/src/auth.rs"
@@ -390,11 +390,11 @@ clippy_calls = [
     "std::process::Command::new|14|let mut cmd = Command::new(&self.program);",
 ]
 functions = { call_bounded = 1, call_until = 1, header_call = 1, renew_held_checked = 1, thread_page = 1, turn_deadline_until = 1 }
-reason = "mail reads and lease renewals through the mdkg CLI (`call_bounded`)"
+reason = "mail reads and lease renewals through the mdkg CLI (`call_bounded`); removal condition: deleted when mdkg-run launcher retires (dec-01a2382d-b8d0)"
 # The in-process inbox and thread migration retires header_call and thread_page
 # and lowers this row. Retiring the launcher removes its remaining calls and this row.
 owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
-expires = 2026-12-10
+expires = 2026-12-31
 
 [[site]]
 file = "crates/mdkg-run/src/profile.rs"
@@ -492,8 +492,7 @@ expires = 2026-12-17
 file = "crates/mdkg-wire/src/push.rs"
 functions = { run = 2 }
 reason = "git push over the wire through the git runner"
-owner = "task-01a1fce8-e461-730d-b768-34cdc5da0ca8"
-expires = 2026-12-10
+permanent = "Network Git push over the wire through the hardened git runner (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-api/src/validate.rs"
@@ -512,10 +511,9 @@ expires = 2026-12-31
 [[site]]
 file = "crates/mdkg-api/src/leases/paths.rs"
 functions = { amend_paths = 1, changed_paths = 1, commit_paths = 1, merge_drivers_configured = 1, merge_tree_conflicts = 1, of = 1, own_commits = 1, status_entries = 1 }
-reason = "existing coordinator merge, reflog and commit-path queries, moved without changing their Git path; status_entries, of and changed_paths (the strict clean test and the changed paths) run git only for a layout the in-process index read and checkout walk (mdkg_git::tracked, mdkg_git::walk) leave to git (LEASECLEAN, 1a04): a submodule, a sparse index, reftable, symbolic links switched off, a HEAD that names no commit and no unborn branch, attributes that may convert, core.excludesFile set, an ignore file that is a FIFO, socket or device, or a checkout only git's discovery places"
-# KM5 S1c owns status_entries, of and changed_paths. Reassign the remaining merge helpers when lowering this row.
-owner = "task-01a1da6c-3c67-74ed-b2d1-4d6fbcd57766"
-expires = 2026-12-10
+reason = "LEASES-PATHS-GITLIB (task-01a23a5a-8bb2-7657-8375-a9c9a87a19db) owns migrating the five remaining merge and history reads (merge_drivers_configured, merge_tree_conflicts, own_commits, commit_paths, amend_paths) to in-process mdkg-git; KM5 slice 1c (task-01a1da6c-3c67-74ed-b2d1-4d6fbcd57766) owns retiring the three checkout-status helpers (status_entries, of, changed_paths) when strict checkout reads handle or refuse unsupported layouts without Git (dec-01a2382d-b8d0)."
+owner = "task-01a23a5a-8bb2-7657-8375-a9c9a87a19db"
+expires = 2026-12-31
 
 [[site]]
 file = "crates/mdkg-first-launch/src/lib.rs"
@@ -532,5 +530,5 @@ clippy_calls = [
     "std::process::Command::new|0|Command::new(program)",
 ]
 functions = { command = 1 }
-reason = "the repository's check runner (development tooling, not product code), these roles only: cargo for each gate (metadata, fmt, clippy, machete, nextest, tests and their builds, doctests, feature variants) and for the notices (fetch and metadata per release target), `check --ci-env`'s one child (`cargo run -p mdkg-xtask -- check` in the receipted export, under a cleared environment; ci_env.rs calls this site) (`check --affected` plans in process, starting no mdkg), the installed mdkg-first-launch --protocol, and two ported helpers (XCHECK-C): `pins --resolve`'s read-only git ls-remote of each pinned action, and the mdkg binaries `bench-calls` times"
+reason = "the repository's check runner (development tooling, not product code), these roles only: cargo for each gate (metadata, fmt, clippy, machete, nextest, tests and their builds, doctests, feature variants) and for the notices (fetch and metadata per release target), the public export scanner, `check --ci-env`'s one child (`cargo run -p mdkg-xtask -- check` in the receipted export, under a cleared environment; ci_env.rs calls this site) (`check --affected` plans in process, starting no mdkg), the installed mdkg-first-launch --protocol, and two ported helpers (XCHECK-C): `pins --resolve`'s read-only git ls-remote of each pinned action, and the mdkg binaries `bench-calls` times"
 permanent = "A check runner's job is to run the build tools' gates; nothing in the product calls it. A new role is reviewed against these. A maintainer approved this on 2026-11-24 (check runner decision D4)."

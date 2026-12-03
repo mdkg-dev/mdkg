@@ -182,6 +182,14 @@ pub fn without_spawn<T>(read: impl FnOnce() -> T) -> io::Result<T> {
     Ok(answer)
 }
 
+/// Whether a launch has been refused on this thread so far inside the
+/// enclosing [`without_spawn`], even one a lower layer handled as a
+/// missing value: a write in the read can then refuse before it commits.
+/// `false` outside one.
+pub fn refused() -> bool {
+    REFUSED.with(|state| state.get() == Some(true))
+}
+
 fn process_unavailable() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
@@ -358,6 +366,15 @@ impl Tracked {
     /// to reap it, which `Child` remembers, so either side sees the status.
     pub fn child(&self) -> MutexGuard<'_, Child> {
         self.child.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Kills the child's whole process group, which [`spawn`] made it lead,
+    /// so what it started (a wrapper's descendants) goes with it. Reaping
+    /// the child is still its owner's ([`Tracked::child`]).
+    pub fn kill_group(&self) {
+        if let Some(pid) = i32::try_from(self.pid).ok().and_then(Pid::from_raw) {
+            kill_process_group(pid, Signal::KILL).ok();
+        }
     }
 }
 

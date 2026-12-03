@@ -1,4 +1,4 @@
-//! Reads that write nothing (Omni's read audit, 0.7.2): `--read-only`,
+//! Reads that write nothing (the 0.7.2 read audit): `--read-only`,
 //! `status --no-observe` and purge-free `--no-mark` mail reads. Each test
 //! proves no write by the store's event head and its bytes.
 
@@ -12,11 +12,11 @@ mod common;
 
 const DAY: u64 = 24 * 60 * 60 * 1000;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -65,8 +65,7 @@ fn repo() -> (Scratch, PathBuf, PathBuf, PathBuf) {
 /// its top): the paths returned for `wt-a` and `wt-b` are their graph
 /// roots.
 fn repo_with_graph_in(sub: &str) -> (Scratch, PathBuf, PathBuf, PathBuf) {
-    let dir =
-        Scratch(fs::canonicalize(common::temp::short("mdkg-cli-read-only")).expect("canonical"));
+    let dir = Scratch(common::temp::short("mdkg-cli-read-only").canonical());
     let repo = dir.0.join("repo");
     let graph = if sub.is_empty() {
         repo.clone()
@@ -84,7 +83,7 @@ fn repo_with_graph_in(sub: &str) -> (Scratch, PathBuf, PathBuf, PathBuf) {
         serde_json::from_slice(&fs::read(&config).expect("config")).expect("config JSON");
     value["coordination"]["messages"]["retention"] = "ttl:1".into();
     fs::write(&config, serde_json::to_vec_pretty(&value).expect("JSON")).expect("config");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     let wa = dir.0.join("wt-a");
@@ -168,7 +167,7 @@ fn store(repo: &Path) -> PathBuf {
 
 /// The store as a live one is ([`common::hold_store`]). A store no
 /// connection holds is refused under `--read-only`
-/// (`a_quiescent_store_is_refused_and_nothing_is_created`).
+/// (`a_quiescent_store_reports_idle_and_nothing_is_created`).
 fn live(repo: &Path) -> rusqlite::Connection {
     common::hold_store(&store(repo))
 }
@@ -502,11 +501,10 @@ fn read_only_mail_reads_and_status_leave_the_store_byte_identical() {
 }
 
 /// A store no process holds (each command above closed it) has no `-wal`
-/// or `-shm`, and SQLite would create them to read it: every `--read-only`
-/// read refuses it with `store.read_would_create`, naming what to do, and
-/// creates nothing. Held, the same reads run (the test above).
+/// or `-shm`. Strict reads report `store.read_idle_wal` and create nothing.
+/// A wait returns idle while a command requiring a snapshot refuses. Held, the same reads run (the test above).
 #[test]
-fn a_quiescent_store_is_refused_and_nothing_is_created() {
+fn a_quiescent_store_reports_idle_and_nothing_is_created() {
     let (_dir, repo, wa, wb) = repo();
     two_messages(&wa, &wb);
     assert_eq!(side_files(&repo), (false, false), "no process holds it");
@@ -519,12 +517,12 @@ fn a_quiescent_store_is_refused_and_nothing_is_created() {
         &["--read-only", "holds", "--actor", "a", "run:turn-1"],
     ] {
         let (code, out) = run(&wb, "b", DAY + 1, args);
-        assert_eq!(code, 1, "{args:?}: {out}");
         assert_eq!(
-            codes(&out),
-            vec!["store.read_would_create"],
+            code,
+            if args.contains(&"wait") { 0 } else { 1 },
             "{args:?}: {out}"
         );
+        assert_eq!(codes(&out), vec!["store.read_idle_wal"], "{args:?}: {out}");
         let hint = out["diagnostics"][0]["hint"].as_str().unwrap_or_default();
         assert!(hint.contains("without --read-only"), "{args:?}: {out}");
         assert_eq!(
@@ -842,17 +840,6 @@ fn chmod_tree(dir: &Path, dirs: u32, files: u32) {
     fs::set_permissions(dir, fs::Permissions::from_mode(dirs)).expect("chmod");
 }
 
-/// Writable again on drop, so the scratch folder can be removed.
-struct Writable(Vec<PathBuf>);
-
-impl Drop for Writable {
-    fn drop(&mut self) {
-        for dir in &self.0 {
-            chmod_tree(dir, 0o755, 0o644);
-        }
-    }
-}
-
 /// The graph reads `show`, `list`, `search` and `goal next` run under
 /// `--read-only` on a checkout and a store made read-only (READONLYREADS):
 /// each succeeds and nothing under the repository's git folder or the
@@ -890,7 +877,6 @@ fn read_only_graph_reads_write_nothing_on_a_read_only_checkout() {
     let mut text = fs::read_to_string(&node).expect("node");
     text.push_str("\nZebra crossing.\n");
     fs::write(&node, text).expect("node");
-    let _writable = Writable(vec![wb.clone(), repo.join(".git/mdkg")]);
     chmod_tree(&wb, 0o555, 0o444);
     chmod_tree(&repo.join(".git/mdkg"), 0o555, 0o444);
     let before = untouched(&repo);
@@ -950,7 +936,6 @@ fn a_quiescent_read_only_copy_skips_the_coordinator_for_graph_reads() {
     ok(&wa, "a", 0, &["claim", "task-2"]);
     ok(&wb, "b", 0, &["search", "basic"]);
     assert_eq!(side_files(&repo), (false, false), "no process holds it");
-    let _writable = Writable(vec![wb.clone(), repo.join(".git/mdkg")]);
     chmod_tree(&wb, 0o555, 0o444);
     chmod_tree(&repo.join(".git/mdkg"), 0o555, 0o444);
     let bytes = fs::read(store(&repo)).expect("store bytes");
@@ -978,7 +963,7 @@ fn a_quiescent_read_only_copy_skips_the_coordinator_for_graph_reads() {
     assert_eq!(found["data"]["count"], 1, "{found}");
     let (code, next) = run(&wb, "b", 1, &["--read-only", "goal", "next", "goal-1"]);
     assert_eq!(code, 1, "{next}");
-    assert_eq!(codes(&next), vec!["store.read_would_create"], "{next}");
+    assert_eq!(codes(&next), vec!["store.read_idle_wal"], "{next}");
     assert!(next["data"].is_null(), "nothing offered: {next}");
     assert_eq!(side_files(&repo), (false, false), "a side file was made");
     assert!(
@@ -1139,7 +1124,7 @@ fn read_only_refuses_a_store_that_needs_crash_recovery() {
     let (_dir, repo, wa, wb) = repo();
     two_messages(&wa, &wb);
     let path = store(&repo);
-    let (journal, database_bytes, journal_bytes) = crash(&path);
+    let (journal, database_bytes, journal_bytes) = common::crash_store(&path);
     for args in [
         &["--read-only", "msg", "inbox"][..],
         &["--read-only", "msg", "thread", "old"],
@@ -1165,29 +1150,6 @@ fn read_only_refuses_a_store_that_needs_crash_recovery() {
 /// Leaves the store at `path` as a writer that spilled pages and then
 /// "crashed" left it: the database and its hot journal as they were
 /// mid-transaction. Returns the journal's path and both files' bytes.
-fn crash(path: &Path) -> (PathBuf, Vec<u8>, Vec<u8>) {
-    let writer = rusqlite::Connection::open(path).expect("writer");
-    writer
-        .execute_batch(
-            "PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN IMMEDIATE;
-             CREATE TABLE spill(x TEXT);",
-        )
-        .expect("rollback mode");
-    for _ in 0..200 {
-        writer
-            .execute("INSERT INTO spill(x) VALUES (?1)", ["x".repeat(4000)])
-            .expect("spill pages");
-    }
-    let journal = path.with_file_name("coord.sqlite-journal");
-    let database_bytes = fs::read(path).expect("hot database");
-    let journal_bytes = fs::read(&journal).expect("hot journal");
-    writer.execute_batch("ROLLBACK;").expect("rollback");
-    drop(writer);
-    fs::write(path, &database_bytes).expect("restore hot database");
-    fs::write(&journal, &journal_bytes).expect("restore hot journal");
-    (journal, database_bytes, journal_bytes)
-}
-
 /// Stats is a pure store read even when an installed build may upgrade
 /// or recover it. The explicit read-only flag still refuses before running.
 #[test]
@@ -1241,7 +1203,7 @@ fn lease_stats_refuses_a_hot_journal_without_recovering_it() {
     let (_dir, repo, wa, wb) = repo();
     two_messages(&wa, &wb);
     let path = store(&repo);
-    let (journal, database_bytes, journal_bytes) = crash(&path);
+    let (journal, database_bytes, journal_bytes) = common::crash_store(&path);
     let files = files(path.parent().unwrap());
     for read_only in [true, false] {
         let mut args = vec!["--allow-store-upgrade"];
@@ -1301,7 +1263,7 @@ fn refusal_hints_name_a_nested_graph_root() {
         assert!(!message.contains("--root"), "{args:?}: {out}");
     };
     let path = store(&repo);
-    let (journal, database_bytes, journal_bytes) = crash(&path);
+    let (journal, database_bytes, journal_bytes) = common::crash_store(&path);
     for args in [
         &["--read-only", "msg", "inbox"][..],
         &["--read-only", "msg", "thread", "old"],

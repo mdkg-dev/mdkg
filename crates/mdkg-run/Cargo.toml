@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-run"
-version = "0.7.5"
+version = "0.7.6"
 description = "Shared memory and traffic control for coding agents. The launcher: wakes Claude Code, Codex and OpenCode agents with their inbox for one headless turn. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
@@ -12,13 +12,13 @@ readme = "README.md"
 [dependencies]
 # The kernel's operation registry, its op macros and the graph and
 # config reads the agents operations answer from.
-mdkg-api = { path = "../mdkg-api", version = "0.7.5" }
-mdkg-git = { path = "../mdkg-git", version = "0.7.5" }
-mdkg-format = { path = "../mdkg-format", version = "0.7.5", features = ["settings-fs", "directory-fd"] }
-mdkg-graph = { path = "../mdkg-graph", version = "0.7.5" }
+mdkg-api = { path = "../mdkg-api", version = "0.7.6" }
+mdkg-git = { path = "../mdkg-git", version = "0.7.6" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.6", features = ["settings-fs", "directory-fd"] }
+mdkg-graph = { path = "../mdkg-graph", version = "0.7.6" }
 # The operation specs (OpSpec) and the turn mark (TURN_MARK).
-mdkg-ops = { path = "../mdkg-ops", version = "0.7.5" }
-mdkg-session = { path = "../mdkg-session", version = "0.7.5" }
+mdkg-ops = { path = "../mdkg-ops", version = "0.7.6" }
+mdkg-session = { path = "../mdkg-session", version = "0.7.6" }
 rustix = { workspace = true, features = ["process", "system"] }
 schemars.workspace = true
 toml_edit.workspace = true
@@ -30,7 +30,7 @@ uuid.workspace = true
 [dev-dependencies]
 # The installer's test points: install's race tests set code to run at
 # points in mdkg-session's installer.
-mdkg-session = { path = "../mdkg-session", version = "0.7.5", features = ["__test-points"] }
+mdkg-session = { path = "../mdkg-session", version = "0.7.6", features = ["__test-points"] }
 # Tests make a store a newer build would have written.
 rusqlite.workspace = true
 

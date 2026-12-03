@@ -648,37 +648,34 @@ pub(crate) fn range_messages_in(
     )?))
 }
 
-/// A branch's own commits since a base, and the tips main already has
+/// A branch's own commits since a base, and the landed commits
 /// that it builds on ([`own_commits_in`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnCommits {
-    /// The non-merge commits the base and main don't reach, each its full
-    /// id and stored message, newest first.
+    /// The non-merge commits the base and landed tips don't reach, each
+    /// with its full id and stored message, newest first.
     pub commits: Vec<CommitMessage>,
-    /// The commits main has, and the base doesn't, that a commit of the
-    /// branch has as a parent: the main tips it was cut from or merged,
-    /// full ids, each once. Empty without a main.
+    /// The commits a landed tip has, and the base doesn't, that a commit
+    /// of the branch has as a parent, full ids, each once.
     pub credited: Vec<String>,
 }
 
-/// `head`'s own commits since `base`: with `main`, every non-merge commit
-/// neither `base` nor `main` reaches (`git log --no-merges ^base ^main
-/// head`), on whichever parent line, and the main commits the range
-/// builds on ([`OwnCommits::credited`]); without one, the non-merge
-/// commits on `head`'s first-parent line that `base` doesn't reach
-/// (`git log --first-parent --no-merges base..head`), and nothing
-/// credited. Read in-process. `None` for grafts or replace refs, which
-/// git follows and this walk doesn't.
+/// `head`'s own commits since `base`: with landed tips, every non-merge
+/// commit outside their histories and the base's, on whichever parent
+/// line, and the landed commits the range builds on ([`OwnCommits::credited`]).
+/// Without a landed tip, only non-merge commits on `head`'s first-parent
+/// line outside `base`, and nothing credited. Read in-process. `None` for
+/// grafts or replace refs, which git follows and this walk doesn't.
 pub(crate) fn own_commits_in(
     repo: &gix::Repository,
     base: gix::ObjectId,
     head: gix::ObjectId,
-    main: Option<gix::ObjectId>,
+    mut landed: Vec<gix::ObjectId>,
 ) -> io::Result<Option<OwnCommits>> {
     if std::fs::symlink_metadata(repo.common_dir().join("info/grafts")).is_ok() || replaced(repo)? {
         return Ok(None);
     }
-    let Some(main) = main else {
+    if landed.is_empty() {
         let mut own = Vec::new();
         for id in walk(repo, head, Some(base), true, None)? {
             if parents(repo, id)?.len() < 2 {
@@ -689,8 +686,9 @@ pub(crate) fn own_commits_in(
             commits: messages(repo, own)?,
             credited: Vec::new(),
         }));
-    };
-    let range = Limited::new(repo).run(head, &[base, main], false)?;
+    }
+    landed.insert(0, base);
+    let range = Limited::new(repo).run(head, &landed, false)?;
     let in_range: HashSet<gix::ObjectId> = range.iter().copied().collect();
     let since_base: HashSet<gix::ObjectId> = walk(repo, head, Some(base), false, None)?
         .into_iter()
@@ -701,7 +699,7 @@ pub(crate) fn own_commits_in(
         if parents.len() < 2 {
             own.push(id);
         }
-        // A parent outside the range that the base doesn't reach is main's.
+        // A parent outside the range that the base doesn't reach is landed.
         for parent in parents {
             if !in_range.contains(&parent) && since_base.contains(&parent) {
                 let parent = parent.to_string();
@@ -1666,12 +1664,11 @@ pub(crate) fn commits_with_prefix_in(
     let prefix_id =
         gix::hash::Prefix::new(&padded, prefix.len()).map_err(|e| read_error(prefix, e))?;
     let mut candidates = HashSet::new();
-    if prefix.len() == repo.object_hash().len_in_hex() {
-        let id = gix::ObjectId::from_hex(prefix.as_bytes()).map_err(|e| read_error(prefix, e))?;
-        if repo.has_object(id) {
-            candidates.insert(id);
-        }
+    if prefix.len() == len && repo.has_object(padded) {
+        candidates.insert(padded);
     } else {
+        // has_object is a boolean probe: a failed read can also be false.
+        // Confirm a miss with the fallible lookup before declaring absence.
         repo.objects
             .lookup_prefix(prefix_id, Some(&mut candidates))
             .map_err(|e| read_error(prefix, e))?;
@@ -2001,7 +1998,7 @@ mod tests {
             when += 1;
             ok(&top, args, when)
         };
-        run(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         let mut commit = |name: &str| {
             run(&["commit", "-q", "--allow-empty", "-m", name]);
             run(&["rev-parse", "HEAD"])
@@ -2356,6 +2353,17 @@ mod tests {
             commits_with_prefix(&f.common, &longer).unwrap(),
             Some(Vec::new())
         );
+    }
+
+    #[test]
+    fn full_commit_lookup_distinguishes_missing_from_unreadable() {
+        let f = fixture("sha1");
+        let head = f.commits.last().unwrap();
+        let loose = f.common.join("objects").join(&head[..2]).join(&head[2..]);
+        std::fs::remove_file(&loose).unwrap();
+        assert_eq!(commits_with_prefix(&f.common, head).unwrap(), Some(vec![]));
+        std::fs::create_dir(loose).unwrap();
+        assert!(commits_with_prefix(&f.common, head).is_err());
     }
 
     /// [`range_messages`] against `log --format=%H%n%B%x00` over ranges with
@@ -2855,7 +2863,7 @@ mod tests {
             std::fs::create_dir(&dir).unwrap();
             let top = std::fs::canonicalize(&dir).unwrap();
             let scratch = Scratch(top.clone());
-            ok(&top, &["init", "-q", "-b", "main"], 0);
+            crate::test_git::init(&top, "main");
             let tree = ok(&top, &["mktree"], 0);
             let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
             let mut next = |n: usize| {

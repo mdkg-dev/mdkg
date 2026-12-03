@@ -22,12 +22,15 @@ pub enum ErrorKind {
     Timeout,
     /// A handle names several nodes (exit 7); the diagnostic lists them.
     Ambiguous,
+    /// The graph's store is on another machine, and its transport didn't
+    /// answer (exit 69, sysexits' `EX_UNAVAILABLE`).
+    Unavailable,
 }
 
 impl ErrorKind {
     /// Every kind, in exit-code order: the published exit-code contract
     /// (docs/commands.md's "Exit codes", generated from this).
-    pub const ALL: [ErrorKind; 7] = [
+    pub const ALL: [ErrorKind; 8] = [
         ErrorKind::Usage,
         ErrorKind::Validation,
         ErrorKind::NotFound,
@@ -35,6 +38,7 @@ impl ErrorKind {
         ErrorKind::Conflict,
         ErrorKind::Timeout,
         ErrorKind::Ambiguous,
+        ErrorKind::Unavailable,
     ];
 
     /// What the exit code tells a caller, for the published contract.
@@ -61,6 +65,11 @@ impl ErrorKind {
             }
             ErrorKind::Timeout => "`msg wait` or `agents stop --wait` ran out of time",
             ErrorKind::Ambiguous => "A handle names several nodes; the diagnostic lists them",
+            ErrorKind::Unavailable => {
+                "The graph's store is on another machine (a reach entry in the machine-local \
+                 config), and its transport couldn't be started or exited without an answer. \
+                 Nothing ran locally."
+            }
         }
     }
 
@@ -75,6 +84,7 @@ impl ErrorKind {
             ErrorKind::Conflict => 4,
             ErrorKind::Timeout => 5,
             ErrorKind::Ambiguous => 6,
+            ErrorKind::Unavailable => 7,
         }
     }
 
@@ -87,7 +97,17 @@ impl ErrorKind {
             ErrorKind::Conflict => 5,
             ErrorKind::Timeout => 6,
             ErrorKind::Ambiguous => 7,
+            ErrorKind::Unavailable => 69,
         }
+    }
+
+    /// The kind a command's exit code names: `None` for 0 (success) and for
+    /// a code no kind has. The inverse of [`ErrorKind::exit_code`], for a
+    /// caller reading another mdkg's exit code.
+    pub fn from_exit_code(code: i32) -> Option<ErrorKind> {
+        ErrorKind::ALL
+            .into_iter()
+            .find(|k| i32::from(k.exit_code()) == code)
     }
 }
 
@@ -196,7 +216,8 @@ mod tests {
             | ErrorKind::Failure
             | ErrorKind::Conflict
             | ErrorKind::Timeout
-            | ErrorKind::Ambiguous => k,
+            | ErrorKind::Ambiguous
+            | ErrorKind::Unavailable => k,
         };
         let every = [
             ErrorKind::Usage,
@@ -206,12 +227,21 @@ mod tests {
             ErrorKind::Conflict,
             ErrorKind::Timeout,
             ErrorKind::Ambiguous,
+            ErrorKind::Unavailable,
         ]
         .map(listed);
         assert_eq!(every, ErrorKind::ALL);
+        // 1 to 7 in order, then sysexits' 69 for a store out of reach.
+        let codes: Vec<u8> = ErrorKind::ALL.iter().map(|k| k.exit_code()).collect();
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7, 69]);
         for (i, kind) in ErrorKind::ALL.iter().enumerate() {
             assert_eq!(kind.index(), i, "{kind:?}");
-            assert_eq!(usize::from(kind.exit_code()), i + 1, "{kind:?}");
+            assert_eq!(
+                ErrorKind::from_exit_code(i32::from(kind.exit_code())),
+                Some(*kind)
+            );
         }
+        assert_eq!(ErrorKind::from_exit_code(0), None);
+        assert_eq!(ErrorKind::from_exit_code(8), None);
     }
 }

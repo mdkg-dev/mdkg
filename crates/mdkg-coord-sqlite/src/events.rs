@@ -13,9 +13,12 @@ use mdkg_format::event_type as kind;
 use mdkg_format::time::rfc3339_ms;
 use mdkg_log::record::Record;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::{StoreError, log, mail, store};
+
+mod subjects;
+use subjects::{message_subjects, review_agents};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
@@ -1166,6 +1169,12 @@ impl Replay {
                     .into();
                     event.subjects = vec![subject.clone()];
                     event.subjects.extend(review_agents(conn, &record.body)?);
+                    if record.kind != "ledger.settle" {
+                        let actor = path("agents", &record.actor);
+                        if !event.subjects.contains(&actor) {
+                            event.subjects.push(actor);
+                        }
+                    }
                     event.data = json!({"node": subject, "record": record.body});
                 }
             }
@@ -1321,7 +1330,8 @@ impl Replay {
                     text("session"),
                 ) {
                     event.kind = to.event_type().into();
-                    event.subjects = std::iter::once(path("sessions", id))
+                    event.subjects = [path("sessions", id), path("agents", &record.actor)]
+                        .into_iter()
                         .chain(text("task").and_then(|t| self.node_path_of_key(t)))
                         .collect();
                     event.data = Value::Object(record.body.clone());
@@ -1329,7 +1339,7 @@ impl Replay {
             }
             crate::session::BOOT => {
                 event.kind = kind::SESSION_BOOT.into();
-                event.subjects = vec!["/v1/sessions".into()];
+                event.subjects = vec!["/v1/sessions".into(), path("agents", &record.actor)];
                 event.data = Value::Object(record.body.clone());
             }
             // A queue item's move: `mdkg.queue.<state>`, about the item,
@@ -1484,7 +1494,9 @@ impl Replay {
                 .iter()
                 .map(|l| path("leases", &l.id.to_string()))
                 .collect();
+            event.subjects.push(path("agents", &event.actor));
             for lease in &leases {
+                event.subjects.push(path("agents", lease.owner.as_str()));
                 if lease.status != Status::Conflict {
                     if let Some(node) = lease
                         .node
@@ -1627,55 +1639,6 @@ fn message_paths(values: &[Value]) -> Result<Vec<String>, StoreError> {
         .collect())
 }
 
-/// The agents a ledger record about a review round is for: the round's
-/// reviewers and the sender of the `review_request` that opened it, each
-/// as an `agents/<name>` subject, in that order with no repeats. None for
-/// any other entry, or a record with no snapshot. The request's header is
-/// kept for good (only bodies are purged), so this reads the same at any
-/// replay; a request that isn't found adds no requester.
-fn review_agents(conn: &Connection, body: &Map<String, Value>) -> Result<Vec<String>, StoreError> {
-    let Some(snapshot) = body.get("snapshot").filter(|s| s["kind"] == "review") else {
-        return Ok(Vec::new());
-    };
-    let mut names: Vec<String> = snapshot["reviewers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
-    if let Some(request) = snapshot["request"].as_str() {
-        store::check_mail_schema(conn)?;
-        if let Some(message) = read_mail(mail::message_by_id(conn, request))? {
-            names.push(message.sender);
-        }
-    }
-    let mut subjects: Vec<String> = Vec::with_capacity(names.len());
-    for name in names {
-        let agent = path("agents", &name);
-        if !subjects.contains(&agent) {
-            subjects.push(agent);
-        }
-    }
-    Ok(subjects)
-}
-
-fn message_subjects(message: &mail::Message) -> Vec<String> {
-    let mut subjects = vec![
-        path("messages", &message.message_id),
-        path("contexts", &message.context_id),
-    ];
-    subjects.extend(
-        message
-            .deliveries
-            .iter()
-            .map(|d| path("mailboxes", &d.mailbox)),
-    );
-    if let Some(channel) = &message.room {
-        subjects.push(path("channels", channel));
-    }
-    subjects
-}
 fn message_value(m: &mail::Message) -> Value {
     let mut value = json!({"uri":path("messages",&m.message_id),"messageId":m.message_id,"seq":m.seq,"contextId":m.context_id,"kind":m.kind,"sender":m.sender,"to":m.to(),"body":if m.parts.is_some(){"present"}else{"purged"},"digest":m.digest,"size":m.size,"retention":m.retention,"sentAt":rfc3339_ms(m.sent_ms),"sentAtMs":m.sent_ms,"deliveries":m.deliveries.iter().map(|d|json!({"mailbox":d.mailbox,"state":"delivered"})).collect::<Vec<_>>()});
     if let Some(v) = &m.via {
@@ -1937,7 +1900,11 @@ mod tests {
             "mdkg.ledger.settled",
         ]) {
             assert_eq!(event.kind, kind);
-            assert_eq!(event.subjects, vec![subject.clone()]);
+            let mut expected = vec![subject.clone()];
+            if kind != "mdkg.ledger.settled" {
+                expected.push(path("agents", "rev"));
+            }
+            assert_eq!(event.subjects, expected);
             assert_eq!(event.data["node"], subject.as_str());
             assert_eq!(event.data["record"]["entry"], "F1");
         }
@@ -1994,6 +1961,7 @@ mod tests {
             last.subjects
                 .contains(&format!("/v1/graphs/{GRAPH}/nodes/{NODE}"))
         );
+        assert!(last.subjects.contains(&path("agents", "svc")));
         assert_eq!(last.data["reason"], "gap");
         assert_eq!(last.data["from"], "starting");
     }
@@ -2127,7 +2095,10 @@ mod tests {
                 "/v1/agents/worker".to_owned()
             ]
         );
-        assert_eq!(events.last().unwrap().subjects, vec![node]);
+        assert_eq!(
+            events.last().unwrap().subjects,
+            vec![node, path("agents", "rev")]
+        );
     }
 
     fn claim(owner: &str, scope: &str, key: Option<&str>) -> Command {
@@ -2195,6 +2166,7 @@ mod tests {
             .iter()
             .find(|e| e.kind == "mdkg.lease.refused")
             .expect("a refusal event");
+        assert!(refused.subjects.contains(&path("agents", "b")));
         assert_eq!(refused.data["requester"], "b");
         assert_eq!(
             refused.data["holder"],

@@ -20,7 +20,7 @@ pub fn requirement_ids(body: &str) -> Vec<String> {
     out
 }
 
-/// The severity from which an open finding blocks a close:
+/// The close gate's severity threshold for rejected findings and fix checks.
 /// `coordination.close.blocking_severity` in the committed config, one of
 /// [`entries::close::BLOCKING_SEVERITIES`], default
 /// [`entries::close::DEFAULT_BLOCKING_SEVERITY`] (P2PARAMS). Read from

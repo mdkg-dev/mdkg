@@ -211,8 +211,9 @@ fn not_a_member(legacy: bool) -> GraphError {
 
 fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), GraphError> {
     // Decision mail relays a person's answer from their own channel: never
-    // from an agent's MCP tools, and never over HTTP (dec-01a18dd9; the
-    // orchestrator, 2026-10-22, from the MCP audit's B2).
+    // from an agent's MCP tools, and never over HTTP or a reach transport
+    // (dec-01a18dd9; the orchestrator, 2026-10-22, from the MCP audit's B2;
+    // REACH1 R3).
     if req.kind.trim().eq_ignore_ascii_case("decision") {
         match call.transport() {
             Transport::Mcp => {
@@ -221,10 +222,10 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
                     "a channel post doesn't send a `decision`: decisions come only from your human's channel",
                 ));
             }
-            Transport::Http => {
+            Transport::Http | Transport::Remote => {
                 return Err(usage(
                     Code::UsageInvalidArguments,
-                    "a decision isn't sent over HTTP: decisions come only from your human's channel",
+                    "a decision isn't sent over HTTP or a reach transport: decisions come only from your human's channel",
                 ));
             }
             _ => {}
@@ -421,6 +422,7 @@ fn sent(call: &Call, req: &SendRequest) -> Result<(SendData, Vec<Diagnostic>), G
             range,
             &title,
         )?
+        .with_landing_ref(call.inputs.review_landing_ref.clone())
         .with_routing(super::routing_mailboxes(&committed)?)
         .with_round_cap(super::round_cap(&committed)?);
         if req.verify {
@@ -574,6 +576,29 @@ fn message_id(call: &Call, req: &SendRequest) -> Result<Option<String>, GraphErr
         )),
         (Some(key), None) => Ok(Some(key.to_owned())),
         (_, id) => Ok(id.clone()),
+    }
+}
+
+impl SendRequest {
+    /// The request with its files' contents in it: each `--text-file`'s
+    /// text after `text`, each `--data-file`'s JSON after `data`, read
+    /// here, in this process's folder, and the files gone from it. For a
+    /// request a reach transport sends ([`crate::reach`]): the paths are
+    /// this machine's, and a JSON request names no file.
+    pub fn inlined(mut self) -> Result<Self, GraphError> {
+        for f in std::mem::take(&mut self.text_files) {
+            self.text.push(super::read_input(&f, "--text-file")?);
+        }
+        for f in std::mem::take(&mut self.data_files) {
+            let text = super::read_input(&f, "--data-file")?;
+            self.data.push(serde_json::from_str(&text).map_err(|e| {
+                usage(
+                    Code::UsageInvalidArguments,
+                    format!("a --data-file file isn't JSON: {e}"),
+                )
+            })?);
+        }
+        Ok(self)
     }
 }
 
@@ -913,7 +938,7 @@ mod tests {
                 .is_ok_and(|s| s.success());
             assert!(ok, "git {args:?}");
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&dir, "main");
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "c"]);
         let dir = std::fs::canonicalize(&dir).unwrap();

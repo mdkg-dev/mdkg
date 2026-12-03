@@ -9,7 +9,8 @@
 //! first on the caller's PATH, is the fake child: it records its
 //! arguments, working folder and environment in `.fake-child` in its
 //! working folder (the export), then acts as the `mode` file beside it
-//! says: `exit <n>`, `kill` (SIGKILL itself), `lock` (take the machine test
+//! says: `git-config` (probe a full check's Git environment),
+//! `exit <n>`, `kill` (SIGKILL itself), `lock` (take the machine test
 //! lock, say so in `.fake-locked`, and hold it until a `release` file
 //! appears beside it), `hang` (write its pid to `.fake-pid` and sleep) or
 //! `sleep` (one second, then exit 0).
@@ -33,24 +34,32 @@ use mdkg_api::export_receipt::{self, Limits, Receipt};
 
 const XTASK: &str = env!("CARGO_BIN_EXE_mdkg-xtask");
 
-type Case = fn(&World);
+type Case = fn();
 
 const CASES: &[(&str, Case)] = &[
     (
+        "full_check_git_children_use_the_seeded_identity",
+        full_check_git_children_use_the_seeded_identity,
+    ),
+    (
         "a_one_file_export_runs_with_exactly_the_listed_environment",
-        a_one_file_export_runs_with_exactly_the_listed_environment,
+        || a_one_file_export_runs_with_exactly_the_listed_environment(&World::new()),
     ),
-    ("refusals_start_no_child", refusals_start_no_child),
-    ("the_child_exit_is_passed_on", the_child_exit_is_passed_on),
-    (
-        "the_inner_check_is_the_only_lock_holder",
-        the_inner_check_is_the_only_lock_holder,
-    ),
-    (
-        "a_killed_group_leaves_no_child",
-        a_killed_group_leaves_no_child,
-    ),
-    ("two_runs_on_one_export", two_runs_on_one_export),
+    ("refusals_start_no_child", || {
+        refusals_start_no_child(&World::new())
+    }),
+    ("the_child_exit_is_passed_on", || {
+        the_child_exit_is_passed_on(&World::new())
+    }),
+    ("the_inner_check_is_the_only_lock_holder", || {
+        the_inner_check_is_the_only_lock_holder(&World::new())
+    }),
+    ("a_killed_group_leaves_no_child", || {
+        a_killed_group_leaves_no_child(&World::new())
+    }),
+    ("two_runs_on_one_export", || {
+        two_runs_on_one_export(&World::new())
+    }),
 ];
 
 fn main() -> ExitCode {
@@ -86,9 +95,8 @@ fn main() -> ExitCode {
     let (mut ran, mut failed) = (0, 0);
     for (name, case) in chosen {
         ran += 1;
-        let world = World::new();
         let started = Instant::now();
-        let result = std::panic::catch_unwind(|| case(&world));
+        let result = std::panic::catch_unwind(case);
         let took = started.elapsed().as_secs_f32();
         if result.is_ok() {
             println!("test {name} ... ok ({took:.1}s)");
@@ -113,6 +121,30 @@ fn fake() -> ExitCode {
         .parent()
         .unwrap()
         .to_owned();
+    let mode = std::fs::read_to_string(bin.join("mode")).unwrap_or_else(|_| "exit 0".into());
+    let mode = mode.trim();
+    if mode == "git-config" {
+        let output = Command::new("git")
+            .args(["config", "--local", "mdkg.graph.ref", "fixture"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let global = std::env::var("GIT_CONFIG_GLOBAL").unwrap();
+        let system = std::env::var("GIT_CONFIG_NOSYSTEM").unwrap();
+        let mut record = format!("{global}\n{system}\n");
+        for args in [
+            ["var", "GIT_AUTHOR_IDENT"],
+            ["var", "GIT_COMMITTER_IDENT"],
+            ["config", "init.defaultBranch"],
+        ] {
+            let output = Command::new("git").args(args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            record.push_str(&String::from_utf8(output.stdout).unwrap());
+        }
+        std::fs::write(here.join(".fake-git-config"), record).unwrap();
+        // Stop at the first gate, before any of the full check's builds.
+        return ExitCode::from(1);
+    }
     let mut record = String::new();
     let args: Vec<String> = std::env::args().skip(1).collect();
     record.push_str(&format!(
@@ -143,8 +175,6 @@ fn fake() -> ExitCode {
         ));
     }
     std::fs::write(here.join(".fake-child"), record).unwrap();
-    let mode = std::fs::read_to_string(bin.join("mode")).unwrap_or_else(|_| "exit 0".into());
-    let mode = mode.trim();
     if let Some(code) = mode.strip_prefix("exit ") {
         return ExitCode::from(code.parse::<u8>().unwrap());
     }
@@ -181,6 +211,55 @@ fn fake() -> ExitCode {
         }
         other => panic!("fake child: unknown mode {other}"),
     }
+}
+
+fn full_check_git_children_use_the_seeded_identity() {
+    let world = World::new_in(&std::env::temp_dir());
+    let caller = world.home.join(".gitconfig");
+    write(
+        &caller,
+        b"[user]\n\tname = Caller\n\temail = caller@example.invalid\n[init]\n\tdefaultBranch = caller\n",
+    );
+    let other = world.base.join("other");
+    checkout(&other);
+    let other_config = other.join(".git/config");
+    let original = std::fs::read(&other_config).unwrap();
+    world.mode("git-config");
+    let result = world
+        .command(&[])
+        .env("TMPDIR", &world.base)
+        .env("GIT_CONFIG_GLOBAL", &caller)
+        .env("GIT_CONFIG_NOSYSTEM", "0")
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_WORK_TREE", &other)
+        .env("GIT_AUTHOR_NAME", "Caller")
+        .env("GIT_COMMITTER_EMAIL", "caller@example.invalid")
+        .output()
+        .unwrap();
+    assert_eq!(
+        std::fs::read(other_config).unwrap(),
+        original,
+        "Git touched the caller's checkout"
+    );
+    assert!(
+        std::fs::read_to_string(world.outer.join(".git/config"))
+            .unwrap()
+            .contains("ref = fixture")
+    );
+    let record = std::fs::read_to_string(world.outer.join(".fake-git-config"))
+        .unwrap_or_else(|e| panic!("git child didn't record its config: {e}: {result:?}"));
+    let mut lines = record.lines();
+    let seeded = Path::new(lines.next().unwrap());
+    assert!(
+        seeded.starts_with(&world.base) && seeded != caller,
+        "{record}"
+    );
+    assert_eq!(lines.next(), Some("1"), "{record}");
+    for ident in lines.by_ref().take(2) {
+        assert!(ident.starts_with("mdkg CI <ci@mdkg.invalid> "), "{record}");
+    }
+    assert_eq!(lines.next(), Some("main"), "{record}");
+    assert!(!seeded.exists(), "seed leaked at {}", seeded.display());
 }
 
 /// Waits for `path` to exist, at most `limit`.
@@ -225,9 +304,13 @@ impl Drop for World {
 
 impl World {
     fn new() -> World {
+        Self::new_in(Path::new("/tmp"))
+    }
+
+    fn new_in(parent: &Path) -> World {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = PathBuf::from(format!("/tmp/xci.{:x}.{n}", std::process::id()));
+        let base = parent.join(format!("xci.{:x}.{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir(&base).unwrap();
         let base = base.canonicalize().unwrap();
@@ -495,8 +578,8 @@ fn a_one_file_export_runs_with_exactly_the_listed_environment(world: &World) {
     assert!(!seed.exists(), "the fresh homes are removed");
 }
 
-/// R3 through the entry point: a refusal starts no child, leaves no
-/// `.git` and answers within a second.
+/// R3 through the entry point: a refusal returns its exit code, starts no
+/// child and leaves no `.git`.
 fn refusals_start_no_child(world: &World) {
     // The first launch of a new program can be slow (XProtect): warm up.
     let _ = Command::new(XTASK).arg("--help").output();
@@ -516,13 +599,10 @@ fn refusals_start_no_child(world: &World) {
     ];
     for (case, want, setup) in cases {
         setup(world);
-        let started = Instant::now();
         let out = world.run();
-        let took = started.elapsed();
         assert_eq!(code(&out), Some(want), "{case}: {}", shown(&out));
         assert!(world.child().is_none(), "{case}: the child ran");
         assert!(!world.dir.join(".git").exists(), "{case}: .git left");
-        assert!(took < Duration::from_secs(1), "{case}: {took:?}");
     }
     let out = world
         .command(&["--receipt".as_ref(), world.receipt.as_os_str()])

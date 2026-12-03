@@ -39,6 +39,8 @@ pub mod projection;
 pub mod queue;
 pub mod serve;
 pub mod session;
+pub mod snapshot;
+pub mod sqlite_header;
 mod store;
 pub mod wake;
 pub mod watch_cursor;
@@ -56,3 +58,7 @@ pub use store::{
     store_upgrade_switch, store_upgrades_allowed, store_writes_forbidden, stored_label,
     take_side_files_created, with_store_upgrade, without_store_writes,
 };
+
+#[cfg(test)]
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

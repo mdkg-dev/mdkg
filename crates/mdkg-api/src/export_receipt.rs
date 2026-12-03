@@ -39,6 +39,12 @@
 //! (xtask's `--ci-env`, xcheck.md §6.4 steps 6 and 10). The bytes hashed are
 //! still the bytes handed on, whatever happened during the read.
 //!
+//! **Cancelling** ([`Cancel`]): both passes take the caller's check and
+//! consult it before each system call that reads the tree, never inside
+//! one, and once more before they return. A cancelled walk returns
+//! [`Refusal::Cancelled`], no digest and no partial tree, and has closed
+//! every descriptor it opened.
+//!
 //! Designed against mistakes, not a hostile process (dec-01a2118b-1d00).
 
 use std::ffi::OsStr;
@@ -288,6 +294,26 @@ pub enum Special {
     },
 }
 
+/// The caller's cancellation check: true means stop. [`open`] consults it
+/// before each folder is opened for listing, before each step of the
+/// listing (each of which may read the next batch of entries), and before
+/// each entry's `statat`. [`Tree::digest_each`] consults it before each
+/// entry in digest order (each folder's `openat`, each file's open), before
+/// each read of a file's bytes and before the read that must find its end.
+/// Both consult it once more before they return, so a walk whose check
+/// said stop returns no result. It must be cheap and must not block, such
+/// as an atomic flag's load or a comparison with the caller's own
+/// deadline; the walk reads no clock of its own.
+///
+/// **Its limit:** it runs between system calls, so it can't interrupt one
+/// that stalls (a `statat`, `openat`, directory read or `read` on a hung
+/// filesystem). A caller with a deadline stops waiting for the walk at
+/// that deadline and discards a late result.
+pub type Cancel<'a> = &'a dyn Fn() -> bool;
+
+/// A check that never cancels: what [`digest`] passes.
+pub const NEVER: Cancel<'static> = &|| false;
+
 /// Which budget ran out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Budget {
@@ -307,6 +333,15 @@ pub enum Refusal {
     /// The tree holds no regular file.
     NoFiles,
     Budget(Budget),
+    /// The caller's [`Cancel`] check said stop. `entries` is how many
+    /// entries the walk had reached (listed, in [`open`]; visited in digest
+    /// order, in [`Tree::digest_each`]), and `bytes` the file bytes it had
+    /// read, a partly read file's included (always 0 from [`open`], which
+    /// reads no file).
+    Cancelled {
+        entries: u64,
+        bytes: u64,
+    },
     /// The tree changed during the walk.
     Changed {
         path: Vec<u8>,
@@ -364,6 +399,10 @@ impl fmt::Display for Refusal {
             Refusal::Budget(Budget::Depth) => {
                 write!(f, "the tree is deeper than {MAX_DEPTH} components")
             }
+            Refusal::Cancelled { entries, bytes } => write!(
+                f,
+                "the walk was cancelled after {entries} entries and {bytes} bytes read"
+            ),
             Refusal::Changed { path, what } => {
                 write!(f, "{} changed while it was read: {what}", shown(path))
             }
@@ -450,20 +489,27 @@ fn io_at(path: &[u8], error: impl Into<io::Error>) -> Refusal {
 }
 
 /// The digest of the tree at `dir`: [`open`], then [`Tree::digest_each`]
-/// with nothing to visit. What the export's producer calls.
+/// with nothing to visit and a check that [never](NEVER) cancels. What the
+/// export's producer calls.
 pub fn digest(dir: &Path, limits: &Limits) -> Result<Digested, Refusal> {
-    open(dir, limits, None)?.digest_each(&mut |_| Ok(()))
+    open(dir, limits, None, NEVER)?.digest_each(&mut |_| Ok(()), NEVER)
 }
 
 /// The metadata-only pre-pass over the tree at `dir`: no file is opened.
 /// `own_git`, when given, is a root `.git` folder the caller made, left out
 /// of the walk only while it has that identity; any other `.git` is
-/// refused.
-pub fn open(dir: &Path, limits: &Limits, own_git: Option<FileId>) -> Result<Tree, Refusal> {
+/// refused. `cancel` is consulted between entries ([`Cancel`]).
+pub fn open(
+    dir: &Path,
+    limits: &Limits,
+    own_git: Option<FileId>,
+    cancel: Cancel<'_>,
+) -> Result<Tree, Refusal> {
     let root = open_root(dir)?;
     let mut walk = PrePass {
         limits,
         own_git,
+        cancel,
         entries: 0,
         bytes: 0,
         files: 0,
@@ -473,6 +519,7 @@ pub fn open(dir: &Path, limits: &Limits, own_git: Option<FileId>) -> Result<Tree
     if walk.files == 0 {
         return Err(Refusal::NoFiles);
     }
+    walk.go_on()?;
     Ok(Tree {
         root,
         nodes: walk.nodes,
@@ -528,6 +575,7 @@ fn open_root(dir: &Path) -> Result<OwnedFd, Refusal> {
 struct PrePass<'a> {
     limits: &'a Limits,
     own_git: Option<FileId>,
+    cancel: Cancel<'a>,
     entries: u64,
     bytes: u64,
     files: u64,
@@ -535,6 +583,17 @@ struct PrePass<'a> {
 }
 
 impl PrePass<'_> {
+    /// [`Refusal::Cancelled`] when the caller's check says stop.
+    fn go_on(&self) -> Result<(), Refusal> {
+        if (self.cancel)() {
+            return Err(Refusal::Cancelled {
+                entries: self.entries,
+                bytes: 0,
+            });
+        }
+        Ok(())
+    }
+
     /// Whether `name` in the root `fd` is the caller's own `.git`, by its
     /// identity.
     fn is_own_git(&self, fd: &OwnedFd, name: &[u8]) -> bool {
@@ -549,9 +608,14 @@ impl PrePass<'_> {
     /// Lists the folder `fd` (at `prefix`, `depth` components deep) and
     /// everything under it, appending in digest order.
     fn folder(&mut self, fd: &OwnedFd, prefix: &[u8], depth: usize) -> Result<(), Refusal> {
+        self.go_on()?;
         let mut names: Vec<Vec<u8>> = Vec::new();
         let listing = rustix::fs::Dir::read_from(fd).map_err(|e| io_at(prefix, e))?;
         for entry in listing {
+            // Asked before each further step of the listing, any of which
+            // may read the next batch (review 1 F1); the first step is
+            // asked about above.
+            self.go_on()?;
             let entry = entry.map_err(|e| io_at(prefix, e))?;
             let name = entry.file_name().to_bytes();
             if name == b"." || name == b".." {
@@ -577,6 +641,7 @@ impl PrePass<'_> {
             }
             let name_at = path.len();
             path.extend_from_slice(&name);
+            self.go_on()?;
             let stat = rustix::fs::statat(fd, OsStr::from_bytes(&name), AtFlags::SYMLINK_NOFOLLOW)
                 .map_err(|e| io_at(&path, e))?;
             if name.eq_ignore_ascii_case(b".git") {
@@ -709,17 +774,27 @@ impl Tree {
 
     /// Reads each regular file once, in digest order, hashing it and
     /// handing the same bytes to `visit`. A visitor error stops the walk
-    /// ([`Refusal::Visit`]).
+    /// ([`Refusal::Visit`]); so does `cancel`, consulted before each entry
+    /// ([`Cancel`]).
     pub fn digest_each(
         self,
         visit: &mut dyn FnMut(File<'_>) -> io::Result<()>,
+        cancel: Cancel<'_>,
     ) -> Result<Digested, Refusal> {
         let mut hasher = Hasher::new();
         let (mut files, mut bytes) = (0u64, 0u64);
         // held[d] is the folder at depth d: the root, then the folders on
         // the way to the current entry.
         let mut held: Vec<OwnedFd> = vec![self.root];
+        let mut entries = 0u64;
+        let go_on = |entries: u64, bytes: u64| {
+            if cancel() {
+                return Err(Refusal::Cancelled { entries, bytes });
+            }
+            Ok(())
+        };
         for node in &self.nodes {
+            go_on(entries, bytes)?;
             held.truncate(node.depth);
             let parent = held.last().ok_or_else(|| Refusal::Changed {
                 path: node.path.clone(),
@@ -731,7 +806,8 @@ impl Tree {
                     held.push(fd);
                 }
                 Kind::File => {
-                    let (stat, content) = read_once(parent, node)?;
+                    let (stat, content) =
+                        read_once(parent, node, &|read| go_on(entries, bytes + read))?;
                     let executable = stat.st_mode & 0o100 != 0;
                     hasher.update(&node.path);
                     hasher.update(b"\0");
@@ -754,7 +830,11 @@ impl Tree {
                     bytes += node.size;
                 }
             }
+            entries += 1;
         }
+        // A check that said stop during the last file's visit still wins:
+        // no digest for a cancelled walk (review 1 F2).
+        go_on(entries, bytes)?;
         Ok(Digested {
             hex: hasher.finish().hex().to_owned(),
             files,
@@ -771,8 +851,13 @@ fn changed(node: &Node, what: &'static str) -> Refusal {
 }
 
 /// The file `node` in `parent`, read once: the descriptor's `fstat` and
-/// exactly its bytes.
-fn read_once(parent: &OwnedFd, node: &Node) -> Result<(Stat, Vec<u8>), Refusal> {
+/// exactly its bytes. `go_on` is asked, with the bytes read so far, before
+/// each read (review 1 F2).
+fn read_once(
+    parent: &OwnedFd,
+    node: &Node,
+    go_on: &dyn Fn(u64) -> Result<(), Refusal>,
+) -> Result<(Stat, Vec<u8>), Refusal> {
     use std::io::Read as _;
     let fd = rustix::fs::openat(parent, node.name(), FILE, Mode::empty()).map_err(|e| match e {
         rustix::io::Errno::LOOP => changed(node, "no longer the file listed"),
@@ -793,6 +878,7 @@ fn read_once(parent: &OwnedFd, node: &Node) -> Result<(Stat, Vec<u8>), Refusal> 
     let mut file = std::fs::File::from(fd);
     let mut filled = 0;
     while filled < size {
+        go_on(filled as u64)?;
         match file.read(&mut content[filled..]) {
             Ok(0) => return Err(changed(node, "it ended early")),
             Ok(n) => filled += n,
@@ -802,6 +888,7 @@ fn read_once(parent: &OwnedFd, node: &Node) -> Result<(Stat, Vec<u8>), Refusal> 
     }
     let mut extra = [0u8; 1];
     loop {
+        go_on(filled as u64)?;
         match file.read(&mut extra) {
             Ok(0) => break,
             Ok(_) => return Err(changed(node, "it grew")),

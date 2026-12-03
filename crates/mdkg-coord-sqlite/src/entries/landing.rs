@@ -52,7 +52,7 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 use super::gate::clean_closed_rounds;
-use super::rounds::{PROMOTED, Round, Starts, Witnesses, walks_to};
+use super::rounds::{PROMOTED, Round, Starts, Witnesses, present_rounds, walks_to};
 use super::{EntryError, Env, ReflogMoves};
 use crate::wave_receipt::Receipt;
 
@@ -1040,7 +1040,7 @@ impl Judge<'_> {
     /// holds is skipped: it can't hold a commit `first` lacks.
     fn others_hold(&mut self, c: &str, first: Option<&str>) -> Result<bool, EntryError> {
         if self.others.is_none() {
-            self.others = Some(other_clean_rounds(self.ledger, self.node_uuid)?);
+            self.others = Some(other_clean_rounds(self.ledger, self.node_uuid, self.env)?);
         }
         for r in self.others.iter().flatten() {
             if let Some(first) = first
@@ -1099,8 +1099,13 @@ impl Judge<'_> {
     }
 }
 
-/// Every other node's clean closed rounds, from the ledger's review rows.
-fn other_clean_rounds(ledger: &Connection, own: &str) -> Result<Vec<CleanCover>, EntryError> {
+/// Other nodes' clean closed rounds. A pruned base or head leaves no
+/// range to credit, so skip that witness before checking ancestry.
+fn other_clean_rounds(
+    ledger: &Connection,
+    own: &str,
+    env: &dyn Env,
+) -> Result<Vec<CleanCover>, EntryError> {
     let mut stmt = ledger.prepare(
         "SELECT DISTINCT node_uuid FROM entries
          WHERE kind = 'review' AND state = 'closed' AND lower(node_uuid) != lower(?1)
@@ -1111,12 +1116,12 @@ fn other_clean_rounds(ledger: &Connection, own: &str) -> Result<Vec<CleanCover>,
         .collect::<Result<_, _>>()?;
     let mut out = Vec::new();
     for uuid in uuids {
-        for (id, base, head) in clean_closed_rounds(ledger, &uuid)?.1 {
+        for round in present_rounds(clean_closed_rounds(ledger, &uuid)?, env)? {
             out.push(CleanCover {
                 uuid: uuid.clone(),
-                id,
-                base,
-                head,
+                id: round.id,
+                base: round.base,
+                head: round.head,
             });
         }
     }

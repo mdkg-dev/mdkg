@@ -1,8 +1,8 @@
 //! `xtask check --ci-env <dir> --receipt <file>`: the CI-like run of a
 //! receipted export (docs/design/xcheck.md §6.4-6.5, task-01a21113-30d6).
 //!
-//! Omni's wave exports a head into `<dir>` and writes its receipt; this
-//! verifies the receipt against this checkout's HEAD and the tree, commits
+//! The integration wave exports a head into `<dir>` and writes its receipt.
+//! This verifies the receipt against this checkout's HEAD and the tree, commits
 //! the bytes it hashed into a fresh repository in `<dir>` (mdkg-git, no git
 //! started), and only then runs `xtask check` there with a cleared
 //! environment: CI's, with only the variables docs/releasing.md lists.
@@ -28,12 +28,13 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use mdkg_api::export_receipt::{
-    self, Digested, FileId, Kind, Limits, Receipt, ReceiptError, Refusal,
+    self, Digested, FileId, Kind, Limits, NEVER, Receipt, ReceiptError, Refusal,
 };
 use mdkg_api::host::ProfileValue;
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags};
 
 use crate::check::Failure;
+use crate::env::{GIT_USER_EMAIL, GIT_USER_NAME, seed_git_config};
 use crate::machine::{Flags, Machine};
 
 /// The refusals' exit codes (xcheck.md §6.4).
@@ -69,10 +70,8 @@ pub mod exit {
 /// as `.git/mdkg/local.sock`) must fit macOS's 104 bytes.
 pub const MAX_DIR_BYTES: usize = 64;
 
-/// The fixed commit identity and the caches a fresh Cargo home links
+/// The caches a fresh Cargo home links
 /// (docs/releasing.md, "The CI-like local run").
-const NAME: &str = "mdkg CI";
-const EMAIL: &str = "ci@mdkg.invalid";
 const CARGO_CACHES: [&str; 5] = [
     "registry",
     "git",
@@ -113,7 +112,7 @@ pub fn run(root: &Path, args: &Args<'_>, env: Env<'_>) -> Result<(), Failure> {
     // 2. The child's environment, resolved and checked.
     let plan = Plan::resolve(args, env)?;
     // 3. The metadata pre-pass.
-    let tree = export_receipt::open(args.dir, &plan.limits, None).map_err(refused)?;
+    let tree = export_receipt::open(args.dir, &plan.limits, None, NEVER).map_err(refused)?;
     held_names(&tree)?;
     let root_fd = rustix::fs::openat(CWD, &plan.dir, FOLDER, Mode::empty())
         .map_err(|e| stop(exit::CHANGED, format!("{}: {e}", plan.dir.display())))?;
@@ -136,12 +135,15 @@ pub fn run(root: &Path, args: &Args<'_>, env: Env<'_>) -> Result<(), Failure> {
     })?;
     // 10. The final inventory: nothing but this run's .git has changed.
     same_root(&plan.dir, root_id)?;
-    let again = export_receipt::open(&plan.dir, &plan.limits, Some(own_git))
+    let again = export_receipt::open(&plan.dir, &plan.limits, Some(own_git), NEVER)
         .and_then(|tree| {
-            tree.digest_each(&mut |_| {
-                final_file();
-                Ok(())
-            })
+            tree.digest_each(
+                &mut |_| {
+                    final_file();
+                    Ok(())
+                },
+                NEVER,
+            )
         })
         .map_err(|e| {
             stop(
@@ -184,7 +186,7 @@ fn read_receipt(path: Option<&Path>) -> Result<Receipt, Failure> {
     let path = path.ok_or_else(|| {
         stop(
             exit::NO_RECEIPT,
-            "--ci-env needs --receipt <file>: the export's receipt from Omni's wave",
+            "--ci-env needs --receipt <file>: the export's wave receipt",
         )
     })?;
     let shown = path.display();
@@ -293,7 +295,8 @@ fn held_names(tree: &export_receipt::Tree) -> Result<(), Failure> {
 /// A walk's refusal as its exit code.
 fn refused(e: Refusal) -> Failure {
     let code = match &e {
-        Refusal::Budget(_) => exit::BUDGET,
+        // This run passes NEVER; a cancel would be a caller's limit.
+        Refusal::Budget(_) | Refusal::Cancelled { .. } => exit::BUDGET,
         Refusal::Changed { .. } => exit::CHANGED,
         Refusal::Visit { .. } => exit::WRITE,
         Refusal::Special { .. } | Refusal::NoFiles | Refusal::Io { .. } => exit::TREE,
@@ -352,12 +355,15 @@ fn export_commit(
     let paths: Vec<(Vec<u8>, Kind)> = tree.paths().map(|(p, k)| (p.to_vec(), k)).collect();
     let mut ignores: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let digested = tree
-        .digest_each(&mut |file| {
-            if file.path == b".gitignore" || file.path.ends_with(b"/.gitignore") {
-                ignores.push((file.path.to_vec(), file.bytes.to_vec()));
-            }
-            fresh.add(file.path, file.executable, file.bytes, file.stat)
-        })
+        .digest_each(
+            &mut |file| {
+                if file.path == b".gitignore" || file.path.ends_with(b"/.gitignore") {
+                    ignores.push((file.path.to_vec(), file.bytes.to_vec()));
+                }
+                fresh.add(file.path, file.executable, file.bytes, file.stat)
+            },
+            NEVER,
+        )
         .map_err(refused)?;
     if digested.hex != receipt.tree_digest() {
         return Err(stop(
@@ -390,8 +396,8 @@ fn export_commit(
         ));
     }
     let ident = mdkg_git::plumbing::Ident {
-        name: NAME.into(),
-        email: EMAIL.into(),
+        name: GIT_USER_NAME.into(),
+        email: GIT_USER_EMAIL.into(),
         offset_minutes: 0,
         reflog_seconds: None,
     };
@@ -694,14 +700,7 @@ impl Seed {
             base: base.to_owned(),
         };
         std::fs::create_dir(base.join("home"))?;
-        let config = format!(
-            "[user]\n\tname = {NAME}\n\temail = {EMAIL}\n\tuseConfigOnly = true\n[init]\n\tdefaultBranch = main\n"
-        );
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(base.join("home/.gitconfig"))
-            .and_then(|mut file| std::io::Write::write_all(&mut file, config.as_bytes()))?;
+        seed_git_config(&base.join("home/.gitconfig"))?;
         std::fs::create_dir(base.join("cargo"))?;
         if let Some(cargo_home) = cargo_home {
             for cache in CARGO_CACHES {
@@ -741,8 +740,7 @@ fn run_child(plan: &Plan) -> Result<(), Failure> {
         .current_dir(&plan.dir)
         .env_clear()
         .envs(&plan.env);
-    let status = child
-        .status()
+    let status = crate::check::status(child)
         .map_err(|e| stop(1, format!("the export's xtask check couldn't start: {e}")))?;
     let code = match (status.code(), status.signal()) {
         (Some(0), _) => {

@@ -22,7 +22,6 @@ use crate::place::is_store_scope;
 use crate::record::publish::Effects;
 use crate::store::{git_error, store_error};
 use crate::view::is_role_or_turn;
-use mdkg_format::time::rfc3339;
 
 /// `updated` never before `created` or the last `updated` (format 0.7,
 /// section 3.4): a new node's `created` is its UUID's time, which may run a
@@ -612,7 +611,7 @@ fn record_edits_checked_with(
             return Err(e);
         }
     }
-    if let Err(e) = write_contents(&contents).and_then(|()| fault("written")) {
+    if let Err(e) = write_contents(repo, &contents).and_then(|()| fault("written")) {
         undo(store, &taken, &snapshots, &all_created, true);
         return Err(e);
     }
@@ -1292,9 +1291,9 @@ pub fn held_elsewhere(qid: &str, h: &mdkg_coord::Lease, actor: &str) -> GraphErr
         mdkg_format::Diagnostic::error(
             Code::CoordLeaseHeld,
             format!(
-                "{} is held by another lease until {} ({})",
+                "{} is held by another lease {} ({})",
                 crate::records::display_ref(qid),
-                rfc3339(h.deadline),
+                blocking_lease_term(h),
                 h.id
             ),
         )
@@ -1334,7 +1333,13 @@ pub(crate) fn edited_content(
         content = frontmatter::set_field_with(&content, &edit.node.path, key, value, lex)
             .map_err(|e| GraphError::from_format(&e, &repo.root))?;
     }
-    apply_changes(&content, &edit.node.path, &edit.changes, lex)
+    let after = apply_changes(&content, &edit.node.path, &edit.changes, lex)?;
+    // Batch edits are rendered again under the writer's lock. Validate
+    // those final bytes too, without changing format or journal replay.
+    if lex == frontmatter::Lexical::Ascii && !edit.changes.is_empty() {
+        mdkg_graph::validate::check_task_write(&after, &edit.node.path)?;
+    }
+    Ok(after)
 }
 
 /// [`Edit::expect`]'s compare-and-swap: the node's bytes now (under the
@@ -1377,7 +1382,7 @@ fn changed_since_read(node: &IndexNode) -> GraphError {
 
 /// Writes each edit's frontmatter fields into its file.
 fn write_fields(repo: &Repo, edits: &[Edit]) -> Result<(), GraphError> {
-    write_contents(&edited_contents(repo, edits)?)
+    write_contents(repo, &edited_contents(repo, edits)?)
 }
 
 /// Each edited file's path (under the graph root), its name as the edit
@@ -1399,8 +1404,17 @@ fn edited_contents(
         .collect()
 }
 
-fn write_contents(contents: &[(std::path::PathBuf, String, String)]) -> Result<(), GraphError> {
+fn write_contents(
+    repo: &Repo,
+    contents: &[(std::path::PathBuf, String, String)],
+) -> Result<(), GraphError> {
     for (path, rel, content) in contents {
+        if repo.store_scope(rel).is_some() {
+            let previous = std::fs::read(path).map_err(|e| {
+                GraphError::failure(Code::IoReadFailed, format!("can't read {rel}: {e}"))
+            })?;
+            crate::validate::retire_local_task(repo, path, &previous, content.as_bytes())?;
+        }
         atomic_write(path, content.as_bytes()).map_err(|e| {
             GraphError::failure(Code::IoWriteFailed, format!("can't write {rel}: {e}"))
         })?;
@@ -1464,6 +1478,15 @@ fn journal_edits(
 /// new one, never a partial one; then the folder is synced, so the rename
 /// itself survives a power loss.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_with_sync(path, bytes, |dir| mdkg_format::fs::sync_dir_on_unix(dir))
+}
+
+/// Replace a file whole and run the caller's directory barrier after the rename.
+pub(crate) fn atomic_write_with_sync(
+    path: &Path,
+    bytes: &[u8],
+    sync: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write as _;
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path
@@ -1491,9 +1514,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             std::fs::set_permissions(&tmp, p.clone())?;
         }
         std::fs::rename(&tmp, path)?;
-        #[cfg(unix)]
-        mdkg_format::fs::sync_dir(dir)?;
-        Ok(())
+        sync(dir)
     })();
     if result.is_err() {
         std::fs::remove_file(&tmp).ok();

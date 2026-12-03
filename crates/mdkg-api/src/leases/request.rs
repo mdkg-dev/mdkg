@@ -1,10 +1,13 @@
 //! Ask the holders blocking a node or path, preserving partial mail results.
 
 use super::inputs::Inputs;
-use super::model::{ClaimOptions, LeaseRecord, is_path_lease, lease_record_in};
+use super::model::{
+    ClaimOptions, LeaseRecord, blocking_lease_term, is_path_lease, lease_record_in,
+};
 use super::paths::{Changes, clean_in_every_worktree, path_state};
 use super::repo::is_named_scope;
 use crate::store::store_error;
+use crate::view::is_role_or_turn;
 use crate::{Call, GraphRef, Report};
 use mdkg_coord::{Lease, LeaseId};
 use mdkg_format::program::BIN;
@@ -109,8 +112,12 @@ pub(crate) fn lease_request_report(
         )
         .with_hint("say what you need it for, so its holder can decide"));
     }
-    let plan = super::claim::plan(root, inputs, target, opts, notices)?;
-    if is_named_scope(&plan.scope) {
+    // A request isn't a claim: a node whose body is still the task
+    // template reaches its holders, held or done (LEASEREQ-TEMPLATE).
+    let (plan, template_body) = super::claim::resolve(root, inputs, target, opts, notices)?;
+    // A store node's `node:` scope is a name too, but it holds a node
+    // someone may need released: only a role or a turn is refused.
+    if is_role_or_turn(&plan.scope) {
         return Err(GraphError::usage(
             Code::UsageInvalidArguments,
             "a lease request takes a node or a path, not a role or a turn",
@@ -137,11 +144,19 @@ pub(crate) fn lease_request_report(
         }
     }
     if blocking.is_empty() {
+        // Nobody to ask, so a claim would be next: say what it refuses.
+        let hint = if template_body {
+            "replace the placeholders from the bundled task template first: \
+             a claim refuses them"
+                .to_string()
+        } else {
+            format!("claim it: `{BIN} claim {}`", plan.target)
+        };
         return Err(GraphError::not_found(
             Code::CoordNoLease,
             format!("no one else's lease is in the way of {}", plan.label),
         )
-        .with_hint(format!("claim it: `{BIN} claim {}`", plan.target)));
+        .with_hint(hint));
     }
     let mut diagnostics = Vec::new();
     let copy = match reports_to(&plan.repo, &requester) {
@@ -260,13 +275,13 @@ pub(crate) fn lease_request_report(
             {
                 "kind": "text",
                 "text": format!(
-                    "Lease request: another actor needs {}, which your lease {} holds until {}. \
+                    "Lease request: another actor needs {}, which your lease {} holds {}. \
                      The data part says who and why. {ask} \
                      Once you've committed your work there and left nothing \
                      uncommitted, the next request releases it for you.",
                     crate::shown::shown(l.scope.as_str()),
                     l.id,
-                    record.until
+                    blocking_lease_term(l)
                 ),
             },
             {

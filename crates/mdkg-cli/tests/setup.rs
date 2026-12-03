@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 use serde_json::Value;
 
 mod common;
+use common::test_git;
 
 const BIN: &str = env!("CARGO_BIN_EXE_mdkg");
 
@@ -15,13 +16,7 @@ fn temp(name: &str, git: bool) -> PathBuf {
     let dir = common::temp::dir(&format!("mdkg-setup-{name}"));
     let dir = std::fs::canonicalize(&dir).expect("canonical");
     if git {
-        let ok = Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&dir)
-            .status()
-            .expect("git init")
-            .success();
-        assert!(ok);
+        test_git::init(&dir, "main");
     }
     dir
 }
@@ -565,7 +560,8 @@ fn graph_reads_answer_outside_git_and_coordination_refuses() {
         dir.join(".mdkg/work/fix-login.md"),
         format!(
             "---\nid: {id}\ntype: task\ntitle: Fix login\nstatus: todo\npriority: 2\n\
-             created: 2024-06-09T00:00:00.000Z\nupdated: 2024-06-09T00:00:00.000Z\n---\nBody.\n"
+             created: 2024-06-09T00:00:00.000Z\nupdated: 2024-06-09T00:00:00.000Z\n---\n{}",
+            common::ACTIVE_TASK_BODY
         ),
     )
     .expect("node");
@@ -969,13 +965,7 @@ fn init_new_validate_local_work_keeps_the_task_out_of_the_checkout() {
 #[test]
 fn new_labels_local_work_under_a_separate_git_dir_in_the_checkout() {
     let dir = temp("separate-git-dir", false);
-    let ok = Command::new("git")
-        .args(["init", "-q", "--separate-git-dir", "repository-data"])
-        .current_dir(&dir)
-        .status()
-        .expect("git init")
-        .success();
-    assert!(ok);
+    test_git::init_with(&dir, "main", &["--separate-git-dir", "repository-data"]);
     json(&dir, &["init", "--work", "local", "--json"]);
     std::fs::write(dir.join(".gitignore"), "/repository-data\n").expect("ignore");
     commit_all(&dir);
@@ -1294,7 +1284,7 @@ fn check_of<'a>(v: &'a Value, name: &str) -> &'a Value {
 /// beside that workspace's dedicated graph folder (#14632).
 fn nested_graph_shape(private_source: bool) -> PathBuf {
     let dir = temp("nested-graph-shape", false);
-    git(&dir, &["init", "-q", "-b", "trunk"]);
+    test_git::init(&dir, "trunk");
     let (code, v) = json(&dir, &["init", "--graph-only", "--json"]);
     assert_eq!(code, 0, "{v}");
     let mut cfg = config(&dir);
@@ -1492,10 +1482,7 @@ fn personal_doctor_warns_when_a_full_shape_passes_the_walk_budget() {
     };
     // A person approves the graph remote and syncs first (0.7.2 graph
     // sync), so its own row is no warning.
-    git(
-        &dir,
-        &["init", "-q", "--bare", remote.to_str().expect("path")],
-    );
+    test_git::init_with(&remote, "main", &["--bare"]);
     let (code, approved) = doctor(&["graph", "remote", "approve", "--json"]);
     assert_eq!(code, 0, "{approved}");
     let (code, synced) = doctor(&["graph", "sync", "--json"]);
@@ -1667,7 +1654,7 @@ fn unclassifiable_nested_paths_refuse_setup_and_fail_doctor() {
 #[test]
 fn an_unborn_main_is_named_with_the_commit_that_makes_it() {
     let dir = temp("unborn", false);
-    git(&dir, &["init", "-q", "-b", "main"]);
+    test_git::init(&dir, "main");
     let (code, v) = json(&dir, &["init", "--graph-only", "--json"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(codes(&v), ["io.git_failed"], "{v}");
@@ -1687,17 +1674,14 @@ fn an_unborn_main_is_named_with_the_commit_that_makes_it() {
     git(&dir, &["commit", "-q", "-m", "Start the graph"]);
     let (_, v) = json(&dir, &["doctor", "--json"]);
     assert_eq!(status_of(&v, "main"), "ok", "{v}");
-    let (code, v) = json(
-        &dir,
-        &["new", "task", "First task", "--status", "todo", "--json"],
-    );
+    let (code, v) = json(&dir, &["new", "task", "First task", "--json"]);
     assert_eq!(code, 0, "{v}");
 }
 
 #[test]
 fn a_repository_on_master_is_told_to_name_its_main_branch() {
     let dir = temp("on-master", false);
-    git(&dir, &["init", "-q", "-b", "master"]);
+    test_git::init(&dir, "master");
     std::fs::write(dir.join("README.md"), "x\n").expect("write");
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-q", "-m", "first"]);
@@ -1754,18 +1738,7 @@ fn repair_then_new(dir: &Path, env: &[(&str, &str)]) {
         sh.env(k, val);
     }
     assert!(sh.status().expect("sh").success(), "{steps:?}");
-    let (code, v) = json_env(
-        dir,
-        env,
-        &[
-            "new",
-            "task",
-            "After the repair",
-            "--status",
-            "todo",
-            "--json",
-        ],
-    );
+    let (code, v) = json_env(dir, env, &["new", "task", "After the repair", "--json"]);
     assert_eq!(code, 0, "{steps:?}: {v}");
 }
 
@@ -1773,19 +1746,19 @@ fn repair_then_new(dir: &Path, env: &[(&str, &str)]) {
 fn the_suggested_repair_makes_new_work() {
     // An override naming the checked-out branch, which has no commit yet.
     let dir = temp("repair-override", false);
-    git(&dir, &["init", "-q", "-b", "main"]);
+    test_git::init(&dir, "main");
     repair_then_new(&dir, &[("MDKG_MAIN_REF", "main")]);
     // An inherited GIT_DIR, which the user's own git would follow.
     let dir = temp("repair-gitdir", false);
-    git(&dir, &["init", "-q", "-b", "main"]);
+    test_git::init(&dir, "main");
     repair_then_new(&dir, &[("GIT_DIR", "/nonexistent")]);
     // And an inherited object folder.
     let dir = temp("repair-objects", false);
-    git(&dir, &["init", "-q", "-b", "main"]);
+    test_git::init(&dir, "main");
     repair_then_new(&dir, &[("GIT_OBJECT_DIRECTORY", "/nonexistent")]);
     // Unborn on master.
     let dir = temp("repair-master", false);
-    git(&dir, &["init", "-q", "-b", "master"]);
+    test_git::init(&dir, "master");
     repair_then_new(&dir, &[]);
 }
 
@@ -1793,7 +1766,7 @@ fn the_suggested_repair_makes_new_work() {
 fn the_main_branch_fix_covers_each_way_it_can_be_missing() {
     // Unborn on master: name it as main, then make the first commit.
     let dir = temp("unborn-master", false);
-    git(&dir, &["init", "-q", "-b", "master"]);
+    test_git::init(&dir, "master");
     let (_, v) = json(&dir, &["init", "--graph-only", "--json"]);
     assert_eq!(
         v["data"]["next"][0], "git config mdkg.mainRef master",
@@ -1821,7 +1794,7 @@ fn the_main_branch_fix_covers_each_way_it_can_be_missing() {
     );
     // A branch name a shell would read is quoted in the command.
     let odd = temp("odd-branch", false);
-    git(&odd, &["init", "-q", "-b", "rel$x`y`"]);
+    test_git::init(&odd, "rel$x`y`");
     std::fs::write(odd.join("README.md"), "x\n").expect("write");
     git(&odd, &["add", "-A"]);
     git(&odd, &["commit", "-q", "-m", "first"]);
@@ -1896,7 +1869,7 @@ fn doctor_checks_the_agents_instructions_are_this_builds() {
     assert_eq!(status_of(&v, "agents"), "ok", "{v}");
     assert!(v.to_string().contains("own changes"), "{v}");
     // Whitespace the frontmatter parser takes is the same version.
-    let spaced = shipped.replace("version: 0.7.5", "version :  0.7.5");
+    let spaced = shipped.replace("version: 0.7.6", "version :  0.7.6");
     assert_ne!(
         spaced, shipped,
         "the whitespace fixture must change the skill"
@@ -1905,7 +1878,7 @@ fn doctor_checks_the_agents_instructions_are_this_builds() {
     let (_, v) = json(&dir, &["doctor", "--json"]);
     assert_eq!(status_of(&v, "agents"), "ok", "{v}");
     // Another build's skill: bring in this build's.
-    let older = shipped.replace("version: 0.7.5", "version: 0.6.9");
+    let older = shipped.replace("version: 0.7.6", "version: 0.6.9");
     assert_ne!(older, shipped, "the version fixture must change the skill");
     std::fs::write(&skill, older).expect("write");
     let (_, v) = json(&dir, &["doctor", "--json"]);
@@ -2437,11 +2410,30 @@ impl ReadOnly {
 
 impl Drop for ReadOnly {
     fn drop(&mut self) {
-        let _ = Command::new("chmod")
+        let restored = Command::new("chmod")
             .args(["-R", "u+w"])
             .arg(&self.0)
-            .status();
+            .status()
+            .and_then(|status| {
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::other(format!("chmod exited with {status}")))
+                }
+            });
+        common::temp::report_teardown(&self.0, restored);
     }
+}
+
+#[test]
+fn permission_restore_failure_names_the_fixture() {
+    let dir = common::temp::dir("mdkg-test-permissions");
+    let missing = dir.join("missing");
+    let result = std::panic::catch_unwind(|| drop(ReadOnly(missing.clone())));
+    dir.cleanup();
+    let error = result.expect_err("chmod must report its failed exit");
+    let message = error.downcast_ref::<String>().unwrap();
+    assert!(message.contains(missing.to_str().unwrap()), "{message}");
 }
 
 /// A sandboxed agent's worktree can write its own files but not the shared

@@ -26,7 +26,7 @@ impl Repo {
         ));
         std::fs::create_dir_all(root.join(".mdkg/design")).expect("mkdir");
         let repo = Self(root);
-        repo.git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo.0, "main");
         repo.git(&["config", "user.name", "Refwrite Test"]);
         repo.git(&["config", "user.email", "refwrite@example.invalid"]);
         repo.git(&["config", "commit.gpgsign", "false"]);

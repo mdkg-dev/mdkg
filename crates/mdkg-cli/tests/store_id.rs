@@ -8,16 +8,16 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -71,8 +71,9 @@ fn mdkg(root: &Path, home: &Path, args: &[&str]) -> Value {
 
 #[test]
 fn status_and_config_show_name_the_store_as_anchor_does() {
-    let dir = fs::canonicalize(common::temp::dir("mdkg-cli-store-id")).expect("canonical");
-    let scratch = Scratch(dir.clone());
+    let dir = common::temp::dir("mdkg-cli-store-id").canonical();
+    let scratch = Scratch(dir);
+    let dir = &scratch.0;
     let home = dir.join("home");
     fs::create_dir_all(&home).expect("home");
     let repo = dir.join("repo");
@@ -81,7 +82,7 @@ fn status_and_config_show_name_the_store_as_anchor_does() {
     copy_tree(&conformance.join("base"), &repo);
     copy_tree(&conformance.join("cases/g01-valid-basic"), &repo);
     fs::remove_file(repo.join("commands")).ok();
-    git(&repo, &home, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     git(&repo, &home, &["add", "."]);
     git(&repo, &home, &["commit", "-q", "-m", "init"]);
     // No store yet: null, and reading it creates none.

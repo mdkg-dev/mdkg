@@ -78,9 +78,9 @@ chooses checkout mode or ref mode. Lay the checkouts out like this:
 
 - **Checkout mode:** run `mdkg agents up` from the graph worktree, which no
   worker uses. After committing the graph, run `mdkg install` from the main
-  checkout to create `.worktrees/graph` on `mdkg-graph`, then launch with
+  checkout to create `.worktrees/graph` on `mdkg-sync` for a new graph, then launch with
   `mdkg --root .worktrees/graph agents up`. It refuses a checkout of main,
-  which changes only through a reviewed merge: merge `mdkg-graph` into
+  which changes only through a reviewed merge: merge the graph branch into
   main through a pull request when you choose. Before the initial graph
   commit, install defers making the graph checkout; an absent configured
   main branch also defers it and gives guidance.
@@ -129,6 +129,9 @@ chooses checkout mode or ref mode. Lay the checkouts out like this:
   (`install.unmergeable`) until that rule is removed.
 - Never put a worktree inside a worker's worktree.
 - Reviewers can't write, so they may share any checkout.
+
+Existing `refs/heads/mdkg-graph` graphs and configured `mdkg.graph.ref`
+values remain supported indefinitely.
 
 ### The graph checkout
 
@@ -806,7 +809,7 @@ runs. The turn knows the note by the message id use-key records for it
 actor, that note is set aside unseen. Any other note, whatever it says,
 is ordinary mail.
 
-**A stated residual** (the rule for person actions, 2026-10-29): a
+**A stated residual** for person actions: a
 person's action is refused inside any launcher turn; forging one from
 outside a turn is a stated residual until mdkg can prove a person is
 present. Agents run unsandboxed as your OS user, so an agent outside any
@@ -977,6 +980,24 @@ shared graph checkout the block is left alone. Each line shows its
 lifetime, so a line past its date is visibly stale until the next pin or
 unpin rewrites the block; `doctor` warns about an expired pin and about a
 block that isn't the render.
+
+`mdkg context render` (also the `context_render` MCP tool) writes the
+block from the committed pins on demand, projection on or off, into the
+AGENTS.md in the graph's own folder (a graph nested in a project's
+folder never touches the project's), and only between the
+`mdkg:context:start` and `mdkg:context:end` markers it already has: put
+them, each on its own line, where the session context goes. The markers
+are checked even with no `context.session`, which renders nothing. It
+reads in-process, starts no process, and takes its lock only to write.
+An expired pin is left out and reported (`context.expired_pin`). It
+refuses, writing nothing, when
+the file has no markers (`context.no_block`), when the block is broken or
+the rewrite would change any byte outside the markers (`context.bad_block`),
+when a pinned id no longer resolves to a committed node
+(`context.stale_pin`, naming it), and in the shared graph checkout.
+`context render --check` writes nothing and exits 2
+(`context.block_differs`) when the block isn't what the render would
+write.
 
 ## Inspecting configuration
 
@@ -1160,10 +1181,11 @@ mdkg --read-only msg thread <id> --json
   writer committing at the same time never waits on the read, and each
   read sees whole commits.
 - A store no process holds has no side files (the last one to close it
-  removes them), and SQLite can't read it without creating them. The read
-  is refused with `store.read_would_create` (exit 1) and nothing is read
-  or created: run it while mdkg is running in the repository, or without
-  `--read-only`. If the last holder closes the store between the check and
+  removes them), and SQLite can't read it without creating them. The read reports
+  `store.read_idle_wal` and returns no coordinator snapshot. A wait keeps
+  its cursor. Commands that require coordinator state exit 1. If just one
+  side file is missing, the read reports `store.read_would_create`. If the
+  last holder closes the store between the check and
   the open, the read goes on, leaves the new side files in place and
   reports each as a `store.side_file_created` warning.
 - `show`, `list` and `search` are reports: on a store they
@@ -1772,7 +1794,7 @@ when no such process is running.
 ### Re-attaching: `agents status --json`
 
 A client that restarts finds its agents still running and picks their
-streams back up from `agents status --json` (API v1 A18). It gives the
+streams back up from `agents status --json`. It gives the
 event stream's head, `event_cursor`, read with the snapshot, and for
 each agent:
 
@@ -1807,8 +1829,8 @@ Behind those fields, from 0.7.1 each admitted turn attempt gets a turn
 id, a number from the agent's turn index (one more than the highest it
 holds, so a retry never reuses one) and an output journal of its own,
 written in a fixed order: the index's start line, the journal with
-`turn.started`, the D6 admission, `harness.starting` just before the
-spawn; after the harness, `turn.ended`, the receipt, D6 completion and
+`turn.started`, the admission record, `harness.starting` just before the
+spawn; after the harness, `turn.ended`, the receipt, the completion record and
 the index's end line. A turn's state is read from that evidence, never
 from a missing line: ended once any terminal record exists (the receipt,
 the end line or the journal's `turn.ended`), running while the launcher
@@ -2073,6 +2095,14 @@ The built-in rules, and who they apply to:
 | `git.graph_ref` | `git.reference-transaction` | agents; people | refuses an agent's direct update of the graph ref (mdkg's own writes run git with hooks off); warns a person |
 | `secret.scan` | `tool.before` (a git commit or push), `git.pre-commit`, `git.pre-push` | everyone | refuses a credential-shaped string in what's committed or pushed, naming the commit and path but never the match, and refuses when the scan can't run. It uses the mail filter's detector, and reads every file as text, binary ones included. A file larger than 16 MiB isn't scanned: it passes with a warning that names it |
 
+These examples assume a ref-mode repository with the relevant hooks routed.
+
+- `git.graph_path` refuses an agent's `git commit -qm note` on a code
+  branch when a new graph-owned file such as `.mdkg/work/hook-note.md` is
+  staged.
+- `git.graph_ref` refuses an agent's `git update-ref refs/heads/mdkg-sync HEAD`
+  when `refs/heads/mdkg-sync` is the configured graph ref.
+
 Every rule is on by default, and the lease rules stay silent where the
 session has no mdkg actor's leases to check. The Claude and Codex
 projections call the alias commands, which route through the same
@@ -2102,7 +2132,7 @@ skipping it silently. The [doctor fixture](../crates/mdkg-cli/tests/hook.rs)
 checks the list.
 
 **Actors.** A harness hook's actor is an agent. git's hooks see people
-too, and decide by the worktree first (orchestrator, 2026-10-29): a
+too, and decide by the worktree first: a
 worktree that maps to an agent (a lane's own, or one the launcher saved)
 is that agent whatever the shell's environment says, so `env -i`, `env
 -C`, `builtin cd` or a `git` function can't make its push a person's,

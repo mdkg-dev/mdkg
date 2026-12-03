@@ -10,27 +10,23 @@ use std::process::Command;
 use serde_json::Value;
 
 mod common;
+#[path = "graph_setups/default_branch.rs"]
+mod default_branch;
 
-const GRAPH: &str = "refs/heads/mdkg-graph";
+const GRAPH: &str = "refs/heads/mdkg-sync";
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // The graph cache is read-only by design.
-        Command::new("chmod")
-            .args(["-R", "u+w"])
-            .arg(&self.0)
-            .status()
-            .ok();
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 impl Scratch {
     fn new() -> Self {
         let dir = common::temp::dir("mdkg-graph-setups");
-        let dir = fs::canonicalize(dir).expect("canonical");
+        let dir = dir.canonical();
         fs::create_dir_all(dir.join("home")).expect("home");
         fs::create_dir_all(dir.join("repo")).expect("repo");
         Self(dir)
@@ -109,7 +105,7 @@ impl Scratch {
     /// A repository on `branch` with one code commit and its own identity
     /// for commits, built in `dir`.
     fn build_code(&self, dir: &Path, branch: &str) {
-        self.git_in(dir, &["init", "-q", "-b", branch]);
+        common::test_git::init(dir, branch);
         self.git_in(dir, &["config", "user.name", "Graph Test"]);
         self.git_in(dir, &["config", "user.email", "graph@example.invalid"]);
         fs::write(dir.join("code.rs"), "fn main() {}\n").expect("code");
@@ -195,7 +191,17 @@ fn ref_mode_keeps_local_work_beside_the_coordinator() {
     let s = Scratch::new();
     s.ref_mode("main");
     let tip = s.git(&["rev-parse", GRAPH]);
-    let (code, made) = s.mdkg(&["new", "task", "Local", "work", "--status", "todo", "--json"]);
+    let (code, made) = s.mdkg(&[
+        "new",
+        "task",
+        "Local",
+        "work",
+        "--status",
+        "todo",
+        "--body-file",
+        common::ACTIVE_TASK_FILE,
+        "--json",
+    ]);
     assert_eq!(code, 0, "{made}");
     let path = made["data"]["node"]["path"].as_str().expect("path");
     let common = PathBuf::from(s.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]));
@@ -333,7 +339,7 @@ fn a_remote_ref_on_a_slashed_code_branch_is_protected() {
     let s = Scratch::new();
     s.ref_mode("main");
     let bare = s.0.join("graph.git");
-    s.git(&["init", "-q", "--bare", &bare.to_string_lossy()]);
+    common::test_git::init_with(&bare, "main", &["--bare"]);
     s.git(&["remote", "add", "origin", &bare.to_string_lossy()]);
     s.git(&["config", "mdkg.graph.remote", "origin"]);
     s.git(&["config", "mdkg.graph.remoteRef", "refs/heads/release/1.0"]);
@@ -356,7 +362,7 @@ fn a_remote_ref_differing_only_in_case_is_protected() {
     let s = Scratch::new();
     s.ref_mode("main");
     let bare = s.0.join("graph.git");
-    s.git(&["init", "-q", "--bare", &bare.to_string_lossy()]);
+    common::test_git::init_with(&bare, "main", &["--bare"]);
     s.git(&["remote", "add", "origin", &bare.to_string_lossy()]);
     s.git(&["config", "mdkg.graph.remote", "origin"]);
     s.git(&["config", "mdkg.graph.remoteRef", "refs/heads/Main"]);
@@ -553,10 +559,10 @@ fn personal_setup_adopts_a_cloned_graph_ref() {
     assert_eq!(get("mdkg.follow.fetch"), "on");
     assert_eq!(get("mdkg.graph.publishDesign"), "on");
     assert_eq!(get("mdkg.mainRef"), "refs/remotes/origin/trunk");
-    assert!(notes(&v).contains("approves"), "{v}");
     assert!(
-        !notes(&v).contains("remote approve"),
-        "never a missing command: {v}"
+        notes(&v)
+            .contains("a person must approve this destination with `mdkg graph remote approve`"),
+        "{v}"
     );
     assert!(
         !clone.join(".git/mdkg/graph/remote.json").exists(),
@@ -575,7 +581,7 @@ fn professional_setup_guards_the_company_remote() {
     let company = s.0.join("company.git");
     let mine = s.0.join("mine.git");
     for bare in [&company, &mine] {
-        s.git_in(&s.0, &["init", "-q", "--bare", &bare.to_string_lossy()]);
+        common::test_git::init_with(bare, "main", &["--bare"]);
     }
     s.git(&["remote", "add", "origin", &company.to_string_lossy()]);
     let (code, v) = s.mdkg(&["install", "--setup", "professional", "--json"]);
@@ -602,6 +608,11 @@ fn professional_setup_guards_the_company_remote() {
         "--json",
     ]);
     assert_eq!(code, 0, "{v}");
+    assert!(
+        notes(&v)
+            .contains("a person must approve this destination with `mdkg graph remote approve`"),
+        "{v}"
+    );
     assert_eq!(s.config("mdkg.graph.remote").as_deref(), Some("mine"));
     assert_eq!(s.config("mdkg.follow.fetch").as_deref(), Some("off"));
     assert_eq!(s.config("mdkg.graph.publishDesign").as_deref(), Some("off"));
@@ -612,10 +623,33 @@ fn professional_setup_guards_the_company_remote() {
     }
 }
 
+#[test]
+fn professional_init_names_the_remote_approval_command() {
+    let s = Scratch::new();
+    s.code("main");
+    let mine = s.0.join("mine.git");
+    common::test_git::init_with(&mine, "main", &["--bare"]);
+    s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
+    let out = s
+        .isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(s.repo())
+        .args(["init", "--setup", "professional", "--graph-remote", "mine"])
+        .output()
+        .expect("mdkg runs");
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).expect("utf-8");
+    assert!(
+        text.contains("a person must approve this destination with `mdkg graph remote approve`"),
+        "{text}"
+    );
+    assert!(!s.repo().join(".git/mdkg/graph/remote.json").exists());
+    assert_eq!(s.git_in(&mine, &["for-each-ref"]), "");
+}
+
 /// Rollback (Terra #6198 major 18): `--checkout-mode` unsets
 /// `mdkg.graph.ref` and keeps the graph ref.
 /// Claude-4 #13116, major 1: the clone's own `mdkg.graph.ref` is the one
-/// kept and checked, never a leftover `mdkg-graph`.
+/// kept and checked, never a leftover `mdkg-sync`.
 #[test]
 fn a_setup_keeps_a_custom_named_graph_ref() {
     let s = Scratch::new();
@@ -712,7 +746,7 @@ fn checkout_mode_rolls_a_clone_back() {
     );
 }
 
-/// Omni's ask (#12874): the store check carries its schema versions and
+/// The store check carries its schema versions and
 /// whether this build would upgrade it, as fields, not only in the label.
 #[test]
 fn doctor_reports_the_store_schema_as_fields() {
@@ -994,7 +1028,7 @@ fn professional_projections_leave_links_and_case_aliases_alone() {
     s.git(&["commit", "-q", "-m", "company file"]);
     std::os::unix::fs::symlink("company.json", s.repo().join(".mcp.json")).expect("link");
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -1045,7 +1079,7 @@ fn professional_hooks_never_write_the_shared_settings_through_a_link() {
     )
     .expect("link");
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -1234,7 +1268,7 @@ fn professional_projections_leave_paths_under_a_linked_folder_alone() {
     s.git(&["commit", "-q", "-m", "company config"]);
     std::os::unix::fs::symlink("company", s.repo().join(".codex")).expect("link");
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -1264,7 +1298,7 @@ fn professional_projections_touch_no_tracked_file() {
     s.git(&["add", ".mcp.json", "AGENTS.md"]);
     s.git(&["commit", "-q", "-m", "company files"]);
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -1321,7 +1355,7 @@ fn a_failed_professional_write_leaves_no_exclusion() {
     let s = Scratch::new();
     s.checkout_graph("main");
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -1390,7 +1424,7 @@ fn professional_hook_files_go_in_info_exclude() {
     let s = Scratch::new();
     s.checkout_graph("main");
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -1594,7 +1628,7 @@ fn professional_projections_leave_a_unicode_alias_of_a_tracked_file_alone() {
     s.git(&["add", ".mdkg", ".claude"]);
     s.git(&["commit", "-q", "-m", "skill and team file"]);
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -1666,7 +1700,7 @@ fn a_professional_hook_file_a_negation_re_includes_is_named() {
     s.git(&["add", ".gitignore"]);
     s.git(&["commit", "-q", "-m", "negation"]);
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -1759,7 +1793,7 @@ fn professional_projections_never_remove_a_folder_in_their_way() {
     s.git(&["add", ".mdkg"]);
     s.git(&["commit", "-q", "-m", "skill"]);
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -1958,7 +1992,7 @@ fn a_refused_enable_publishes_nothing() {
     s.git(&["add", ".gitignore"]);
     s.git(&["commit", "-q", "-m", "negation"]);
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -1992,7 +2026,7 @@ fn a_refused_sync_publishes_nothing_in_local_and_personal() {
         let s = Scratch::new();
         s.checkout_graph("main");
         let origin = s.0.join("origin.git");
-        s.git_in(&s.0, &["init", "-q", "--bare", &origin.to_string_lossy()]);
+        common::test_git::init_with(&origin, "main", &["--bare"]);
         s.git(&["remote", "add", "origin", &origin.to_string_lossy()]);
         let (code, v) = s.mdkg(&["install", "--setup", setup, "--json"]);
         assert_eq!(code, 0, "{setup}: {v}");
@@ -2024,7 +2058,7 @@ fn a_first_hooks_enable_with_an_unmergeable_target_publishes_nothing() {
         let s = Scratch::new();
         s.checkout_graph("main");
         let origin = s.0.join("origin.git");
-        s.git_in(&s.0, &["init", "-q", "--bare", &origin.to_string_lossy()]);
+        common::test_git::init_with(&origin, "main", &["--bare"]);
         s.git(&["remote", "add", "origin", &origin.to_string_lossy()]);
         let (code, v) = s.mdkg(&["install", "--setup", setup, "--json"]);
         assert_eq!(code, 0, "{setup}: {v}");
@@ -2263,7 +2297,7 @@ fn installed_hooks_refuse_before_graph_refresh(harness: &str, dry: bool) {
         assert_eq!(code, 0, "{v}");
         git(&graph, &["add", ".mdkg", ".gitignore"]);
         git(&graph, &["commit", "-qm", "install hook"]);
-        git(&s.repo(), &["merge", "--ff-only", "mdkg-graph"]);
+        git(&s.repo(), &["merge", "--ff-only", "mdkg-sync"]);
         if let Some(target) = target {
             // Remove only the declared projection and ignored file: the
             // install record remains an opt-in, without --disable.
@@ -2273,7 +2307,7 @@ fn installed_hooks_refuse_before_graph_refresh(harness: &str, dry: bool) {
             config["projections"] = serde_json::json!([]);
             fs::write(path, serde_json::to_vec(&config).expect("json")).expect("omit hook");
             git(&graph, &["commit", "-qam", "omit hook without disabling"]);
-            git(&s.repo(), &["merge", "--ff-only", "mdkg-graph"]);
+            git(&s.repo(), &["merge", "--ff-only", "mdkg-sync"]);
             fs::remove_file(graph.join(target)).expect("remove ignored hook");
         }
         let path = s.repo().join(".mdkg/config.json");
@@ -2391,7 +2425,7 @@ fn initial_ignore_negation_refuses_before_publication(professional: bool, dry: b
     s.checkout_graph("main");
     let (setup, target, enable) = if professional {
         let mine = s.0.join("mine.git");
-        s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+        common::test_git::init_with(&mine, "main", &["--bare"]);
         s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
         ("professional", ".mcp.json", "mcp:claude")
     } else {
@@ -2996,7 +3030,7 @@ fn tracked_malformed_pending_hooks_refuse_before_professional_publication() {
     let s = Scratch::new();
     s.checkout_graph("main");
     let remote = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &remote.to_string_lossy()]);
+    common::test_git::init_with(&remote, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &remote.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -3203,7 +3237,7 @@ fn a_professional_hook_file_under_a_linked_folder_is_left_alone() {
     s.git(&["commit", "-q", "-m", "company config"]);
     std::os::unix::fs::symlink("company", s.repo().join(".codex")).expect("link");
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -3248,7 +3282,7 @@ fn professional_and_personal_need_no_code_base() {
     let s = Scratch::new();
     s.checkout_graph("trunk");
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -3472,7 +3506,7 @@ fn a_primary_repository_at_a_graph_slot_path_is_not_a_view() {
     let s = Scratch::new();
     let top = s.repo().join(".worktrees/graph");
     fs::create_dir_all(&top).expect("dir");
-    s.git_in(&top, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&top, "main");
     s.git_in(&top, &["config", "user.name", "Graph Test"]);
     s.git_in(&top, &["config", "user.email", "graph@example.invalid"]);
     s.git_in(&top, &["config", "mdkg.graph.ref", GRAPH]);
@@ -3687,13 +3721,13 @@ fn moved(s: &Scratch) {
 }
 
 /// #16207: a short `mdkg.graph.ref` is the branch the reader names
-/// (`refs/heads/mdkg-graph`): rollback after the view was removed
+/// (`refs/heads/mdkg-sync`): rollback after the view was removed
 /// registers the replacement, and a dry run names it first.
 #[test]
 fn rollback_with_a_short_ref_name_registers_the_replacement() {
     let s = Scratch::new();
     moved(&s);
-    s.git(&["config", "mdkg.graph.ref", "mdkg-graph"]);
+    s.git(&["config", "mdkg.graph.ref", "mdkg-sync"]);
     s.git(&["worktree", "remove", "--force", ".worktrees/graph"]);
     let (code, v) = s.mdkg(&["install", "--checkout-mode", "--dry-run", "--json"]);
     assert_eq!(code, 0, "{v}");
@@ -3763,11 +3797,11 @@ impl Scratch {
         self.to_custom(custom)
     }
 
-    /// Renames a ref-mode clone's graph ref (mdkg-graph) to `custom`,
+    /// Renames a ref-mode clone's graph ref (mdkg-sync) to `custom`,
     /// records included, and writes one task through it. Returns the tip.
     fn to_custom(&self, custom: &str) -> String {
         let tip = self.git(&["rev-parse", GRAPH]);
-        // Deleted first, so `custom` may sit under `mdkg-graph/`.
+        // Deleted first, so `custom` may sit under `mdkg-sync/`.
         self.git(&["update-ref", "-d", GRAPH, &tip]);
         self.git(&["update-ref", custom, &tip, ""]);
         self.git(&["config", "mdkg.graph.ref", custom]);
@@ -3794,7 +3828,7 @@ impl Scratch {
 }
 
 /// #16358, lifted in 0.7.2: rollback from a custom graph ref moves the graph
-/// to mdkg-graph (created at its tip; the custom ref is kept), repoints the
+/// to mdkg-sync (created at its tip; the custom ref is kept), repoints the
 /// records, and leaves a registered graph checkout, so reads and hooks keep
 /// their guard. A dry run changes nothing and names the move.
 #[test]
@@ -3815,7 +3849,7 @@ fn rollback_from_a_custom_ref_moves_the_graph_to_mdkg_graph() {
         );
         if !view {
             // #17890 minor: the dry run names the checkout the real run
-            // makes on mdkg-graph.
+            // makes on mdkg-sync.
             assert!(
                 notes(&v).contains("would create graph worktree"),
                 "{custom}: {v}"
@@ -3842,7 +3876,7 @@ fn rollback_from_a_custom_ref_moves_the_graph_to_mdkg_graph() {
         );
         if view {
             // A reattached view is registered by install, as after a
-            // rollback from mdkg-graph.
+            // rollback from mdkg-sync.
             assert!(
                 notes(&v).contains("registers it as the graph checkout"),
                 "{v}"
@@ -3865,7 +3899,7 @@ fn rollback_from_a_custom_ref_moves_the_graph_to_mdkg_graph() {
     }
 }
 
-/// An `mdkg-graph` that already holds other commits is someone's to keep:
+/// An `mdkg-sync` that already holds other commits is someone's to keep:
 /// the rollback refuses before changing anything, and the hint names the
 /// compare-and-swap that points it at the graph once it's inspected.
 #[test]
@@ -3895,12 +3929,12 @@ fn rollback_from_a_custom_ref_refuses_an_mdkg_graph_holding_other_commits() {
     s.status_works();
 }
 
-/// #17890 minor: a custom ref under `mdkg-graph/` keeps git from making
-/// mdkg-graph; the rollback refuses with what to rename, changing nothing.
+/// #17890 minor: a custom ref under `mdkg-sync/` keeps git from making
+/// mdkg-sync; the rollback refuses with what to rename, changing nothing.
 #[test]
 fn rollback_refuses_a_custom_ref_under_mdkg_graph() {
     let s = Scratch::new();
-    s.custom_ref_mode("refs/heads/mdkg-graph/team", false);
+    s.custom_ref_mode("refs/heads/mdkg-sync/team", false);
     let before = s.git(&["config", "--list", "--local"]);
     for args in [
         &["install", "--checkout-mode", "--dry-run", "--json"][..],
@@ -3918,7 +3952,7 @@ fn rollback_refuses_a_custom_ref_under_mdkg_graph() {
     s.status_works();
 }
 
-/// #17890 major 3: when that mdkg-graph is checked out in a worktree, the
+/// #17890 major 3: when that mdkg-sync is checked out in a worktree, the
 /// hint frees it there before the update-ref, which would otherwise move
 /// the branch under its files.
 #[test]
@@ -3934,7 +3968,7 @@ fn the_conflict_hint_frees_a_checked_out_mdkg_graph_first() {
         "add",
         "-q",
         other.to_str().expect("utf-8"),
-        "mdkg-graph",
+        "mdkg-sync",
     ]);
     let (code, v) = s.mdkg(&["install", "--checkout-mode", "--json"]);
     assert_ne!(code, 0, "{v}");
@@ -3946,7 +3980,7 @@ fn the_conflict_hint_frees_a_checked_out_mdkg_graph_first() {
 }
 
 /// A move interrupted after `mdkg.graph.ref` went but before the records
-/// named mdkg-graph is finished by a rerun.
+/// named mdkg-sync is finished by a rerun.
 #[test]
 fn an_interrupted_move_from_a_custom_ref_is_finished_by_a_rerun() {
     let s = Scratch::new();
@@ -4017,8 +4051,8 @@ fn rollback_never_switches_another_clone_in_the_slot() {
         slot.to_str().expect("utf-8"),
     ]);
     s.git_in(&slot, &["checkout", "-q", "--detach", &tip]);
-    // The clone's own mdkg-graph, elsewhere.
-    s.git_in(&slot, &["branch", "mdkg-graph", "origin/main"]);
+    // The clone's own mdkg-sync, elsewhere.
+    s.git_in(&slot, &["branch", "mdkg-sync", "origin/main"]);
     let (_, v) = s.mdkg(&["install", "--checkout-mode", "--json"]);
     assert!(
         s.git_in(&slot, &["rev-parse", "--abbrev-ref", "HEAD"]) == "HEAD",
@@ -4027,7 +4061,7 @@ fn rollback_never_switches_another_clone_in_the_slot() {
     assert_eq!(s.git_in(&slot, &["rev-parse", "HEAD"]), tip, "{v}");
 }
 
-/// #18506 major 1: with mdkg-graph already checked out in a registered
+/// #18506 major 1: with mdkg-sync already checked out in a registered
 /// checkout (a 0.7.0 nested graph's retained record, its checkout moved),
 /// the rollback leaves a separate detached view alone instead of failing
 /// its switch after the mode changed; install and reads then work.
@@ -4038,7 +4072,7 @@ fn rollback_leaves_the_view_detached_when_a_registered_checkout_holds_mdkg_graph
     let kept = s.worktree_records();
     assert_eq!(kept.lines().count(), 1, "the nested record stays: {kept}");
     // The registered checkout moves; the graph goes to a custom ref, so
-    // mdkg-graph is free to check out there, at the custom ref's tip; a
+    // mdkg-sync is free to check out there, at the custom ref's tip; a
     // new detached view takes the slot.
     let old = s.0.join("old-checkout");
     s.git(&[
@@ -4049,7 +4083,7 @@ fn rollback_leaves_the_view_detached_when_a_registered_checkout_holds_mdkg_graph
     ]);
     let tip = s.to_custom("refs/heads/team-graph");
     s.git(&["update-ref", GRAPH, &tip, ""]);
-    s.git_in(&old, &["switch", "-q", "mdkg-graph"]);
+    s.git_in(&old, &["switch", "-q", "mdkg-sync"]);
     s.git(&[
         "worktree",
         "add",
@@ -4199,7 +4233,7 @@ fn a_moved_registered_graph_checkout_is_not_refused() {
     assert!(!codes(&v).contains(&"graph.ref_invalid".to_owned()), "{v}");
 }
 
-/// #17890 major 1: an mdkg-graph checked out in another worktree is
+/// #17890 major 1: an mdkg-sync checked out in another worktree is
 /// found before the mode changes, so a view the rollback must switch is
 /// never left detached in checkout mode.
 #[test]
@@ -4213,7 +4247,7 @@ fn rollback_refuses_an_mdkg_graph_checked_out_elsewhere() {
         "add",
         "-q",
         other.to_str().expect("utf-8"),
-        "mdkg-graph",
+        "mdkg-sync",
     ]);
     let config = |s: &Scratch| s.git(&["config", "--list", "--local"]);
     let before = config(&s);
@@ -4269,7 +4303,7 @@ fn an_interrupted_view_switch_is_finished_by_a_rerun() {
     assert!(s.git_in(&view, &["rev-parse", "--abbrev-ref", "HEAD"]) == "HEAD");
     let (code, v) = s.mdkg(&["install", "--checkout-mode", "--dry-run", "--json"]);
     assert_eq!(code, 0, "{v}");
-    assert!(notes(&v).contains("would switch to mdkg-graph"), "{v}");
+    assert!(notes(&v).contains("would switch to mdkg-sync"), "{v}");
     let (code, v) = s.mdkg(&["install", "--checkout-mode", "--json"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(s.git_in(&view, &["symbolic-ref", "HEAD"]), GRAPH, "{v}");
@@ -4687,14 +4721,14 @@ fn a_sparse_graph_checkout_with_a_non_utf8_name_moves() {
 fn an_unresolvable_worktree_on_the_graph_branch_refuses_the_move() {
     let s = Scratch::new();
     s.checkout_graph("main");
-    s.git(&["branch", "mdkg-graph"]);
+    s.git(&["branch", "mdkg-sync"]);
     let away = s.0.join("away");
     s.git(&[
         "worktree",
         "add",
         "-q",
         away.to_str().expect("utf-8"),
-        "mdkg-graph",
+        "mdkg-sync",
     ]);
     fs::remove_dir_all(&away).expect("rm");
     let (code, v) = s.mdkg(&["install", "--setup", "local", "--json"]);
@@ -4977,7 +5011,7 @@ fn checkout_mode_skill_refresh_in_the_graph_checkout_commits_on_its_branch() {
     assert_ne!(old, shipped, "the shipped skill has a version line");
     fs::write(&skill, &old).expect("older skill");
     s.git_in(&graph, &["commit", "-q", "-am", "an older skill"]);
-    let before = s.git(&["rev-parse", "refs/heads/mdkg-graph"]);
+    let before = s.git(&["rev-parse", "refs/heads/mdkg-sync"]);
 
     let (code, added) = s.mdkg_in(
         &graph,
@@ -4985,7 +5019,7 @@ fn checkout_mode_skill_refresh_in_the_graph_checkout_commits_on_its_branch() {
     );
     assert_eq!(code, 0, "{added}");
     assert_eq!(added["data"]["action"], "replaced", "{added}");
-    let tip = s.git(&["rev-parse", "refs/heads/mdkg-graph"]);
+    let tip = s.git(&["rev-parse", "refs/heads/mdkg-sync"]);
     assert_ne!(tip, before, "committed on the graph branch: {added}");
     assert_eq!(
         added["data"]["commit"].as_str(),
@@ -4995,7 +5029,7 @@ fn checkout_mode_skill_refresh_in_the_graph_checkout_commits_on_its_branch() {
     assert_eq!(
         s.git(&[
             "show",
-            "refs/heads/mdkg-graph:.mdkg/skills/mdkg-workflow/SKILL.md"
+            "refs/heads/mdkg-sync:.mdkg/skills/mdkg-workflow/SKILL.md"
         ]),
         shipped.trim_end()
     );
@@ -5223,7 +5257,7 @@ fn ref_mode_validate_follows_installs_plan_for_the_setup() {
     s.git(&["add", ".claude/skills/mdkg-workflow/SKILL.md"]);
     s.git(&["commit", "-q", "-m", "company skill copy"]);
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",
@@ -5274,7 +5308,7 @@ fn the_legacy_projections_hint_leaves_a_professional_agents_md_alone() {
     let s = Scratch::new();
     s.checkout_graph("main");
     let mine = s.0.join("mine.git");
-    s.git_in(&s.0, &["init", "-q", "--bare", &mine.to_string_lossy()]);
+    common::test_git::init_with(&mine, "main", &["--bare"]);
     s.git(&["remote", "add", "mine", &mine.to_string_lossy()]);
     let (code, v) = s.mdkg(&[
         "install",

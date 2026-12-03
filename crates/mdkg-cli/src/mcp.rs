@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use mdkg_api::mcp;
 use mdkg_format::Code;
+use mdkg_ops::caller::Named;
+use mdkg_run::identity::Mapping;
 use serde_json::Value;
 
 use crate::dispatch;
@@ -70,91 +72,22 @@ pub(crate) static UNBOUND: std::sync::OnceLock<mdkg_format::Diagnostic> =
     std::sync::OnceLock::new();
 
 /// Serves MCP on stdin and stdout until stdin closes ([`mdkg_api::mcp`]).
-/// `gate` is the graph authority main's ref-mode gate read; identity uses
-/// that same snapshot.
+/// `named` is the actor `--as` or `MDKG_ACTOR` named
+/// ([`mdkg_ops::caller::named`], the rule every command takes), and who
+/// named it. `gate` is the graph authority main's ref-mode gate read;
+/// identity uses that same snapshot.
 pub fn serve(
     root: &Path,
-    actor: Option<String>,
+    named: Option<(String, Named)>,
     gate: Option<mdkg_api::graph_ref::Authority>,
 ) -> u8 {
     let _process_build =
         crate::version::hold_process(root, mdkg_run::builds::Kind::Mcp, Vec::new());
-    // Explicit actors keep their CLI semantics. Otherwise capture a graph
-    // authority and worktree identity once for this server's entire session.
-    let named = actor
-        .clone()
-        .or_else(|| std::env::var(mdkg_ops::caller::ACTOR_ENV).ok())
-        .filter(|a| !a.trim().is_empty());
-    let hint = || Some("pass --as <name> or set MDKG_ACTOR".to_string());
-    let (actor, no_actor) = match crate::coord::Repo::open(root) {
-        Ok(_) if named.is_some() => (named, None),
-        // The identity is captured once, so the server must restart after
-        // the repair to pick it up.
-        Ok(_) if UNBOUND.get().is_some() => {
-            let d = UNBOUND.get().expect("set");
-            let restart = "then restart this MCP server, which resolves its actor once";
-            (
-                None,
-                Some((
-                    d.code,
-                    d.message.clone(),
-                    Some(
-                        d.hint
-                            .as_ref()
-                            .map_or_else(|| restart.to_owned(), |h| format!("{h}; {restart}")),
-                    ),
-                )),
-            )
-        }
-        Ok(_) => {
-            let identity = std::env::current_dir()
-                .map_err(|e| {
-                    (
-                        Code::McpCliFailed,
-                        format!("can't resolve the current directory: {e}"),
-                        hint(),
-                    )
-                })
-                .and_then(|cwd| {
-                    match gate {
-                        Some(authority) => mdkg_run::identity::capture_with(root, &cwd, authority),
-                        None => mdkg_run::identity::capture_for_cwd(root, &cwd),
-                    }
-                    .map_err(|e| {
-                        let actor_hint = "pass --as <name> or set MDKG_ACTOR";
-                        let hint = e.hint.map_or_else(
-                            || actor_hint.to_string(),
-                            |hint| format!("{hint}; {actor_hint}"),
-                        );
-                        (
-                            Code::parse(&e.code).unwrap_or(Code::McpCliFailed),
-                            e.message,
-                            Some(hint),
-                        )
-                    })
-                });
-            match identity {
-                Ok(snapshot) if snapshot.actor.is_some() => (snapshot.actor, None),
-                Ok(_) => (
-                    None,
-                    Some((
-                        Code::McpCliFailed,
-                        "couldn't resolve an actor for this worktree".into(),
-                        hint(),
-                    )),
-                ),
-                Err(error) => (None, Some(error)),
-            }
-        }
-        Err(e) => (
-            named,
-            Some((
-                e.diagnostic.code,
-                e.diagnostic.message.clone(),
-                e.diagnostic.hint.clone(),
-            )),
-        ),
-    };
+    let Resolved {
+        actor,
+        note,
+        no_actor,
+    } = resolve(root, named, gate);
     // An actor that can't be a mailbox keeps the other tools; the mail
     // tools refuse with the CLI's own reason.
     let no_mailbox = actor.as_deref().and_then(|a| {
@@ -182,6 +115,7 @@ pub fn serve(
         ops: crate::registry::ops(),
         actor,
         no_actor,
+        actor_note: Some(note),
         no_mailbox,
         progress_every,
         timeout_cap,
@@ -193,6 +127,131 @@ pub fn serve(
     );
     mcp::serve(std::io::stdin().lock(), session);
     0
+}
+
+/// What to try when no actor resolved.
+const NAME_ONE: &str = "pass --as <name> or set MDKG_ACTOR";
+
+/// The identity is resolved once, so a repair takes a restart.
+const RESTART: &str = "then restart this MCP server, which resolves its actor once";
+
+/// The server's actor, resolved once at startup.
+struct Resolved {
+    actor: Option<String>,
+    /// What the instructions say of it ([`mcp::Config::actor_note`]).
+    note: String,
+    /// Why the tools that need an actor refuse, when there's none (or
+    /// the repository didn't open).
+    no_actor: Option<mcp::Refusal>,
+}
+
+/// The server's actor: the one `named` (`--as`, then `MDKG_ACTOR`), in any
+/// checkout; else the one the graph maps the server's folder to (a
+/// defined agent's saved location or committed definition, then the
+/// worktree pattern: [`mdkg_run::identity::mapped_actor`]); else none, and
+/// the tools that need one refuse with `mcp.no_actor`. The CLI's last
+/// default, the worktree's folder name, isn't one of these: a server
+/// answers for an agent, and a folder's name doesn't say which (#7875).
+fn resolve(
+    root: &Path,
+    named: Option<(String, Named)>,
+    gate: Option<mdkg_api::graph_ref::Authority>,
+) -> Resolved {
+    // Every refusal for no actor says how to name one (N2), after its own
+    // reason's hint.
+    let none = |(code, message, hint): mcp::Refusal| Resolved {
+        actor: None,
+        note: format!(
+            "You have no actor: read-only tools answer, and tools that act as an actor refuse ({message}). To act, {NAME_ONE}, {RESTART}."
+        ),
+        no_actor: Some((
+            code,
+            message,
+            Some(hint.map_or_else(
+                || format!("{NAME_ONE}, {RESTART}"),
+                |h| format!("{h}; {NAME_ONE}, {RESTART}"),
+            )),
+        )),
+    };
+    let opened = crate::coord::Repo::open(root);
+    if let Some((actor, by)) = named {
+        let by = match by {
+            Named::Flag => "--as",
+            Named::Env => "MDKG_ACTOR",
+        };
+        // A named actor's text comes from the caller's arguments or
+        // environment: the instructions quote it only when it's a
+        // well-formed name (no spaces, quotes or other text), the rule a
+        // mailbox name keeps.
+        let note = if mdkg_api::actor::check_mailbox(&actor).is_ok() {
+            format!("You act as `{actor}`, named by {by}.")
+        } else {
+            format!(
+                "You act as the actor {by} named. Its name isn't a well-formed actor name, so it isn't shown here, and the mail tools refuse it."
+            )
+        };
+        return Resolved {
+            note,
+            actor: Some(actor),
+            // Tools that need the repository still say why it didn't open.
+            no_actor: opened.err().map(|e| {
+                (
+                    e.diagnostic.code,
+                    e.diagnostic.message.clone(),
+                    e.diagnostic.hint.clone(),
+                )
+            }),
+        };
+    }
+    if let Err(e) = opened {
+        return none((
+            e.diagnostic.code,
+            e.diagnostic.message.clone(),
+            e.diagnostic.hint.clone(),
+        ));
+    }
+    if let Some(d) = UNBOUND.get() {
+        return none((d.code, d.message.clone(), d.hint.clone()));
+    }
+    let mapped = std::env::current_dir()
+        .map_err(|e| {
+            (
+                Code::McpNoActor,
+                format!("can't resolve the current directory: {e}"),
+                None,
+            )
+        })
+        .and_then(|cwd| {
+            mdkg_run::identity::mapped_actor(root, &cwd, gate).map_err(|e| {
+                (
+                    Code::parse(&e.code).unwrap_or(Code::McpCliFailed),
+                    e.message,
+                    e.hint,
+                )
+            })
+        });
+    match mapped {
+        Ok(Some((actor, by))) => {
+            let by = match by {
+                Mapping::Saved => "the location the launcher saved for that agent",
+                Mapping::Definition => "a committed agent definition",
+                Mapping::Pattern => "the graph's worktree pattern",
+            };
+            Resolved {
+                note: format!(
+                    "You act as `{actor}`: {by} maps this server's folder to it (no --as or MDKG_ACTOR was given)."
+                ),
+                actor: Some(actor),
+                no_actor: None,
+            }
+        }
+        Ok(None) => none((
+            Code::McpNoActor,
+            "no --as or MDKG_ACTOR was given, and no agent definition or worktree pattern maps this server's folder".into(),
+            None,
+        )),
+        Err(refusal) => none(refusal),
+    }
 }
 
 #[cfg(test)]
@@ -229,6 +288,7 @@ pub(crate) mod tests {
                     ops,
                     actor: Some("lane-a".into()),
                     no_actor: None,
+                    actor_note: None,
                     no_mailbox: None,
                     progress_every: mcp::PROGRESS_EVERY,
                     timeout_cap: None,

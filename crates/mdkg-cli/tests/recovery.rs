@@ -39,17 +39,17 @@ mod common;
 
 const TTL: u64 = 60_000;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::dir("mdkg-recovery");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn isolated(cmd: &mut Command) -> &mut Command {
@@ -307,7 +307,7 @@ fn a_fresh_agent_recovers_an_empty_exported_graph() {
     let dir = scratch();
     let repo = dir.0.join("repo");
     fs::create_dir(&repo).expect("empty export repository");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     ok(
         &repo,
         "setup",
@@ -335,6 +335,33 @@ fn recover(dir: Scratch, repo: PathBuf) {
         sh(&repo, &["branch", "-f", "main", "HEAD"]);
         sh(&repo, &["switch", "-q", "main"]);
     }
+    // A clone can contain tasks authored before EARS enforcement. Recovery
+    // must preserve those diagnostics and introduce none of its own.
+    let validation_errors = |root: &Path| {
+        let (code, report) = run(root, "fresh", 0, &["validate"]);
+        let errors: Vec<_> = report["diagnostics"]
+            .as_array()
+            .expect("diagnostics")
+            .iter()
+            .filter(|d| d["severity"] == "error")
+            .cloned()
+            .collect();
+        assert_eq!(
+            report["data"]["errors"].as_u64(),
+            Some(errors.len() as u64),
+            "{report}"
+        );
+        assert_eq!(code == 0, errors.is_empty(), "{report}");
+        assert!(
+            errors.iter().all(|d| matches!(
+                d["code"].as_str(),
+                Some("req.missing" | "req.not_ears" | "req.bad_line" | "node.heading_missing")
+            )),
+            "{errors:?}"
+        );
+        errors
+    };
+    let existing_errors = validation_errors(&repo);
     seed_context(&repo);
     let start = practice_chain(&repo);
     let gated = plant_gated_item(&repo);
@@ -447,8 +474,7 @@ fn recover(dir: Scratch, repo: PathBuf) {
 
     // Valid evidence: the graph validates, and the record of finished work
     // is there, as this graph's format keeps it.
-    let validate = ok(&fresh, "fresh", later, &["validate"]);
-    assert_eq!(validate["data"]["errors"], 0);
+    assert_eq!(validation_errors(&fresh), existing_errors);
     if migrated(&repo) {
         let bundle = dir.0.join("work.jsonl");
         let bundle_arg = bundle.to_str().expect("utf-8");

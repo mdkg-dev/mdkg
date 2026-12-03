@@ -20,6 +20,10 @@
 //! anything), the config comes last, and one init at a time holds a lock on `.mdkg`. So an
 //! init stopped halfway runs again over what it had written.
 
+mod fetched;
+pub use fetched::{Fetched, missing_config_hint};
+use fetched::{LEGACY_PERSONAL_REF, PERSONAL_REF, refuse_fork};
+
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::ops::{Deref, DerefMut};
@@ -670,6 +674,12 @@ fn init_setup(
             ),
         ));
     }
+    let remote = match setup {
+        install_setup::Setup::Personal => Some("origin"),
+        install_setup::Setup::Professional => args.graph_remote.as_deref(),
+        install_setup::Setup::Local => None,
+    };
+    install_setup::adoption(&top, remote)?;
     // `rev-parse -q --verify <name>^{commit}` and `cat-file -e
     // HEAD:<path>`, read in-process; a failed read is no commit.
     let committed = |name: &str| {
@@ -689,13 +699,16 @@ fn init_setup(
             format!("`{BIN} install --setup {name}` moves the checkout's graph to the graph ref"),
         ));
     }
-    if committed(GRAPH) {
+    if let Some(branch) = [GRAPH, install_setup::LEGACY_GRAPH]
+        .into_iter()
+        .find(|r| committed(r))
+    {
         return Err(usage(
             Code::InitExists,
-            format!("{GRAPH} exists already, so init --setup creates no graph ref"),
+            format!("{branch} exists already, so init --setup creates no graph ref"),
             format!(
                 "`{BIN} install --setup {name}` adopts the graph on it; inspect it first with \
-                 `git log {GRAPH}`"
+                 `git log {branch}`"
             ),
         ));
     }
@@ -832,24 +845,24 @@ fn init_setup(
     // team's graph (or something else), never one to start beside, even
     // with --new-graph; it honours a hand-set mdkg.graph.remoteRef (Terra
     // #20413).
-    let remote = match setup {
-        install_setup::Setup::Personal => Some("origin"),
-        install_setup::Setup::Professional => args.graph_remote.as_deref(),
-        install_setup::Setup::Local => None,
-    };
     if let Some(remote) = remote {
         // The common config alone, as graph resolution reads it (Terra
         // #20453): a worktree's own config never masks it.
         let common = crate::leases::graph::git::common_dir(&top)
             .map_err(|e| graph_error("graph.io", e.to_string()))?;
-        let branch = mdkg_git::own_config_value(&common, "mdkg.graph.remoteRef")
+        let configured = mdkg_git::own_config_value(&common, "mdkg.graph.remoteRef")
             .ok()
-            .flatten()
-            .map(|v| v.trim().to_owned())
-            .unwrap_or_else(|| GRAPH.to_owned());
-        let short = branch.strip_prefix("refs/heads/").unwrap_or(&branch);
-        let fetched = format!("refs/remotes/{remote}/{short}");
-        if committed(&fetched) {
+            .flatten();
+        let branches = match &configured {
+            Some(branch) => &[branch.trim()][..],
+            None => &[GRAPH, install_setup::LEGACY_GRAPH],
+        };
+        let fetched = branches.iter().find_map(|branch| {
+            let short = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+            let fetched = format!("refs/remotes/{remote}/{short}");
+            committed(&fetched).then_some((short, fetched))
+        });
+        if let Some((short, fetched)) = fetched {
             return Err(usage(
                 Code::InitGraphFetched,
                 format!(
@@ -865,15 +878,15 @@ fn init_setup(
                         }
                         _ => name.to_owned(),
                     };
-                    if short == "mdkg-graph" {
+                    if matches!(short, "mdkg-sync" | "mdkg-graph") {
                         format!(
                             "`{BIN} install --setup {setup_args}` adopts it (inspect it first \
                              with `git log {shown}`); a separate graph needs a setup whose graph \
                              remote holds none, such as `{BIN} init --setup local`"
                         )
                     } else {
-                        // install --setup adopts only <remote>/mdkg-graph from
-                        // checkout mode, never the branch remoteRef names.
+                        // Install adopts conventional graph branches from
+                        // checkout mode, never a custom remoteRef.
                         format!(
                             "it's the branch mdkg.graph.remoteRef names, which install --setup \
                              doesn't adopt from checkout mode: inspect it with `git log {shown}`, \
@@ -1304,40 +1317,6 @@ fn init_ref(
     Ok(report)
 }
 
-/// What the clone's remote-tracking refs say about a graph it hasn't
-/// adopted: none, one (`refs/remotes/...` whose tip has a committed
-/// config, origin's `mdkg-graph` first), or git couldn't say.
-#[derive(Debug)]
-pub enum Fetched {
-    None,
-    /// A fetched graph: `graph`, the ref a ref-mode clone would adopt
-    /// (else the default branch), and `default`, a remote's default branch
-    /// holding the graph, the branch a checkout-mode team merges.
-    Graph {
-        graph: String,
-        default: Option<String>,
-    },
-    Unknown,
-}
-
-/// The ref personal setup adopts, the only one a hint names a command for.
-const PERSONAL_REF: &str = "refs/remotes/origin/mdkg-graph";
-
-impl Fetched {
-    /// How to adopt it: personal setup for origin's `mdkg-graph`; for any
-    /// other ref, which setup fits isn't certain, so install's help.
-    fn adopt(refname: Option<&str>) -> String {
-        if refname == Some(PERSONAL_REF) {
-            format!("run `{BIN} install --setup personal`")
-        } else {
-            format!(
-                "adopt it with `{BIN} install --setup <personal|professional>` (see `{BIN} install \
-                 --help` for the setup whose remote and branch hold it)"
-            )
-        }
-    }
-}
-
 /// The fetched graph at `root`'s repository: any remote-tracking ref whose
 /// tip has a committed config, since any of them may be the graph this
 /// clone should adopt, at the repository's top or at `root`. Only a folder
@@ -1351,16 +1330,18 @@ pub fn fetched_graph(root: &Path, limit: usize) -> Fetched {
         return Fetched::None;
     };
     let git = |args: &[&str]| {
-        crate::leases::graph::git::command(at)
+        let output = crate::leases::graph::git::command(at)
             .args(args)
             .run(None)
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| o.stdout)
+            .ok()?;
+        output.status.success().then_some(output.stdout)
     };
-    // With a `.git` here or above, a failed probe is a repository git
-    // can't inspect, never the absence of one.
-    if !in_git(at) && git(&["rev-parse", "--git-dir"]).is_none() {
+    // A damaged checkout can still hold fetched refs after losing HEAD.
+    let has_git_data = |d: &Path| d.join(".git/refs").exists() || d.join(".git/objects").exists();
+    if !in_git(at)
+        && !at.ancestors().any(has_git_data)
+        && git(&["rev-parse", "--git-dir"]).is_none()
+    {
         return Fetched::None;
     }
     let Some(listed) = git(&[
@@ -1393,8 +1374,14 @@ pub fn fetched_graph(root: &Path, limit: usize) -> Fetched {
     if refs.is_empty() {
         return Fetched::None;
     }
-    // Default branches first, then personal setup's ref.
-    refs.sort_by_key(|r| (!defaults.contains(r), *r != PERSONAL_REF));
+    // Code defaults are checked first so the checkout route stays visible.
+    // Among graph refs, prefer the new personal ref, then the legacy one.
+    let priority = |r: &str| match r {
+        PERSONAL_REF => 0,
+        LEGACY_PERSONAL_REF => 1,
+        _ => 2,
+    };
+    refs.sort_by_key(|r| (!defaults.contains(r), priority(r)));
     // The configs a second graph would collide with: the repository top's
     // and the selected root's (`services/api/.mdkg/config.json`), as
     // paths from the top.
@@ -1425,7 +1412,7 @@ pub fn fetched_graph(root: &Path, limit: usize) -> Fetched {
     }
     // A default branch is the code a checkout-mode team merges only when
     // it holds code as well as the graph and isn't the configured graph
-    // remote's ref: a graph remote whose host made `mdkg-graph` its
+    // remote's ref: a graph remote whose host made its graph ref its
     // default branch is a graph ref like any other.
     // Only the graph remote is read, never the main ref's base: no
     // `MDKG_MAIN_REF` is passed.
@@ -1466,7 +1453,7 @@ pub fn fetched_graph(root: &Path, limit: usize) -> Fetched {
     // Every default branch is checked before any other ref (they sort
     // first), so a graph-only default hides no later code default.
     let mut default = None;
-    let mut graph = None;
+    let mut graph: Option<&str> = None;
     for r in refs {
         // `--full-tree`: the paths are from the repository's top, whichever
         // folder git runs in. `--literal-pathspecs`: a folder name is a
@@ -1483,7 +1470,10 @@ pub fn fetched_graph(root: &Path, limit: usize) -> Fetched {
         {
             if !defaults.contains(&r) {
                 return Fetched::Graph {
-                    graph: graph.unwrap_or(r).to_owned(),
+                    graph: graph
+                        .filter(|g| priority(g) <= priority(r))
+                        .unwrap_or(r)
+                        .to_owned(),
                     default,
                 };
             }
@@ -1509,98 +1499,6 @@ pub fn fetched_graph(root: &Path, limit: usize) -> Fetched {
         },
         (None, None) => Fetched::None,
     }
-}
-
-impl Fetched {
-    /// Both ways to get the graph, since a fetched graph doesn't say which
-    /// mode the team uses: a checkout-mode team merges it into its code,
-    /// so a branch that predates it switches to or merges the default
-    /// branch; a ref-mode team keeps it on a ref, which install adopts.
-    /// With no `graph` (git couldn't say), install's help.
-    fn routes(graph: Option<&str>, default: Option<&str>) -> String {
-        let branch = match default {
-            Some(d) => {
-                // `refs/remotes/<remote>/<branch>`: a remote HEAD's
-                // remote has no `/`, so the rest is the branch.
-                let short = d
-                    .strip_prefix("refs/remotes/")
-                    .and_then(|rest| rest.split_once('/'))
-                    .map_or(d, |(_, b)| b);
-                let d = mdkg_format::shell::hint_word(d);
-                format!(
-                    "merge {d} (`git merge {d}`), or switch to {} once it's up to date with {d}",
-                    mdkg_format::shell::hint_word(short)
-                )
-            }
-            None => "switch to or merge your team's default branch".to_owned(),
-        };
-        format!(
-            "if your team merges the graph into its code (checkout mode), {branch}; if it keeps \
-             the graph on a ref of its own (ref mode), {}",
-            Fetched::adopt(graph)
-        )
-    }
-
-    /// The ref named as found: the default branch when it holds the graph.
-    fn found<'a>(graph: &'a str, default: Option<&'a str>) -> &'a str {
-        default.unwrap_or(graph)
-    }
-}
-
-/// The hint for a folder with no config: adopt the fetched graph if the
-/// clone has one, else start a graph or look elsewhere.
-pub fn missing_config_hint(root: &Path, limit: usize) -> String {
-    match fetched_graph(root, limit) {
-        Fetched::None => {
-            format!("run from the repository root, pass --root <path>, or run `{BIN} init`")
-        }
-        Fetched::Graph { graph, default } => format!(
-            "this clone fetched a graph on {}, which it hasn't adopted (`{BIN} init` would start \
-             a second graph): {}",
-            mdkg_format::shell::hint_word(Fetched::found(&graph, default.as_deref())),
-            Fetched::routes(Some(&graph), default.as_deref())
-        ),
-        Fetched::Unknown => format!(
-            "run from the repository root or pass --root <path>; git couldn't list this clone's \
-             fetched refs, so check `git for-each-ref refs/remotes` for a graph before `{BIN} \
-             init --new-graph`: {}",
-            Fetched::routes(None, None)
-        ),
-    }
-}
-
-/// Init starts no second graph beside a fetched one unless `--new-graph`
-/// asks for it: the clone's first step is adopting the graph. When git
-/// can't say, init refuses too.
-fn refuse_fork(root: &Path, args: &Args<'_>) -> Result<(), GraphError> {
-    if args.new_graph {
-        return Ok(());
-    }
-    let limit = crate::setup::entry_limit(args.env());
-    let (message, hint) = match fetched_graph(root, limit) {
-        Fetched::None => return Ok(()),
-        Fetched::Graph { graph, default } => (
-            format!(
-                "{} holds a graph of this repository, and init would start a second one",
-                mdkg_format::shell::hint_word(Fetched::found(&graph, default.as_deref()))
-            ),
-            format!(
-                "{}; or `{BIN} init --new-graph` to start another graph anyway",
-                Fetched::routes(Some(&graph), default.as_deref())
-            ),
-        ),
-        Fetched::Unknown => (
-            "git couldn't list this clone's fetched refs, so init can't tell whether it would \
-             start a second graph"
-                .to_owned(),
-            format!(
-                "check `git for-each-ref refs/remotes` for a graph: {}; or run `{BIN} init \
-                 --new-graph` to start one anyway",
-                Fetched::routes(None, None)
-            ),
-        ),
-    };
-    Err(GraphError::usage(Code::InitGraphFetched, message).with_hint(hint))
 }
 
 /// A folder that has a config: a no-op for the same 0.7 graph, and a
@@ -2158,28 +2056,27 @@ fn seed_skill(root: &Path) -> Result<FileAction, GraphError> {
     seed_file(root, WORKFLOW_PATH, WORKFLOW_SKILL)
 }
 
-/// Read bounded generated bytes without following a replacement link or
-/// blocking on a special file that appeared after preflight.
-fn read_generated(path: &Path, cap: usize) -> Option<Vec<u8>> {
-    let fd = rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::NONBLOCK
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )
-    .ok()?;
-    let file = std::fs::File::from(fd);
-    if !file
-        .metadata()
-        .is_ok_and(|m| m.is_file() && m.len() <= cap as u64)
-    {
-        return None;
+fn read_regular_bytes(path: &Path, cap: usize, follow_links: bool) -> Option<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags, open};
+    let mut flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    if !follow_links {
+        flags |= OFlags::NOFOLLOW;
     }
+    let file = std::fs::File::from(open(path, flags, Mode::empty()).ok()?);
+    file.metadata().ok()?.is_file().then_some(())?;
     let mut bytes = Vec::new();
-    file.take(cap as u64 + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() <= cap).then_some(bytes)
+    file.take(cap as u64).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Read at most `cap` bytes without following a replacement link or
+/// blocking on a special file that appeared after preflight.
+fn read_regular(path: &Path, cap: usize) -> Option<Vec<u8>> {
+    read_regular_bytes(path, cap, false)
+}
+
+fn read_generated(path: &Path, cap: usize) -> Option<Vec<u8>> {
+    read_regular(path, cap + 1).filter(|bytes| bytes.len() <= cap)
 }
 
 fn matches_generated(path: &Path, content: &str) -> bool {
@@ -2341,9 +2238,26 @@ fn config_text(graph_id: &str, work: Work, args: &InitRequest) -> String {
     text
 }
 
-/// Whether `root` is inside a git work tree (a `.git` here or above).
+/// Whether `root` or an ancestor has a Git directory or gitfile.
 fn in_git(root: &Path) -> bool {
-    root.ancestors().any(|d| d.join(".git").exists())
+    let prefix = b"gitdir:";
+    root.ancestors().map(|dir| dir.join(".git")).any(|marker| {
+        let Ok(lmeta) = marker.symlink_metadata() else {
+            return false;
+        };
+        let follow = lmeta.is_symlink();
+        let meta = if follow {
+            let Ok(target) = marker.metadata() else {
+                return false;
+            };
+            target
+        } else {
+            lmeta
+        };
+        meta.is_dir() && marker.join("HEAD").is_file()
+            || meta.is_file()
+                && read_regular_bytes(&marker, prefix.len(), follow).as_deref() == Some(prefix)
+    })
 }
 
 /// Whether `wt` is the clone's main checkout: its git folder is the
@@ -2584,24 +2498,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).expect("base");
         let main = base.join("main");
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q", "--separate-git-dir"])
-            .arg(base.join("git dir "))
-            .arg(&main)
-            .status()
-            .expect("git runs");
-        assert!(ok.success());
+        let common = base.join("git dir ");
+        crate::test_git::init_with(
+            &main,
+            "main",
+            &["--separate-git-dir", common.to_str().expect("fixture path")],
+        );
         assert!(main.join(".git").is_file());
         assert!(main_checkout(&main));
         assert!(!main_checkout(&base.join("absent")));
         // A damaged index fails the listing itself.
         let damaged = base.join("damaged");
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .arg(&damaged)
-            .status()
-            .expect("git runs");
-        assert!(ok.success());
+        crate::test_git::init(&damaged, "main");
         std::fs::write(damaged.join(".git/index"), b"not an index").expect("index");
         let e = checkout_graphs(&damaged).expect_err("damaged index");
         let message = &e.diagnostic.message;
@@ -2653,7 +2561,7 @@ mod tests {
     #[test]
     fn adoption_hints_quote_what_a_shell_would_read() {
         assert_eq!(
-            Fetched::adopt(Some(PERSONAL_REF)),
+            Fetched::adopt(Some(fetched::PERSONAL_REF)),
             format!("run `{BIN} install --setup personal`")
         );
         assert!(!Fetched::adopt(Some("refs/remotes/g$(id)/mdkg-graph")).contains("$(id)"));
@@ -2750,6 +2658,54 @@ mod tests {
             std::env::temp_dir().join(format!("mdkg-init-unit-{name}-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).expect("mkdir");
         dir
+    }
+
+    #[test]
+    fn in_git_checks_ancestor_markers() {
+        let root = scratch("git-markers");
+        let checkout = root.join("checkout");
+        let nested = checkout.join("deep/project");
+        let marker = checkout.join(".git");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        assert!(!in_git(&nested), "empty sandbox placeholder");
+
+        std::fs::write(marker.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(in_git(&nested), "Git directory in an ancestor");
+
+        std::fs::create_dir_all(marker.join("refs/remotes/origin")).unwrap();
+        std::fs::remove_file(marker.join("HEAD")).unwrap();
+        assert!(!in_git(&nested), "Git directory has lost HEAD");
+        assert!(matches!(fetched_graph(&nested, 1), Fetched::Unknown));
+
+        std::fs::remove_dir_all(&marker).unwrap();
+        std::fs::write(&marker, "placeholder").unwrap();
+        assert!(!in_git(&nested), "ordinary file named .git");
+
+        std::fs::write(&marker, "gitdir: ../repo/.git/worktrees/checkout\n").unwrap();
+        assert!(in_git(&nested), "worktree gitfile in an ancestor");
+
+        std::fs::remove_file(&marker).unwrap();
+        let empty_target = root.join("empty-git-target");
+        std::fs::create_dir(&empty_target).unwrap();
+        std::os::unix::fs::symlink(&empty_target, &marker).unwrap();
+        assert!(
+            !in_git(&nested),
+            "symlink to empty non-Git placeholder directory"
+        );
+
+        std::fs::write(empty_target.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(in_git(&nested), "symlink to real Git directory");
+
+        std::fs::remove_file(&marker).unwrap();
+        let gitfile_target = root.join("linked-gitfile");
+        std::fs::write(&gitfile_target, "placeholder").unwrap();
+        std::os::unix::fs::symlink(&gitfile_target, &marker).unwrap();
+        assert!(!in_git(&nested), "symlink to ordinary file");
+
+        std::fs::write(&gitfile_target, "gitdir: ../repo/.git/worktrees/checkout\n").unwrap();
+        assert!(in_git(&nested), "symlink to real gitfile");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

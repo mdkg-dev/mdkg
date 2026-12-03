@@ -149,17 +149,25 @@ one manual pass, including agents with a manual trigger. Without names,
 `mdkg.agents.up.v1` event per line; a turn report is in `data.turn`.
 See [running agents](agents.md) for launching and sessions.
 
-In checkout mode, `mdkg install` prepares `.worktrees/graph` on `mdkg-graph`, leaving an
+In checkout mode, `mdkg install` prepares `.worktrees/graph` on `mdkg-sync` for a new graph, leaving an
 existing graph checkout and branch in place. Launch from it with
 `mdkg --root .worktrees/graph agents up`. If the main branch has no committed
 graph yet, install reports that setup is deferred: commit the initial graph and
 run install again. Worktree creation adds `/.worktrees/` to the primary
 checkout's `.gitignore`, preserving its existing lines. Projection undo
 keeps this rule and the graph worktree, which may hold later work.
+Existing `refs/heads/mdkg-graph` checkouts and configured `mdkg.graph.ref`
+values remain supported indefinitely.
 
-In ref mode, definition commands publish through the graph ref. The
-launcher reads that ref's pinned authority without refreshing a graph
-checkout from main; see [Git and the graph ref](git-graph.md).
+In ref mode, definition commands publish through the graph ref. In a fresh
+clone, `mdkg install --setup local|personal|professional` (with
+`--graph-remote <name>` for `professional`) adopts `refs/heads/mdkg-sync` or
+`refs/heads/mdkg-graph` when only one is found (local branches, plus branches
+fetched from the graph remote for `personal` and `professional`), and stops
+to ask for an explicit `mdkg.graph.ref` when both exist; a plain
+`mdkg install` keeps checkout mode. The launcher reads the graph ref's
+pinned authority without refreshing a graph checkout from main; see
+[Git and the graph ref](git-graph.md#installing-a-setup).
 
 `mdkg doctor` checks the builds of registered launchers and MCP servers.
 `mdkg agents status` lists those processes and warns about mixed builds or
@@ -175,7 +183,7 @@ The [integration tests](../crates/mdkg-cli/tests/process_builds.rs) cover these
 diagnostics and the launcher and MCP registration lifetimes.
 
 Graph sync delegates the update to `git merge --ff-only` after checking that
-`.worktrees/graph` is on `mdkg-graph`, clean, and behind the target. Existing
+`.worktrees/graph` is on its graph branch, clean, and behind the target. Existing
 ignored or untracked incoming paths, including their parent directories and
 symlinks, cause a safe skip. Untracked work or divergent history also skips
 the update without changing that work.

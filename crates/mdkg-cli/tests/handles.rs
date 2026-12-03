@@ -3,26 +3,26 @@
 //! format 0.7 graph, through the binary in throwaway repositories.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         if std::env::var_os("MDKG_KEEP_SCRATCH").is_none() {
-            fs::remove_dir_all(&self.0).ok();
+            self.0.cleanup();
         }
     }
 }
 
 fn scratch(name: &str) -> Scratch {
     let dir = common::temp::dir(&format!("mdkg-cli-handles-{name}"));
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn isolated(cmd: &mut Command) -> &mut Command {
@@ -102,14 +102,18 @@ fn node(id: &str, title: &str, extra: &[&str]) -> String {
         "updated: 2026-10-24T00:00:00.000Z".into(),
         "---".into(),
     ]);
-    format!("{}\n# Overview\n\n{title}.\n", lines.join("\n"))
+    let mut content = format!("{}\n# Overview\n\n{title}.\n", lines.join("\n"));
+    if node_type == "task" {
+        content.push_str(&common::work_template::retired_task_body());
+    }
+    content
 }
 
 /// A 0.7 graph (from `init`) with a goal and three tasks: the parser task
 /// migrated from task-19, and next after it the leases task.
 fn repo(name: &str) -> Scratch {
     let s = scratch(name);
-    git(&s.0, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&s.0, "main");
     ok(&s.0, &["init", "--work", "shared"]);
     let work = s.0.join(".mdkg/work");
     fs::create_dir_all(&work).expect("work dir");
@@ -662,7 +666,7 @@ fn legacy_repo(name: &str) -> Scratch {
         legacy("task-2", "Parser tests"),
     )
     .expect("node");
-    git(&s.0, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&s.0, "main");
     git(&s.0, &["add", "-A"]);
     git(&s.0, &["commit", "-qm", "init"]);
     s

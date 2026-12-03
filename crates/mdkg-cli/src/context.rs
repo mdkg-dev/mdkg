@@ -1,8 +1,9 @@
 //! `mdkg context`: its arguments and text. The operations (show the
-//! session context, pin a node into it, unpin one) are `mdkg_api::context`.
+//! session context, pin a node into it, unpin one, render AGENTS.md's
+//! block) are `mdkg_api::context`.
 
 use clap::Subcommand;
-use mdkg_api::context::{ChangeData, Pin, ShowData};
+use mdkg_api::context::{ChangeData, Pin, RenderData, ShowData};
 
 use crate::output;
 
@@ -71,6 +72,23 @@ pub enum ContextCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Write AGENTS.md's session-context block from the committed pins.
+    ///
+    /// Writes only between the `mdkg:context` markers AGENTS.md already
+    /// has: one dated line per pin in force, Rulings then Working
+    /// practices, in the pinned order. An expired pin is left out and
+    /// reported. A pin whose id no longer resolves, a file with no markers
+    /// or a broken block, or a rewrite that would change text outside the
+    /// markers is refused, and nothing is written.
+    #[command(after_help = examples!("context render", "context render --check"))]
+    Render {
+        /// Write nothing; exit non-zero when the block isn't the render.
+        #[arg(long)]
+        check: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 impl ContextCommand {
@@ -79,19 +97,23 @@ impl ContextCommand {
             Self::Show { .. } => "context.show",
             Self::Pin { .. } => "context.pin",
             Self::Unpin { .. } => "context.unpin",
+            Self::Render { .. } => "context.render",
         }
     }
 
     pub fn json(&self) -> bool {
         match self {
-            Self::Show { json } | Self::Pin { json, .. } | Self::Unpin { json, .. } => *json,
+            Self::Show { json }
+            | Self::Pin { json, .. }
+            | Self::Unpin { json, .. }
+            | Self::Render { json, .. } => *json,
         }
     }
 
     /// Pin and unpin write the committed config, in a folder as `config
-    /// set` does.
+    /// set` does; render writes only AGENTS.md.
     pub fn writes(&self) -> bool {
-        !matches!(self, Self::Show { .. })
+        matches!(self, Self::Pin { .. } | Self::Unpin { .. })
     }
 }
 
@@ -108,6 +130,7 @@ pub(crate) fn run_moved(
         ContextCommand::Pin { .. } | ContextCommand::Unpin { .. } => {
             run(op, matches, global, print_change)
         }
+        ContextCommand::Render { .. } => run(op, matches, global, print_render),
     }
 }
 
@@ -142,5 +165,12 @@ fn lifetime(pin: &Pin) -> String {
     match &pin.until {
         Some(until) => format!("until {until}"),
         None => "permanent".to_owned(),
+    }
+}
+
+fn print_render(d: &RenderData) {
+    match &d.agents_md {
+        Some(a) => println!("{} {}", output::shown_path(&a.path), a.action),
+        None => println!("no context.session: nothing rendered"),
     }
 }

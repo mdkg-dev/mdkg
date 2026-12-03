@@ -11,12 +11,12 @@ mod common;
 
 const GRAPH: &str = "0192f3a0-0000-7000-8000-000000000000";
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         if std::env::var_os("MDKG_KEEP_SCRATCH").is_none() {
-            fs::remove_dir_all(&self.0).ok();
+            self.0.cleanup();
         }
     }
 }
@@ -59,13 +59,9 @@ fn copy_tree(src: &Path, dest: &Path) {
 /// A committed repository holding the conformance base, as format 0.7
 /// unless `legacy`, plus `files`.
 fn repo(legacy: bool, files: &[(&str, String)]) -> Scratch {
-    let dir = std::env::temp_dir().join(format!(
-        "mdkg-cli-format07-{}-{}",
-        std::process::id(),
-        mdkg_format::Uuid7::now()
-    ));
+    let dir = common::temp::dir("mdkg-cli-format07");
     fs::create_dir_all(&dir).expect("scratch");
-    let dir = fs::canonicalize(dir).expect("canonical");
+    let dir = dir.canonical();
     copy_tree(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/base"),
         &dir,
@@ -89,7 +85,7 @@ fn repo(legacy: bool, files: &[(&str, String)]) -> Scratch {
         fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
         fs::write(p, text).expect("write");
     }
-    sh(&dir, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&dir, "main");
     sh(&dir, &["add", "."]);
     sh(&dir, &["commit", "-q", "-m", "init"]);
     Scratch(dir)
@@ -138,6 +134,281 @@ fn goal(id: &str) -> String {
 }
 
 const GOAL: &str = "goal-0192f3a4-0000-7000-8000-000000000001";
+
+const OLD_TASK: &str = "---\nid: task-0192f3a4-0000-7000-8000-000000000007\ntype: task\ntitle: Old\nstatus: todo\ncreated: 2026-12-01\nupdated: 2026-12-01\n---\n# Overview\nOld task.\n";
+
+const EARS_BASELINE: &str = ".mdkg/ears-baseline.json";
+
+fn approve_ears_baseline(root: &Path, entries: Value) {
+    let mut baseline = entries;
+    baseline["graph_id"] = GRAPH.into();
+    baseline["commit"] = sh(root, &["rev-parse", "HEAD"]).into();
+    commit_ears_baseline(root, &baseline);
+}
+
+fn commit_ears_baseline(root: &Path, manifest: &Value) {
+    fs::write(root.join(EARS_BASELINE), manifest.to_string()).expect("write EARS baseline");
+    sh(root, &["add", "--", EARS_BASELINE]);
+    sh(
+        root,
+        &[
+            "commit",
+            "-qm",
+            "record the approved baseline",
+            "--",
+            EARS_BASELINE,
+        ],
+    );
+}
+
+#[test]
+fn ears_new_save_validate() {
+    let r = repo(false, &[]);
+    let root = &r.0;
+    fs::remove_file(root.join(".mdkg/templates/default/task.md")).expect("use bundled task");
+    let (code, report) = run(root, &["new", "task", "Rejected", "--status", "todo"]);
+    assert_ne!(code, 0, "{report}");
+    assert!(report["diagnostics"][0]["line"].is_number(), "{report}");
+    assert!(!root.join(".mdkg/work/task-rejected.md").exists());
+
+    let body = "# Requirements\n- R1: The worker shall retry.\n# Out of scope\nTimeouts.\n# Done when\nThe retry passes.\n";
+    fs::write(root.join("body.md"), body).unwrap();
+    let made = ok(
+        root,
+        &[
+            "new",
+            "task",
+            "Accepted",
+            "--status",
+            "todo",
+            "--body-file",
+            root.join("body.md").to_str().unwrap(),
+        ],
+    );
+    let node = &made["data"]["node"];
+    let id = node["id"].as_str().unwrap();
+    let path = root.join(node["path"].as_str().unwrap());
+    let before = fs::read_to_string(&path).unwrap();
+    ok(root, &["validate"]);
+    let edit = ok(root, &["node", "edit", id]);
+    let copy = Path::new(edit["data"]["copy"].as_str().unwrap());
+    let invalid = before.replace("shall retry", "should retry");
+    fs::write(copy, &invalid).unwrap();
+    let (code, report) = run(root, &["node", "save", id]);
+    assert_ne!(code, 0, "{report}");
+    assert!(codes(&report).contains(&"req.not_ears".into()), "{report}");
+    assert_eq!(fs::read_to_string(copy).unwrap(), invalid);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::write(&path, invalid).unwrap();
+    let (code, report) = run(root, &["validate"]);
+    assert_ne!(code, 0, "{report}");
+    assert!(codes(&report).contains(&"req.not_ears".into()), "{report}");
+}
+
+#[test]
+fn ears_legacy_uses_only_the_committed_baseline() {
+    let path = ".mdkg/work/task-old.md";
+    let content = OLD_TASK;
+    let r = repo(false, &[(path, content.to_owned())]);
+    assert_ne!(run(&r.0, &["validate", "--legacy"]).0, 0);
+    let anchor = sh(&r.0, &["rev-parse", "HEAD"]);
+    let args = ["validate", "--emit-baseline", &anchor];
+    let emitted = ok(&r.0, &args);
+    let baseline = &emitted["data"]["baseline"];
+    assert_eq!(baseline, &ok(&r.0, &args)["data"]["baseline"]);
+    assert_eq!(
+        baseline["files"][path],
+        mdkg_format::Digest::of_bytes(content.as_bytes()).to_string()
+    );
+    assert_eq!(baseline["files"].as_object().unwrap().len(), 1);
+    assert!(!r.0.join(EARS_BASELINE).exists());
+    commit_ears_baseline(&r.0, baseline);
+    assert_eq!(baseline, &ok(&r.0, &args)["data"]["baseline"]);
+    assert_ne!(run(&r.0, &["validate"]).0, 0);
+    let report = ok(&r.0, &["validate", "--legacy"]);
+    assert_eq!(report["data"]["legacy_tasks"], 1);
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["message"].as_str().unwrap().starts_with("legacy task:"))
+    );
+    fs::write(
+        r.0.join(path),
+        content.replace("title: Old", "title: Changed"),
+    )
+    .unwrap();
+    assert_ne!(run(&r.0, &["validate", "--legacy"]).0, 0);
+    fs::write(
+        r.0.join(path),
+        format!("{content}\n{}", common::ACTIVE_TASK_BODY),
+    )
+    .unwrap();
+    sh(&r.0, &["commit", "-qam", "repair the historical task"]);
+    ok(&r.0, &["validate", "--legacy"]);
+    fs::write(r.0.join(path), content).unwrap();
+    assert_ne!(run(&r.0, &["validate", "--legacy"]).0, 0);
+    sh(&r.0, &["commit", "-qam", "restore original bytes"]);
+    assert_ne!(run(&r.0, &["validate", "--legacy"]).0, 0);
+}
+
+#[test]
+fn ears_legacy_refuses_manifest_growth_and_anchor_reset() {
+    let path = ".mdkg/work/task-old.md";
+    let r = repo(false, &[(path, OLD_TASK.to_owned())]);
+    let root = &r.0;
+    let anchor = sh(root, &["rev-parse", "HEAD"]);
+    let initial = ok(root, &["validate", "--emit-baseline", &anchor])["data"]["baseline"].clone();
+    commit_ears_baseline(root, &initial);
+    ok(root, &["validate", "--legacy"]);
+    let mut reduced = initial.clone();
+    reduced["files"] = serde_json::json!({});
+    commit_ears_baseline(root, &reduced);
+    let (exit, report) = run(root, &["validate", "--legacy"]);
+    assert_ne!(exit, 0, "{report}");
+    assert_eq!(report["data"]["legacy_tasks"], 0);
+    assert!(codes(&report).contains(&"req.missing".into()), "{report}");
+    fs::write(root.join(EARS_BASELINE), initial.to_string()).unwrap();
+    assert_eq!(
+        run(root, &["validate", "--legacy"]).1["data"]["legacy_tasks"],
+        0
+    );
+    commit_ears_baseline(root, &initial);
+    let (exit, report) = run(root, &["validate", "--legacy"]);
+    assert_ne!(exit, 0, "{report}");
+    assert!(report.to_string().contains("may only shrink"), "{report}");
+    sh(root, &["rm", "-q", EARS_BASELINE]);
+    sh(root, &["commit", "-qm", "remove the manifest"]);
+    let mut reset = initial;
+    reset["commit"] = sh(root, &["rev-parse", "HEAD"]).into();
+    commit_ears_baseline(root, &reset);
+    let (exit, report) = run(root, &["validate", "--legacy"]);
+    assert_ne!(exit, 0, "{report}");
+    assert!(
+        report
+            .to_string()
+            .contains("predate the first committed baseline"),
+        "{report}"
+    );
+}
+
+#[test]
+fn ears_legacy_grandfathers_unchanged_local_work() {
+    let r = repo(false, &[]);
+    let root = &r.0;
+    let config = root.join(".mdkg/config.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    settings["work"]["location"] = "local".into();
+    fs::write(config, settings.to_string()).unwrap();
+    sh(root, &["commit", "-qam", "keep work local"]);
+    let work = mdkg_graph::store_work::work_dir(root).unwrap().unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let name = "task-old.md";
+    let task = work.join(name);
+    // Populate the store as it would look after upgrading an older graph.
+    fs::write(&task, OLD_TASK).unwrap();
+    let digest = mdkg_format::Digest::of_bytes(OLD_TASK.as_bytes()).to_string();
+    approve_ears_baseline(
+        root,
+        serde_json::json!({"files": {}, "local_files": {(name): digest}}),
+    );
+    assert_ne!(run(root, &["validate"]).0, 0);
+    let report = ok(root, &["validate", "--legacy"]);
+    assert!(
+        report["diagnostics"].as_array().unwrap().iter().any(|d| {
+            d["code"] == "req.missing"
+                && d["severity"] == "warning"
+                && d["message"].as_str().unwrap().starts_with("legacy task:")
+        }),
+        "{report}"
+    );
+    fs::write(
+        &task,
+        OLD_TASK.replace("Old task.", "An incomplete local edit."),
+    )
+    .unwrap();
+    let (exit, report) = run(root, &["validate", "--legacy"]);
+    assert_ne!(exit, 0, "{report}");
+    assert!(codes(&report).contains(&"req.missing".into()), "{report}");
+    fs::write(&task, OLD_TASK).unwrap();
+    let repair = root.join("repair.json");
+    fs::write(
+        &repair,
+        serde_json::json!({
+            "edits": [{
+                "node": "task-0192f3a4-0000-7000-8000-000000000007",
+                "append": common::ACTIVE_TASK_BODY,
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    ok(root, &["batch", "--data-file", repair.to_str().unwrap()]);
+    ok(root, &["validate", "--legacy"]);
+    fs::write(task, OLD_TASK).unwrap();
+    let (exit, report) = run(root, &["validate", "--legacy"]);
+    assert_ne!(exit, 0, "{report}");
+    assert_eq!(report["data"]["legacy_tasks"], 0);
+    assert!(codes(&report).contains(&"req.missing".into()), "{report}");
+    let mut malformed: Value =
+        serde_json::from_slice(&fs::read(root.join(EARS_BASELINE)).unwrap()).unwrap();
+    malformed["local_files"] = serde_json::json!({"../task-old.md": digest});
+    commit_ears_baseline(root, &malformed);
+    let (exit, report) = run(root, &["validate", "--legacy"]);
+    assert_ne!(exit, 0, "{report}");
+    assert!(
+        codes(&report).contains(&"usage.invalid_arguments".into()),
+        "{report}"
+    );
+}
+
+#[test]
+fn ears_legacy_retires_repairs_on_merged_branches() {
+    let path = ".mdkg/work/task-old.md";
+    let r = repo(false, &[(path, OLD_TASK.to_owned())]);
+    let root = &r.0;
+    let task = root.join(path);
+    approve_ears_baseline(
+        root,
+        serde_json::json!({"files": {(path): mdkg_format::Digest::of_bytes(OLD_TASK.as_bytes()).to_string()}}),
+    );
+    ok(root, &["validate", "--legacy"]);
+    sh(root, &["switch", "-qc", "repair"]);
+    fs::write(&task, format!("{OLD_TASK}\n{}", common::ACTIVE_TASK_BODY)).unwrap();
+    sh(root, &["commit", "-qam", "repair the task"]);
+    fs::write(&task, OLD_TASK).unwrap();
+    sh(root, &["commit", "-qam", "restore the original bytes"]);
+    sh(root, &["switch", "-q", "main"]);
+    ok(root, &["validate", "--legacy"]);
+    sh(
+        root,
+        &["merge", "--no-ff", "-qm", "merge repair history", "repair"],
+    );
+    let (exit, report) = run(root, &["validate", "--legacy"]);
+    assert_ne!(exit, 0, "{report}");
+    assert!(codes(&report).contains(&"req.missing".into()), "{report}");
+}
+
+#[test]
+fn ears_archived_tasks_can_be_written_and_validated() {
+    let path = ".mdkg/work/task-old.md";
+    let text = OLD_TASK.replace(
+        "status: todo\n",
+        "status: todo\ntags: [archived-realign1117]\n",
+    );
+    let r = repo(false, &[(path, text.clone())]);
+    let root = &r.0;
+    ok(root, &["validate"]);
+    let (id, updated) = (
+        "task-0192f3a4-0000-7000-8000-000000000007",
+        text.replace("Old task.", "Archived notes."),
+    );
+    let edit = ok(root, &["node", "edit", id]);
+    fs::write(edit["data"]["copy"].as_str().unwrap(), &updated).unwrap();
+    ok(root, &["node", "save", id]);
+    assert_eq!(fs::read_to_string(root.join(path)).unwrap(), updated);
+}
 
 #[test]
 fn new_mints_ids_and_names_files_by_type_and_slug() {
@@ -328,7 +599,8 @@ fn retype_rewrites_the_id_and_every_ref() {
             (
                 ".mdkg/work/task-b.md",
                 format!(
-                    "---\nid: {other}\ntype: task\ntitle: B\nstatus: todo\nrelates: [{task}]\nblocked_by: [{task}]\ncreated: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n\nAfter [A]({task}).\n"
+                    "---\nid: {other}\ntype: task\ntitle: B\nstatus: todo\nrelates: [{task}]\nblocked_by: [{task}]\ncreated: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n\nAfter [A]({task}).\n{}",
+                    common::ACTIVE_TASK_BODY
                 ),
             ),
         ],
@@ -423,13 +695,15 @@ fn two_tasks() -> (Scratch, &'static str, &'static str) {
             (
                 ".mdkg/work/task-a.md",
                 format!(
-                    "---\nid: {task}\ntype: task\ntitle: A\nstatus: todo\ncreated: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n"
+                    "---\nid: {task}\ntype: task\ntitle: A\nstatus: todo\ncreated: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n{}",
+                    common::work_template::retired_task_body()
                 ),
             ),
             (
                 ".mdkg/work/task-b.md",
                 format!(
-                    "---\nid: {other}\ntype: task\ntitle: B\nstatus: todo\nrelates: [{task}]\ncreated: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n"
+                    "---\nid: {other}\ntype: task\ntitle: B\nstatus: todo\nrelates: [{task}]\ncreated: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n{}",
+                    common::work_template::retired_task_body()
                 ),
             ),
         ],
@@ -784,7 +1058,8 @@ fn edits_and_format_read_0_7_files_strictly() {
     // in a 0.7 file, which done and format --write keep.
     let task = "task-0192f3a4-0000-7000-8000-000000000002";
     let text = format!(
-        "---\nid: {task}\ntype: task\ntitle: \u{A0}\nstatus: todo\ncreated: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\nx-acme.note: \u{A0}kept\u{A0}\n---\n# Overview\n"
+        "---\nid: {task}\ntype: task\ntitle: \u{A0}\nstatus: todo\ncreated: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\nx-acme.note: \u{A0}kept\u{A0}\n---\n# Overview\n{}",
+        common::work_template::retired_task_body()
     );
     let r = repo(false, &[(".mdkg/work/task-a.md", text)]);
     ok(&r.0, &["format", "--write"]);

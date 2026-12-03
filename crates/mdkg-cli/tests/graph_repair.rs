@@ -18,12 +18,12 @@ const BIN: &str = env!("CARGO_BIN_EXE_mdkg");
 const DEADLINE: Duration = Duration::from_secs(30);
 
 struct Fixture {
-    top: PathBuf,
+    top: common::temp::Root,
     graph: PathBuf,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.top).ok();
+        self.top.cleanup();
     }
 }
 
@@ -146,10 +146,9 @@ fn ok(root: &Path, args: &[&str]) -> Value {
 }
 
 fn fixture() -> Fixture {
-    let top = std::env::temp_dir().join(format!("mdkg-graph-repair-{}", uuid::Uuid::now_v7()));
-    fs::create_dir_all(&top).expect("fixture");
-    let top = fs::canonicalize(top).expect("canonical fixture");
-    git(&top, &["init", "-qb", "main"]);
+    let top = common::temp::dir("mdkg-graph-repair");
+    let top = top.canonical();
+    common::test_git::init(&top, "main");
     ok(&top, &["init"]);
     common::claimable_work_template(&top, "task");
     git(&top, &["add", ".mdkg"]);
@@ -496,7 +495,7 @@ fn status_commands_answer_with_the_repair_state_while_writes_stay_refused() {
                 assert!(repair["hint"].as_str().expect("hint").starts_with("git -C"));
                 let related = repair["related"].to_string();
                 let unread = body.to_string().contains("graph config was not read");
-                let reads = trusted || caller == &f.top;
+                let reads = trusted || caller == f.top.as_path();
                 assert_eq!(unread, !reads, "{damage} {args:?} in {caller:?}: {body}");
                 if reads {
                     assert!(body["data"].get("config_unread").is_none(), "{body}");
@@ -538,7 +537,7 @@ fn status_commands_answer_with_the_repair_state_while_writes_stay_refused() {
                         .unwrap_or_else(|| panic!("the held lease: {body}"));
                     assert_eq!(lease["mine"], true, "{body}");
                     assert_eq!(lease["status"], "active", "{body}");
-                    // The caller-turn proof Omni runs per room answers.
+                    // The caller-turn proof the host runs per room answers.
                     let (out, body) = status_in_turn(caller, "fixture-reader", &mark);
                     assert!(out.status.success(), "{damage} in {caller:?}: {body}");
                     assert_eq!(body["data"]["turn"]["here"], true, "{body}");
@@ -597,7 +596,7 @@ fn a_lock_or_wrong_branch_freezes_writers_with_an_otherwise_valid_config() {
             if state == "index.lock" {
                 assert!(hint.contains("no Git process is running"));
             } else {
-                assert!(hint.contains("switch --no-overwrite-ignore mdkg-graph"));
+                assert!(hint.contains("switch --no-overwrite-ignore mdkg-sync"));
             }
         }
         assert_eq!(snapshot(&f.graph), before);
@@ -892,12 +891,11 @@ fn case_only_git_worktree_moves_keep_the_freeze_and_repair_gates() {
 #[test]
 fn a_separate_git_directory_allows_init_and_primary_and_linked_writers() {
     for common_name in ["repository-data", ".git"] {
-        let top =
-            std::env::temp_dir().join(format!("mdkg-separate-git-repair-{}", uuid::Uuid::now_v7()));
+        let top = common::temp::dir("mdkg-separate-git-repair");
         let project = top.join("checkout");
         fs::create_dir_all(&project).expect("project");
         let f = Fixture {
-            top: fs::canonicalize(&top).expect("top"),
+            top: top.canonical(),
             graph: fs::canonicalize(&project).expect("project"),
         };
         let common = f.top.join(common_name);
@@ -1238,7 +1236,7 @@ fn moved_graph_identity_survives_branch_changes_and_keeps_observation_only_freez
         fs::read(f.top.join(".git/config")).expect("local config"),
         local
     );
-    git(&moved, &["switch", "mdkg-graph"]);
+    git(&moved, &["switch", "mdkg-sync"]);
     ok(&f.top, &["install"]);
     ok(&moved, &["new", "task", "repaired graph"]);
 }
@@ -1410,7 +1408,7 @@ fn a_lane_s_save_in_the_graph_checkout_is_committed_and_leaves_it_writable() {
     assert_eq!(saved["data"]["written"], true, "{saved}");
     assert_eq!(
         git(&f.graph, &["symbolic-ref", "HEAD"]),
-        "refs/heads/mdkg-graph"
+        "refs/heads/mdkg-sync"
     );
     // One commit of the node's file alone, holding the progress.
     assert_eq!(
@@ -1552,15 +1550,13 @@ fn format_write_in_the_graph_checkout_asks_the_lease_authority_first() {
     let moved = misorder(&f, &path);
     // A fake authority that logs what it's asked and says the actor
     // holds nothing, outside the repository as an authority must be.
-    struct Outside(PathBuf);
+    struct Outside(common::temp::Root);
     impl Drop for Outside {
         fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).ok();
+            self.0.cleanup();
         }
     }
-    let outside = Outside(
-        fs::canonicalize(common::temp::dir("mdkg-graph-repair-authority")).expect("canonical"),
-    );
+    let outside = Outside(common::temp::dir("mdkg-graph-repair-authority").canonical());
     let xdg = outside.0.join("xdg");
     let folder = xdg.join("mdkg/lease-authority");
     fs::create_dir_all(&folder).expect("folder");

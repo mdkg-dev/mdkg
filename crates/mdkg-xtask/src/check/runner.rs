@@ -70,8 +70,8 @@ impl Ctx {
             .join("xtask-runner")
             .join(&checkout);
         let host = format!("{}-apple-darwin", std::env::consts::ARCH);
-        let output = self
-            .cargo(&[
+        let output = crate::check::output(
+            self.cargo(&[
                 "build",
                 "--locked",
                 "-p",
@@ -84,9 +84,9 @@ impl Ctx {
             ])
             .arg("--target-dir")
             .arg(target)
-            .stderr(Stdio::inherit())
-            .output()
-            .map_err(|e| format!("build checkout runner: {e}"))?;
+            .stderr(Stdio::inherit()),
+        )
+        .map_err(|e| format!("build checkout runner: {e}"))?;
         let manifest = self.root.join("crates/mdkg-first-launch/Cargo.toml");
         let artifact = runner_artifact(&output.stdout, &manifest, &mut io::stderr().lock());
         if !output.status.success() {
@@ -97,7 +97,9 @@ impl Ctx {
         let mut warm = self.child(&executable);
         warm.arg("--protocol").stdout(Stdio::null());
         run(warm)?;
-        let setting = executable.to_str().expect("private runner path is ASCII");
+        let setting = executable
+            .to_str()
+            .ok_or_else(|| format!("invalid runner path: {}", executable.display()))?;
         self.chain = runner_chain(cfg!(target_arch = "x86_64"), &self.chain, setting);
         self.runner = Some(private);
         Ok(())

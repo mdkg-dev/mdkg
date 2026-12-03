@@ -31,14 +31,7 @@ impl Repo {
             root: base.join("repo"),
             outside: base.join("outside"),
         };
-        repo.git(&[
-            "-c",
-            "init.templateDir=",
-            "-c",
-            "init.defaultBranch=main",
-            "init",
-            "--quiet",
-        ]);
+        crate::test_git::init_with(&repo.root, "main", &["--template="]);
         repo
     }
 
@@ -189,7 +182,7 @@ fn untracked_staged_and_changed_files_are_refused() {
     repo.verify(None).unwrap();
     // A nested repository in a folder git doesn't ignore is open work.
     std::fs::remove_dir_all(repo.root.join("vendor")).unwrap();
-    repo.git(&["-c", "init.templateDir=", "init", "--quiet", "vendor/inner"]);
+    crate::test_git::init_with(&repo.root.join("vendor/inner"), "main", &["--template="]);
     repo.refused("nested repository");
 }
 

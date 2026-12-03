@@ -3,21 +3,21 @@
 //! reads them with the rest of the graph.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
-mod common;
+use crate::common;
 
 const GRAPH: &str = "0192f3a0-0000-7000-8000-000000000000";
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         if std::env::var_os("MDKG_KEEP_SCRATCH").is_none() {
-            fs::remove_dir_all(&self.0).ok();
+            self.0.cleanup();
         }
     }
 }
@@ -60,13 +60,7 @@ fn copy_tree(src: &Path, dest: &Path) {
 /// A committed repository holding the conformance base, as format 0.7
 /// unless `legacy`, plus `files`.
 fn repo(legacy: bool, files: &[(&str, String)]) -> Scratch {
-    let dir = std::env::temp_dir().join(format!(
-        "mdkg-cli-profile-c-{}-{}",
-        std::process::id(),
-        mdkg_format::Uuid7::now()
-    ));
-    fs::create_dir_all(&dir).expect("scratch");
-    let dir = fs::canonicalize(dir).expect("canonical");
+    let dir = common::temp::dir("mdkg-cli-profile-c").canonical();
     copy_tree(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/base"),
         &dir,
@@ -89,7 +83,7 @@ fn repo(legacy: bool, files: &[(&str, String)]) -> Scratch {
         fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
         fs::write(p, text).expect("write");
     }
-    sh(&dir, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&dir, "main");
     sh(&dir, &["add", "."]);
     sh(&dir, &["commit", "-q", "-m", "init"]);
     Scratch(dir)
@@ -204,10 +198,8 @@ fn profile_b_is_the_default_and_bad_values_are_refused() {
 fn worktrees_share_the_work_folder() {
     let repo = repo(false, &[]);
     committed(&repo.0, "none".into());
-    let linked = repo.0.with_file_name(format!(
-        "{}-linked",
-        repo.0.file_name().expect("name").to_string_lossy()
-    ));
+    let worktree = Scratch(common::temp::dir("mdkg-profile-linked"));
+    let linked = worktree.0.join("checkout");
     sh(
         &repo.0,
         &[
@@ -228,7 +220,6 @@ fn worktrees_share_the_work_folder() {
     let id = task["data"]["node"]["id"].as_str().expect("id").to_string();
     let listed = ok(&repo.0, &["list", "--type", "task", "--fields", "id"]);
     assert!(listed.to_string().contains(&id), "{listed}");
-    fs::remove_dir_all(&linked).ok();
 }
 
 /// Review of 541f23b: creators in different worktrees take turns, so a
@@ -239,10 +230,8 @@ fn worktrees_share_the_work_folder() {
 fn concurrent_creators_take_turns() {
     let repo = repo(false, &[]);
     committed(&repo.0, "none".into());
-    let linked = repo.0.with_file_name(format!(
-        "{}-turns",
-        repo.0.file_name().expect("name").to_string_lossy()
-    ));
+    let worktree = Scratch(common::temp::dir("mdkg-profile-turns"));
+    let linked = worktree.0.join("checkout");
     sh(
         &repo.0,
         &[
@@ -300,7 +289,6 @@ fn concurrent_creators_take_turns() {
     for id in &made {
         assert!(listed.to_string().contains(id), "{id} stays: {listed}");
     }
-    fs::remove_dir_all(&linked).ok();
 }
 
 fn walk_md(dir: &Path) -> u64 {
@@ -326,10 +314,8 @@ fn walk_md(dir: &Path) -> u64 {
 fn a_shared_node_naming_another_branch_s_knowledge_warns() {
     let repo = repo(false, &[]);
     committed(&repo.0, "none".into());
-    let a = repo.0.with_file_name(format!(
-        "{}-a",
-        repo.0.file_name().expect("name").to_string_lossy()
-    ));
+    let worktree = Scratch(common::temp::dir("mdkg-profile-a"));
+    let a = worktree.0.join("checkout");
     sh(
         &repo.0,
         &[
@@ -387,7 +373,6 @@ fn a_shared_node_naming_another_branch_s_knowledge_warns() {
         ],
     );
     assert_ne!(code, 0, "{v}");
-    fs::remove_dir_all(&a).ok();
 }
 
 /// Orchestrator, 2026-10-25: commands running at once wait for the store,
@@ -401,10 +386,8 @@ fn a_shared_node_naming_another_branch_s_knowledge_warns() {
 fn concurrent_commands_wait_for_the_store() {
     let repo = repo(false, &[]);
     committed(&repo.0, "none".into());
-    let linked = repo.0.with_file_name(format!(
-        "{}-busy",
-        repo.0.file_name().expect("name").to_string_lossy()
-    ));
+    let worktree = Scratch(common::temp::dir("mdkg-profile-busy"));
+    let linked = worktree.0.join("checkout");
     sh(
         &repo.0,
         &[
@@ -451,7 +434,6 @@ fn concurrent_commands_wait_for_the_store() {
         failed.push(v["diagnostics"].to_string());
     }
     holder.join().expect("holder");
-    fs::remove_dir_all(&linked).ok();
     assert!(
         failed.is_empty(),
         "commands failed instead of waiting: {failed:#?}"

@@ -4,7 +4,7 @@
 //! hint printed for 0.6.0 spellings.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
@@ -12,11 +12,11 @@ use serde_json::Value;
 mod common;
 use common::conforms;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -26,7 +26,7 @@ fn scratch(case: &str) -> Scratch {
     copy_tree(&conformance.join("base"), &dir);
     copy_tree(&conformance.join("cases").join(case), &dir);
     fs::remove_file(dir.join("commands")).ok();
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn copy_tree(src: &Path, dest: &Path) {

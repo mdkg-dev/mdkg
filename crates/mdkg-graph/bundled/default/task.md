@@ -36,6 +36,14 @@ Replace this example with the behavior to deliver.
 - R1: The component shall perform the specified behavior. (verify: name the check)
 ```
 
+# Negative cases
+
+# Out of scope
+
+# Limits
+
+# Done when
+
 # Acceptance Criteria
 
 - criterion 1

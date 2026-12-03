@@ -34,6 +34,11 @@ pub enum Action {
         /// On a reopened finding, by one of its fixers: these commits
         /// replace every one declared before (op `supersede`).
         supersede: bool,
+        /// On a fixed or verified finding, by one of its fixers or a
+        /// coordinator: the fix commit `sha` replaces, which has the same
+        /// tree, as an identity-only amend leaves it (op `repoint`,
+        /// ENTRYREPOINT).
+        repoint: Option<String>,
     },
     Verify {
         entry: EntryRef,
@@ -437,6 +442,7 @@ impl Op {
                 sha: f.need("sha")?,
                 commits: f.strs("commits")?,
                 supersede: f.bool("supersede")?,
+                repoint: f.str("repoint")?,
             },
             "verify" => Action::Verify {
                 entry: f.entry("entry")?,
@@ -740,7 +746,7 @@ fn op_shape(op: &str) -> Option<(&'static [&'static str], usize)> {
             ],
             0,
         ),
-        "fix" => (&["entry", "sha", "commits", "supersede"], 2),
+        "fix" => (&["entry", "sha", "commits", "supersede", "repoint"], 2),
         "verify" => (&["entry", "at"], 2),
         // An entry's attestation, or (`title` and no `entry`) the finding
         // it records with its fix commits (ATTESTUNREC).

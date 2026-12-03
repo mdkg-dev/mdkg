@@ -225,52 +225,74 @@ mod write_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio};
-
-    /// git's own listing of `bytes`, or `None` when git refuses it.
-    fn git_listing(bytes: &[u8]) -> Option<Vec<u8>> {
-        use std::io::Write as _;
-        let mut child = Command::new("git")
-            .env("GIT_DIR", "/dev/null")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args(["config", "--file", "-", "--no-includes", "--null", "--list"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(bytes).unwrap();
-        let out = child.wait_with_output().unwrap();
-        out.status.success().then_some(out.stdout)
-    }
 
     #[test]
     fn lists_a_config_as_git_does() {
-        let cases: &[&[u8]] = &[
-            b"",
-            b"[core]\n\tbare = false\n\trepositoryformatversion = 0\n",
-            b"[Core]\n\tBare = TRUE\n",
-            b"[remote \"Origin\"]\n\turl = x\n[branch.Main]\n\tremote = Origin\n",
-            b"[mdkg \"graph.01ab\"]\n\tref = refs/heads/graph\n[mdkg]\n\tmainRef = main\n",
-            b"[hook \"a\"]\n\tcommand = echo hi\n\tevent = pre-commit\n\tenabled\n",
-            b"[a]\n\tflag\n\tempty =\n\tnext = 1\n",
-            b"[a]\n\tquoted = \"  two  spaces \"\n\tescaped = a\\tb\\\\c\\\"d\n",
-            b"[a]\n\tcomment = value ; trailing\n\thash = v # c\n\tin = \"x ; y\"\n",
-            b"[a]\n\tcont = one \\\n  two\n\tafter = 3\n",
-            b"[a]\r\n\tcrlf = yes\r\n",
-            b"# leading comment\n; another\n[a]\n\tk = v\n",
-            b"[a]\n\tdup = 1\n\tdup = 2\n[A]\n\tdup = 3\n",
-            b"[a \"sub \\\"q\\\" x\"]\n\tk = v\n",
-            b"[extensions]\n\trefStorage = files\n\tobjectFormat = sha1\n",
-            b"[a]\n\tk = trailing   \n",
-            b"k = before any section\n[a]\n\tk = v\n",
+        // Expected bytes captured with Git 2.50.1:
+        // git config --file - --no-includes --null --list
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"", b""),
+            (
+                b"[core]\n\tbare = false\n\trepositoryformatversion = 0\n",
+                b"core.bare\nfalse\0core.repositoryformatversion\n0\0",
+            ),
+            (b"[Core]\n\tBare = TRUE\n", b"core.bare\nTRUE\0"),
+            (
+                b"[remote \"Origin\"]\n\turl = x\n[branch.Main]\n\tremote = Origin\n",
+                b"remote.Origin.url\nx\0branch.main.remote\nOrigin\0",
+            ),
+            (
+                b"[mdkg \"graph.01ab\"]\n\tref = refs/heads/graph\n[mdkg]\n\tmainRef = main\n",
+                b"mdkg.graph.01ab.ref\nrefs/heads/graph\0mdkg.mainref\nmain\0",
+            ),
+            (
+                b"[hook \"a\"]\n\tcommand = echo hi\n\tevent = pre-commit\n\tenabled\n",
+                b"hook.a.command\necho hi\0hook.a.event\npre-commit\0hook.a.enabled\0",
+            ),
+            (
+                b"[a]\n\tflag\n\tempty =\n\tnext = 1\n",
+                b"a.flag\0a.empty\n\0a.next\n1\0",
+            ),
+            (
+                b"[a]\n\tquoted = \"  two  spaces \"\n\tescaped = a\\tb\\\\c\\\"d\n",
+                b"a.quoted\n  two  spaces \0a.escaped\na\tb\\c\"d\0",
+            ),
+            (
+                b"[a]\n\tcomment = value ; trailing\n\thash = v # c\n\tin = \"x ; y\"\n",
+                b"a.comment\nvalue\0a.hash\nv\0a.in\nx ; y\0",
+            ),
+            (
+                b"[a]\n\tcont = one \\\n  two\n\tafter = 3\n",
+                b"a.cont\none   two\0a.after\n3\0",
+            ),
+            (b"[a]\r\n\tcrlf = yes\r\n", b"a.crlf\nyes\0"),
+            (b"# leading comment\n; another\n[a]\n\tk = v\n", b"a.k\nv\0"),
+            (
+                b"[a]\n\tdup = 1\n\tdup = 2\n[A]\n\tdup = 3\n",
+                b"a.dup\n1\0a.dup\n2\0a.dup\n3\0",
+            ),
+            (
+                b"[a \"sub \\\"q\\\" x\"]\n\tk = v\n",
+                b"a.sub \"q\" x.k\nv\0",
+            ),
+            (
+                b"[extensions]\n\trefStorage = files\n\tobjectFormat = sha1\n",
+                b"extensions.refstorage\nfiles\0extensions.objectformat\nsha1\0",
+            ),
+            (b"[a]\n\tk = trailing   \n", b"a.k\ntrailing\0"),
+            (
+                b"k = before any section\n[a]\n\tk = v\n",
+                b"k\nbefore any section\0a.k\nv\0",
+            ),
         ];
-        for case in cases {
-            let git = git_listing(case).expect("git lists it");
-            let ours = listing(case).expect("listed in-process");
-            assert_eq!(ours.as_bstr(), git.as_bstr(), "for {:?}", case.as_bstr());
+        for &(config, expected) in cases {
+            let actual = listing(config).expect("listed in-process");
+            assert_eq!(
+                actual.as_bstr(),
+                expected.as_bstr(),
+                "for {:?}",
+                config.as_bstr()
+            );
         }
     }
 
@@ -302,7 +324,6 @@ mod tests {
     fn a_config_git_refuses_is_refused() {
         let cases: &[&[u8]] = &[b"[a\n\tk = v\n", b"[a]\n\tk = \"unterminated\n"];
         for case in cases {
-            assert_eq!(git_listing(case), None, "git refuses {:?}", case.as_bstr());
             assert!(
                 listing(case).is_err(),
                 "refused in-process: {:?}",

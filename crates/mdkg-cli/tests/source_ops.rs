@@ -16,16 +16,11 @@ const PRD: &str = "prd-0192f3a4-0000-7000-8000-000000000002";
 const ZERO: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
 /// The fixture's folder, removed with its read-only source cache.
-struct Fixture(PathBuf);
+struct Fixture(common::temp::Root);
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        Command::new("chmod")
-            .args(["-R", "u+w"])
-            .arg(&self.0)
-            .status()
-            .ok();
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -60,10 +55,10 @@ impl Fixture {
     /// repository with one commit of readme.md.
     fn new() -> Self {
         let dir = common::temp::dir("mdkg-source-ops");
-        let f = Self(fs::canonicalize(&dir).expect("fixture path"));
+        let f = Self(dir.canonical());
         let this = f.this();
         fs::create_dir_all(this.join("docs")).expect("docs");
-        git(&this, &["init", "-q", "-b", "main"]);
+        common::test_git::init(&this, "main");
         let init = f.mdkg(&["init", "--graph-only", "--work", "local", "--no-gitignore"]);
         assert_eq!(init["ok"], true, "{init}");
         fs::write(this.join("docs/guide.md"), "# Guide\nold line\nkept\n").expect("guide");
@@ -71,7 +66,7 @@ impl Fixture {
         git(&this, &["commit", "-q", "-m", "init"]);
         let other = f.other();
         fs::create_dir_all(&other).expect("other");
-        git(&other, &["init", "-q", "-b", "main"]);
+        common::test_git::init(&other, "main");
         fs::write(other.join("readme.md"), "# Readme\n").expect("readme");
         git(&other, &["add", "."]);
         git(&other, &["commit", "-q", "-m", "readme"]);

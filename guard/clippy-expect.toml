@@ -432,7 +432,8 @@ permanent = "Serializes creation of a machine identity key. Fences a machine ide
 # trimmed source line, and the line as written. Duplicate lines are counted.
 # Environment approval dec-01a215d3-911a (152 ceiling, 94 lib-target calls).
 # Directory approval dec-01a215d3-911a, amended by dec-01a21630-6293
-# (122 starting sites, including rustix and the Linux /proc reader).
+# (122 starting sites, including rustix and the Linux /proc reader), and by
+# dec-01a21fa1-7a33 (123: the commit name check's folder listing).
 
 [[call]]
 file = "crates/mdkg-affected/src/git.rs"
@@ -1029,7 +1030,7 @@ file = "crates/mdkg-coord-sqlite/src/wake.rs"
 sites = [
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(dir) else {",
     "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(dir) else {",
-    "std::fs::read_dir|18|let Ok(entries) = std::fs::read_dir(&dir) else {",
+    "std::fs::read_dir|20|let entries = match std::fs::read_dir(&dir) {",
 ]
 owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
 expires = 2027-02-28
@@ -1038,6 +1039,14 @@ expires = 2027-02-28
 file = "crates/mdkg-first-launch/src/lib.rs"
 sites = [
     "std::fs::read_dir|21|if let Ok(entries) = fs::read_dir(&seen.folder) {",
+]
+owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
+expires = 2027-02-28
+
+[[call]]
+file = "crates/mdkg-git/src/commit/names.rs"
+sites = [
+    "std::fs::read_dir|20|let listing = match std::fs::read_dir(&folder) {",
 ]
 owner = "task-01a21684-253c-77ed-8ce0-0e627ea23e91"
 expires = 2027-02-28

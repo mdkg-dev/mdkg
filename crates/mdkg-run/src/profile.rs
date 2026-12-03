@@ -94,7 +94,7 @@ impl CodexHookTrust {
 const CODEX_HOOK_TRUST_FLAG: &str = "--dangerously-bypass-hook-trust";
 
 impl AgentCommand {
-    /// Apply Omni's managed Codex worker defaults to this turn only.
+    /// Apply the managed Codex worker defaults to this turn only.
     pub(crate) fn disable_codex_desktop_helpers(&mut self) {
         let plugins = CODEX_DESKTOP_PLUGINS
             .iter()
@@ -141,7 +141,7 @@ impl AgentCommand {
 }
 
 // Codex splits override paths on dots and treats quotes as literal key
-// characters. Keep the plugin IDs bare, as Omni's adapter does.
+// characters. Keep the plugin IDs bare.
 const CODEX_DESKTOP_PLUGINS: &[&str] = &[
     "computer-use@openai-bundled",
     "unified-computer-use@openai-bundled",
@@ -3125,7 +3125,7 @@ mod tests {
                 .expect("git");
             assert!(out.status.success(), "{args:?}: {out:?}");
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         let seen = |h: Harness| {
             let mut t = input(h, Role::Worker, None);
             t.cwd = &top;
@@ -3705,7 +3705,7 @@ mod tests {
             assert!(out.status.success(), "{args:?}: {out:?}");
             out
         };
-        git(&["init", "-q"]);
+        crate::test_git::init(&repo, "main");
         git(&[
             "-c",
             "user.name=fixture",

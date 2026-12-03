@@ -19,6 +19,82 @@ pub use mdkg_coord_sqlite::{
     stored_label,
 };
 
+/// Available unprivileged bytes on the filesystem that will hold the database.
+pub(crate) fn available_bytes(root: &Path) -> Result<u64, GraphError> {
+    let path = store_path(root).map_err(git_error)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| git_error(std::io::Error::other("missing store parent")))?;
+    let stat = match rustix::fs::statvfs(dir) {
+        Err(rustix::io::Errno::NOENT) => rustix::fs::statvfs(
+            dir.parent()
+                .ok_or_else(|| git_error(std::io::Error::other("missing git common directory")))?,
+        ),
+        result => result,
+    }
+    .map_err(|e| {
+        GraphError::failure(
+            Code::CoordStoreFailed,
+            format!("cannot inspect store filesystem: {e}"),
+        )
+    })?;
+    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
+pub(crate) fn disk_full() -> GraphError {
+    GraphError::new(
+        mdkg_graph::ErrorKind::Unavailable,
+        Diagnostic::error(
+            Code::StoreDiskFull,
+            "insufficient space on the coordinator filesystem",
+        ),
+    )
+}
+
+thread_local! {
+    static PEER_DISK: std::cell::RefCell<Option<(std::path::PathBuf, u64)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Supply the filesystem for SQLite errors that carry only an extended result code.
+pub fn with_peer_disk<T>(root: &Path, reserve: u64, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(std::path::PathBuf, u64)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PEER_DISK.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(PEER_DISK.replace(Some((root.to_owned(), reserve))));
+    run()
+}
+
+fn is_full(error: &StoreError, root: Option<&Path>) -> bool {
+    use rusqlite::ffi;
+    match error {
+        StoreError::Io(e) => {
+            e.kind() == std::io::ErrorKind::StorageFull
+                || e.raw_os_error().is_some_and(|n| {
+                    n == rustix::io::Errno::NOSPC.raw_os_error()
+                        || n == rustix::io::Errno::DQUOT.raw_os_error()
+                })
+        }
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _)) => match e.extended_code {
+            ffi::SQLITE_FULL => true,
+            ffi::SQLITE_IOERR_WRITE
+            | ffi::SQLITE_IOERR_FSYNC
+            | ffi::SQLITE_IOERR_SHMSIZE
+            | ffi::SQLITE_IOERR_TRUNCATE => PEER_DISK.with_borrow(|scope| {
+                let context = scope
+                    .as_ref()
+                    .map(|(path, n)| (path.as_path(), (*n).max(4096)))
+                    .or(root.map(|p| (p, 4096)));
+                context.is_some_and(|(p, n)| available_bytes(p).is_ok_and(|b| b < n))
+            }),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub fn store_error(e: mdkg_coord_sqlite::StoreError) -> GraphError {
     store_error_in(e, None)
 }
@@ -97,7 +173,7 @@ impl OpenFailure {
             _ => false,
         };
         let diagnostic = diagnostic(error);
-        if unavailable {
+        if unavailable && diagnostic.code() != Code::StoreDiskFull {
             Self::Unavailable(diagnostic)
         } else {
             Self::Refused(diagnostic)
@@ -129,6 +205,9 @@ pub fn store_error_in(e: mdkg_coord_sqlite::StoreError, root: Option<&Path>) -> 
 }
 
 fn diagnostic(e: StoreError, root: Option<&Path>) -> GraphError {
+    if is_full(&e, root) {
+        return disk_full();
+    }
     let read_only = mdkg_coord_sqlite::store_writes_forbidden();
     let place = root.map_or_else(
         || "the same --root".to_string(),
@@ -164,8 +243,12 @@ fn diagnostic(e: StoreError, root: Option<&Path>) -> GraphError {
         };
         return error.with_hint(hint);
     }
-    if matches!(e, mdkg_coord_sqlite::StoreError::ReadWouldCreate(_)) {
-        return GraphError::usage(Code::StoreReadWouldCreate, e.to_string()).with_hint(
+    if let Some(code) = match e {
+        mdkg_coord_sqlite::StoreError::ReadIdleWal => Some(Code::StoreReadIdleWal),
+        mdkg_coord_sqlite::StoreError::ReadWouldCreate(_) => Some(Code::StoreReadWouldCreate),
+        _ => None,
+    } {
+        return GraphError::usage(code, e.to_string()).with_hint(
             "run it while mdkg is running in this repository (a supervisor or server holds the \
              store open), or without --read-only",
         );
@@ -186,6 +269,12 @@ fn diagnostic(e: StoreError, root: Option<&Path>) -> GraphError {
     if matches!(e, mdkg_coord_sqlite::StoreError::UpgradeManaged { .. }) {
         return GraphError::failure(Code::StoreUpgradeRefused, e.to_string())
             .with_hint(UPGRADE_MANAGED_HINT);
+    }
+    if matches!(e, mdkg_coord_sqlite::StoreError::Routed) {
+        return GraphError::usage(Code::RemoteUnsupported, e.to_string()).with_hint(
+            "run it on the machine that owns the graph's store, or remove this graph's reach from \
+             <git common dir>/mdkg/config.local.json",
+        );
     }
     if matches!(e, mdkg_coord_sqlite::StoreError::ManagedMarker(_)) {
         return GraphError::failure(Code::ConfigInvalid, e.to_string()).with_hint(format!(
@@ -238,7 +327,7 @@ pub fn git_error(e: std::io::Error) -> GraphError {
 pub fn open_for(top: &Path, ttl_ms: u64) -> Result<Store, GraphError> {
     let path = git::store_path(top).map_err(git_error)?;
     unreachable_store(&path)?;
-    Store::open_for_repo(top, ttl_ms).map_err(store_error)
+    Store::open_for_repo(top, ttl_ms).map_err(|e| store_error_in(e, Some(top)))
 }
 
 /// A read may retain the normal store's maintenance writes when permitted,
@@ -263,6 +352,7 @@ pub fn open_for_read(top: &Path, ttl_ms: u64) -> Result<ReadStore, GraphError> {
             store,
             writable: true,
         }),
+        Err(error) if is_full(&error, Some(top)) => Err(disk_full()),
         Err(error) if write_access_denied(&error) => {
             let store = Store::open_read_only(&path)
                 .map_err(|e| store_error_in(e, Some(top)))?
@@ -378,6 +468,57 @@ mod tests {
     use mdkg_coord_sqlite::Upgrade;
     use rusqlite::{Connection, ffi};
     use std::path::PathBuf;
+
+    #[test]
+    fn capacity_errors_are_refused_before_fallback_and_unrelated_io_errors_stay_distinct() {
+        let sql = |n| StoreError::Sqlite(rusqlite::Error::SqliteFailure(ffi::Error::new(n), None));
+        for error in [
+            sql(ffi::SQLITE_FULL),
+            StoreError::Io(rustix::io::Errno::NOSPC.into()),
+            StoreError::Io(rustix::io::Errno::DQUOT.into()),
+        ] {
+            let OpenFailure::Refused(refusal) = OpenFailure::new(error, None) else {
+                panic!("unexpected fallback")
+            };
+            assert_eq!(refusal.code(), Code::StoreDiskFull);
+            assert_eq!(refusal.exit_code(), 69);
+        }
+        for code in [
+            ffi::SQLITE_IOERR_READ,
+            ffi::SQLITE_IOERR_WRITE,
+            ffi::SQLITE_IOERR_FSYNC,
+            ffi::SQLITE_IOERR_SHMSIZE,
+            ffi::SQLITE_IOERR_TRUNCATE,
+        ] {
+            assert_eq!(
+                OpenFailure::new(sql(code), None).into_error().code(),
+                Code::CoordStoreFailed
+            );
+        }
+        let fixture = Fixture::new();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&fixture.0)
+                .status()
+                .unwrap()
+                .success()
+        );
+        with_peer_disk(&fixture.0, u64::MAX, || {
+            for code in [
+                ffi::SQLITE_IOERR_WRITE,
+                ffi::SQLITE_IOERR_FSYNC,
+                ffi::SQLITE_IOERR_SHMSIZE,
+                ffi::SQLITE_IOERR_TRUNCATE,
+            ] {
+                assert_eq!(store_error(sql(code)).code(), Code::StoreDiskFull);
+            }
+            assert_eq!(
+                store_error(sql(ffi::SQLITE_IOERR_READ)).code(),
+                Code::CoordStoreFailed
+            );
+        });
+    }
 
     /// An upgrade the host's switch held is `store.upgrade_refused`, with
     /// the activation hint, from the one mapping and from a writable

@@ -1990,7 +1990,7 @@ mod tests {
             ));
             std::fs::create_dir_all(&dir).expect("dir");
             let repo = Self(dir.canonicalize().expect("canonical"));
-            repo.git(&["init", "-q"]);
+            crate::test_git::init(&repo.0, "main");
             repo
         }
         fn common(&self) -> std::path::PathBuf {

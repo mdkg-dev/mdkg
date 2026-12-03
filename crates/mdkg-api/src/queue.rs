@@ -545,6 +545,19 @@ pub(crate) fn cancel(call: &Call, req: &EndRequest) -> Report<MovedData> {
 
 /// `queue.list`: the items the filters select.
 pub(crate) fn list(call: &Call, req: &ListRequest) -> Report<ListData> {
+    list_with_store(call, req, || {
+        call.graph()?
+            .open_store_or_read_only()
+            .map(|(store, _)| store)
+    })
+}
+
+/// The same pending-work projection for a caller supplying its read handle.
+pub(crate) fn list_with_store(
+    call: &Call,
+    req: &ListRequest,
+    open: impl FnOnce() -> Result<Option<Store>, GraphError>,
+) -> Report<ListData> {
     let ran = (|| {
         let filter = Filter {
             states: req
@@ -561,8 +574,7 @@ pub(crate) fn list(call: &Call, req: &ListRequest) -> Report<ListData> {
             subject: req.subject.as_deref().map(|s| s.trim().to_string()),
             limit: bounded("limit", req.limit, DEFAULT_LIST, MAX_LIST)?,
         };
-        let (store, _) = call.graph()?.open_store_or_read_only()?;
-        let Some(store) = store else {
+        let Some(store) = open()? else {
             return Ok(ListData {
                 items: Vec::new(),
                 truncated: false,

@@ -15,6 +15,9 @@ use mdkg_session::mail::{HeldNode, Import, Inbox, Mail, Message, TaskTags};
 use mdkg_session::{ErrorKind, RunError};
 use mdkg_session::{Harness, Role};
 
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;
+
 /// Records every call; serves a fixed inbox until it is acked.
 #[derive(Debug, Default)]
 struct FakeMail {
@@ -428,6 +431,10 @@ struct Setup {
 
 impl Setup {
     fn new(name: &str) -> Self {
+        Self::with_git_init(name, test_git::init)
+    }
+
+    fn with_git_init(name: &str, init: impl FnOnce(&Path, &str)) -> Self {
         let base = std::env::temp_dir().join(format!("mdkg-run-{name}-{}", uuid::Uuid::now_v7()));
         let dir = base.join("run");
         let main = base.join("repo");
@@ -436,7 +443,7 @@ impl Setup {
         // Workers need a branch in a linked worktree: a repository on
         // `base`, with the fakes' scratch files ignored, and `work` checked
         // out on branch `work`.
-        git(&main, &["init", "--quiet", "--initial-branch=base"]);
+        init(&main, "base");
         fs::write(
             main.join(".gitignore"),
             "*.args\n*.prompt\n*.cwd\n*.config\n*.debugenv\n*.environ\nfake-*\nhook-ran\n",
@@ -688,7 +695,11 @@ fn workers_use_common_ref_storage_without_show_ref_format() {
         mdkg_git::git_program().0,
         PathBuf::from(std::env::var_os(CHILD).expect("wrapper"))
     );
-    let s = Setup::new("git-ref-storage-turn");
+    // Preserve the shim's environment during setup. The initial commit
+    // supplies its identity on the command line.
+    let s = Setup::with_git_init("git-ref-storage-turn", |repo, branch| {
+        git(repo, &["init", "--quiet", "--initial-branch", branch]);
+    });
     let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
     let mut mail = FakeMail {
         inbox: vec![message("m1", 1, "note", "exercise the worker")],
@@ -1086,6 +1097,10 @@ fn a_gate_that_refuses_ends_the_turn_not_started() {
     // (`agents status` reads any receipt that isn't ok as failed).
     let index = mdkg_run::turn::index::read(&s.dir, "lane").expect("index");
     let entry = index.entries.last().expect("the refused turn is indexed");
+    assert!(
+        entry.start.pid_start_token.is_some(),
+        "the index records the launcher's native start"
+    );
     let end = entry.end.as_ref().expect("its end line");
     assert_eq!(end.outcome, "not_started");
     let events = mdkg_session::journal::read(&s.dir, "lane", &entry.start.turn_id)
@@ -2319,7 +2334,7 @@ fn a_nested_repository_is_refused_for_every_harness() {
     let s = Setup::new("cxnested");
     let nested = s.work.join("vendor/lib");
     fs::create_dir_all(&nested).expect("mkdir");
-    git(&nested, &["init", "--quiet"]);
+    test_git::init(&nested, "main");
     let mut mail = FakeMail::default();
     for (n, (name, harness, fake)) in [
         ("cx", Harness::Codex, "fake-codex.sh"),
@@ -2383,7 +2398,7 @@ fn a_claude_turn_refuses_files_it_cant_list_but_not_the_repos_own_worktrees() {
     // Another repository nested in a worktree hides its .env files: refused.
     let config = s.work.join("config");
     fs::create_dir_all(&config).expect("mkdir");
-    git(&config, &["init", "--quiet"]);
+    test_git::init(&config, "main");
     mail.inbox.push(message("r2", 2, "review_request", "x"));
     let e =
         turn::turn(&mut mail, &s.dir, &mut reviewer, &opts("fake-claude.sh")).expect_err("nested");
@@ -2419,10 +2434,7 @@ fn a_repointed_dot_git_is_refused_before_anything_runs() {
     turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-codex.sh")).expect("pinned");
     // The worker points its checkout at a repository it made.
     let evil = s.dir.parent().expect("base").join("evil");
-    git(
-        s.dir.parent().expect("base"),
-        &["init", "--quiet", evil.to_str().expect("utf-8")],
-    );
+    test_git::init(&evil, "main");
     fs::write(
         s.work.join(".git"),
         format!("gitdir: {}\n", evil.join(".git").display()),
@@ -8146,33 +8158,79 @@ fn the_holder_is_recorded_before_the_claim_and_a_live_pending_holder_still_block
     );
 }
 
-/// A launcher that re-execs keeps its pid and start time, under a new
-/// holder name: its own old lease doesn't block it.
+/// A supervisor resumes its watch's holder after exec. Other operations
+/// in the same process can own the lease independently.
 #[test]
 fn a_re_exec_doesnt_block_itself() {
     let s = Setup::new("reexec");
     let mut agent = s.agent("lane", Harness::Claude, Role::Worker);
     fs::create_dir_all(&s.dir).expect("dir");
-    let me = std::process::id();
-    let before = serde_json::json!({
-        "holder": "launcher@run-before-exec",
-        "host": this_host(),
-        "pid": me,
-        "started": start_of(me),
-    });
-    fs::write(state::lease_record_path(&s.dir, "lane"), before.to_string()).expect("w");
     let mut mail = FakeMail {
-        inbox: vec![message("m1", 1, "handoff", "x")],
         held: true,
+        turn_lease: true,
         ..FakeMail::default()
     };
-    turn::turn(&mut mail, &s.dir, &mut agent, &opts("fake-claude.sh")).expect("taken back");
-    assert!(
-        mail.releases
-            .iter()
-            .any(|r| r == "run:lane as launcher@run-before-exec"),
-        "{:?}",
-        mail.releases
+    let record = state::lease_record_path(&s.dir, "lane");
+    let opts = opts("fake-claude.sh");
+    for other in [
+        "launcher@install-1",
+        "launcher@prepare-1",
+        "launcher@run-other",
+    ] {
+        let owner = turn::lease_record(other.into());
+        state::write_lease_record(&record, &owner).unwrap();
+        let refused = turn::turn(&mut mail, &s.dir, &mut agent, &opts).unwrap_err();
+        assert_eq!(refused.code, "coord.lease_held");
+        assert!(mail.releases.is_empty());
+        assert_eq!(state::read_lease_record(&record), Some(owner));
+    }
+    let own = turn::lease_record(mail.holder());
+    for path in [record, state::pending_record_path(&s.dir, "lane")] {
+        state::write_lease_record(&path, &own).unwrap();
+        mail.held = true;
+        let before = mail.releases.len();
+        let report = turn::turn(&mut mail, &s.dir, &mut agent, &opts).expect("same watch");
+        assert_eq!(report.outcome, Outcome::Idle);
+        assert_eq!(mail.releases[before..], ["run:lane", "run:lane"]);
+    }
+}
+
+#[test]
+fn idle_retry_preserves_pending_leases_and_other_holders_failures() {
+    let s = Setup::new("pending-retry");
+    fs::create_dir_all(&s.dir).unwrap();
+    let mut mail = FakeMail {
+        turn_lease: true,
+        held: true,
+        release_failures: 1,
+        ..FakeMail::default()
+    };
+    let own = turn::lease_record(mail.holder());
+    let pending = state::pending_record_path(&s.dir, "lane");
+    state::write_lease_record(&pending, &own).unwrap();
+    assert!(turn::release_left(&mut mail, &s.dir, "lane").unwrap());
+    assert_eq!(
+        state::read_release_failure(&s.dir, "lane").unwrap().holder,
+        own.holder
+    );
+    assert_eq!(state::read_lease_record(&pending), Some(own.clone()));
+    assert!(!turn::release_left(&mut mail, &s.dir, "lane").unwrap());
+    assert!(!pending.exists());
+    assert!(!mail.held);
+    let other_failure = state::ReleaseFailure {
+        holder: "launcher@run-other".into(),
+        code: "coord.store_failed".into(),
+        message: "busy".into(),
+        at_ms: 1,
+    };
+    state::write_lease_record(&pending, &own).unwrap();
+    state::write_release_failure(&s.dir, "lane", &other_failure).unwrap();
+    mail.release_failures = 1;
+    assert!(turn::release_left(&mut mail, &s.dir, "lane").unwrap());
+    assert!(!turn::release_left(&mut mail, &s.dir, "lane").unwrap());
+    assert_eq!(
+        state::read_release_failure(&s.dir, "lane"),
+        Some(other_failure)
     );
 }
 

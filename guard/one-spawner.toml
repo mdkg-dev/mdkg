@@ -13,36 +13,38 @@
 file = "crates/mdkg-affected/src/git.rs"
 functions = { command = 1 }
 reason = "git diff for `affected`'s changed paths. Not mdkg-git's runner: affected reads with no global or system config, no inherited GIT_* variable and the git on PATH, and checks no worktree, so the selection reads only the two commits; mdkg-git has no helper with those settings"
-owner = "task-01a1fce8-e66e-7766-adf6-43a465ba3759"
-expires = 2026-12-10
+permanent = "Developer tool command: mdkg-affected runs isolated git diff between two commits with no global or system config (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-affected/src/go.rs"
 functions = { load = 1 }
 reason = "`go list` for Go packages a change affects (a developer command)"
-owner = "task-01a1fce8-e66e-7766-adf6-43a465ba3759"
-expires = 2026-12-10
+permanent = "Developer tool command: mdkg-affected invokes go list for Go workspace packages (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-affected/src/rust.rs"
 functions = { load = 1 }
 reason = "`cargo metadata` for the workspace graph (a developer command)"
-owner = "task-01a1fce8-e66e-7766-adf6-43a465ba3759"
-expires = 2026-12-10
+permanent = "Developer tool command: mdkg-affected invokes cargo metadata for Rust workspace packages (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-api/src/leases/authority.rs"
 functions = { delegate = 1, kill_group = 1 }
 reason = "runs the configured authority program, and kills it at its deadline"
-owner = "task-01a1d2a6-2116-7625-a326-1ba9cba48972"
-expires = 2026-12-10
+permanent = "External authority hook executes the configured user authority program and enforces its deadline (dec-01a2382d-b8d0)."
+
+[[site]]
+file = "crates/mdkg-api/src/reach.rs"
+functions = { open = 1 }
+reason = "the spawn purpose `Transport` (REACH1): a reach transport's one argv, from the machine-local config only (never a node, mail or request), started through the process registry, one per CLI call and one per MCP session"
+permanent = "A routed checkout reaches its graph's store only through its transport (TRANSPORTOK, root dec-01a227ab-156c-7019-994a-f3531d578deb, under dec-01a21ae7-3992)"
 
 [[site]]
 file = "crates/mdkg-run/src/agents/use_key.rs"
 functions = { send_wake_note = 1 }
-reason = "sends a wake note through this binary (`agents` wake)"
-owner = "task-01a1d2a6-50db-7350-943e-5d9433912ca1"
-expires = 2026-12-10
+reason = "sends a wake note through this binary (`agents` wake); removal condition: deleted when mdkg-run launcher retires (dec-01a2382d-b8d0)"
+owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
+expires = 2026-12-31
 
 [[site]]
 file = "crates/mdkg-api/src/doctor/full.rs"
@@ -92,15 +94,13 @@ expires = 2026-12-17
 file = "crates/mdkg-cli/src/serve_cli/git_hook.rs"
 functions = { git = 1 }
 reason = "git for the served hook"
-owner = "task-01a1fce8-e461-730d-b768-34cdc5da0ca8"
-expires = 2026-12-10
+permanent = "Served Git hook invokes the configured git binary for push validation (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-cli/src/serve_cli/git_serve.rs"
-functions = { connect = 1, kill_group = 1 }
-reason = "git's own server for `serve`'s git transport, and its kill"
-owner = "task-01a1fce8-e461-730d-b768-34cdc5da0ca8"
-expires = 2026-12-10
+functions = { connect = 1 }
+reason = "git's own server for `serve`'s git transport"
+permanent = "Git transport server invokes git's own server binary (dec-01a2382d-b8d0)."
 
 [[site]]
 file = "crates/mdkg-run/src/auth.rs"
@@ -119,11 +119,11 @@ expires = 2026-12-31
 [[site]]
 file = "crates/mdkg-run/src/mail.rs"
 functions = { call_bounded = 1, header_call = 1, thread_page = 1 }
-reason = "mail reads and lease renewals through the mdkg CLI (`call_bounded`)"
+reason = "mail reads and lease renewals through the mdkg CLI (`call_bounded`); removal condition: deleted when mdkg-run launcher retires (dec-01a2382d-b8d0)"
 # The in-process inbox and thread migration retires header_call and thread_page
 # and lowers this row. Retiring the launcher removes its remaining calls and this row.
 owner = "task-01a1e576-4087-7187-aac0-ca880d61fc79"
-expires = 2026-12-10
+expires = 2026-12-31
 
 [[site]]
 file = "crates/mdkg-run/src/profile.rs"
@@ -191,5 +191,5 @@ permanent = "A cargo target runner starts and execs the program cargo hands it; 
 [[site]]
 file = "crates/mdkg-xtask/src/check.rs"
 functions = { command = 1 }
-reason = "the check runner starts these roles only: cargo (each gate, and `check --ci-env`'s child through ci_env.rs) and the installed runner's --protocol (`check --affected` plans in process); mdkg-git's runner is git's, and none of these is git"
+reason = "the check runner starts these roles only: cargo (each gate, and `check --ci-env`'s child through ci_env.rs), the public export scanner, and the installed runner's --protocol (`check --affected` plans in process); mdkg-git's runner is git's, and none of these is git"
 permanent = "A check runner's job is to run the build tools' gates; nothing in the product calls it. A new role is reviewed against these. A maintainer approved this on 2026-11-24 (check runner decision D4)."

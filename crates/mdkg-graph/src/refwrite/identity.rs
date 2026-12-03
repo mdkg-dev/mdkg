@@ -57,7 +57,7 @@ pub fn commit_identity(repo: &Path) -> Result<mdkg_git::plumbing::Ident> {
         );
     let honoured = global.clone().filter(|path| global_config_honoured(path));
     // The user's git configuration, not inherited overrides.
-    let mut overlay = mdkg_git::EnvOverlay::default();
+    let mut overlay = mdkg_git::EnvOverlay::default().without_system_config_override();
     for var in [
         "GIT_COMMITTER_NAME",
         "GIT_COMMITTER_EMAIL",
@@ -65,8 +65,6 @@ pub fn commit_identity(repo: &Path) -> Result<mdkg_git::plumbing::Ident> {
         "GIT_AUTHOR_EMAIL",
         "EMAIL",
         "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-        "GIT_CONFIG_NOSYSTEM",
     ] {
         overlay = overlay.remove(var);
     }
@@ -212,7 +210,35 @@ fn identity_error(why: &str, global: Option<&Path>, honoured: bool) -> Error {
     Error::Identity(format!("{why}; {fix}"))
 }
 
+/// The identity a native graph-ref commit for `repo` is made as, resolved
+/// without opening a writer, so a caller can refuse before any write.
+/// Inline Git configuration is refused: it can change branch tracking,
+/// which a native commit can't verify.
+pub fn native_commit_identity(
+    repo: &Path,
+    config: &mdkg_git::plumbing::ident::CommitConfig,
+) -> Result<mdkg_git::plumbing::Ident> {
+    if config.has_inline_config {
+        return Err(invalid(
+            "cannot verify graph branch tracking with inline Git configuration",
+        ));
+    }
+    mdkg_git::plumbing::ident::configured(repo, config).map_err(|e| Error::Identity(e.to_string()))
+}
+
 impl RefWriter {
+    /// Configure a new native commit as well as its ref updates. Resolve the
+    /// configured identity before doing any graph writes.
+    pub fn for_call_write(
+        self,
+        files: &[PathBuf],
+        config: &mdkg_git::plumbing::ident::CommitConfig,
+    ) -> Result<Self> {
+        let ident = native_commit_identity(&self.repo, config)?;
+        self.identity.get_or_init(|| ident);
+        Ok(self.for_call_replay(files))
+    }
+
     pub(super) fn replay_ident(&self, commit: &str) -> Result<Option<mdkg_git::plumbing::Ident>> {
         if self.replay_config.is_none() {
             return Ok(None);
@@ -248,7 +274,8 @@ impl RefWriter {
     /// The user's committer identity, read once from their own git config
     /// (global included) with hooks off. Never guessed from the host name.
     /// Inherited identity overrides (`GIT_AUTHOR_*`, `GIT_COMMITTER_*`,
-    /// `EMAIL`) and system-config switches are ignored. `GIT_CONFIG_GLOBAL`
+    /// `EMAIL`) and an alternate system config are ignored.
+    /// `GIT_CONFIG_NOSYSTEM=1` skips system config. `GIT_CONFIG_GLOBAL`
     /// is honoured when it names a file, since it is where Nix,
     /// home-manager and CI setups keep the user's global config; a
     /// `/dev/null` there (a hardened child's) is ignored, so the identity

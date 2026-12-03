@@ -1013,7 +1013,7 @@ mod tests {
                 .unwrap();
             assert!(out.status.success(), "git {args:?}: {out:?}");
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&dir, "main");
         git(&["add", "project/.mdkg/config.json"]);
         git(&["commit", "-q", "-m", "graph"]);
 
@@ -1085,7 +1085,7 @@ mod tests {
                 .success();
             assert!(ok, "git {args:?}");
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&dir, "main");
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "graph"]);
         let root = std::fs::canonicalize(&dir).unwrap();
@@ -1162,7 +1162,7 @@ mod tests {
                 .unwrap();
             assert!(out.status.success(), "{args:?}: {out:?}");
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&dir, "main");
         let config = serde_json::json!({
             "schema_version": 3,
             "format_version": "0.7",
@@ -1296,7 +1296,7 @@ mod tests {
                 .expect("git");
             assert!(out.status.success(), "{args:?}: {out:?}");
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&dir, "main");
         let entries: serde_json::Map<String, Value> = agents
             .iter()
             .map(|a| ((*a).to_owned(), serde_json::json!({ "harness": "claude" })))

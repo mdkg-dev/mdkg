@@ -84,7 +84,7 @@ fn restore_overlap_failure(event: &Value) -> bool {
 }
 
 struct Fixture {
-    dir: PathBuf,
+    dir: common::temp::Root,
     repo: PathBuf,
     home: PathBuf,
     replay_pages_from_start: bool,
@@ -101,10 +101,10 @@ impl Fixture {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir =
             common::temp::create_in(Path::new("/tmp"), "mdkg-bell", &NEXT).expect("fixture value");
-        Self::new_in(spec, fs::canonicalize(dir).expect("fixture value"))
+        Self::new_in(spec, dir.canonical())
     }
 
-    fn new_in(spec: &Value, dir: PathBuf) -> Self {
+    fn new_in(spec: &Value, dir: common::temp::Root) -> Self {
         let repo = dir.join("repo");
         let home = dir.join("home");
         fs::create_dir_all(repo.join(".mdkg")).expect("fixture value");
@@ -134,7 +134,7 @@ impl Fixture {
             replay_pages_from_start: spec["replay_pages_from_start"] == true,
             reject_extensions: spec["reject_extensions"] == true,
         };
-        fixture.git(&["init", "-q", "-b", "main"]);
+        common::test_git::init(&fixture.repo, "main");
         fixture.git(&["add", "."]);
         fixture.git(&["commit", "-q", "-m", "fixture"]);
         drop(
@@ -390,7 +390,7 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.dir).ok();
+        self.dir.cleanup();
     }
 }
 

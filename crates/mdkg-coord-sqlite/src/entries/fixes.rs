@@ -1,9 +1,12 @@
 //! A finding's fixes and their verifies: fix records, `Fixes:` trailers
 //! and the checks that a fix is still present at the head verified.
 
-use super::rounds::{Round, node_rounds, rounds_now, walk_base};
-use super::rows::{Step, load, load_all, plain, transition};
-use super::{Change, Changed, Entry, EntryError, Env, Kind};
+use super::rounds::{Round, node_rounds, present_rounds, rounds_now, walk_base};
+use super::rows::{Step, bad_transition, load, load_all, plain, transition};
+use super::{
+    Change, Changed, Class, Entry, EntryError, Env, Kind, REPOINT_NOT_FIX, REPOINT_SAME,
+    REPOINT_TREE, RepointRefusal,
+};
 use crate::ledger::NodeLink;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -144,6 +147,113 @@ pub(super) fn fixed_at(
     transition(tx, e, "fixed", step, c)
 }
 
+/// Re-points fixed or verified finding `e`'s fix commit `from` to `to`
+/// (ENTRYREPOINT), for one of its fixers, a coordinator or a person,
+/// when the two commits have the same tree, as an amend that changed
+/// only a commit's identity leaves them: `to` takes `from`'s place in
+/// its fix, its fix commits and its verification's, and `from` is listed
+/// in `superseded_commits`, out of every check. Its state stays, and no
+/// round opens; `repoints` records both commits and the tree. Commits
+/// whose trees differ are refused ([`EntryError::RepointRefused`]), as
+/// is a `from` the finding never declared. Writes nothing when refused.
+pub(super) fn repoint(
+    tx: &Connection,
+    e: &mut Entry,
+    from: &str,
+    to: &str,
+    c: &Change<'_>,
+    env: &dyn Env,
+) -> Result<Changed, EntryError> {
+    if !matches!(e.state.as_str(), "fixed" | "verified") {
+        return Err(bad_transition(e, "repoint"));
+    }
+    let (declared, fixers) = fix_record(tx, e)?;
+    if !matches!(c.class, Class::Coordinator | Class::Person)
+        && !fixers.iter().any(|f| f == c.actor)
+    {
+        return Err(EntryError::NotAllowed {
+            class: c.class,
+            op: "repoint".into(),
+        });
+    }
+    let (from, to) = (env.commit(from)?, env.commit(to)?);
+    let refused = |why, trees| {
+        EntryError::RepointRefused(Box::new(RepointRefusal {
+            entry: e.path(),
+            from: from.clone(),
+            to: to.clone(),
+            why,
+            trees,
+        }))
+    };
+    if !declared.contains(&from) {
+        return Err(refused(REPOINT_NOT_FIX, None));
+    }
+    if from == to {
+        return Err(refused(REPOINT_SAME, None));
+    }
+    let tree = env.commit_tree(&from)?;
+    let other = env.commit_tree(&to)?;
+    if tree != other {
+        return Err(refused(REPOINT_TREE, Some((tree, other))));
+    }
+    // `to` in `from`'s place, once.
+    let swap = |list: Vec<String>| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for commit in list {
+            let commit = if commit == from { to.clone() } else { commit };
+            if !out.contains(&commit) {
+                out.push(commit);
+            }
+        }
+        out
+    };
+    let strs = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    if let Some(Value::Object(fix)) = e.data.get_mut("fix") {
+        if fix.get("sha").and_then(Value::as_str) == Some(from.as_str()) {
+            fix.insert("sha".into(), json!(to));
+        }
+        let commits = swap(strs(fix.get("commits")));
+        fix.insert("commits".into(), json!(commits));
+    }
+    if let Some(Value::Object(verified)) = e.data.get_mut("verified")
+        && verified.contains_key("fix_commits")
+    {
+        let commits = swap(strs(verified.get("fix_commits")));
+        verified.insert("fix_commits".into(), json!(commits));
+    }
+    e.data.insert("fix_commits".into(), json!(swap(declared)));
+    let mut gone = e.get_strs("superseded_commits");
+    gone.retain(|g| *g != to);
+    if !gone.contains(&from) {
+        gone.push(from.clone());
+    }
+    e.data.insert("superseded_commits".into(), json!(gone));
+    let mut repoints = e
+        .data
+        .get("repoints")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    repoints.push(json!({
+        "from": from, "to": to, "tree": tree, "by": c.actor, "at": c.now_ms,
+    }));
+    e.data.insert("repoints".into(), json!(repoints));
+    let state = e.state.clone();
+    let step = Step {
+        sha: Some(to),
+        ..plain("repoint", None)
+    };
+    transition(tx, e, &state, step, c)
+}
+
 /// The fixes `fixes` (a range's `Fixes:` trailers for `node`, by finding
 /// id, each with the commits naming it; [`crate::ledger::trailers`])
 /// record, as `c.actor`, the one recording them: each finding of
@@ -267,7 +377,8 @@ pub(super) fn verify_at(
         return Err(not_covered());
     }
     // Inside a round on the node, open or closed (A27 rule 3).
-    let rounds = node_rounds(tx, &e.node, false)?;
+    // Less a round a pruned head left (ENTRYREBIND, review 1's F3).
+    let rounds = present_rounds(node_rounds(tx, &e.node, false)?, env)?;
     let holding = |sha: &str| -> Result<Vec<&Round>, EntryError> {
         let mut out = Vec::new();
         for r in &rounds {

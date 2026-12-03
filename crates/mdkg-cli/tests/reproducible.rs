@@ -4,14 +4,14 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -44,18 +44,15 @@ fn repo() -> Scratch {
     copy_tree(&conformance.join("base"), &dir);
     copy_tree(&conformance.join("cases/g01-valid-basic"), &dir);
     fs::remove_file(dir.join("commands")).ok();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "."],
-        &["commit", "-q", "-m", "init"],
-    ] {
+    common::test_git::init(&dir, "main");
+    for args in [&["add", "."][..], &["commit", "-q", "-m", "init"]] {
         let ok = isolated(Command::new("git").arg("-C").arg(&dir).args(args))
             .status()
             .expect("git runs")
             .success();
         assert!(ok, "git {args:?}");
     }
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn run(dir: &Path, args: &[&str]) -> (Vec<u8>, String) {

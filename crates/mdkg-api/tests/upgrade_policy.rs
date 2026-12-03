@@ -35,7 +35,7 @@ impl Checkout {
         ));
         std::fs::create_dir_all(&dir).expect("fixture folder");
         let c = Self(std::fs::canonicalize(dir).expect("fixture path"));
-        c.git(&["init", "-q", "-b", "trunk"]);
+        test_git::init(&c.0, "trunk");
         c.git(&["config", "user.name", "Graph Test"]);
         c.git(&["config", "user.email", "graph@example.invalid"]);
         c.git(&["config", "mdkg.mainRef", "trunk"]);
@@ -294,3 +294,6 @@ fn a_refusing_linked_host_never_upgrades_on_any_path_its_calls_take() {
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

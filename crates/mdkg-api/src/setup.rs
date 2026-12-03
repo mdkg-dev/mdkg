@@ -14,6 +14,11 @@
 //! - mdkg never requires main: no step reads one unless it's the code base
 //!   being recorded (R2).
 
+mod checkout;
+pub use checkout::checkout_mode;
+#[cfg(test)]
+use checkout::worktree_keys;
+
 use std::path::{Path, PathBuf};
 
 use mdkg_format::program::BIN;
@@ -23,8 +28,51 @@ use mdkg_graph::sync::guard::destination;
 
 use crate::leases::graph::graph_error;
 
-/// The graph ref install writes.
-pub const GRAPH: &str = "refs/heads/mdkg-graph";
+/// The default branch for a new graph.
+pub const GRAPH: &str = "refs/heads/mdkg-sync";
+/// The original checkout and ref-mode graph branch, still supported.
+pub const LEGACY_GRAPH: &str = "refs/heads/mdkg-graph";
+
+pub fn is_default_or_legacy_graph_ref(name: &str) -> bool {
+    matches!(name, GRAPH | LEGACY_GRAPH)
+}
+
+/// Choose a conventional branch from local refs and the selected remote's
+/// tracking refs, before a graph ref has been configured.
+pub(crate) fn adoption<'a>(
+    top: &Path,
+    remote: Option<&'a str>,
+) -> Result<(&'static str, Option<&'a str>), GraphError> {
+    let commit_exists = |name: &str| read_commit(top, name).map(|tip| tip.is_some());
+    let tracked = |name: &str| -> Result<Option<&str>, GraphError> {
+        let Some(remote) = remote else {
+            return Ok(None);
+        };
+        let short = name.strip_prefix("refs/heads/").unwrap_or(name);
+        let reference = format!("refs/remotes/{remote}/{short}");
+        Ok(commit_exists(&reference)?.then_some(remote))
+    };
+    let sync = tracked(GRAPH)?;
+    let legacy = tracked(LEGACY_GRAPH)?;
+    let has_sync = commit_exists(GRAPH)? || sync.is_some();
+    let has_legacy = commit_exists(LEGACY_GRAPH)? || legacy.is_some();
+    if has_sync && has_legacy {
+        return Err(refused(
+            "graph.ref_invalid",
+            format!("both {GRAPH} and {LEGACY_GRAPH} exist locally or as remote-tracking refs"),
+        )
+        .with_hint(format!(
+            "choose the graph explicitly with `git config mdkg.graph.ref {GRAPH}` (or \
+             `git config mdkg.graph.ref {LEGACY_GRAPH}`), then rerun \
+             `{BIN} install --setup <personal|professional|local>`"
+        )));
+    }
+    Ok(if has_legacy {
+        (LEGACY_GRAPH, legacy)
+    } else {
+        (GRAPH, sync)
+    })
+}
 /// The common `info/exclude` line that keeps `node edit`'s copies out of
 /// every commit (R45).
 pub const EDIT_IGNORE: &str = mdkg_session::install::worktree::EDIT_IGNORE;
@@ -200,9 +248,11 @@ impl Common {
 
 /// `rev-parse --verify --quiet <name>^{commit}`, read in-process.
 fn commit_of(top: &Path, name: &str) -> Option<String> {
-    mdkg_git::rev_verify(top, &format!("{name}^{{commit}}"))
-        .ok()
-        .flatten()
+    read_commit(top, name).ok().flatten()
+}
+
+fn read_commit(top: &Path, name: &str) -> Result<Option<String>, GraphError> {
+    mdkg_git::rev_verify(top, &format!("{name}^{{commit}}")).map_err(io)
 }
 
 /// `symbolic-ref -q <name>`, read in-process: `None` for a ref naming an
@@ -336,7 +386,14 @@ pub fn inferred(top: &Path, graph: Option<&GraphRef>) -> Setup {
     match graph.and_then(|g| g.remote.as_ref()) {
         Some(r) if r.name == "origin" => Setup::Personal,
         Some(_) => Setup::Professional,
-        None if graph.is_none() && commit_of(top, "refs/remotes/origin/mdkg-graph").is_some() => {
+        None if graph.is_none()
+            && [
+                "refs/remotes/origin/mdkg-sync",
+                "refs/remotes/origin/mdkg-graph",
+            ]
+            .into_iter()
+            .any(|r| commit_of(top, r).is_some()) =>
+        {
             Setup::Personal
         }
         None => Setup::Local,
@@ -821,6 +878,20 @@ fn graph_tree(top: &Path, commit: &str, paths: &[String]) -> Option<String> {
     let mut args = vec!["ls-tree", "-z", "--full-tree", commit, "--"];
     args.extend(paths.iter().map(String::as_str));
     git_some(top, &args)
+}
+
+/// Check whether checkout-mode install can offer a move to the graph ref.
+/// Every setup must have an unambiguous source and preserve the graph.
+pub fn can_offer_graph_move(top: &Path) -> bool {
+    std::iter::once(None)
+        .chain(remotes(top).into_iter().map(Some))
+        .all(|remote| {
+            let remote = remote.as_deref();
+            let Ok((branch, _)) = adoption(top, remote) else {
+                return false;
+            };
+            move_keeps_graph(top, branch, remote, branch).is_ok()
+        })
 }
 
 /// The move from checkout mode to the graph ref keeps the graph when it
@@ -1456,10 +1527,6 @@ pub fn setup(
     {
         notes.push(format!("graph ref: {} (kept)", e.name));
     }
-    let name = existing
-        .as_ref()
-        .map_or(GRAPH, |e| e.name.as_str())
-        .to_owned();
     let kept_remote = existing
         .as_ref()
         .and_then(|e| e.remote.as_ref())
@@ -1467,12 +1534,22 @@ pub fn setup(
     let remote = if explicit {
         graph_remote(&common, setup, choice.graph_remote, kept_remote.as_deref())?
     } else {
-        kept_remote.clone()
+        kept_remote
     };
+    let source_remote = remote.as_deref();
+    let selection = existing
+        .is_none()
+        .then(|| adoption(top, source_remote))
+        .transpose()?;
+    let name = existing
+        .as_ref()
+        .map_or(selection.as_ref().map_or(GRAPH, |(name, _)| *name), |g| {
+            g.name.as_str()
+        });
     let remote_ref = existing
         .as_ref()
         .and_then(|e| e.remote.as_ref())
-        .map_or_else(|| name.clone(), |r| r.remote_ref.clone());
+        .map_or_else(|| name.to_owned(), |r| r.remote_ref.clone());
     // The keys, in order; `mdkg.graph.ref` last, which switches the clone
     // to ref mode only once the rest is written (Migration, step 7).
     let mut keys: Vec<(&'static str, Option<String>)> = Vec::new();
@@ -1509,16 +1586,10 @@ pub fn setup(
     }
     // The move from checkout mode keeps the graph (#14187).
     if existing.is_none() {
-        move_keeps_graph(top, &name, remote.as_deref(), &remote_ref)?;
+        move_keeps_graph(top, name, source_remote, &remote_ref)?;
     }
-    let detach = view_to_detach(top, &name, existing.is_none())?;
-    let src = source(
-        top,
-        &name,
-        remote.as_deref(),
-        &remote_ref,
-        detach.as_deref(),
-    )?;
+    let detach = view_to_detach(top, name, existing.is_none())?;
+    let src = source(top, name, source_remote, &remote_ref, detach.as_deref())?;
     // What the graph ref will hold, checked before anything is written.
     let (graph_id, record, action) = match &src {
         Source::Keep(tip) => {
@@ -1585,14 +1656,14 @@ pub fn setup(
     root_folder_supported(
         top,
         &common,
-        &name,
+        name,
         graph_id.as_deref(),
         tip.map(String::as_str),
         // Where the config was read, named so it can be inspected: the
         // destination ref doesn't exist yet when adopting or creating
         // (Terra #16296).
         &match &src {
-            Source::Keep(_) | Source::Init => name.clone(),
+            Source::Keep(_) | Source::Init => name.to_owned(),
             Source::Adopt { from, .. } => from.clone(),
             Source::Create(commit) => format!("the checkout's commit {}", short(commit)),
         },
@@ -1611,7 +1682,7 @@ pub fn setup(
             None => format!("{key} unset"),
         });
     }
-    if existing.as_ref().is_none_or(|e| e.name != name) {
+    if existing.is_none() {
         notes.push(format!("mdkg.graph.ref = {name}"));
     }
     if let Some(view) = &detach {
@@ -1626,7 +1697,7 @@ pub fn setup(
     }
     if let Some(r) = &remote {
         notes.push(format!(
-            "graph remote {r}: {}; nothing is pushed to it until a person approves this destination, which arrives with graph sync in a later release",
+            "graph remote {r}: {}; a person must approve this destination with `{BIN} graph remote approve` before graph sync can push to it",
             urls(&common, r).join(", ")
         ));
     }
@@ -1652,13 +1723,32 @@ pub fn setup(
         mdkg_graph::refwrite::LockMode::Local,
     )
     .map_err(|e| graph_error(e.code(), e.to_string()))?;
+    if let Some(selection) = selection {
+        let configured = graphref::resolve(top).map_err(from_ref)?;
+        if configured.is_some() || adoption(top, source_remote)? != selection {
+            let name = setup.name();
+            let args = match (setup, source_remote) {
+                (Setup::Professional, Some(remote)) => format!(
+                    "{name} --graph-remote {}",
+                    mdkg_format::shell::hint_word(remote)
+                ),
+                _ => name.to_owned(),
+            };
+            return Err(refused(
+                "graph.ref_invalid",
+                format!(
+                    "the graph ref selection changed while installing; rerun `{BIN} install --setup {args}`"
+                ),
+            ));
+        }
+    }
     // Every config write below checked first, so none refuses part way
     // through the switch (an unset never refuses for what the file holds).
     let record_key = graph_id.as_ref().map(|id| format!("mdkg.graph.{id}.ref"));
     let sets = keys.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| *k);
     for key in sets
         .chain(record_key.as_deref().filter(|_| record))
-        .chain(["mdkg.graph.ref"])
+        .chain(existing.is_none().then_some("mdkg.graph.ref"))
     {
         common.check_set(key)?;
     }
@@ -1673,7 +1763,7 @@ pub fn setup(
     let zero = "0".repeat(40);
     match &src {
         Source::Adopt { tip, .. } => {
-            git_ok(top, &["update-ref", &name, tip, &zero])?;
+            git_ok(top, &["update-ref", name, tip, &zero])?;
         }
         Source::Create(commit) => {
             let authority = graphref::authority_at(top, commit).map_err(from_ref)?;
@@ -1682,14 +1772,14 @@ pub fn setup(
             let made = graph_only_commit(top, &common_dir, commit, &paths, &authority.graph_id)?;
             // Strictly valid before anything can read it as authority.
             mdkg_graph::committed::load_strict(top, &made, "", &authority.graph_id)?;
-            git_ok(top, &["update-ref", &name, &made, &zero])?;
+            git_ok(top, &["update-ref", name, &made, &zero])?;
         }
         Source::Keep(_) | Source::Init => {}
     }
     if record && let Some(id) = &graph_id {
         let key = format!("mdkg.graph.{id}.ref");
-        if common.get(&key).as_deref() != Some(name.as_str()) {
-            common.set(&key, &name)?;
+        if common.get(&key).as_deref() != Some(name) {
+            common.set(&key, name)?;
             notes.push(format!("{key} = {name}"));
         }
     }
@@ -1704,12 +1794,14 @@ pub fn setup(
     if let Some(view) = &detach {
         git_ok(view, &["switch", "-q", "--detach"])?;
     }
-    common.set("mdkg.graph.ref", &name)?;
+    if existing.is_none() {
+        common.set("mdkg.graph.ref", name)?;
+    }
     if let Some(key) = &stale {
         common.unset_all(key)?;
     }
     if choice.view {
-        notes.push(view(top, &common_dir, &name)?);
+        notes.push(view(top, &common_dir, name)?);
     }
     Ok(Done {
         setup,
@@ -1758,612 +1850,6 @@ fn view(top: &Path, common_dir: &Path, name: &str) -> Result<String, GraphError>
     Ok(format!("view: {shown}, refreshed to {name}"))
 }
 
-/// `--checkout-mode`: back to 0.7.0's checkout mode in this binary (Terra
-/// #6198 major 18). Unsets `mdkg.graph.ref`; the graph ref only moved
-/// forward, so checkout mode reads it as its graph ahead of main. A
-/// detached `.worktrees/graph` is reattached to the graph branch when it
-/// sits at the tip and is clean. With the view removed, the records naming
-/// it are unset first, and install's own graph checkout path makes and
-/// registers a new one, so authority never falls back to this checkout's
-/// HEAD (#15944). Rerun in checkout mode, it finishes an interrupted
-/// cleanup. `main` is the branch work settles on, as the caller resolves
-/// it (its `MDKG_MAIN_REF`, then `mdkg.mainRef`, then `main`).
-pub fn checkout_mode(top: &Path, main: &str, dry_run: bool) -> Result<Vec<String>, GraphError> {
-    let common_dir = mdkg_coord_sqlite::git::common_dir(top)
-        .and_then(std::fs::canonicalize)
-        .map_err(io)?;
-    let common = Common {
-        top: top.to_path_buf(),
-        dir: common_dir.clone(),
-    };
-    // Full names, as the authority reader resolves them: `mdkg-graph` is
-    // `refs/heads/mdkg-graph`, never a same-named tag (#16207).
-    let full = |v: String| graphref::graph_ref_name(&v).map_err(from_ref);
-    let name = common.get("mdkg.graph.ref").map(full).transpose()?;
-    // The graph being rolled back: the clone's ref, or after an
-    // interrupted rollback the one its identity records name.
-    let graph = match &name {
-        Some(n) => n.clone(),
-        None => recorded_ref(top, &common)
-            .map(full)
-            .transpose()?
-            .unwrap_or_else(|| GRAPH.to_owned()),
-    };
-    let (gone, kept) = gone_records(top, &common, &common_dir, &graph)?;
-    let mut notes = kept;
-    let Some(name) = name else {
-        notes.insert(0, "already in checkout mode".into());
-        // A clone that never used a graph ref has nothing to finish.
-        if gone.is_empty() && recorded_ref(top, &common).is_none() {
-            return Ok(notes);
-        }
-        // A move from a custom ref interrupted before its records named
-        // mdkg-graph: `mdkg-graph` is at the custom ref's commit.
-        let graph = if graph != GRAPH
-            && commit_of(top, &graph).is_some()
-            && commit_of(top, &graph) == commit_of(top, GRAPH)
-        {
-            if dry_run {
-                notes.push(format!(
-                    "dry run: each mdkg.graph.<id>.ref naming {graph} would name {GRAPH}"
-                ));
-            } else {
-                let _lock = mdkg_graph::refwrite::GraphLock::exclusive(
-                    &common_dir,
-                    mdkg_graph::refwrite::LockMode::Local,
-                )
-                .map_err(|e| graph_error(e.code(), e.to_string()))?;
-                retarget_records(&common, &graph, &mut notes)?;
-            }
-            GRAPH.to_owned()
-        } else {
-            graph
-        };
-        if graph == GRAPH {
-            // A rollback interrupted before its view's switch: the view
-            // still sits detached at the graph's tip.
-            let view = slot(top)?;
-            occupied(top, &common, &common_dir, &view)?;
-            reattach(
-                top,
-                &common_dir,
-                &view,
-                commit_of(top, GRAPH),
-                dry_run,
-                &mut notes,
-            )?;
-        }
-        return finish(
-            top,
-            main,
-            &common,
-            &common_dir,
-            &graph,
-            &gone,
-            dry_run,
-            notes,
-        );
-    };
-    // Install's graph checkout is made on mdkg-graph only, so a custom
-    // graph ref moves there first (#16358; 0.7.2): `mdkg-graph` is created
-    // at its tip, and the custom ref is kept where it is. An existing
-    // `mdkg-graph` at another commit is refused before anything changes.
-    let custom = (name != GRAPH).then(|| name.clone());
-    let created = match &custom {
-        Some(custom) => graph_branch_for(top, custom)?,
-        None => None,
-    };
-    // The graph's tip, read from the ref being rolled back: in a dry run
-    // `mdkg-graph` may not exist yet.
-    let tip = commit_of(top, custom.as_deref().unwrap_or(GRAPH));
-    let view = slot(top)?;
-    // Before any mode change: a switch or a new graph checkout on an
-    // mdkg-graph checked out elsewhere would fail after it.
-    occupied(top, &common, &common_dir, &view)?;
-    if dry_run {
-        if let Some(custom) = &custom {
-            if let Some(tip) = &created {
-                notes.push(format!(
-                    "dry run: {GRAPH} would be created at {custom}'s tip {}",
-                    short(tip)
-                ));
-            }
-            notes.push(format!(
-                "dry run: each mdkg.graph.<id>.ref naming {custom} would name {GRAPH}"
-            ));
-        }
-        notes.push("dry run: mdkg.graph.ref would be unset".into());
-        reattach(top, &common_dir, &view, tip, true, &mut notes)?;
-        // The real run goes on with mdkg-graph, custom ref or not.
-        return finish(top, main, &common, &common_dir, GRAPH, &gone, true, notes);
-    }
-    {
-        let _lock = mdkg_graph::refwrite::GraphLock::exclusive(
-            &common_dir,
-            mdkg_graph::refwrite::LockMode::Local,
-        )
-        .map_err(|e| graph_error(e.code(), e.to_string()))?;
-        if let (Some(custom), Some(tip)) = (&custom, &created) {
-            // Create-only: an `mdkg-graph` made since the check is never
-            // moved.
-            git_ok(top, &["update-ref", GRAPH, tip, ""])?;
-            notes.push(format!(
-                "{GRAPH} created at {custom}'s tip {}: checkout mode's graph branch",
-                short(tip)
-            ));
-        }
-        // The records first: a rerun in checkout mode finds what's left.
-        for key in &gone {
-            common.unset(key)?;
-            notes.push(format!(
-                "{key} unset: its graph checkout (the view) is gone"
-            ));
-        }
-        common.unset("mdkg.graph.ref")?;
-        match &custom {
-            Some(custom) => {
-                notes.push(format!(
-                    "mdkg.graph.ref unset: back in checkout mode on {GRAPH}; {custom} is kept \
-                     and no longer moves"
-                ));
-                retarget_records(&common, custom, &mut notes)?;
-            }
-            None => notes.push(format!(
-                "mdkg.graph.ref unset: back in checkout mode; {GRAPH} is kept"
-            )),
-        }
-        // Last: a rerun in checkout mode makes this switch if it didn't
-        // happen.
-        reattach(top, &common_dir, &view, tip, false, &mut notes)?;
-    }
-    finish(top, main, &common, &common_dir, GRAPH, &[], false, notes)
-}
-
-/// Switches the managed view, a linked worktree of this repository
-/// detached at the graph's commit `tip`, to mdkg-graph, so install
-/// registers it as the graph checkout. Anything else (another clone in the
-/// slot, a branch elsewhere: #18056 major 1) is left as it is. In a dry
-/// run mdkg-graph may not exist yet; a real run's sits at `tip`.
-fn reattach(
-    top: &Path,
-    common_dir: &Path,
-    view: &Path,
-    tip: Option<String>,
-    dry_run: bool,
-    notes: &mut Vec<String>,
-) -> Result<(), GraphError> {
-    let branch = GRAPH.strip_prefix("refs/heads/").unwrap_or(GRAPH);
-    // The slot itself, never a link to another worktree (#18506 major 2).
-    let linked =
-        |p: &Path| std::fs::symlink_metadata(p).map_or(true, |m| m.file_type().is_symlink());
-    if std::fs::symlink_metadata(view).is_err() {
-        return Ok(());
-    }
-    // The link itself: the slot, or the folder holding it (#18724).
-    let link = if linked(view) {
-        Some(view)
-    } else {
-        view.parent().filter(|p| linked(p))
-    };
-    if let Some(link) = link {
-        // Left alone, and install refuses a link there too: say how to
-        // clear it (#18535), naming the link, so `rm` removes only it.
-        notes.push(format!(
-            "{} is a symlink, so {} isn't the managed view: it was left alone and no graph \
-             checkout is made there; remove the link itself (`rm {}`, which keeps what it \
-             points to) and run `{BIN} install --checkout-mode` again",
-            link.display(),
-            view.display(),
-            mdkg_format::shell::plain_word(&link.to_string_lossy())
-        ));
-        return Ok(());
-    }
-    let detached_at_tip = tip.is_some()
-        && admin_name(common_dir, view).is_some()
-        && symbolic(view, "HEAD").is_none()
-        && commit_of(view, "HEAD") == tip
-        && (dry_run || commit_of(top, GRAPH) == tip);
-    if !detached_at_tip {
-        return Ok(());
-    }
-    // The view is detached, so a checkout of mdkg-graph is elsewhere:
-    // occupied() let it through as a registered graph checkout, which is
-    // the graph checkout, and the view stays detached (#18506 major 1).
-    if let Some(at) = checked_out(top, branch) {
-        notes.push(format!(
-            "{} stays detached: {branch} is checked out in the registered graph checkout {at}",
-            view.display()
-        ));
-        return Ok(());
-    }
-    if dry_run {
-        notes.push(format!(
-            "dry run: {} would switch to {branch}",
-            view.display()
-        ));
-    } else {
-        git_ok(view, &["switch", "-q", branch])?;
-        notes.push(format!(
-            "{} is on {branch} again; `{BIN} install` registers it as the graph checkout",
-            view.display()
-        ));
-    }
-    Ok(())
-}
-
-/// Refuses, changing nothing, when mdkg-graph is checked out somewhere
-/// other than the managed view or a registered graph checkout: checkout
-/// mode's view switch, or install's new graph checkout, needs the branch.
-fn occupied(top: &Path, common: &Common, common_dir: &Path, view: &Path) -> Result<(), GraphError> {
-    let branch = GRAPH.strip_prefix("refs/heads/").unwrap_or(GRAPH);
-    let Some(at) = checked_out(top, branch) else {
-        return Ok(());
-    };
-    let same = matches!(
-        (std::fs::canonicalize(view), std::fs::canonicalize(&at)),
-        (Ok(a), Ok(b)) if a == b
-    );
-    // A `.worktree` record holds the checkout's admin name, not its path,
-    // so a registered checkout moved with `git worktree move` still
-    // matches (#18056 major 3).
-    let registered = admin_name(common_dir, Path::new(&at))
-        .is_some_and(|name| worktree_keys(common).iter().any(|(_, a)| *a == name));
-    if same || registered {
-        return Ok(());
-    }
-    Err(refused(
-        "graph.ref_invalid",
-        format!(
-            "checkout mode's graph branch {GRAPH} is checked out at {at}, which isn't the graph \
-             checkout; the rollback changed no mode or registration"
-        ),
-    )
-    .with_hint(format!(
-        "keep or commit the work in {at}, then free the branch there (`git -C {} switch \
-         --detach`, or remove that worktree) and run `{BIN} install --checkout-mode` again",
-        mdkg_format::shell::plain_word(&at)
-    )))
-}
-
-/// The admin name (`<common>/worktrees/<name>`) of the linked worktree of
-/// this repository whose top folder is `path`, or `None` for anything else:
-/// another clone, the primary checkout, a plain folder.
-fn admin_name(common_dir: &Path, path: &Path) -> Option<String> {
-    let out = git_some(
-        path,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--show-toplevel",
-            "--git-common-dir",
-            "--git-dir",
-        ],
-    )?;
-    let mut lines = out.lines();
-    let (top, common, dir) = (lines.next()?, lines.next()?, lines.next()?);
-    let canon = |p: &str| std::fs::canonicalize(p).ok();
-    if canon(top)? != std::fs::canonicalize(path).ok()?
-        || canon(common)? != std::fs::canonicalize(common_dir).ok()?
-    {
-        return None;
-    }
-    let dir = canon(dir)?;
-    if dir.parent()? != canon(common)?.join("worktrees") {
-        return None;
-    }
-    Some(dir.file_name()?.to_str()?.to_owned())
-}
-
-/// The commit `mdkg-graph` must be created at for the custom graph ref
-/// `custom` (its tip), or `None` when `mdkg-graph` is already there (a
-/// rerun). Refuses, changing nothing, when `mdkg-graph` holds another
-/// commit: its commits are someone's to keep or merge.
-fn graph_branch_for(top: &Path, custom: &str) -> Result<Option<String>, GraphError> {
-    let tip = commit_of(top, custom).ok_or_else(|| {
-        refused(
-            "graph.ref_missing",
-            format!("the graph ref {custom} names no commit; the rollback changed nothing"),
-        )
-    })?;
-    match commit_of(top, GRAPH) {
-        None => {
-            // Branches under `mdkg-graph/` (the custom ref among them)
-            // keep git's files backend from making `mdkg-graph`.
-            let under = git_some(
-                top,
-                &["for-each-ref", "--format=%(refname)", &format!("{GRAPH}/")],
-            )
-            .unwrap_or_default();
-            match under.lines().next() {
-                None => Ok(Some(tip)),
-                Some(first) => Err(refused(
-                    "graph.ref_invalid",
-                    format!(
-                        "checkout mode's graph branch is {GRAPH}, which git can't create while \
-                         {first} exists under it; the rollback changed nothing"
-                    ),
-                )
-                .with_hint(format!(
-                    "rename the branches under {GRAPH}/ (`git branch -m`); if one is this \
-                     clone's graph ref {custom}, set `mdkg.graph.ref` and each \
-                     `mdkg.graph.<id>.ref` naming it to the new name, then run `{BIN} install \
-                     --checkout-mode` again; or stay in ref mode"
-                ))),
-            }
-        }
-        Some(at) if at == tip => Ok(None),
-        Some(at) => {
-            // Moving a branch checked out in a worktree leaves its index
-            // and files at the old commit, so a later commit there could
-            // revert the graph (#17890 major 3): free it first.
-            let branch = GRAPH.strip_prefix("refs/heads/").unwrap_or(GRAPH);
-            let free = checked_out(top, branch)
-                .map(|wt| {
-                    format!(
-                        "{GRAPH} is checked out at {wt}: keep or commit its work there, then free \
-                         the branch (`git -C {} switch --detach`) before moving it; ",
-                        mdkg_format::shell::plain_word(&wt)
-                    )
-                })
-                .unwrap_or_default();
-            Err(refused(
-            "graph.ref_invalid",
-            format!(
-                "checkout mode's graph branch is {GRAPH}, which already exists at {} while this \
-                 clone's graph ref {custom} is at {}; the rollback changed no mode or \
-                 registration, and ref mode keeps working",
-                short(&at),
-                short(&tip)
-            ),
-        )
-        .with_hint(format!(
-            "{free}inspect mdkg-graph (`git log --oneline {tip}..{GRAPH}`) and keep or merge its \
-             commits; once nothing on it is wanted, `git update-ref {GRAPH} {tip} {at}` points \
-             it at the graph (refusing if it moved since), and `{BIN} install --checkout-mode` \
-             runs again; or stay in ref mode"
-        )))
-        }
-    }
-}
-
-/// Points each `mdkg.graph.<id>.ref` record naming `custom` at
-/// `mdkg-graph`, as the moved graph's.
-fn retarget_records(
-    common: &Common,
-    custom: &str,
-    notes: &mut Vec<String>,
-) -> Result<(), GraphError> {
-    for (key, value) in common.records(".ref") {
-        let full = graphref::graph_ref_name(&String::from_utf8_lossy(&value)).ok();
-        if full.as_deref() == Some(custom) {
-            common.set(&key, GRAPH)?;
-            notes.push(format!("{key} now names {GRAPH}"));
-        }
-    }
-    Ok(())
-}
-
-/// The rest of a rollback whose view is gone: unset `gone` (an
-/// interrupted run's leftovers), then install's graph checkout path makes
-/// and registers the replacement, which records every graph again.
-#[allow(clippy::too_many_arguments)]
-fn finish(
-    top: &Path,
-    main: &str,
-    common: &Common,
-    common_dir: &Path,
-    graph: &str,
-    gone: &[String],
-    dry_run: bool,
-    mut notes: Vec<String>,
-) -> Result<Vec<String>, GraphError> {
-    for key in gone {
-        if dry_run {
-            notes.push(format!(
-                "dry run: {key} would be unset: its graph checkout (the view) is gone"
-            ));
-        } else {
-            let _lock = mdkg_graph::refwrite::GraphLock::exclusive(
-                common_dir,
-                mdkg_graph::refwrite::LockMode::Local,
-            )
-            .map_err(|e| graph_error(e.code(), e.to_string()))?;
-            common.unset(key)?;
-            notes.push(format!(
-                "{key} unset: its graph checkout (the view) is gone"
-            ));
-        }
-    }
-    let slot = slot(top)?;
-    // A dry run counts the records it would unset as gone already, so it
-    // names the replacement the real run makes.
-    let unregistered = std::fs::symlink_metadata(&slot).is_err()
-        && worktree_keys(common)
-            .iter()
-            .all(|(key, _)| dry_run && gone.contains(key));
-    if unregistered && graph == GRAPH && dry_run {
-        // Named, not planned: until the switch, mdkg-graph is the graph
-        // ref, a protected branch install's create would refuse.
-        notes.push(format!(
-            "dry run: would create graph worktree: {} on mdkg-graph, registered as the graph \
-             checkout (install's own path, with its prerequisites)",
-            slot.display()
-        ));
-    } else if unregistered && graph == GRAPH {
-        let plan = mdkg_session::install::worktree::GraphPlan::inspect(top, main)
-            .map_err(mdkg_session::error::RunError::into_graph_error)?;
-        let note = plan
-            .create(dry_run)
-            .map_err(mdkg_session::error::RunError::into_graph_error)?;
-        notes.push(if dry_run {
-            format!("dry run: {note}")
-        } else {
-            note
-        });
-    } else if unregistered {
-        // Install's graph checkout is made on `mdkg-graph` only.
-        notes.push(format!(
-            "no graph checkout is registered, and install makes one only for {GRAPH}, not \
-             {graph}: graph reads refuse (graph.checkout_missing) until one is. To keep using \
-             {graph}, go back to ref mode: `git config mdkg.graph.ref {}`, then `{BIN} \
-             install --setup local`",
-            mdkg_format::shell::plain_word(graph)
-        ));
-    }
-    Ok(notes)
-}
-
-/// The managed `.worktrees/graph` slot, under the primary checkout as
-/// install places it, whichever checkout runs the command (#16207).
-fn slot(top: &Path) -> Result<PathBuf, GraphError> {
-    let primary = mdkg_session::install::worktree::primary_checkout(top)
-        .map_err(mdkg_session::error::RunError::into_graph_error)?;
-    Ok(primary
-        .unwrap_or_else(|| top.to_path_buf())
-        .join(".worktrees/graph"))
-}
-
-/// A `mdkg.graph.<id>.ref` record's value: the graph ref the clone used.
-/// One naming a ref other than mdkg-graph comes first, so a move from a
-/// custom ref whose retarget stopped part way (some records on mdkg-graph
-/// already) is still found and finished (#17890 major 2).
-fn recorded_ref(top: &Path, common: &Common) -> Option<String> {
-    let records: Vec<(String, String)> = common
-        .records(".ref")
-        .into_iter()
-        .filter_map(|(key, value)| {
-            let id = key.strip_prefix("mdkg.graph.")?.strip_suffix(".ref")?;
-            Some((id.to_owned(), String::from_utf8_lossy(&value).into_owned()))
-        })
-        .collect();
-    if records.is_empty() {
-        return None;
-    }
-    let at = commit_of(top, GRAPH);
-    // The moved graph's own identity (committed on mdkg-graph) naming a
-    // custom ref at mdkg-graph's commit; another graph's record naming an
-    // old ref is never taken for it (#18056 major 2).
-    let ids = match &at {
-        Some(_) => mdkg_session::install::worktree::graph_ids_on(top, GRAPH).unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let moved = records.iter().find(|(id, value)| {
-        let full = graphref::graph_ref_name(value).ok();
-        full.as_deref() != Some(GRAPH)
-            && ids.iter().any(|i| i == id)
-            && full.is_some_and(|f| at.is_some() && commit_of(top, &f) == at)
-    });
-    let default = records
-        .iter()
-        .find(|(_, v)| graphref::graph_ref_name(v).ok().as_deref() == Some(GRAPH));
-    moved
-        .or(default)
-        .or(records.first())
-        .map(|(_, v)| (*v).to_owned())
-}
-
-/// Every `mdkg.graph.<id>.worktree` record, key and value exactly as
-/// stored (no trimming).
-fn worktree_keys(common: &Common) -> Vec<(String, String)> {
-    common
-        .records(".worktree")
-        .into_iter()
-        .filter_map(|(key, value)| Some((key, String::from_utf8(value).ok()?)))
-        .collect()
-}
-
-/// The `.worktree` records rollback may drop (#15944, one rule): the
-/// record is the rolled-back graph's (its id is committed on `graph`),
-/// and its checkout is provably gone: the admin folder, or the `.git` its
-/// `gitdir` names (relative to the admin folder, as git resolves it), is
-/// NotFound. Any other read error keeps the record, with a repair note.
-fn gone_records(
-    top: &Path,
-    common: &Common,
-    common_dir: &Path,
-    graph: &str,
-) -> Result<(Vec<String>, Vec<String>), GraphError> {
-    let records = worktree_keys(common);
-    if records.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let ids = match commit_of(top, graph) {
-        Some(_) => mdkg_session::install::worktree::graph_ids_on(top, graph)
-            .map_err(mdkg_session::error::RunError::into_graph_error)?,
-        None => Vec::new(),
-    };
-    let mut gone = Vec::new();
-    let mut kept = Vec::new();
-    let repair =
-        |key: &str, why: String| format!("{key} kept: {why}; `{BIN} doctor --repair` checks it");
-    for (key, admin) in records {
-        let Some(id) = key
-            .strip_prefix("mdkg.graph.")
-            .and_then(|k| k.strip_suffix(".worktree"))
-        else {
-            continue;
-        };
-        if !ids.iter().any(|i| i == id) {
-            continue;
-        }
-        let mut parts = Path::new(&admin).components();
-        if !matches!(parts.next(), Some(std::path::Component::Normal(_))) || parts.next().is_some()
-        {
-            kept.push(repair(
-                &key,
-                format!("{admin:?} isn't a worktree admin name"),
-            ));
-            continue;
-        }
-        let folder = common_dir.join("worktrees").join(&admin);
-        match std::fs::symlink_metadata(&folder) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                gone.push(key);
-                continue;
-            }
-            Err(e) => {
-                kept.push(repair(
-                    &key,
-                    format!("can't read {}: {e}", folder.display()),
-                ));
-                continue;
-            }
-            Ok(m) if !m.is_dir() => {
-                kept.push(repair(&key, format!("{} isn't a folder", folder.display())));
-                continue;
-            }
-            Ok(_) => {}
-        }
-        let file = folder.join("gitdir");
-        let back = std::fs::symlink_metadata(&file).and_then(|m| {
-            if m.is_file() && m.len() <= 1 << 20 {
-                std::fs::read_to_string(&file)
-            } else {
-                Err(std::io::Error::other("not a plain file of at most 1 MiB"))
-            }
-        });
-        let back = match back {
-            Ok(b) => b,
-            Err(e) => {
-                kept.push(repair(&key, format!("can't read {}: {e}", file.display())));
-                continue;
-            }
-        };
-        let line = back.strip_suffix('\n').unwrap_or(&back);
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let target = folder.join(line);
-        match std::fs::symlink_metadata(&target) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => gone.push(key),
-            Err(e) => kept.push(repair(
-                &key,
-                format!("can't read {}: {e}", target.display()),
-            )),
-            Ok(_) => {}
-        }
-    }
-    Ok((gone, kept))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2374,14 +1860,7 @@ mod tests {
     fn git_fixture() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("mdkg-setup-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir(&dir).expect("fixture");
-        assert!(
-            std::process::Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(&dir)
-                .status()
-                .expect("git init")
-                .success()
-        );
+        crate::test_git::init(&dir, "main");
         dir
     }
 
@@ -2545,14 +2024,7 @@ mod tests {
     fn a_failed_tree_listing_refuses_shape_classification() {
         let dir = std::env::temp_dir().join(format!("mdkg-shape-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir(&dir).expect("fixture");
-        assert!(
-            std::process::Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(&dir)
-                .status()
-                .expect("git init")
-                .success()
-        );
+        crate::test_git::init(&dir, "main");
         let err = full_shape(&dir, "missing-revision", &[".mdkg".into()], SHAPE_ENTRIES)
             .expect_err("a failed listing isn't graph-only");
         assert_eq!(err.diagnostic.code.as_str(), "graph.shape");

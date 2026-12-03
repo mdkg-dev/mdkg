@@ -2353,27 +2353,59 @@ pub fn ready_to_write(worktree: &Path) -> io::Result<()> {
     // Other worktrees' HEADs are read from their files below, which the
     // reftable format leaves as stubs.
     require_files_ref_storage(&checkout.common)?;
+    // Letter case counts where the disk may fold it: core.ignorecase, or a
+    // platform whose disks fold by default (a cloned or moved repository's
+    // config can be wrong). Only elsewhere with ignorecase off do
+    // `Feature` and `feature` stay apart.
+    let folds = common_config(&checkout.common, "core.ignorecase").is_some_and(|v| v == "true")
+        || cfg!(any(target_vendor = "apple", target_os = "windows"));
+    let same_name = |a: &str, b: &str| a == b || (folds && a.eq_ignore_ascii_case(b));
     // Spelled exactly as git lists it: on a case-insensitive disk
-    // `refs/heads/MAIN` would write through to main.
-    let listed = line(git(
-        worktree,
-        &["for-each-ref", "--format=%(refname)", &mine],
-    )?)?;
-    if listed != mine {
+    // `refs/heads/MAIN` would write through to main. When the disk may fold
+    // letter case, list `refs/heads/` once so the happy path checks both exact
+    // membership, conflicting descendants, and case-colliding siblings in a
+    // single git spawn.
+    let scope = if folds { "refs/heads/" } else { &mine };
+    let listed_raw = git(worktree, &["for-each-ref", "--format=%(refname)", scope])?;
+    let (found, listed) = if folds {
+        let all = String::from_utf8_lossy(&listed_raw);
+        let found = all.lines().any(|r| r == mine)
+            && !all.lines().any(|r| {
+                r.len() > mine.len()
+                    && r.as_bytes()[mine.len()] == b'/'
+                    && r.as_bytes()[..mine.len()].eq_ignore_ascii_case(mine.as_bytes())
+            });
+        if found
+            && let Some(other) = all
+                .lines()
+                .find(|r| *r != mine && r.eq_ignore_ascii_case(&mine))
+        {
+            return Err(refuse(format!(
+                "its branch {branch} collides with {other} on this disk, which doesn't tell \
+                 letter case apart (rename one with git)"
+            )));
+        }
+        (found, String::new())
+    } else {
+        let listed = line(listed_raw)?;
+        (listed == mine, listed)
+    };
+    if !found {
         // Every branch git doesn't list is refused, a branch with no
         // commits yet included: a disk that folds names (APFS folds Unicode
         // case and normalization, `taſk` is `task`) would let a look-alike
         // that git lists nowhere write through to another branch.
-        let any_case = line(git(
-            worktree,
-            &[
+        let stored = if listed.is_empty() {
+            let args = [
                 "for-each-ref",
                 "--ignore-case",
                 "--format=%(refname)",
                 &mine,
-            ],
-        )?)?;
-        let stored = if listed.is_empty() { any_case } else { listed };
+            ];
+            line(git(worktree, &args)?)?
+        } else {
+            listed
+        };
         let hint = match stored.lines().count() {
             // ASCII and listed in no case: truly a branch with no commits.
             0 => " (a branch with no commits yet needs a commit first, made with git)".to_string(),
@@ -2383,38 +2415,6 @@ pub fn ready_to_write(worktree: &Path) -> io::Result<()> {
         return Err(refuse(format!(
             "its HEAD names {mine}, which isn't a branch spelled as git lists it{hint}"
         )));
-    }
-    // Letter case counts where the disk may fold it: core.ignorecase, or a
-    // platform whose disks fold by default (a cloned or moved repository's
-    // config can be wrong). Only elsewhere with ignorecase off do
-    // `Feature` and `feature` stay apart.
-    let folds = common_config(&checkout.common, "core.ignorecase").is_some_and(|v| v == "true")
-        || cfg!(any(target_vendor = "apple", target_os = "windows"));
-    let same_name = |a: &str, b: &str| {
-        if folds {
-            a.eq_ignore_ascii_case(b)
-        } else {
-            a == b
-        }
-    };
-    let same = |other: &str| same_name(other, &mine);
-    // Another branch that is this one on a folding disk: committing would
-    // write through to it.
-    if folds {
-        let all = git(
-            worktree,
-            &["for-each-ref", "--format=%(refname)", "refs/heads/"],
-        )?;
-        let all = String::from_utf8_lossy(&all);
-        if let Some(other) = all
-            .lines()
-            .find(|r| *r != mine && r.eq_ignore_ascii_case(&mine))
-        {
-            return Err(refuse(format!(
-                "its branch {branch} collides with {other} on this disk, which doesn't tell \
-                 letter case apart (rename one with git)"
-            )));
-        }
     }
     let main = main_ref(worktree);
     ascii_only(&main)?;
@@ -2457,7 +2457,7 @@ pub fn ready_to_write(worktree: &Path) -> io::Result<()> {
             held.push(r);
         }
     }
-    if held.iter().any(|r| same(r)) {
+    if held.iter().any(|r| same_name(r, &mine)) {
         return Err(refuse(format!(
             "its branch {branch} is checked out, bisected or rebased in another worktree"
         )));
@@ -2801,8 +2801,7 @@ mod ref_storage_tests {
     #[test]
     fn ref_storage_ignores_includes_and_other_config_scopes() {
         let dir = Scratch::new();
-        let init = hardened(&dir.0).args(["init", "--quiet"]).output().unwrap();
-        assert!(init.status.success(), "{init:?}");
+        crate::test_git::init(&dir.0, "main");
         let common = dir.0.join(".git");
         let mut config = fs::read_to_string(common.join("config")).unwrap();
         config.push_str("[extensions]\nworktreeConfig = true\n");
@@ -3152,12 +3151,7 @@ mod bare_tests {
 
     fn bare_repo(s: &Scratch, name: &str) -> PathBuf {
         let dir = s.0.join(name);
-        let out = bare_command(&s.0)
-            .args(["init", "-q", "--bare"])
-            .arg(&dir)
-            .run(None)
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
+        test_git::init_without_identity(&dir, "main", &["--bare"]);
         dir
     }
 
@@ -3437,14 +3431,7 @@ mod bare_tests {
         ] {
             assert_eq!(env_of(&h, key), None, "{key}");
         }
-        let out = Command::new(&git_program().0)
-            .args(["init", "-q"])
-            .arg(&s.0)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
+        crate::test_git::init(&s.0, "main");
         let git = command(&s.0);
         assert!(git.refused.is_none(), "{:?}", git.refused);
         assert_eq!(
@@ -3567,7 +3554,7 @@ mod read_cache_tests {
         let dir = fs::canonicalize(dir).unwrap();
         let repo = dir.join("repo");
         fs::create_dir(&repo).unwrap();
-        sh(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         sh(&repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
         sh(&repo, &["worktree", "add", "-q", "-b", "side", "../wt"]);
         let wt = dir.join("wt");
@@ -3838,18 +3825,12 @@ mod read_cache_tests {
     fn a_branch_include_in_a_reftable_repository_is_never_kept() {
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let (s, _wt) = linked();
-        let made = Command::new("git")
-            .current_dir(&s.0)
-            .args(["init", "-q", "--bare", "--ref-format=reftable", "rt.git"])
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .unwrap();
+        let common = s.0.join("rt.git");
+        let made = test_git::try_init_with(&common, "main", &["--bare", "--ref-format=reftable"]);
         if !made.status.success() {
             eprintln!("this git has no reftable: {made:?}");
             return;
         }
-        let common = s.0.join("rt.git");
         assert!(common.join("reftable").is_dir());
         fs::write(
             common.join("branchy.cfg"),
@@ -4256,6 +4237,129 @@ mod read_cache_tests {
     }
 
     #[test]
+    fn ready_to_write_with_ignorecase_checks_branch_and_collisions_in_two_spawns() {
+        const PROBE: &str = "MDKG_READY_TO_WRITE_SPAWNS_TEST";
+        if std::env::var_os(PROBE).is_some() {
+            let (s, wt) = linked();
+            let repo = s.0.join("repo");
+            with_worktree_trust(&none(), || {
+                // Happy path stays at 2 spawns (`symbolic-ref` + one `for-each-ref`)
+                // whether `core.ignorecase` is false or true.
+                for ignorecase in ["false", "true"] {
+                    sh(&repo, &["config", "core.ignorecase", ignorecase]);
+                    settled(&|| command(&wt));
+                    let before = git_runs();
+                    ready_to_write(&wt).unwrap();
+                    let runs = git_runs() - before;
+                    assert_eq!(
+                        runs, 2,
+                        "core.ignorecase={ignorecase} ran {runs} git commands"
+                    );
+                }
+                // Detached HEAD moves no ref: preserved as `Ok(())` in a single
+                // `symbolic-ref` spawn without touching `for-each-ref`.
+                sh(&wt, &["checkout", "-q", "--detach"]);
+                settled(&|| command(&wt));
+                let before = git_runs();
+                ready_to_write(&wt).unwrap();
+                assert_eq!(git_runs() - before, 1);
+            });
+            return;
+        }
+        // Run in an isolated single-threaded child with `GIT_CONFIG_NOSYSTEM=1`
+        // so concurrent `fresh_reads()` calls in sibling test threads cannot
+        // invalidate the hooks cache mid-measurement and Git 2.41 does not
+        // retry `git var GIT_CONFIG_SYSTEM`.
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "read_cache_tests::ready_to_write_with_ignorecase_checks_branch_and_collisions_in_two_spawns",
+                "--test-threads=1",
+            ])
+            .env(PROBE, "1")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("test result: ok. 1 passed; 0 failed;"),
+            "child did not execute exactly one test: {out:?}"
+        );
+    }
+
+    #[test]
+    fn ready_to_write_with_ignorecase_enforces_spelling_and_collision_guards() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (s, wt) = linked();
+        let repo = s.0.join("repo");
+        sh(&repo, &["config", "core.ignorecase", "true"]);
+        // Pack `side` so the sibling-collision, descendant-conflict, and
+        // case-mismatch checks work identically on case-sensitive and
+        // case-insensitive disks.
+        sh(&repo, &["pack-refs", "--all"]);
+        with_worktree_trust(&none(), || {
+            let common = common_dir(&wt).unwrap();
+            let admin = check_fresh(&wt, &none()).unwrap().git_dir;
+            let head_file = admin.join("HEAD");
+            let saved_head = fs::read_to_string(&head_file).unwrap();
+            let side_oid = rev_verify(&wt, "refs/heads/side").unwrap().unwrap();
+
+            // Unborn branch is refused with the commit-first hint.
+            fs::write(&head_file, "ref: refs/heads/unborn-branch\n").unwrap();
+            let err = ready_to_write(&wt).unwrap_err().to_string();
+            assert!(
+                err.contains("isn't a branch spelled as git lists it")
+                    && err.contains("needs a commit first, made with git"),
+                "{err}"
+            );
+
+            // Case-mismatched HEAD is refused with the existing `--ignore-case` hint.
+            fs::write(&head_file, "ref: refs/heads/Side\n").unwrap();
+            let err = ready_to_write(&wt).unwrap_err().to_string();
+            assert!(
+                err.contains("isn't a branch spelled as git lists it")
+                    && err.contains("(refs/heads/side; rename the branch to match)"),
+                "{err}"
+            );
+
+            // Non-branch symbolic ref (tag) is refused.
+            sh(&repo, &["tag", "v1", "main"]);
+            fs::write(&head_file, "ref: refs/tags/v1\n").unwrap();
+            let err = ready_to_write(&wt).unwrap_err().to_string();
+            assert!(err.contains("which isn't a branch"), "{err}");
+
+            // Packed `refs/heads/side` plus a loose descendant (`side/child` or
+            // case-folded `SIDE/child`) is refused with the spelling error.
+            fs::write(&head_file, &saved_head).unwrap();
+            for dir_name in ["side", "SIDE"] {
+                let conflict_dir = common.join("refs/heads").join(dir_name);
+                fs::create_dir_all(&conflict_dir).unwrap();
+                fs::write(conflict_dir.join("child"), format!("{side_oid}\n")).unwrap();
+                let err = ready_to_write(&wt).unwrap_err().to_string();
+                fs::remove_dir_all(&conflict_dir).unwrap();
+                assert!(
+                    err.contains("isn't a branch spelled as git lists it")
+                        && !err.contains("needs a commit first"),
+                    "{dir_name}: {err}"
+                );
+            }
+
+            // Case-colliding sibling branch is refused.
+            sh(&repo, &["branch", "SIDE", "main"]);
+            let err = ready_to_write(&wt).unwrap_err().to_string();
+            assert!(
+                err.contains("collides with refs/heads/SIDE on this disk"),
+                "{err}"
+            );
+
+            // Detached HEAD moves no ref: preserved as `Ok(())`.
+            sh(&wt, &["checkout", "-q", "--detach"]);
+            ready_to_write(&wt).unwrap();
+        });
+    }
+
+    #[test]
     fn a_failed_check_of_a_subfolder_drops_its_worktree_too() {
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let (_s, wt) = linked();
@@ -4415,7 +4519,7 @@ mod read_cache_tests {
         let repo = s.0.join("repo");
         let inner = repo.join("inner");
         fs::create_dir(&inner).unwrap();
-        sh(&inner, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&inner, "main");
         sh(&inner, &["commit", "-q", "--allow-empty", "-m", "inner"]);
         with_worktree_trust(&none(), || {
             let bound = check_worktree(&inner).unwrap();
@@ -4438,11 +4542,11 @@ mod read_cache_tests {
         let repo = s.0.join("repo");
         let inner = repo.join("inner");
         fs::create_dir_all(inner.join("sub")).unwrap();
-        sh(&inner, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&inner, "main");
         sh(&inner, &["commit", "-q", "--allow-empty", "-m", "inner"]);
         let nested = inner.join("nested");
         fs::create_dir(&nested).unwrap();
-        sh(&nested, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&nested, "main");
         sh(&nested, &["commit", "-q", "--allow-empty", "-m", "nested"]);
         with_worktree_trust(&none(), || {
             let bound = check_worktree(&inner).unwrap();
@@ -4885,3 +4989,7 @@ mod object_reader_tests {
         assert_eq!(entries[0].oid, "61".repeat(20));
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/git.rs"]
+mod test_git;

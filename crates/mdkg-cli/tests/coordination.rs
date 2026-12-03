@@ -19,17 +19,17 @@ const T1: &str = ".mdkg/work/task-1-basic.md";
 const T2: &str = ".mdkg/work/task-2-other.md";
 const TTL: u64 = 1_000;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-coord");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn isolated(cmd: &mut Command) -> &mut Command {
@@ -138,7 +138,7 @@ fn two_worktrees_coordinate_through_the_cli() {
     copy_tree(&conformance.join("cases/g01-valid-basic"), &repo);
     fs::remove_file(repo.join("commands")).ok();
     fs::remove_file(repo.join("README.md")).ok();
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     let wa = dir.0.join("wt-a");
@@ -336,7 +336,7 @@ fn bare_file_names_claim_and_the_main_branch_comes_from_git_config() {
         &repo.join(".mdkg"),
     );
     fs::write(repo.join("README.md"), "readme\n").expect("readme");
-    sh(&repo, &["init", "-q", "-b", "stage"]);
+    common::test_git::init(&repo, "stage");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
 
@@ -811,7 +811,7 @@ fn worktrees_named(a: &str, b: &str) -> (Scratch, PathBuf, PathBuf, PathBuf) {
     fs::remove_file(repo.join("README.md")).ok();
     fs::create_dir_all(repo.join("src")).expect("src");
     fs::write(repo.join("src/lib.rs"), "// lib\n").expect("lib");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     let wa = dir.0.join(a);
@@ -1105,7 +1105,7 @@ fn path_claims_from_a_subfolder_root_and_a_symlinked_root() {
     copy_tree(&conformance.join("cases/g01-valid-basic"), &graph);
     fs::remove_file(graph.join("commands")).ok();
     fs::write(graph.join("notes.md"), "notes\n").expect("notes");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
 
@@ -1811,6 +1811,44 @@ fn lease_request_mails_the_holder_and_releases_nothing() {
     assert_eq!(code, 1, "{out}");
 }
 
+/// LEASEREQ-TEMPLATE through the CLI: a request about a held task whose
+/// body, as the asker's worktree has it, is still the bundled template
+/// reaches its holder; a claim of it is still refused.
+#[test]
+fn a_lease_request_for_a_template_body_task_reaches_its_holder() {
+    let (_dir, _repo, wa, wb) = two_worktrees();
+    let (code, out) = run(&wa, "a", 0, &["claim", "task-1"]);
+    assert_eq!(code, 0, "{out}");
+    let template = mdkg_graph::bundled::BUNDLED_DEFAULT
+        .iter()
+        .find(|(kind, _)| *kind == "task")
+        .expect("bundled task")
+        .1;
+    let placeholders = template.splitn(3, "---").nth(2).expect("template body");
+    let node = wb.join(".mdkg/work/task-1-basic.md");
+    let text = fs::read_to_string(&node).expect("task-1");
+    let front = text
+        .splitn(3, "---")
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("---");
+    fs::write(&node, format!("{front}---{placeholders}")).expect("template");
+
+    let (code, out) = run(
+        &wb,
+        "b",
+        10,
+        &["lease", "request", "task-1", "--reason", "the wave closes"],
+    );
+    assert_eq!(code, 0, "{out}");
+    let requests = out["data"]["requests"].as_array().expect("requests");
+    assert_eq!(requests.len(), 1, "{out}");
+    assert_eq!(requests[0]["lease"]["owner"], "a", "{out}");
+    let (code, out) = run(&wb, "b", 11, &["claim", "task-1"]);
+    assert_eq!(code, 5, "{out}");
+    assert_eq!(codes(&out), vec!["claim.template_body"], "{out}");
+}
+
 /// Friction items 70 and 75, under #11931's clean-path rule: renew extends
 /// a path lease only while its path has changes in the worktree; a clean
 /// one past the first quarter of its term isn't renewed, so it lapses, and
@@ -2273,7 +2311,7 @@ fn a_bare_repository_s_git_folder_is_not_a_worktree() {
     copy_tree(&conformance.join("cases/g01-valid-basic"), &src);
     fs::remove_file(src.join("commands")).ok();
     fs::remove_file(src.join("README.md")).ok();
-    sh(&src, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&src, "main");
     sh(&src, &["add", "."]);
     sh(&src, &["commit", "-q", "-m", "init"]);
     let bare = dir.0.join("bare.git");
@@ -2377,7 +2415,7 @@ fn the_coordinators_git_is_hardened() {
     let (dir, repo, wa, _wb) = two_worktrees();
     let other = dir.0.join("other");
     fs::create_dir_all(&other).expect("other");
-    sh(&other, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&other, "main");
     let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
         .arg("--root")
         .arg(&wa)
@@ -2508,17 +2546,9 @@ fn an_unreadable_store_is_skipped_loudly() {
 #[test]
 fn an_unreachable_store_leaves_goal_current_a_report() {
     use std::os::unix::fs::PermissionsExt;
-    struct Restore(PathBuf);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755)).ok();
-        }
-    }
-
     let (_dir, repo, wa, _wb) = two_worktrees();
     assert_eq!(run(&wa, "a", 0, &["claim", "task-1"]).0, 0);
     let folder = repo.join(".git/mdkg");
-    let guard = Restore(folder.clone());
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).expect("chmod");
     // Root reads anything: there the case can't arise.
     if fs::read_dir(&folder).is_ok() {
@@ -2535,7 +2565,6 @@ fn an_unreachable_store_leaves_goal_current_a_report() {
         (4, vec!["coord.store_failed".to_string()]),
         "{out}"
     );
-    drop(guard);
 }
 
 /// Review of 1bca39d: git refusing the repository (owned by someone else,
@@ -2649,14 +2678,6 @@ fn a_stray_git_folder_is_not_a_repository() {
 fn a_store_that_may_be_there_is_never_ignored() {
     use std::os::unix::fs::PermissionsExt;
 
-    /// Restores a folder's permissions however the test ends.
-    struct Restore(PathBuf);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755)).ok();
-        }
-    }
-
     // `next` runs in-process: opening its graph refuses a checkout git
     // can't use (HEAD gone, its repository moved) with config.missing, as
     // `claim` does; a store that can't be read fails as before.
@@ -2674,7 +2695,7 @@ fn a_store_that_may_be_there_is_never_ignored() {
     let (dir, repo, wa, _wb) = two_worktrees();
     // A repository around this one, as a dotfiles repository in $HOME
     // would be: git skips a `.git` it can't use and finds this one.
-    sh(&dir.0, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&dir.0, "main");
     assert_eq!(run(&wa, "a", 0, &["claim", "task-1"]).0, 0);
     let head = repo.join(".git/HEAD");
     fs::rename(&head, repo.join(".git/HEAD.away")).expect("move HEAD");
@@ -2734,13 +2755,19 @@ fn a_store_that_may_be_there_is_never_ignored() {
         (repo.join(".git/mdkg"), store_unread),
         (repo.join(".git"), git_unread),
     ] {
-        let guard = Restore(folder.clone());
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let handle = fs::File::open(&folder).expect("open fixture directory");
+        let prior = handle
+            .metadata()
+            .expect("fixture directory metadata")
+            .permissions();
+        handle
+            .set_permissions(fs::Permissions::from_mode(0o000))
+            .expect("chmod");
         // Root reads anything: there the case can't arise.
         if fs::read_dir(&folder).is_err() {
             refused(&repo);
         }
-        drop(guard);
+        common::temp::report_teardown(&folder, handle.set_permissions(prior));
     }
 
     // A repository that never coordinated, above a graph git doesn't see.
@@ -2751,7 +2778,7 @@ fn a_store_that_may_be_there_is_never_ignored() {
     fs::create_dir_all(&graph).expect("graph");
     copy_tree(&conformance.join("base"), &graph);
     copy_tree(&conformance.join("cases/g01-valid-basic"), &graph);
-    sh(&outer, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&outer, "main");
     let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
         .arg("--root")
         .arg(&graph)
@@ -2789,7 +2816,7 @@ fn a_store_that_may_be_there_is_never_ignored() {
     // Opening the graph refuses the dangling link, as it refuses HEAD gone.
     let failed = (Some(1), vec!["config.missing".to_string()]);
     assert_eq!(next(dir.0.parent().expect("parent")), failed, "alone");
-    sh(&dir.0, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&dir.0, "main");
     assert_eq!(
         next(dir.0.parent().expect("parent")),
         failed,
@@ -4361,7 +4388,7 @@ fn hidden_changes_keep_a_committed_folder_lease() {
     // A submodule under src.
     let sub = dir.0.join("sub");
     fs::create_dir_all(&sub).expect("sub");
-    sh(&sub, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&sub, "main");
     fs::write(sub.join("s.txt"), "s\n").expect("s");
     sh(&sub, &["add", "."]);
     sh(&sub, &["commit", "-qm", "s"]);

@@ -22,14 +22,14 @@ const GRAPH: &str = "0192f3a0-0000-7000-8000-000000000000";
 const STORE_TTL_MS: u64 = 2 * 60 * 60 * 1_000;
 
 struct Fixture {
-    dir: PathBuf,
+    dir: common::temp::Root,
     repo: PathBuf,
     home: PathBuf,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.dir).ok();
+        self.dir.cleanup();
     }
 }
 
@@ -75,9 +75,8 @@ impl Fixture {
     /// matter), a reviewer `rev` and a worker `wrk`, both reporting to
     /// `orchestrator`, all committed on main.
     fn new(body: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("mdkg-entry-{}", mdkg_format::Uuid7::now()));
-        fs::create_dir_all(&dir).expect("entry fixture");
-        let dir = fs::canonicalize(dir).expect("entry fixture");
+        let dir = common::temp::dir("mdkg-entry");
+        let dir = dir.canonical();
         let f = Self {
             repo: dir.join("repo"),
             home: dir.join("home"),
@@ -99,7 +98,7 @@ impl Fixture {
         fs::write(f.repo.join(".mdkg/agents/wrk.json"), agent("worker")).expect("agent");
         f.write_node("todo", body);
         fs::write(f.repo.join(".gitignore"), ".worktrees/\n").expect("ignore");
-        f.git(&["init", "-q", "-b", "main"]);
+        common::test_git::init(&f.repo, "main");
         f.git(&["add", "."]);
         f.git(&["commit", "-qm", "fixture"]);
         // The graph checkout, on mdkg-graph, which classes come from once
@@ -179,13 +178,14 @@ impl Fixture {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// A commit touching `path`, returning its full SHA.
+    /// A commit of NODE's touching `path`, returning its full SHA: a
+    /// review range over it holds the task's commit (EMPTYRANGE).
     fn commit(&self, path: &str, text: &str) -> String {
         let file = self.repo.join(path);
         fs::create_dir_all(file.parent().expect("parent")).expect("dir");
         fs::write(&file, text).expect("write");
         self.git(&["add", path]);
-        self.git(&["commit", "-qm", path]);
+        self.git(&["commit", "-qm", &format!("{path}\n\nTask: {NODE}")]);
         self.git(&["rev-parse", "HEAD"])
     }
 
@@ -592,14 +592,94 @@ fn an_attested_unmet_requirement_settles_the_gate_once_main_holds_its_fix() {
     );
 }
 
-/// P2PARAMS: the close gate's conditions stay the kernel's, and the one
-/// parameter, the severity from which an open finding blocks, is the
-/// graph's committed `coordination.close.blocking_severity`. With none
-/// set, an open minor finding doesn't fail condition 1 and a major one
-/// does, as before; set to `minor`, the minor one fails it too. The
-/// setting only adds severities: `blocker`, which would let the major
-/// one (or a fixed, unverified one) past, is refused like any invalid
-/// value, naming the setting (review 1 F2).
+#[test]
+fn the_gate_json_fails_for_a_single_open_medium_finding() {
+    let f = Fixture::new("Body.\n");
+    assert_eq!(f.ok("rev", &["entry", "gate", NODE])["ok"], true);
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Defect",
+            "--severity",
+            "medium",
+        ],
+    );
+    let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
+    let data = &envelope["data"];
+    assert_eq!(code, 2, "{envelope:#}");
+    assert_eq!(data["ok"], false, "{data:#}");
+    assert_eq!(
+        data["failures"].as_array().map(Vec::len),
+        Some(1),
+        "{data:#}"
+    );
+    assert_eq!(data["failures"][0]["reason"], "findings_open");
+    assert_eq!(data["failures"][0]["items"], json!(["F1"]));
+}
+
+#[test]
+fn the_gate_lists_open_reopened_and_disputed_findings_together() {
+    let f = Fixture::new("Body.\n");
+    for (title, severity) in [
+        ("Open defect", "minor"),
+        ("Still broken", "info"),
+        ("Disagreed", "minor"),
+        ("Major defect", "major"),
+    ] {
+        f.ok(
+            "rev",
+            &[
+                "entry",
+                "add",
+                NODE,
+                "--kind",
+                "finding",
+                "--title",
+                title,
+                "--severity",
+                severity,
+            ],
+        );
+    }
+    f.ok("wrk", &["claim", NODE]);
+    let fix = f.commit("src/a.rs", "attempted fix\n");
+    f.ok("wrk", &["entry", "fix", NODE, "F2", "--sha", &fix]);
+    f.ok("rev", &["entry", "reopen", NODE, "F2", "--at", &fix]);
+    f.ok(
+        "wrk",
+        &["entry", "reject", NODE, "F3", "--reason", "Intended"],
+    );
+    f.ok(
+        "rev",
+        &["entry", "dispute", NODE, "F3", "--reason", "Still fails"],
+    );
+    assert_eq!(f.state("F2"), "reopened");
+    assert_eq!(f.state("F3"), "disputed");
+
+    let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
+    let data = &envelope["data"];
+    assert_eq!(code, 2, "{envelope:#}");
+    assert_eq!(data["ok"], false, "{data:#}");
+    assert_eq!(
+        data["failures"].as_array().map(Vec::len),
+        Some(1),
+        "{data:#}"
+    );
+    assert_eq!(data["failures"][0]["reason"], "findings_open");
+    assert_eq!(
+        data["failures"][0]["items"],
+        json!(["F1", "F2", "F3", "F4"])
+    );
+}
+
+/// P2PARAMS: the severity from which a fixed, unverified finding fails
+/// is the graph's committed `coordination.close.blocking_severity`.
 #[test]
 fn the_close_gates_blocking_severity_is_the_graphs_committed_setting() {
     let f = Fixture::new("Body.\n");
@@ -612,39 +692,28 @@ fn the_close_gates_blocking_severity_is_the_graphs_committed_setting() {
         f.commit(".mdkg/config.json", &config);
         f.commit_graph(".mdkg/config.json", &config);
     };
-    let open = || -> Vec<Value> {
-        let (_, envelope) = f.run("rev", &["entry", "gate", NODE]);
-        envelope["data"]["failures"]
-            .as_array()
-            .expect("failures")
-            .iter()
-            .filter(|failure| failure["reason"] == "findings_open")
-            .map(|failure| failure["items"].clone())
-            .collect()
-    };
     for (title, severity) in [("nit", "minor"), ("bug", "major")] {
         let args = ["entry", "add", NODE, "--kind", "finding", "--title", title];
         f.ok("rev", &[&args[..], &["--severity", severity]].concat());
     }
-    assert_eq!(open(), vec![json!(["F2"])], "the default: major blocks");
-    with(json!({"blocking_severity": "minor"}));
-    assert_eq!(open(), vec![json!(["F1", "F2"])]);
-    // A fixed major stays a failure until it's verified, whatever the
-    // setting (review 1 F2): no value turns it into a warning.
     f.ok("wrk", &["claim", NODE]);
     let fix = f.commit("src/a.rs", "fixed\n");
+    f.ok("wrk", &["entry", "fix", NODE, "F1", "--sha", &fix]);
     f.ok("wrk", &["entry", "fix", NODE, "F2", "--sha", &fix]);
-    for value in ["major", "minor", "info"] {
+    for (value, failures, warnings) in [
+        ("major", json!(["F2"]), json!(["F1"])),
+        ("minor", json!(["F1", "F2"]), Value::Null),
+        ("info", json!(["F1", "F2"]), Value::Null),
+    ] {
         with(json!({ "blocking_severity": value }));
         let (_, envelope) = f.run("rev", &["entry", "gate", NODE]);
-        let unverified: Vec<&Value> = envelope["data"]["failures"]
-            .as_array()
-            .expect("failures")
-            .iter()
-            .filter(|failure| failure["reason"] == "fixes_unverified")
-            .map(|failure| &failure["items"])
-            .collect();
-        assert_eq!(unverified, vec![&json!(["F2"])], "{value}: {envelope:#}");
+        let data = &envelope["data"];
+        assert_eq!(
+            data["failures"][0]["reason"], "fixes_unverified",
+            "{value}: {data:#}"
+        );
+        assert_eq!(data["failures"][0]["items"], failures, "{value}: {data:#}");
+        assert_eq!(data["warnings"][0]["items"], warnings, "{value}: {data:#}");
     }
     for bad in ["blocker", "critical"] {
         with(json!({ "blocking_severity": bad }));
@@ -659,10 +728,12 @@ fn the_close_gates_blocking_severity_is_the_graphs_committed_setting() {
     }
 }
 
-/// RC3 R5-R7: a severity word outside the four fails closed as `major`,
-/// the same whichever interface recorded it. A finding recorded `high` by
-/// the CLI and one recorded `critical` over MCP both fail `entry gate`'s
-/// `findings_open` at the default, as the major one does and the minor
+/// RC3 R5-R7: a severity word outside the four fails closed as `major`
+/// wherever the threshold applies, the same whichever interface recorded
+/// it. Every open finding blocks (CHECKGATEOPEN), so the five are fixed
+/// and left unverified: a finding recorded `high` by the CLI and one
+/// recorded `critical` over MCP both fail `entry gate`'s
+/// `fixes_unverified` at the default, as the major one does and the minor
 /// and info ones don't; with the blocking severity at `minor` the minor
 /// one fails it too, and the info one still doesn't (R6). MCP's
 /// `entry_gate` gives the same verdict as the CLI.
@@ -702,12 +773,17 @@ fn an_unknown_severity_word_blocks_the_gate_like_major_from_cli_and_mcp() {
         ],
         "stored as recorded, never rewritten: {listed:#}"
     );
+    f.ok("wrk", &["claim", NODE]);
+    let fix = f.commit("src/a.rs", "fixed\n");
+    for entry in ["F1", "F2", "F3", "F4", "F5"] {
+        f.ok("wrk", &["entry", "fix", NODE, entry, "--sha", &fix]);
+    }
     let open = |envelope: &Value| -> Vec<Value> {
         envelope["data"]["failures"]
             .as_array()
             .expect("failures")
             .iter()
-            .filter(|failure| failure["reason"] == "findings_open")
+            .filter(|failure| failure["reason"] == "fixes_unverified")
             .map(|failure| failure["items"].clone())
             .collect()
     };
@@ -2386,10 +2462,12 @@ fn a_settle_refused_after_the_commit_leaves_it_unsettled_until_a_rerun() {
     let (status, _) = f.read_status();
     assert_eq!(status, json!("done (unsettled)"));
     // The edit reviewed: a round over it, closed clean, requested from
-    // main's landed head so it anchors on main (the done commit is a
-    // fast-forward of its own, GATELINEAR F2). The rerun settles that
-    // commit and makes no new one.
-    let range = format!("{head}..{done_commit}");
+    // main's base so it anchors on main (the done commit is a
+    // fast-forward of its own, GATELINEAR F2) and holds the task's
+    // commit, as a round's range must (EMPTYRANGE): the done commit names
+    // no task on a `Task:` line. The rerun settles that commit and makes
+    // no new one.
+    let range = format!("{base}..{done_commit}");
     let (code, envelope) = f.request(&range, &["--id", "rr-2"]);
     assert_eq!(code, 0, "{envelope:#}");
     assert_eq!(
@@ -2859,7 +2937,7 @@ fn goal_next_passes_over_an_item_with_an_open_review_round() {
     assert!(data.get("passed_over").is_none(), "{data:#}");
     let base = f.git(&["rev-parse", "HEAD"]);
     f.git(&["switch", "-q", "-c", "work"]);
-    let head = f.commit("src/lib.rs", "work\n");
+    let head = f.commit_reviewed("src/lib.rs", "work\n");
     f.git(&["switch", "-q", "main"]);
     let (code, envelope) = f.request(&format!("{base}..{head}"), &["--id", "rr-goal"]);
     assert_eq!(code, 0, "{envelope:#}");
@@ -2932,7 +3010,7 @@ fn goal_next_holds_a_reviewed_head_until_merged_or_abandoned() {
     f.follow_main();
     let base = f.git(&["rev-parse", "HEAD"]);
     f.git(&["switch", "-q", "-c", "work"]);
-    let head = f.commit("src/lib.rs", "work\n");
+    let head = f.commit_reviewed("src/lib.rs", "work\n");
     f.git(&["switch", "-q", "main"]);
     let (code, envelope) = f.request(&format!("{base}..{head}"), &["--id", "rr-hold"]);
     assert_eq!(code, 0, "{envelope:#}");
@@ -2974,12 +3052,12 @@ fn abandon_closes_a_round_whose_head_carries_the_dropped_branch() {
     let f = Fixture::new("Body.\n");
     let base = f.git(&["rev-parse", "HEAD"]);
     f.git(&["switch", "-q", "-c", "lower"]);
-    f.commit("src/lib.rs", "lower\n");
+    f.commit_reviewed("src/lib.rs", "lower\n");
     f.git(&["switch", "-q", "-c", "upper"]);
-    let upper = f.commit("src/lib.rs", "upper\n");
+    let upper = f.commit_reviewed("src/lib.rs", "upper\n");
     f.git(&["switch", "-q", "main"]);
     f.git(&["switch", "-q", "-c", "apart"]);
-    let apart = f.commit("src/apart.rs", "apart\n");
+    let apart = f.commit_reviewed("src/apart.rs", "apart\n");
     f.git(&["switch", "-q", "main"]);
     let (code, envelope) = f.request(&format!("{base}..{upper}"), &["--id", "rr-upper"]);
     assert_eq!(code, 0, "{envelope:#}");
@@ -3005,9 +3083,9 @@ fn abandon_leaves_a_round_another_branch_still_reaches() {
     let f = Fixture::new("Body.\n");
     let base = f.git(&["rev-parse", "HEAD"]);
     f.git(&["switch", "-q", "-c", "lower"]);
-    let lower = f.commit("src/lib.rs", "lower\n");
+    let lower = f.commit_reviewed("src/lib.rs", "lower\n");
     f.git(&["switch", "-q", "-c", "upper"]);
-    let upper = f.commit("src/lib.rs", "upper\n");
+    let upper = f.commit_reviewed("src/lib.rs", "upper\n");
     f.git(&["switch", "-q", "-c", "wave", "lower"]);
     f.commit("src/wave.rs", "wave\n");
     f.git(&["switch", "-q", "main"]);
@@ -3130,9 +3208,8 @@ fn a_task_another_lane_leases_is_taken_everywhere() {
     assert!(data.get("held").is_none(), "{data:#}");
 }
 
-/// A task a reviewed head names on a `Task:` line is `in a candidate`,
-/// with that head, until the head is in main, whichever node the round
-/// was opened on (friction F397).
+/// A task a legacy round's head names on a `Task:` line is `in a
+/// candidate`, with that head, until the head is in main (friction F397).
 #[test]
 fn a_task_an_unmerged_reviewed_head_names_is_in_a_candidate() {
     let (f, goal, other) = taken_fixture();
@@ -3147,8 +3224,21 @@ fn a_task_an_unmerged_reviewed_head_names_is_in_a_candidate() {
     ]);
     let head = f.commit("src/lib.rs", "work\n");
     f.git(&["switch", "-q", "main"]);
-    let (code, envelope) = f.request(&format!("{base}..{head}"), &["--id", "rr-cand"]);
-    assert_eq!(code, 0, "{envelope:#}");
+    let mut store = mdkg_coord_sqlite::Store::open_for_repo(&f.repo, STORE_TTL_MS).expect("store");
+    store
+        .entry_open_round(
+            &mdkg_coord_sqlite::ledger::NodeLink::of(NODE).expect("node"),
+            "Legacy review",
+            (&base, &head),
+            &["rev".into()],
+            "orchestrator",
+            "rr-cand",
+            1,
+            mdkg_coord_sqlite::entries::rounds::RoundKind::Code,
+            &git_env(&f.repo),
+        )
+        .expect("legacy round");
+    drop(store);
     let data = f.ok("orchestrator", &["goal", "next", goal]);
     assert!(data["node"].is_null(), "{data:#}");
     assert_eq!(
@@ -3181,7 +3271,7 @@ fn a_task_only_main_s_merged_commits_name_is_not_held() {
     let (f, goal, other) = taken_fixture();
     let base = f.git(&["rev-parse", "HEAD"]);
     f.git(&["switch", "-q", "-c", "work"]);
-    f.commit("src/lib.rs", "work\n");
+    f.commit_reviewed("src/lib.rs", "work\n");
     // Main moves on with a commit that names the other task.
     f.git(&["switch", "-q", "main"]);
     f.git(&[
@@ -3569,7 +3659,7 @@ fn a_send_anchors_on_the_configured_main_never_mdkg_main_ref() {
     let f = Fixture::new("Body.\n");
     f.git(&["checkout", "-q", "-b", "work"]);
     let x1 = f.commit("src/lib.rs", "one\n");
-    let x2 = f.commit("src/lib.rs", "two\n");
+    let x2 = f.commit_reviewed("src/lib.rs", "two\n");
     let range = format!("{x1}..{x2}");
     let (code, envelope) = f.request_with(&range, &[], &[("MDKG_MAIN_REF", "work")]);
     assert_eq!(code, 0, "{envelope:#}");
@@ -3598,7 +3688,9 @@ fn graph_ranges_anchor_first_and_shared_history_anchors_on_main() {
     let graph = f.graph();
     let g = graph.to_str().expect("graph");
     f.git(&["-C", g, "merge", "-q", "--ff-only", "main"]);
-    f.commit_graph("design.md", "Design.\n");
+    fs::write(graph.join("design.md"), "Design.\n").expect("design");
+    f.git(&["-C", g, "add", "design.md"]);
+    f.git(&["-C", g, "commit", "-qm", &format!("Design\n\nTask: {NODE}")]);
     let g1 = f.git(&["-C", g, "rev-parse", "HEAD"]);
     let anchored = |range: String, id: &str| {
         let (code, envelope) = f.request(&range, &["--id", id]);
@@ -7250,6 +7342,10 @@ impl Fixture {
         self.git(&["rev-parse", "HEAD"])
     }
 
+    fn commit_reviewed(&self, path: &str, text: &str) -> String {
+        self.commit_message(Some((path, text)), &format!("{path}\n\nTask: {NODE}"))
+    }
+
     /// Records wave `wave`'s receipt as the coordinator (`orchestrator`):
     /// main took `head` from it, starting at `base`, with `commits` listed.
     fn receipt(&self, wave: &str, base: &str, head: &str, commits: &[&str]) -> Value {
@@ -7457,7 +7553,7 @@ fn a_clean_round_over_a_backfill_commit_verifies_a_finding_fixed_before_its_rang
     );
 
     // The next clean round prints F2, still unverified.
-    let next = f.commit_message(None, "notes\n");
+    let next = f.commit_message(None, &format!("notes\n\nTask: {NODE}"));
     let range = format!("{backfill}..{next}");
     assert_eq!(f.request(&range, &["--id", "rr-4"]).0, 0);
     let mut c = Command::new(env!("CARGO_BIN_EXE_mdkg"));
@@ -7575,6 +7671,102 @@ fn a_recorded_fixes_trailer_does_not_refix_a_reopened_finding() {
     assert_eq!(finding["entry"]["state"], "fixed", "{finding}");
     assert_eq!(finding["entry"]["fix"]["sha"], z, "{finding}");
     assert_eq!(finding["entry"]["fix_commits"], json!([x, z]), "{finding}");
+}
+
+/// ENTRYREPOINT on real commits (credleft's F3): F1's fix x is amended
+/// only to change its author, giving y with x's tree. y's trailer
+/// declares it beside x, the clean round over h1..y verifies F1 at y, and
+/// the gate fails `needs_reverify` for x, its hint naming the re-point
+/// (R2). `entry fix --repoint` re-points x to y with no reopen and no new
+/// round, and the gate passes (R1); a re-point to a commit with another
+/// tree is refused (N).
+#[test]
+fn an_identity_only_amend_is_re_pointed_with_entry_fix() {
+    let f = Fixture::new("Body.\n");
+    f.ok("wrk", &["claim", NODE]);
+    let base = f.git(&["rev-parse", "HEAD"]);
+    let h1 = f.commit("src/lib.rs", "// first\n");
+    assert_eq!(f.request(&format!("{base}..{h1}"), &["--id", "rr-1"]).0, 0);
+    f.ok(
+        "rev",
+        &[
+            "entry",
+            "add",
+            NODE,
+            "--kind",
+            "finding",
+            "--title",
+            "Off by one",
+        ],
+    );
+    f.complete("rev", "V1", &format!("{base}..{h1}"), "findings");
+    let x = f.commit_message(
+        Some(("src/lib.rs", "// first, fixed\n")),
+        &format!("lib: off by one\n\nTask: {NODE}\nFixes: F1\n"),
+    );
+    f.ok("wrk", &["entry", "fix", NODE, "F1", "--sha", &x]);
+    f.git(&[
+        "commit",
+        "-q",
+        "--amend",
+        "--no-edit",
+        "--author",
+        "Another Name <another@example.invalid>",
+    ]);
+    let y = f.git(&["rev-parse", "HEAD"]);
+    let tree = f.git(&["rev-parse", &format!("{y}^{{tree}}")]);
+    assert_ne!(x, y);
+    assert_eq!(f.git(&["rev-parse", &format!("{x}^{{tree}}")]), tree);
+    assert_eq!(f.request(&format!("{h1}..{y}"), &["--id", "rr-2"]).0, 0);
+    f.complete("rev", "V2", &format!("{h1}..{y}"), "clean");
+    assert_eq!(f.state("F1"), "verified");
+    let (code, reply) = f.run("rev", &["entry", "gate", NODE]);
+    assert_eq!(code, 2, "{reply:#}");
+    let failures = reply["data"]["failures"].as_array().expect("failures");
+    assert_eq!(failures.len(), 1, "{reply:#}");
+    assert_eq!(failures[0]["reason"], "needs_reverify", "{reply:#}");
+    assert_eq!(failures[0]["data"]["outside"], json!([x]), "{reply:#}");
+    assert_eq!(
+        failures[0]["data"]["repoint"],
+        json!([{"from": x, "to": y, "tree": tree}]),
+        "{reply:#}"
+    );
+    let hint = failures[0]["hint"].as_str().unwrap_or_default();
+    assert!(
+        hint.contains(&format!("--sha {y} --repoint {x}")),
+        "{reply:#}"
+    );
+    let rounds = f.ok("rev", &["entry", "list", NODE, "--kind", "review"]);
+    // A commit with another tree is refused, and nothing changes.
+    let other = f.commit("src/other.rs", "// other\n");
+    let (_, refused) = f.refused(
+        "wrk",
+        &["entry", "fix", NODE, "F1", "--sha", &other, "--repoint", &x],
+    );
+    assert_eq!(refused, "entry.bad_transition");
+    f.git(&["reset", "-q", "--hard", &y]);
+    f.ok(
+        "wrk",
+        &["entry", "fix", NODE, "F1", "--sha", &y, "--repoint", &x],
+    );
+    let finding = f.ok("rev", &["entry", "show", NODE, "F1"]);
+    assert_eq!(finding["entry"]["state"], "verified", "{finding}");
+    assert_eq!(finding["entry"]["fix_commits"], json!([y]), "{finding}");
+    assert_eq!(
+        finding["entry"]["superseded_commits"],
+        json!([x]),
+        "{finding}"
+    );
+    assert_eq!(finding["entry"]["repoints"][0]["from"], x, "{finding}");
+    assert_eq!(finding["entry"]["repoints"][0]["to"], y, "{finding}");
+    assert_eq!(finding["entry"]["repoints"][0]["tree"], tree, "{finding}");
+    assert_eq!(
+        f.ok("rev", &["entry", "list", NODE, "--kind", "review"]),
+        rounds,
+        "a re-point opens no round"
+    );
+    let gate = f.ok("rev", &["entry", "gate", NODE]);
+    assert_eq!(gate["ok"], true, "{gate:#}");
 }
 
 /// A `Fixes:` trailer committed before a finding was raised fixes nothing,
@@ -8257,13 +8449,13 @@ fn a_wave_receipt_has_one_range_and_takes_only_commits_in_it() {
 /// branch, a merge whose resolution of a landed path is its own (no empty
 /// remerge) and the regeneration, are covered once main holds them and the
 /// wave's receipt is recorded (WAVERCPTREQ; before it, nothing), whatever
-/// message each wave runner writes (Omni's `Wave:` lines, wave.sh's
+/// message each wave runner writes (the host's `Wave:` lines, wave.sh's
 /// integrate branch, a `Wave-fix:` line, or none). What the wave merged
 /// from another lane off main is that lane's landing, judged by its own
 /// gate, even a change to NODE's landed line.
 #[test]
 fn the_waves_own_merge_and_regeneration_cover_as_the_wave_runners_write_them() {
-    let omni = (
+    let host = (
         "Merge O (o-lane) at 0123abcd into integrate/wave-w1\n\nWave: w1\nStarted-by: root",
         "Regenerate schemas and docs/commands.md for integrate/wave-w1\n\nWave: w1\nStarted-by: root",
         "wave-w1",
@@ -8280,11 +8472,11 @@ fn the_waves_own_merge_and_regeneration_cover_as_the_wave_runners_write_them() {
     );
     let none = ("Merge agent/o", "a: regenerated", "");
     for ((merge_msg, regen_msg, _), lane_change) in [
-        (omni, false),
+        (host, false),
         (script, false),
         (fix, false),
         (none, false),
-        (omni, true),
+        (host, true),
     ] {
         let f = Fixture::new("Body.\n");
         let mut lines = f.merged_reviewed_lane();
@@ -8635,7 +8827,7 @@ fn diagnostic_codes(envelope: &Value) -> Vec<String> {
         .collect()
 }
 
-/// `goal.next` run in this process through the kernel, as Omni's dispatch
+/// `goal.next` run in this process through the kernel, as the host's dispatch
 /// read runs it (`Call::run` on the registry's operation): its data and
 /// diagnostic codes.
 fn goal_next_in_process(f: &Fixture, actor: &str, goal: &str) -> (Value, Vec<String>) {
@@ -8665,10 +8857,257 @@ fn goal_next_in_process(f: &Fixture, actor: &str, goal: &str) -> (Value, Vec<Str
     (serde_json::to_value(&report.data).expect("data"), codes)
 }
 
+/// `entry.gate` on `node` run in this process through the kernel, as
+/// the host's admission check runs it: its data, and its diagnostics' codes and
+/// messages.
+fn gate_in_process(f: &Fixture, actor: &str, node: &str) -> (Value, Vec<(String, String)>) {
+    let kernel = mdkg_api::Kernel::new(mdkg_api::Options::default());
+    let graph = kernel
+        .open(&f.repo, mdkg_api::OpenOptions::default())
+        .expect("open");
+    let call = graph
+        .call(mdkg_api::Caller {
+            actor: Some(actor.to_owned()),
+            ..mdkg_api::Caller::this_process()
+        })
+        .expect("call");
+    let op = mdkg_api::find("entry.gate").expect("entry.gate");
+    let report = call.run(
+        op.name,
+        &mdkg_api::Request {
+            op: op.name,
+            body: json!({"node": node}),
+        },
+    );
+    let said = report
+        .diagnostics
+        .iter()
+        .map(|d| (d.code.as_str().to_owned(), d.message.clone()))
+        .collect();
+    (serde_json::to_value(&report.data).expect("data"), said)
+}
+
+/// Every ref, both checkouts' HEADs and both working trees' changes:
+/// what a gate that synced anything would move (GATEGRAPH N1).
+fn refs_and_trees(f: &Fixture) -> Vec<String> {
+    let graph = f.graph();
+    let g = graph.to_str().expect("graph");
+    vec![
+        f.git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+        f.git(&["rev-parse", "HEAD"]),
+        f.git(&["-C", g, "rev-parse", "HEAD"]),
+        f.git(&["status", "--porcelain", "--untracked-files=all"]),
+        f.git(&["-C", g, "status", "--porcelain", "--untracked-files=all"]),
+    ]
+}
+
+/// GATEGRAPH R1 and N1: a node filed on the room's graph, which this
+/// checkout's tree doesn't have yet, is gated from this checkout through
+/// the CLI and the in-process kernel call alike: it's resolved on the
+/// graph, and nothing is synced or moved to find it. A node both hold,
+/// whose copies agree, is the one node, with no warning (N2).
+#[test]
+fn the_gate_finds_a_node_filed_on_the_graph_before_the_checkout_syncs() {
+    const FILED: &str = "task-01a21faf-9b42-7000-8000-0000000000a1";
+    let f = Fixture::new("Body.\n");
+    f.commit_graph(
+        ".mdkg/work/task-filed.md",
+        &format!(
+            "---\nid: {FILED}\ntype: task\ntitle: Filed on the graph\nstatus: todo\n\
+             created: 2026-11-28T00:00:00.000Z\nupdated: 2026-11-28T00:00:00.000Z\n---\n\
+             Filed.\n"
+        ),
+    );
+    assert!(!f.repo.join(".mdkg/work/task-filed.md").exists());
+    let before = refs_and_trees(&f);
+    let head = f.git(&["rev-parse", "HEAD"]);
+    let (code, envelope) = f.run("rev", &["entry", "gate", FILED]);
+    assert_eq!(code, 0, "{envelope:#}");
+    assert_eq!(envelope["data"]["node"], FILED, "{envelope:#}");
+    assert_eq!(envelope["data"]["at"], head.as_str(), "{envelope:#}");
+    assert_eq!(envelope["data"]["ok"], true, "{envelope:#}");
+    // The in-process call, against the same behaviour (never against the
+    // CLI's answer: V1 F4).
+    let (data, said) = gate_in_process(&f, "rev", FILED);
+    assert_eq!(data["node"], FILED, "{data:#} {said:?}");
+    assert_eq!(data["at"], head.as_str(), "{data:#}");
+    assert_eq!(data["ok"], true, "{data:#} {said:?}");
+    // On both, agreeing: one node, and no word of a second copy.
+    let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
+    assert_eq!(code, 0, "{envelope:#}");
+    assert_eq!(envelope["data"]["node"], NODE, "{envelope:#}");
+    assert!(diagnostic_codes(&envelope).is_empty(), "{envelope:#}");
+    let (data, said) = gate_in_process(&f, "rev", NODE);
+    assert_eq!(data["node"], NODE, "{data:#}");
+    assert_eq!(data["ok"], true, "{data:#}");
+    assert!(said.is_empty(), "{said:?}");
+    // Nothing moved: no ref, no HEAD, no working tree.
+    assert_eq!(refs_and_trees(&f), before);
+    assert!(!f.repo.join(".mdkg/work/task-filed.md").exists());
+    // And reading the graph started no git.
+    let (code, calls) = f.run_logging_git("rev", &["entry", "gate", FILED]);
+    assert_eq!(code, 0);
+    assert!(calls.is_empty(), "started git: {calls:?}");
+}
+
+/// GATEGRAPH N2: where the graph's copy of a node differs from this
+/// checkout's in what the gate judges, the gate judges the graph's (its
+/// requirement, which this checkout's copy lacks, is open) and says so
+/// with `node.graph_copy`, through the CLI and the in-process call. Copies
+/// that differ only in what the gate never reads (prose, dates) agree.
+#[test]
+fn the_gate_judges_the_graphs_copy_where_the_checkouts_differs() {
+    let f = Fixture::new("Body.\n");
+    assert_eq!(f.ok("rev", &["entry", "gate", NODE])["ok"], true);
+    f.commit_graph(
+        NODE_PATH,
+        &format!(
+            "---\nid: {NODE}\ntype: task\ntitle: Ledger fixture\nstatus: todo\n\
+             created: 2026-10-29T00:00:00.000Z\nupdated: 2026-11-27T00:00:00.000Z\n---\n\
+             Body, reworded on the graph.\n"
+        ),
+    );
+    let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
+    assert_eq!(code, 0, "{envelope:#}");
+    assert!(diagnostic_codes(&envelope).is_empty(), "{envelope:#}");
+    f.commit_graph(
+        NODE_PATH,
+        &format!(
+            "---\nid: {NODE}\ntype: task\ntitle: Ledger fixture\nstatus: todo\n\
+             created: 2026-10-29T00:00:00.000Z\nupdated: 2026-11-28T00:00:00.000Z\n---\n\
+             # Requirements\n\n- R7: Filed on the graph alone.\n"
+        ),
+    );
+    let at = f.git(&[
+        "-C",
+        f.graph().to_str().expect("graph"),
+        "rev-parse",
+        "HEAD",
+    ]);
+    let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
+    assert_eq!(code, 2, "{envelope:#}");
+    let failures = &envelope["data"]["failures"];
+    assert_eq!(failures[0]["reason"], "requirements_open", "{envelope:#}");
+    assert_eq!(failures[0]["items"], json!(["R7"]), "{envelope:#}");
+    let copy = envelope["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .find(|d| d["code"] == "node.graph_copy")
+        .unwrap_or_else(|| panic!("no node.graph_copy: {envelope:#}"));
+    assert_eq!(copy["severity"], "warning", "{envelope:#}");
+    let message = copy["message"].as_str().expect("message");
+    assert!(
+        message.contains(NODE) && message.contains(&at),
+        "{envelope:#}"
+    );
+    let (data, said) = gate_in_process(&f, "rev", NODE);
+    assert_eq!(data["ok"], false, "{data:#}");
+    assert_eq!(data["failures"][0]["items"], json!(["R7"]), "{data:#}");
+    assert!(
+        said.iter()
+            .any(|(c, m)| c == "node.graph_copy" && m.contains(NODE) && m.contains(&at)),
+        "{said:?}"
+    );
+    // V1 F2: this checkout holds the same requirement, moved down by
+    // prose (it agrees), then reworded under the same id (it differs).
+    let checkout_copy = |requirement: &str| {
+        format!(
+            "---\nid: {NODE}\ntype: task\ntitle: Ledger fixture\nstatus: todo\n\
+             created: 2026-10-29T00:00:00.000Z\nupdated: 2026-11-28T00:00:00.000Z\n---\n\
+             Prose the graph's copy lacks.\n\n# Requirements\n\n- R7: {requirement}\n"
+        )
+    };
+    f.commit(NODE_PATH, &checkout_copy("Filed on the graph alone."));
+    let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
+    assert_eq!(code, 2, "{envelope:#}");
+    assert!(
+        !diagnostic_codes(&envelope).contains(&"node.graph_copy".to_string()),
+        "{envelope:#}"
+    );
+    f.commit(NODE_PATH, &checkout_copy("Reworded in this checkout."));
+    let (code, envelope) = f.run("rev", &["entry", "gate", NODE]);
+    assert_eq!(code, 2, "{envelope:#}");
+    assert!(
+        diagnostic_codes(&envelope).contains(&"node.graph_copy".to_string()),
+        "{envelope:#}"
+    );
+    // A copy retyped in this checkout alone is the same node, under the
+    // graph's id, and differs in its id.
+    let retyped = NODE.replacen("task-", "bug-", 1);
+    let file = fs::read_to_string(f.repo.join(NODE_PATH)).expect("node");
+    f.commit(
+        NODE_PATH,
+        &file
+            .replace(NODE, &retyped)
+            .replace("type: task", "type: bug"),
+    );
+    let (code, envelope) = f.run("rev", &["entry", "gate", &retyped]);
+    assert_eq!(code, 2, "{envelope:#}");
+    assert_eq!(envelope["data"]["node"], NODE, "{envelope:#}");
+    let said = envelope["diagnostics"].to_string();
+    assert!(
+        said.contains("node.graph_copy") && said.contains(&format!("{NODE} (as {retyped})")),
+        "{envelope:#}"
+    );
+}
+
+/// GATEGRAPH R2: a handle on neither the graph nor this checkout is
+/// `node.not_found`, naming the handle when it's a full id and both places
+/// looked in; any other handle is "that handle", quoting nothing typed
+/// (the orchestrator's E2/E4 ruling).
+#[test]
+fn a_gate_on_a_node_neither_holds_names_both_places() {
+    const NOWHERE: &str = "task-01a21faf-9b42-7000-8000-0000000000ff";
+    let f = Fixture::new("Body.\n");
+    let at = f.git(&[
+        "-C",
+        f.graph().to_str().expect("graph"),
+        "rev-parse",
+        "HEAD",
+    ]);
+    let places = format!("on the room's graph at {at} or in this checkout");
+    for (handle, named) in [(NOWHERE, NOWHERE), ("markerhandle7", "that handle")] {
+        let (code, envelope) = f.run("rev", &["entry", "gate", handle]);
+        assert_eq!(code, 3, "{envelope:#}");
+        let d = &envelope["diagnostics"][0];
+        assert_eq!(d["code"], "node.not_found", "{envelope:#}");
+        assert_eq!(
+            d["message"],
+            format!("no node matches {named} {places}"),
+            "{envelope:#}"
+        );
+        assert!(d["hint"].is_string(), "{envelope:#}");
+        let (_, said) = gate_in_process(&f, "rev", handle);
+        assert_eq!(said[0].0, "node.not_found", "{said:?}");
+        assert_eq!(said[0].1, format!("no node matches {named} {places}"));
+    }
+    let (_, envelope) = f.run("rev", &["entry", "gate", "markerhandle7"]);
+    assert!(
+        !envelope["diagnostics"]
+            .to_string()
+            .contains("markerhandle7"),
+        "{envelope:#}"
+    );
+    // V1 F1: with no graph ref or graph checkout recorded, this checkout
+    // is the one place there is, and the miss names it.
+    f.git(&["config", "--unset", &format!("mdkg.graph.{GRAPH}.worktree")]);
+    let (code, envelope) = f.run("rev", &["entry", "gate", NOWHERE]);
+    assert_eq!(code, 3, "{envelope:#}");
+    assert_eq!(
+        envelope["diagnostics"][0]["message"],
+        format!(
+            "no node matches {NOWHERE} in this checkout, which holds the room's graph \
+             (no graph ref or graph checkout is recorded)"
+        ),
+        "{envelope:#}"
+    );
+}
+
 /// READYHOLD R1 (task-01a1f1ad-bb5c): with no store (missing) or a
 /// readable one, the item is offered. When the review ledger exists but
 /// can't be read, the assigning reads (`goal next`, `next`, and the kernel
-/// call Omni's dispatch makes) offer nothing and pass every item over as
+/// call the host's dispatch makes) offer nothing and pass every item over as
 /// `review history unreadable`, with a `goal.ledger_unreadable` warning,
 /// while the display reads (`graph ready`, `goal current`) still show the
 /// item, with the same warning marking it unverified. Once the ledger reads
@@ -8720,7 +9159,7 @@ fn an_unreadable_review_ledger_holds_every_item_from_assigning_reads() {
         codes.iter().any(|c| c == "goal.ledger_unreadable"),
         "{envelope:#}"
     );
-    // The kernel call Omni's dispatch makes answers the same.
+    // The kernel call the host's dispatch makes answers the same.
     let (data, in_process) = goal_next_in_process(&f, "wrk", goal);
     assert_eq!(data, envelope["data"], "in-process parity");
     assert_eq!(in_process, codes, "in-process parity");
@@ -9010,7 +9449,7 @@ fn gate_cites_the_mail_sequences_and_effective_ranges_of_its_used_rounds() {
     f.add_other_node();
     let base = f.git(&["rev-parse", "HEAD"]);
     f.git(&["checkout", "-qb", "lane"]);
-    let reviewed = f.commit("src/a.rs", "reviewed\n");
+    let reviewed = f.commit_reviewed("src/a.rs", "reviewed\n");
     let range = format!("{base}..{reviewed}");
     let (code, first) = f.request(&range, &[]);
     assert_eq!(code, 0, "{first:#}");
@@ -9041,10 +9480,11 @@ fn gate_cites_the_mail_sequences_and_effective_ranges_of_its_used_rounds() {
             "findings",
         ],
     );
-    let head = f.commit("src/a.rs", "verified\n");
+    let head = f.commit_reviewed("src/a.rs", "verified\n");
     let (code, second) = f.request(&format!("{base}..{head}"), &["--verify"]);
     assert_eq!(code, 0, "{second:#}");
     complete_clean(&f, "V2", &base, &head);
+    f.ok("rev", &["entry", "outdated", NODE, "F1"]);
     // The landing also brings work covered by a different node's round.
     let covered = f.commit("src/other.rs", "reviewed on another task\n");
     f.other_round(&head, &covered, "o1", Some("clean"));
@@ -9074,12 +9514,13 @@ fn gate_cites_the_mail_sequences_and_effective_ranges_of_its_used_rounds() {
     // The ledger keeps the round's UUID when the node's type changes.
     let retyped = NODE.replacen("task-", "bug-", 1);
     let file = fs::read_to_string(f.repo.join(NODE_PATH)).expect("node");
-    f.commit(
-        NODE_PATH,
-        &file
-            .replace(NODE, &retyped)
-            .replace("type: task", "type: bug"),
-    );
+    let file = file
+        .replace(NODE, &retyped)
+        .replace("type: task", "type: bug");
+    f.commit(NODE_PATH, &file);
+    // On the room's graph too, which the gate reads the node on first
+    // (GATEGRAPH).
+    f.commit_graph(NODE_PATH, &file);
     let gate = f.ok("rev", &["entry", "gate", &retyped]);
     assert_eq!(gate["final_round"], "V2");
     assert_eq!(gate["rounds"][1]["node"], retyped);
@@ -9404,7 +9845,7 @@ fn anchored_lane(f: &Fixture) -> (String, String) {
     f.ok("wrk", &["release", NODE]);
     let base = f.git(&["rev-parse", "HEAD"]);
     f.git(&["checkout", "-qb", "lane"]);
-    let x1 = f.commit("src/a.rs", "reviewed\n");
+    let x1 = f.commit_reviewed("src/a.rs", "reviewed\n");
     let (code, envelope) = f.request(&format!("{base}..{x1}"), &["--id", "rr-1"]);
     assert_eq!(code, 0, "{envelope:#}");
     assert_eq!(
@@ -9509,7 +9950,10 @@ fn an_octopus_after_a_fast_forward_judges_every_side() {
     f.add_other_node();
     let (base, h) = anchored_lane(&f);
     f.git(&["checkout", "-qb", "twin", &base]);
-    let a = f.commit_message(Some(("src/a.rs", "reviewed\n")), "a: the twin\n");
+    let a = f.commit_message(
+        Some(("src/a.rs", "reviewed\n")),
+        &format!("a: the twin\n\nTask: {NODE}"),
+    );
     let (code, envelope) = f.request(&format!("{base}..{a}"), &["--id", "rr-2"]);
     assert_eq!(code, 0, "{envelope:#}");
     complete_clean(&f, "V2", &base, &a);
@@ -9556,7 +10000,7 @@ fn a_fast_forward_from_a_tip_without_the_main_base_fails_closed() {
     let base = f.git(&["rev-parse", "HEAD"]);
     let b0 = f.commit("src/b0.rs", "on main, then dropped\n");
     f.git(&["checkout", "-qb", "lane"]);
-    let x1 = f.commit("src/a.rs", "reviewed\n");
+    let x1 = f.commit_reviewed("src/a.rs", "reviewed\n");
     let (code, envelope) = f.request(&format!("{b0}..{x1}"), &["--id", "rr-1"]);
     assert_eq!(code, 0, "{envelope:#}");
     assert_eq!(
@@ -9630,7 +10074,7 @@ fn an_unreviewed_commit_inside_a_fast_forward_fails_closed() {
     let f = Fixture::new("Body.\n");
     let (_, _x1) = anchored_lane(&f);
     let u = f.commit("src/u.rs", "unreviewed\n");
-    let x2 = f.commit("src/b.rs", "reviewed in V2\n");
+    let x2 = f.commit_reviewed("src/b.rs", "reviewed in V2\n");
     let (code, envelope) = f.request(&format!("{u}..{x2}"), &["--id", "rr-2"]);
     assert_eq!(code, 0, "{envelope:#}");
     assert!(
@@ -9853,6 +10297,64 @@ fn a_final_round_off_every_walk_is_still_checked_on_its_landing() {
     f.ok("wrk", &["claim", NODE]);
     let (_, code) = f.refused("wrk", &["done", NODE]);
     assert_eq!(code, "entry.gate_failed");
+}
+
+#[test]
+fn a_coordinator_cannot_record_a_round_cap_override_without_a_person() {
+    let f = Fixture::new("Body.\n");
+    f.ok("wrk", &["claim", NODE]);
+    let (code, envelope) = f.run(
+        "orchestrator",
+        &[
+            "entry",
+            "decide",
+            NODE,
+            "--title",
+            "One more pass",
+            "--override",
+            "round_cap",
+        ],
+    );
+    assert_eq!(code, 5, "{envelope:#}");
+    let diagnostic = &envelope["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "entry.not_allowed", "{envelope:#}");
+    let hint = diagnostic["hint"].as_str().expect("refusal hint");
+    assert!(
+        hint.contains(r#"--for human:<name> --ruling "<the person's words>""#),
+        "{hint}"
+    );
+    let listed = f.ok("rev", &["entry", "list", NODE]);
+    assert_eq!(listed["entries"], json!([]), "{listed:#}");
+}
+
+#[test]
+fn a_coordinator_recording_a_persons_typed_override_adds_one_round() {
+    let f = Fixture::new("Body.\n");
+    f.ok("wrk", &["claim", NODE]);
+    let count = || f.ok("rev", &["review", "rounds", NODE]);
+    let before = count();
+    f.ok(
+        "orchestrator",
+        &[
+            "entry",
+            "decide",
+            NODE,
+            "--title",
+            "One more pass",
+            "--override",
+            "round_cap",
+            "--for",
+            "human:alice",
+            "--ruling",
+            "yes, one more round",
+        ],
+    );
+    let after = count();
+    assert_eq!(after["overrides"], 1, "{after:#}");
+    assert_eq!(
+        after["allowed"].as_u64().expect("allowed"),
+        before["allowed"].as_u64().expect("allowed before") + 1
+    );
 }
 
 /// Delegated rulings, R1, R3 and R4, through the CLI and MCP: with a worker

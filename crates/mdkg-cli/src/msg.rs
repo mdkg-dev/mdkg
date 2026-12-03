@@ -71,7 +71,7 @@ pub enum MsgCommand {
     /// Compute the current mail digest without marking any message shown.
     Digest(DigestArgs),
     /// Wait for mail; exits 6 if none arrives before the timeout.
-    #[command(after_help = examples!("msg wait --timeout 300", "msg wait --after 42 --json", "msg wait --watch mail --after 42 --json"))]
+    #[command(after_help = examples!("msg wait --timeout 300", "msg wait --after 42 --json", "msg wait --watch mail --after 42 --json", "msg wait --watch mail --done --json"))]
     Wait(WaitArgs),
     /// Ack messages delivered to you.
     #[command(after_help = examples!(
@@ -474,9 +474,26 @@ pub struct WaitArgs {
     /// you got: the `cursor` of the page you handled); without, resumes
     /// after the position kept last, or from your first unacked message.
     /// A named watch reads one mailbox: yours, or the one --mailbox names
-    /// (watch a role you hold with `--mailbox role:<name>`).
+    /// (watch a role you hold with `--mailbox role:<name>`). Between its
+    /// arms the watch stays with the process that ran them while it runs
+    /// (a server's, when the command is served), until --done.
     #[arg(long, value_name = "NAME")]
     watch: Option<String>,
+    /// With --watch: complete the watch instead of waiting, releasing the
+    /// lease this process (or the server serving it) keeps between arms,
+    /// so the next waiter takes it at once.
+    #[arg(long, requires = "watch")]
+    done: bool,
+    /// Only mail in this conversation (a `contextId`).
+    #[arg(long, value_name = "CONTEXT")]
+    thread: Option<String>,
+    /// Only replies to this message id.
+    #[arg(long, value_name = "MESSAGE_ID")]
+    reply_to: Option<String>,
+    /// Only typed signals of this name (a `note` whose `data` part has this
+    /// `name`, a whole-number `version` and a `payload`).
+    #[arg(long, value_name = "NAME")]
+    signal: Option<String>,
     /// List without counting as shown (see `inbox --no-mark`).
     #[arg(long)]
     no_mark: bool,
@@ -519,6 +536,15 @@ pub struct AckArgs {
     /// is purged. An empty or blank one records none.
     #[arg(long)]
     outcome: Option<String>,
+    /// The `attempt` a named watch's wait delivered the message under (one
+    /// id only): refused `msg.watch_fenced` unless that attempt delivered it.
+    #[arg(long, value_name = "TOKEN")]
+    attempt: Option<String>,
+    /// `handled` (the default) acks; `failed` reports handling failed in
+    /// --attempt instead, and parks the delivery outside later waits at
+    /// `coordination.messages.park_after_failures` failures (default 3).
+    #[arg(long, value_name = "handled|failed", requires = "attempt")]
+    disposition: Option<String>,
     /// Print JSON.
     #[arg(long)]
     json: bool,

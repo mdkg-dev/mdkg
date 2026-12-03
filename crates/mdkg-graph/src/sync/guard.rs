@@ -865,7 +865,7 @@ pub fn check_remote_ref(
             "graph.remote_is_code",
             format!(
                 "mdkg.graph.remoteRef {remote_ref} is a code branch on {remote}; give the graph \
-                 its own ref, such as refs/heads/mdkg-graph"
+                 its own ref, such as refs/heads/mdkg-sync"
             ),
         ));
     }

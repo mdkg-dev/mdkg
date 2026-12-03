@@ -33,6 +33,7 @@ pub use mdkg_coord_sqlite::mail::{DECISION_ACTIONS, Inbox, InboxQuery, MailError
 pub use mdkg_coord_sqlite::mail::{Retention, To, body_digest};
 
 pub mod acking;
+pub use acking::FailedRecord;
 pub mod actor;
 pub mod channels;
 mod decision;
@@ -45,8 +46,15 @@ pub mod reads;
 pub mod relay;
 pub mod role;
 pub mod sending;
+mod watching;
 
-pub use reads::pending_data as pending;
+pub use reads::{InboxData, pending_data as pending};
+pub(crate) use watching::arm_duration;
+pub use watching::{
+    DEFAULT_PARK_AFTER_FAILURES, Watch, check_signal_name, check_watch_name, park_after_failures,
+    release_session_watches, watch_after, watch_selection,
+};
+use watching::{Lease, arm_watch, reopen};
 
 /// Bodies over this many bytes (as stored) are refused.
 pub const MAX_BODY: u64 = 64 * 1024;
@@ -447,28 +455,6 @@ pub struct WithdrawnRecord {
     pub request: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct InboxData {
-    /// Event-stream head from the same transaction; separate from mail cursor.
-    #[serde(rename = "event_cursor", skip_serializing_if = "Option::is_none")]
-    pub event_cursor: Option<String>,
-    /// The mailboxes read.
-    pub mailboxes: Vec<String>,
-    /// Oldest first.
-    pub messages: Vec<MessageRecord>,
-    /// Pass back as `--after` so the same mail doesn't come again. It covers
-    /// the mailboxes it was issued for: after taking a role, read once
-    /// without `--after` to see the role's backlog.
-    pub cursor: u64,
-    /// More matched than `--limit` allowed.
-    pub more: bool,
-    /// With `--lease-requests`: unanswered lease requests about leases the
-    /// reader still holds, one per asker and lease, oldest first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub lease_requests: Vec<LeaseRequestRecord>,
-}
-
 /// A lease request still waiting on its holder. Every field comes from the
 /// coordinator (the question's header and the lease's own record), never
 /// from the message body.
@@ -519,6 +505,9 @@ pub struct AckData {
     pub purged: Vec<String>,
     /// What `--through` left unacked; empty for an ack by id.
     pub skipped: Vec<SkippedRecord>,
+    /// With `disposition: failed`: the failure counted for each delivery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<FailedRecord>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -760,6 +749,10 @@ pub fn mail_error(e: MailError) -> GraphError {
             .with_hint("ask the human to leave the channel themselves"),
         MailError::Cancelled => GraphError::failure(Code::ApiDraining, message)
             .with_hint("the caller cancelled the call; send it again to make it"),
+        MailError::Fenced => GraphError::conflict(Code::MsgWatchFenced, message).with_hint(
+            "name the `attempt` the wait that delivered this message returned; nothing was \
+             written, and the mail stays unacked",
+        ),
         MailError::Store(e) => store_error(e),
         MailError::Ledger(e) => ledger_error(e),
     }
@@ -1579,6 +1572,8 @@ pub fn inbox_data(
         cursor: inbox.cursor,
         more: inbox.more,
         lease_requests: Vec::new(),
+        attempt: None,
+        armed_for_secs: None,
     })
 }
 
@@ -1655,6 +1650,8 @@ pub fn mark_shown(
         cursor: q.after.unwrap_or(0),
         more: false,
         lease_requests: Vec::new(),
+        attempt: None,
+        armed_for_secs: None,
     })
 }
 
@@ -1714,7 +1711,12 @@ pub fn ack(
             (acked, Vec::new())
         }
     };
-    Ok(AckData {
+    Ok(ack_data(acked, skipped))
+}
+
+/// An ack's data from what the store acked and skipped.
+pub(crate) fn ack_data(acked: mail::Acked, skipped: Vec<mail::Skipped>) -> AckData {
+    AckData {
         acked: acked
             .acked
             .into_iter()
@@ -1734,7 +1736,8 @@ pub fn ack(
                 reason: s.reason.to_string(),
             })
             .collect(),
-    })
+        failed: Vec::new(),
+    }
 }
 
 /// What `msg send` sends, besides its resolved parts: the kind, its
@@ -2185,6 +2188,7 @@ pub fn digest(
         all: false,
         limit: Some(1000),
         now_ms: clock(),
+        ..InboxQuery::default()
     };
     let mut messages = Vec::new();
     let event_cursor = loop {
@@ -2239,98 +2243,11 @@ pub fn decisions(
     Ok(DecisionsData { decisions })
 }
 
-/// Checks a named watch's name (`msg wait --watch`): 1 to 64 of lowercase
-/// a-z, 0-9, `.`, `_` and `-`.
-pub fn check_watch_name(name: &str) -> Result<(), GraphError> {
-    if is_name(name, 64, |c| {
-        c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-')
-    }) {
-        return Ok(());
-    }
-    Err(
-        usage(Code::UsageInvalidArguments, "that isn't a valid watch name")
-            .with_hint("a watch name is 1 to 64 of a-z, 0-9, `.`, `_` and `-`"),
-    )
-}
-
-/// The key of what a watch selects: its one mailbox, the senders and the
-/// query's filters, each list sorted. A named watch reads exactly one
-/// mailbox (the actor's own unless `--mailbox` names another), so what a
-/// key selects never changes with the roles the actor takes or loses:
-/// a position kept under it only ever counts mail that key selects.
-/// Watches that select different mail get different keys, so neither
-/// moves the other's position.
-pub fn watch_selection(mailbox: &str, senders: &[String], query: &InboxQuery) -> String {
-    let sorted = |list: &[String]| {
-        let mut list = list.to_vec();
-        list.sort_unstable();
-        list.dedup();
-        list
-    };
-    json!([
-        3,
-        mailbox,
-        query.room,
-        sorted(&query.kinds),
-        sorted(&query.room_kinds),
-        sorted(senders),
-        query.all,
-    ])
-    .to_string()
-}
-
-/// Where the named watch `name` of `actor` on `mailbox` resumes, for the
-/// mail `senders` and `query` select ([`watch_selection`]): after
-/// `query.after` when the watcher says how far it got, which is kept in
-/// the store first; else after the position kept last, or from the start
-/// of its unacked mail. The actor must read the mailbox (a role's only
-/// while it holds the role). Under `--read-only` a watch resumes but
-/// keeps nothing.
-pub fn watch_after(
-    store: &mut Store,
-    actor: &str,
-    mailbox: &str,
-    senders: &[String],
-    query: &InboxQuery,
-    name: &str,
-    now_ms: u64,
-) -> Result<u64, GraphError> {
-    check_watch_name(name)?;
-    read_mailboxes(store, actor, Some(mailbox), now_ms)?;
-    let watched = watch_selection(mailbox, senders, query);
-    if mdkg_coord_sqlite::store_writes_forbidden() {
-        if query.after.is_some() {
-            return Err(usage(
-                Code::StoreReadOnly,
-                "--watch with --after keeps the watch's position, and --read-only writes nothing",
-            )
-            .with_hint("leave out --after to resume from the kept position without moving it"));
-        }
-        return store
-            .watch_position(actor, &watched, name)
-            .map(|kept| kept.unwrap_or(0))
-            .map_err(store_error);
-    }
-    match store
-        .arm_watch(actor, &watched, name, query.after, now_ms)
-        .map_err(store_error)?
-    {
-        mdkg_coord_sqlite::watch_cursor::Armed::After(after) => Ok(after),
-        mdkg_coord_sqlite::watch_cursor::Armed::Ahead { newest } => Err(usage(
-            Code::UsageInvalidArguments,
-            format!(
-                "--after {} is past the newest message, #{newest}",
-                query.after.unwrap_or(0)
-            ),
-        )
-        .with_hint("pass the `cursor` a read returned")),
-    }
-}
-
 /// Waits for mail `actor` reads (`msg wait`), in `mailbox` or all it
 /// reads, from `senders` when any are named, as `query` selects, until
 /// `timeout` seconds pass: on the store's doorbell, one pure look per
-/// wake, reading through `store` only when the look found mail.
+/// wake, reading through `store` only when the look found mail. Pass
+/// `None` for a read-only WAL store that was idle at open.
 ///
 /// With `watch`, a named watch ([`watch_after`]) of one mailbox,
 /// `mailbox` or else the actor's own (never the roles it holds; a role
@@ -2348,9 +2265,28 @@ pub fn watch_after(
 /// The wait's notes and any reopen's notices go to `notes`. Returns the
 /// inbox page and the store it was read through, which the caller marks
 /// shown once it has delivered the page.
+///
+/// A named watch also holds the watch's lease (TWOM-U1K) while it waits:
+/// another waiter on the same mailbox and watch, with any filter, is
+/// `msg.watch_busy`. The arm starts after the watch's filter-independent
+/// prefix too, and an arm with another filter than the last restarts
+/// from it ([`watching::arm_watch`]), so it never passes over an
+/// unresolved delivery. An arm that ends with a page or a timeout leaves
+/// the lease with this process between its arms (TWOM-U1K2), so another
+/// process is busy until this one completes the watch (`done`,
+/// [`watching::complete_watch`]) or is gone, and this process's next arm
+/// resumes it. A cancel seen as the arm ends, or a refusal after it
+/// armed, releases it: only the arm, by its id, or this process's `done`
+/// releases a lease, never a cleanup on another call's behalf. The watch's kept
+/// position carries its loop from one arm to the next. A page it returns carries the arm's `attempt` token, recorded for
+/// each message on it, which an ack or a failure report names. An arm
+/// whose lease lapsed, or that another took, delivers nothing
+/// (`msg.watch_fenced`) and releases nothing. Under `--read-only` a named
+/// watch is refused: it can't take the lease. One arm waits at most
+/// [`watching::WATCH_ARM_MAX_SECS`].
 #[allow(clippy::too_many_arguments)]
-pub fn wait(
-    mut store: Store,
+pub fn wait<'a>(
+    store: impl Into<Option<Store>>,
     path: &std::path::Path,
     top: &std::path::Path,
     ttl_ms: u64,
@@ -2360,171 +2296,183 @@ pub fn wait(
     mailbox: Option<&str>,
     senders: &[String],
     query: &InboxQuery,
-    watch: Option<&str>,
+    watch: impl Into<Watch<'a>>,
     timeout: u64,
     safety_poll: Option<std::time::Duration>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     notes: &mut Vec<Diagnostic>,
     clock: &dyn Fn() -> u64,
 ) -> Result<(InboxData, Store), GraphError> {
-    // A cursor the caller passed counts the messages of the store it came
-    // from; a watch's kept one is read again from a store opened anew.
-    let given_after = query.after.is_some();
+    let Watch {
+        name: watch,
+        owner: watch_owner,
+    } = watch.into();
     // A named watch reads one mailbox, so its key always selects the same
     // mail.
     let mailbox = match watch {
         Some(_) => Some(mailbox.unwrap_or(actor)),
         None => mailbox,
     };
-    let mut query = query.clone();
-    if let (Some(name), Some(watched)) = (watch, mailbox) {
-        query.after = Some(watch_after(
-            &mut store,
-            actor,
-            watched,
-            senders,
-            &query,
-            name,
-            clock(),
-        )?);
+    // A named watch holds its lease, which `--read-only` can't write: it
+    // would deliver beside the lease's holder, unfenced.
+    if watch.is_some() && mdkg_coord_sqlite::store_writes_forbidden() {
+        return Err(usage(
+            Code::StoreReadOnly,
+            "a named watch holds the watch's lease, and --read-only writes nothing",
+        )
+        .with_hint("wait without --watch to read under --read-only"));
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
-    // Each note once, however often the wait arms again.
-    let mut said = std::collections::BTreeSet::new();
-    // Shared by the wait's notes and a reopen's notices, in order.
-    let notes = std::cell::RefCell::new(notes);
-    let mut note = |n: &wake::Note| {
-        let code = crate::wake::code(n);
-        if said.insert(code.as_str()) {
-            notes
-                .borrow_mut()
-                .push(Diagnostic::warning(code, n.message()));
-        }
+    // One arm of a named watch waits at most WATCH_ARM_MAX_SECS.
+    let timeout = arm_duration(watch, timeout);
+    let wait = watching::MailWait {
+        path,
+        mailbox: mailbox.unwrap_or(actor),
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(timeout),
+        timeout,
+        safety_poll,
+        cancel,
     };
-    // The restore generation the store was opened at.
-    let mut generation = store.restore_generation().map_err(store_error)?;
-    // One pure look per wake, the same look a supervisor's idle wait makes:
-    // file identity, restore generation, the data-version gate, and a
-    // read-only peek with this wait's whole selection, in a connection of
-    // its own that takes no write lock. A wake reaches every waiter at
-    // once, so only a waiter whose look found mail reads through this
-    // command's own store, which may purge and mark shown.
-    let mut look = mdkg_coord_sqlite::look::Look::new(path);
-    // Whether the look's store is known to be this command's: the look
-    // notices a replacement after its first open, not one before it.
-    let mut bound = false;
-    // The wait looks only at mail delivered to one mailbox (the one it
-    // reads, or the actor's own; a delivery to a role rings its holders'),
-    // so it arms for that one: other mailboxes' mail doesn't wake it.
-    let armed_for = mailbox.unwrap_or(actor);
-    let stopped = || cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst));
-    let stop = cancel.map(|_| &stopped as &dyn Fn() -> bool);
-    loop {
-        let mut waiter = wake::Waiter::arm_for(path, Some(armed_for)).with_safety_poll(safety_poll);
-        let _cancel_bell = cancel.and_then(|flag| crate::sub::CancelBell::on(flag, &mut waiter));
-        let waited = waiter.wait_for_rung(deadline, stop, &mut note, || {
-            // Role holdings and the clock are read afresh on every look, so
-            // a role taken while waiting counts for mail newer than the
-            // cursor. A cursor covers the mailboxes it was issued for:
-            // after taking a role, run `inbox` without `--after` to see its
-            // backlog.
-            let mut q = InboxQuery {
-                now_ms: clock(),
-                ..query.clone()
-            };
-            let selection = mdkg_coord_sqlite::look::LookQuery {
-                actor,
-                mailbox,
-                senders,
-                query: &q,
-            };
-            let seen = look.look(&selection, clock()).map_err(look_error)?;
-            // A store replaced, removed or restored under the wait: open it
-            // again (its data version would never move).
-            if matches!(seen, mdkg_coord_sqlite::look::Seen::Reset) {
-                return Ok(Some(None));
+    let notes = std::cell::RefCell::new(notes);
+    let mut store = match store.into() {
+        Some(store) => store,
+        None => wait.readable(&notes, query.after.is_some())?,
+    };
+    let mut lease = match (watch, mailbox) {
+        (Some(name), Some(watched)) => Some(Lease {
+            name,
+            mailbox: watched,
+            path,
+            owner: watch_owner,
+            arm: None,
+        }),
+        _ => None,
+    };
+    // The arm and look loop, on `store`, which a reopen replaces.
+    let waited = {
+        let store = &mut store;
+        let lease = &mut lease;
+        (move || -> Result<InboxData, GraphError> {
+            // A cursor the caller passed counts the messages of the store it came
+            // from; a watch's kept one is read again from a store opened anew.
+            let given_after = query.after.is_some();
+            let mut query = query.clone();
+            if let (Some(name), Some(watched), Some(lease)) = (watch, mailbox, lease.as_mut()) {
+                query.after = Some(arm_watch(
+                    store, actor, watched, senders, &query, name, lease, timeout, clock,
+                )?);
             }
-            // This command's own handle may be the replaced one even when
-            // the look's, opened later, isn't: checked at the first look,
-            // and before reading mail through it.
-            let mail = matches!(seen, mdkg_coord_sqlite::look::Seen::Mail(_));
-            if (mail || !bound)
-                && (!store.is_current_file().map_err(store_error)?
-                    || store.restore_generation().map_err(store_error)? != generation)
-            {
-                return Ok(Some(None));
-            }
-            bound = true;
-            if !mail {
-                return Ok(None);
-            }
-            let (inbox, mailboxes) = store
-                .inbox_from_for_actor(&q, senders, actor, mailbox, clock)
-                .map_err(mail_error)?;
-            q.mailboxes = mailboxes;
-            if inbox.messages.is_empty() {
-                return Ok(None);
-            }
-            inbox_data(&mut store, &q, &inbox).map(|data| Some(Some(data)))
-        })?;
-        match waited {
-            wake::Waited::Found(Some(data)) => return Ok((data, store)),
-            // A cursor counts messages of the store it came from.
-            wake::Waited::Found(None) | wake::Waited::Stale if given_after => {
-                return Err(GraphError::new(
-                    ErrorKind::Conflict,
-                    Diagnostic::error(
-                        Code::ApiCursorReset,
-                        "the coordinator store was replaced or restored during the wait, so \
-                         --after counts another store's messages",
-                    ),
-                )
-                .with_hint("read once without --after, then wait from the cursor it returns"));
-            }
-            wake::Waited::Found(None) | wake::Waited::Stale => {
-                bound = false;
-                store = reopen(top, ttl_ms, pure, grace, &mut notes.borrow_mut())?;
-                generation = store.restore_generation().map_err(store_error)?;
-                if let (Some(name), Some(watched)) = (watch, mailbox) {
-                    let resumed = InboxQuery {
-                        after: None,
+            // The restore generation the store was opened at.
+            let mut generation = store.restore_generation().map_err(store_error)?;
+            // One pure look per wake, the same look a supervisor's idle wait makes:
+            // file identity, restore generation, the data-version gate, and a
+            // read-only peek with this wait's whole selection, in a connection of
+            // its own that takes no write lock. A wake reaches every waiter at
+            // once, so only a waiter whose look found mail reads through this
+            // command's own store, which may purge and mark shown.
+            let mut look = mdkg_coord_sqlite::look::Look::new(path);
+            // Whether the look's store is known to be this command's: the look
+            // notices a replacement after its first open, not one before it.
+            let mut bound = false;
+            // The wait looks only at mail delivered to one mailbox (the one it
+            // reads, or the actor's own; a delivery to a role rings its holders'),
+            // so it arms for that one: other mailboxes' mail doesn't wake it.
+            loop {
+                let waited = wait.until(&notes, || {
+                    // Role holdings and the clock are read afresh on every look, so
+                    // a role taken while waiting counts for mail newer than the
+                    // cursor. A cursor covers the mailboxes it was issued for:
+                    // after taking a role, run `inbox` without `--after` to see its
+                    // backlog.
+                    let mut q = InboxQuery {
+                        now_ms: clock(),
                         ..query.clone()
                     };
-                    query.after = Some(watch_after(
-                        &mut store,
+                    let selection = mdkg_coord_sqlite::look::LookQuery {
                         actor,
-                        watched,
+                        mailbox,
                         senders,
-                        &resumed,
-                        name,
-                        clock(),
-                    )?);
+                        query: &q,
+                    };
+                    let seen = match look.look(&selection, clock()).map_err(look_error) {
+                        Err(e) if e.code() == Code::StoreReadIdleWal && timeout > 0 => {
+                            watching::note_idle(e, &mut notes.borrow_mut());
+                            return Ok(None);
+                        }
+                        seen => seen?,
+                    };
+                    // A store replaced, removed or restored under the wait: open it
+                    // again (its data version would never move).
+                    if matches!(seen, mdkg_coord_sqlite::look::Seen::Reset) {
+                        return Ok(Some(None));
+                    }
+                    // This command's own handle may be the replaced one even when
+                    // the look's, opened later, isn't: checked at the first look,
+                    // and before reading mail through it.
+                    let mail = matches!(seen, mdkg_coord_sqlite::look::Seen::Mail(_));
+                    if (mail || !bound)
+                        && (!store.is_current_file().map_err(store_error)?
+                            || store.restore_generation().map_err(store_error)? != generation)
+                    {
+                        return Ok(Some(None));
+                    }
+                    bound = true;
+                    watching::check_arm(store, lease.as_ref())?;
+                    if !mail {
+                        return Ok(None);
+                    }
+                    let (inbox, mailboxes) = store
+                        .inbox_from_for_actor(&q, senders, actor, mailbox, clock)
+                        .map_err(mail_error)?;
+                    q.mailboxes = mailboxes;
+                    if inbox.messages.is_empty() {
+                        return Ok(None);
+                    }
+                    inbox_data(store, &q, &inbox).map(|data| Some(Some(data)))
+                })?;
+                match waited {
+                    wake::Waited::Found(Some(data)) => return Ok(data),
+                    // A cursor counts messages of the store it came from.
+                    wake::Waited::Found(None) | wake::Waited::Stale if given_after => {
+                        return Err(watching::cursor_reset());
+                    }
+                    wake::Waited::Found(None) | wake::Waited::Stale => {
+                        bound = false;
+                        let opened = reopen(top, ttl_ms, pure, grace, &mut notes.borrow_mut());
+                        *store = match opened {
+                            Err(e) if e.code() == Code::StoreReadIdleWal && timeout > 0 => {
+                                watching::note_idle(e, &mut notes.borrow_mut());
+                                wait.readable(&notes, false)?
+                            }
+                            opened => opened?,
+                        };
+                        generation = store.restore_generation().map_err(store_error)?;
+                        if let (Some(name), Some(watched), Some(lease)) =
+                            (watch, mailbox, lease.as_mut())
+                        {
+                            let resumed = InboxQuery {
+                                after: None,
+                                ..query.clone()
+                            };
+                            query.after = Some(arm_watch(
+                                store, actor, watched, senders, &resumed, name, lease, timeout,
+                                clock,
+                            )?);
+                        }
+                    }
+                    wake::Waited::Stopped
+                        if cancel
+                            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) =>
+                    {
+                        return Err(watching::drained());
+                    }
+                    wake::Waited::Deadline | wake::Waited::Stopped => {
+                        return Err(watching::timed_out(timeout, watch.is_some()));
+                    }
                 }
             }
-            wake::Waited::Stopped if stop.is_some_and(|stopped| stopped()) => {
-                return Err(GraphError::new(
-                    ErrorKind::Conflict,
-                    Diagnostic::error(
-                        Code::ApiDraining,
-                        "the wait was stopped: its caller went away, or the server is stopping",
-                    ),
-                )
-                .with_hint("wait again with the same --after"));
-            }
-            wake::Waited::Deadline | wake::Waited::Stopped => {
-                return Err(GraphError::new(
-                    ErrorKind::Timeout,
-                    Diagnostic::error(Code::MsgWaitTimeout, format!("no mail in {timeout}s")),
-                )
-                .with_hint(if watch.is_some() {
-                    "wait again with the same --watch and the --after you got to; a named watch \
-                     reads one mailbox, so watch a role you hold with --mailbox role:<name>"
-                } else {
-                    "wait again with the same --after; if you took a role since, read once without --after"
-                }));
-            }
-        }
-    }
+        })()
+    };
+    watching::finish(store, lease, waited, timeout, cancel, clock)
 }
 
 /// A look's error as the store or the mail read reports it.
@@ -2533,33 +2481,4 @@ pub fn look_error(e: mdkg_coord_sqlite::look::LookError) -> GraphError {
         Ok(store) => store_error(store),
         Err(mail) => mail_error(mail),
     }
-}
-
-/// The store again, after a wait found it replaced (`wake::Woke::Stale`):
-/// opened as [`open`] or [`open_reader`] opened it.
-fn reopen(
-    top: &std::path::Path,
-    ttl_ms: u64,
-    pure: bool,
-    grace: u32,
-    notes: &mut Vec<Diagnostic>,
-) -> Result<Store, GraphError> {
-    if mdkg_coord_sqlite::store_writes_forbidden() {
-        let path = mdkg_coord_sqlite::git::store_path(top).map_err(crate::store::git_error)?;
-        return Store::open_read_only(&path)
-            .map_err(|e| crate::store::store_error_in(e, Some(top)))?
-            .ok_or_else(|| {
-                GraphError::usage(
-                    Code::StoreReadOnly,
-                    "the coordinator store went away during the wait, and --read-only won't create one",
-                )
-            });
-    }
-    let mut store = crate::store::open_for(top, ttl_ms)?;
-    notes.extend(crate::store::upgrade_notices(&store));
-    store.set_ack_grace_days(grace);
-    if pure {
-        store.set_pure_reads();
-    }
-    Ok(store)
 }

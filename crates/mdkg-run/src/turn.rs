@@ -34,7 +34,7 @@ use mdkg_session::launcher_git::{
 };
 use mdkg_session::mail::{Inbox, Mail};
 use mdkg_session::state::{LeaseRecord, Pinned};
-use mdkg_session::{Harness, Role, cause};
+use mdkg_session::{Harness, Role, cause, seam::classify};
 
 pub mod follow;
 pub mod index;
@@ -511,10 +511,9 @@ pub fn lease_scope(agent: &str) -> String {
 }
 
 /// Takes the turn lease. If a launcher holds it whose process is gone (its
-/// recorded pid isn't running, or runs with another start time, or is
-/// this very process under another holder: a re-exec) on this host, its
-/// lease is released as that holder first; a holder on another host, or
-/// one still running, is a conflict ([`claim_recorded`]).
+/// recorded pid isn't running, or runs with another start time) on this
+/// host, its lease can be recovered. A re-exec can also recover the lease
+/// of the same watch. Any other live holder is a conflict.
 pub(crate) fn claim_turn(
     mail: &mut dyn Mail,
     dir: &Path,
@@ -526,7 +525,7 @@ pub(crate) fn claim_turn(
     let mine = lease_record(mail.holder());
     // A turn isn't re-entrant, so a lease this launcher's last turn
     // couldn't give back is released first (friction 148).
-    let left_held = release_left_locked(mail, dir, name, &mine.holder);
+    let left_held = release_left_locked(mail, dir, name, &mine);
     let mail = std::cell::RefCell::new(mail);
     let claimed = claim_recorded(
         dir,
@@ -579,7 +578,7 @@ pub(crate) fn claim_turn(
 ///
 /// When the claim is refused as held (`held`), the holder record and the
 /// pending record found beforehand each name a claimant: one that's gone
-/// ([`holder_gone_for`]) and holds the lease (`holds`) is released as
+/// ([`holder_gone`]) and holds the lease (`holds`) is released as
 /// itself (`release_as`), and the claim is tried once more. A refusal
 /// comes with those records, for the caller to name what holds the turn.
 /// Shared by the launcher's turns and `install`.
@@ -613,7 +612,7 @@ pub fn claim_recorded<E>(
     {
         let mut released = false;
         for r in &records {
-            if holder_gone_for(r, mine) && holds(&r.holder) {
+            if holder_gone(r) && holds(&r.holder) {
                 release_as(&r.holder);
                 released = true;
             }
@@ -640,15 +639,20 @@ pub fn claim_recorded<E>(
 }
 
 /// Whether the claimant a lease record names is gone, as `mine` sees it:
-/// [`holder_gone`], or this very process under another holder name. A
-/// launcher that re-execs keeps its pid and start time but names a new
-/// holder, so its old self can't still be running (friction 81).
+/// [`holder_gone`], or the same holder continuing in this process. A
+/// re-exec keeps its watch's lease identity, PID and kernel start time.
 pub fn holder_gone_for(r: &LeaseRecord, mine: &LeaseRecord) -> bool {
-    let me_again = !r.started.is_empty()
-        && r.host == mine.host
+    let same_machine = if r.boot_id.is_empty() || mine.boot_id.is_empty() {
+        r.host == mine.host
+    } else {
+        r.boot_id == mine.boot_id
+    };
+    let me_again = !mine.holder.is_empty()
+        && r.holder == mine.holder
+        && !r.started.trim().is_empty()
+        && same_machine
         && r.pid == mine.pid
-        && r.started == mine.started
-        && r.holder != mine.holder;
+        && classify::compare_starts(&r.started, &mine.started) != classify::Starts::Other;
     me_again || holder_gone(r)
 }
 
@@ -668,44 +672,20 @@ pub(crate) fn release_turn(mail: &mut dyn Mail, dir: &Path, name: &str) -> Resul
         match &released {
             Ok(()) => {
                 state::remove_lease_record(dir, name, &holder);
-                if state::read_release_failure(dir, name).is_some_and(|f| f.holder == holder) {
+                if state::failure_names(dir, name, &holder) {
                     state::clear_release_failure(dir, name);
                 }
             }
             // Only while its record names this holder: after a takeover,
             // the lease is another's, and nothing is left to give back.
-            Err(e) if records_holder(dir, name, &holder) => {
-                note_release_failure(dir, name, &holder, e);
+            Err(e) if state::records_holder(dir, name, &holder) => {
+                state::note_release_failure(dir, name, &holder, e);
             }
             Err(_) => {}
         }
     }
     lock?;
     released
-}
-
-/// Whether `name`'s holder record names `holder`.
-fn records_holder(dir: &Path, name: &str, holder: &str) -> bool {
-    state::read_lease_record(&state::lease_record_path(dir, name))
-        .is_some_and(|r| r.holder == holder)
-}
-
-/// Whether `name`'s recorded release failure is `holder`'s.
-fn failure_names(dir: &Path, name: &str, holder: &str) -> bool {
-    state::read_release_failure(dir, name).is_some_and(|f| f.holder == holder)
-}
-
-/// Records `e` as `holder`'s failed release of `name`'s turn lease.
-fn note_release_failure(dir: &Path, name: &str, holder: &str, e: &RunError) {
-    let failure = state::ReleaseFailure {
-        holder: holder.to_string(),
-        code: e.code.to_string(),
-        message: e.message.clone(),
-        at_ms: mdkg_format::time::now_ms(),
-    };
-    if let Err(w) = state::write_release_failure(dir, name, &failure) {
-        eprintln!("warning: can't record the failed turn lease release: {w}");
-    }
 }
 
 /// How often an idle supervisor tries again to give back a turn lease
@@ -717,27 +697,33 @@ pub const RELEASE_RETRY_SECS: u64 = 30;
 /// may still be held as it. Releasing a lease that already ended
 /// succeeds. True while one is still left (the release failed again,
 /// recorded for `agents status`). Caller holds [`state::lock_lease_record`].
-fn release_left_locked(mail: &mut dyn Mail, dir: &Path, name: &str, holder: &str) -> bool {
-    let recorded = records_holder(dir, name, holder);
-    if !recorded && !failure_names(dir, name, holder) {
+fn release_left_locked(mail: &mut dyn Mail, dir: &Path, name: &str, mine: &LeaseRecord) -> bool {
+    let holder = &mine.holder;
+    let records: Vec<_> = state::holder_records(dir, name, holder)
+        .filter(|(_, r)| holder_gone_for(r, mine))
+        .map(|(path, _)| path)
+        .collect();
+    let failure = state::read_release_failure(dir, name);
+    let own_failure = failure.as_ref().is_some_and(|f| f.holder == *holder);
+    if records.is_empty() && !own_failure {
         return false;
     }
-    match mail.release(&lease_scope(name)) {
-        Ok(()) => {
-            state::remove_lease_record(dir, name, holder);
-            state::clear_release_failure(dir, name);
-            false
+    if let Err(e) = mail.release(&lease_scope(name))
+        && !records.is_empty()
+    {
+        if failure.is_none() || own_failure {
+            state::note_release_failure(dir, name, holder, &e);
         }
-        Err(e) if recorded => {
-            note_release_failure(dir, name, holder, &e);
-            true
-        }
-        // No record names it: the lease is no longer this holder's.
-        Err(_) => {
-            state::clear_release_failure(dir, name);
-            false
-        }
+        return true;
     }
+    // Released, or no holder record remains to retry.
+    for path in records {
+        let _ = fs::remove_file(path);
+    }
+    if own_failure {
+        state::clear_release_failure(dir, name);
+    }
+    false
 }
 
 /// The supervisor's retry between turns: gives back a turn lease this
@@ -752,11 +738,13 @@ pub fn release_left(mail: &mut dyn Mail, dir: &Path, name: &str) -> Result<bool,
         None => false,
     };
     let holder = mail.holder();
-    if !records_holder(dir, name, &holder) && !failure_names(dir, name, &holder) {
+    if state::holder_records(dir, name, &holder).next().is_none()
+        && !state::failure_names(dir, name, &holder)
+    {
         return Ok(clean_left);
     }
     let _lock = state::lock_lease_record(dir, name)?;
-    Ok(release_left_locked(mail, dir, name, &holder) || clean_left)
+    Ok(release_left_locked(mail, dir, name, &lease_record(holder)) || clean_left)
 }
 
 /// Releases `name`'s clean path leases as the agent in its worktree `top`
@@ -3964,6 +3952,55 @@ mod tests {
     use mdkg_session::launcher_git::note_object_format;
 
     #[test]
+    fn holder_reexec_accepts_same_or_linux_near_start() {
+        // A synthetic host isolates re-exec proof from local process liveness.
+        let mut previous = LeaseRecord {
+            holder: "launcher@run-watch".into(),
+            host: "remote.invalid".into(),
+            boot_id: "boot-a".into(),
+            pid: std::process::id(),
+            started: "Tue Dec  1 00:00:00 2026".into(),
+        };
+        let mut mine = LeaseRecord {
+            started: "Tue Dec 1 00:00:00 2026".into(),
+            ..previous.clone()
+        };
+        assert!(holder_gone_for(&previous, &mine));
+        mine.started = "Tue Dec 1 00:00:01 2026".into();
+        assert_eq!(holder_gone_for(&previous, &mine), cfg!(target_os = "linux"));
+        mine.started = "Tue Dec 1 00:00:02 2026".into();
+        assert!(!holder_gone_for(&previous, &mine));
+        mine.started = previous.started.clone();
+        mine.holder = "launcher@run-another-watch".into();
+        assert!(!holder_gone_for(&previous, &mine));
+        mine.holder.clone_from(&previous.holder);
+        mine.host = "renamed.invalid".into();
+        assert!(holder_gone_for(&previous, &mine));
+        mine.host.clone_from(&previous.host);
+        mine.boot_id = "boot-b".into();
+        assert!(!holder_gone_for(&previous, &mine));
+        mine.boot_id.clear();
+        assert!(holder_gone_for(&previous, &mine));
+        std::mem::swap(&mut previous.boot_id, &mut mine.boot_id);
+        assert!(holder_gone_for(&previous, &mine));
+        let other_pid = LeaseRecord {
+            pid: previous.pid + 1,
+            ..mine.clone()
+        };
+        assert!(!holder_gone_for(&previous, &other_pid));
+        let other_host = LeaseRecord {
+            host: "elsewhere".into(),
+            ..mine.clone()
+        };
+        assert!(!holder_gone_for(&previous, &other_host));
+        mine.started.clear();
+        previous.started.clear();
+        assert!(!holder_gone_for(&previous, &mine));
+        previous.started.push(' ');
+        assert!(!holder_gone_for(&previous, &mine));
+    }
+
+    #[test]
     fn group_guard_waits_idle_and_its_term_and_kill_are_portable_to_dash_and_bash() {
         use rustix::process::{
             Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
@@ -4225,19 +4262,13 @@ mod tests {
         let base = std::env::temp_dir().join(format!("mdkg-run-{name}-{}", uuid::Uuid::now_v7()));
         let repo = base.join("repo");
         fs::create_dir_all(&repo).expect("mkdir");
-        for args in [
-            &["init", "--quiet", "-b", branch][..],
-            &["commit", "--quiet", "--allow-empty", "-m", "init"],
-        ] {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .output()
-                .expect("git");
-            assert!(out.status.success(), "{args:?}");
-        }
+        crate::test_git::init(&repo, branch);
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args(["commit", "--quiet", "--allow-empty", "-m", "init"])
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "{out:?}");
         let common = fs::canonicalize(repo.join(".git")).expect("common");
         note_object_format(&common).expect("format");
         let pin = find_pin(&common, &repo).expect("pin");
@@ -4450,7 +4481,7 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
         };
-        git(&["init", "--quiet", "--object-format=sha256", "-b", "main"]);
+        crate::test_git::init_with(&repo, "main", &["--object-format=sha256"]);
         fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").expect("w");
         fs::write(repo.join("a.txt"), "a\n").expect("w");
         git(&["add", "."]);
@@ -4481,7 +4512,7 @@ mod tests {
                 .expect("git");
             assert!(out.status.success(), "{args:?}");
         };
-        git(&["init", "--quiet", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         fs::write(repo.join("a.txt"), "a\n").expect("w");
         git(&["add", "."]);
         git(&["commit", "--quiet", "-m", "init"]);
@@ -4509,12 +4540,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("mdkg-run-bare-{}", uuid::Uuid::now_v7()));
         let bare = base.join("repo.git");
         fs::create_dir_all(&bare).expect("mkdir");
-        let out = Command::new("git")
-            .args(["init", "--quiet", "--bare"])
-            .arg(&bare)
-            .output()
-            .expect("git");
-        assert!(out.status.success());
+        crate::test_git::init_with(&bare, "main", &["--bare"]);
         let e = agent_worktree(&bare, "w", "main", &Default::default()).expect_err("bare");
         assert!(e.message.contains("bare"), "{}", e.message);
         assert!(!bare.join(".worktrees").exists());
@@ -4528,7 +4554,7 @@ mod tests {
         fs::create_dir_all(&repo).expect("mkdir");
         let base = fs::canonicalize(base).expect("canonical");
         let repo = base.join("repo");
-        test_git(&repo, &["init", "--quiet", "-b", "work"]);
+        crate::test_git::init(&repo, "work");
         test_git(&repo, &["config", "user.name", "t"]);
         test_git(&repo, &["config", "user.email", "t@t"]);
         test_git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "init"]);
@@ -4908,7 +4934,7 @@ mod tests {
             let repo = dir.join("repo");
             fs::create_dir_all(&repo).expect("mkdir");
             let f = Self { dir, repo };
-            f.git(&["init", "--quiet", "-b", branch]);
+            crate::test_git::init(&f.repo, branch);
             f
         }
 

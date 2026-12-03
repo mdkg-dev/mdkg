@@ -32,7 +32,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn worker(t: &TempDir) -> (PathBuf, String) {
     let w = t.path().join("worker");
     fs::create_dir(&w).unwrap();
-    git(&w, &["init", "-q", "-b", "agent/a"]);
+    crate::test_git::init(&w, "agent/a");
     fs::write(w.join("f"), "x").unwrap();
     git(&w, &["add", "f"]);
     git(
@@ -365,7 +365,7 @@ fn fake_ssh(t: &TempDir) -> PathBuf {
 fn destination(t: &TempDir) -> (PathBuf, GitDestination) {
     let dest = t.path().join("dest.git");
     fs::create_dir(&dest).unwrap();
-    git(&dest, &["init", "-q", "--bare"]);
+    crate::test_git::init_with(&dest, "main", &["--bare"]);
     let dest = fs::canonicalize(dest).unwrap();
     let d = GitDestination {
         url: format!("ssh://git@host.invalid{}", dest.display()),

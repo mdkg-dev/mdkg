@@ -12,24 +12,18 @@ mod common;
 
 const GRAPH: &str = "refs/heads/mdkg-graph";
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // The graph cache is read-only by design.
-        Command::new("chmod")
-            .args(["-R", "u+w"])
-            .arg(&self.0)
-            .status()
-            .ok();
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 impl Scratch {
     fn new() -> Self {
         let dir = common::temp::dir("mdkg-graph-ref-launcher");
-        let dir = fs::canonicalize(dir).expect("canonical");
+        let dir = dir.canonical();
         fs::create_dir_all(dir.join("home")).expect("home");
         fs::create_dir_all(dir.join("repo")).expect("repo");
         Self(dir)
@@ -166,7 +160,7 @@ impl Scratch {
             },
             &[],
             |repo| {
-                self.git_in(repo, &["init", "-q", "-b", "trunk"]);
+                common::test_git::init(repo, "trunk");
                 self.git_in(repo, &["config", "user.name", "Graph Test"]);
                 self.git_in(repo, &["config", "user.email", "graph@example.invalid"]);
                 if commit {

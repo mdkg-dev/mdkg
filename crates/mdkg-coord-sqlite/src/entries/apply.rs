@@ -1,6 +1,6 @@
 //! Applying one op: the dispatch from an [`Op`](super::op::Op) to the change it makes.
 
-use super::fixes::{fix_record, fix_with, fixed_at, verify_at};
+use super::fixes::{fix_record, fix_with, fixed_at, repoint, verify_at};
 use super::gate::unconfirmed;
 use super::op::{Action, Fields};
 use super::opening::{
@@ -10,7 +10,7 @@ use super::reqs::{
     check_req_graph, req_change, req_change_as, residual, residual_walk, unmet_verdict_head,
 };
 use super::rounds::{
-    check_delegation, complete_round, keep_delegation, node_rounds, repeated_ruling,
+    check_delegation, complete_round, keep_delegation, node_rounds, repeated_ruling, rounds_in,
     with_delegation,
 };
 use super::rows::{
@@ -161,10 +161,14 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             changed.push(ch);
         }
         Action::Decide { entry: None, new } => {
-            check_allowed(c.class, Rule::Decide, name)?;
             let new = new
                 .as_ref()
                 .ok_or_else(|| EntryError::BadOp("title".into()))?;
+            // A validated delegated ruling already has the person class.
+            if new.r#override == Some(Override::RoundCap) && c.class != Class::Person {
+                return Err(EntryError::RoundCapNeedsPerson);
+            }
+            check_allowed(c.class, Rule::Decide, name)?;
             let node = target(c, env)?;
             let typed = new.r#override.map(Override::as_str);
             // The same ruling, typed or by title: one entry (review 1 F2).
@@ -203,6 +207,26 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             sha,
             commits,
             supersede,
+            repoint: Some(from),
+        } => {
+            // A re-point names the one commit it replaces and the one
+            // that replaces it, nothing else (ENTRYREPOINT).
+            if *supersede || !commits.is_empty() {
+                return Err(EntryError::BadOp("repoint".into()));
+            }
+            let mut e = find(tx, entry, c, env)?;
+            if e.kind != Kind::Finding {
+                return Err(bad_transition(&e, "repoint"));
+            }
+            check_allowed(c.class, Rule::Fix, name)?;
+            changed.push(repoint(tx, &mut e, from, sha, c, env)?);
+        }
+        Action::Fix {
+            entry,
+            sha,
+            commits,
+            supersede,
+            repoint: None,
         } => {
             let mut e = find(tx, entry, c, env)?;
             if e.kind != Kind::Finding {
@@ -428,6 +452,74 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                     };
                     // A reviewer found the fix doesn't hold: whatever was
                     // attested of it no longer stands.
+                    e.data.remove("attested");
+                    changed.push(transition(tx, &mut e, "reopened", step, c)?);
+                }
+                // ENTRYREBIND R1: a verified finding whose declared fix
+                // commit isn't in `at`'s history, as a branch rewrite
+                // leaves it, is reopened there, with a reason, by one who
+                // never fixed it; `fix --supersede` and a verify by a
+                // non-fixer then settle it at `at`.
+                "verified" => {
+                    let at = env.commit(
+                        at.as_deref()
+                            .ok_or_else(|| EntryError::BadOp("at".into()))?,
+                    )?;
+                    let (declared, fixers) = fix_record(tx, &e)?;
+                    // A commit no longer in the object store is in no
+                    // history here.
+                    let mut dropped = false;
+                    for commit in &declared {
+                        dropped = match env.commit(commit) {
+                            Ok(full) => !env.contains(&full, &at)?,
+                            Err(EntryError::UnknownCommit(_)) => true,
+                            Err(other) => return Err(other),
+                        };
+                        if dropped {
+                            break;
+                        }
+                    }
+                    if !dropped {
+                        return Err(bad_transition(&e, name));
+                    }
+                    if text.as_deref().is_none_or(|t| t.trim().is_empty()) {
+                        return Err(EntryError::BadOp("text".into()));
+                    }
+                    // Only a reviewer the node's latest round names (or a
+                    // role reviewer whose lease it holds), never a fixer,
+                    // a coordinator or a person: a verification is
+                    // withdrawn only by a fresh review (root on review
+                    // 1's F2).
+                    let not_allowed = || EntryError::NotAllowed {
+                        class: c.class,
+                        op: name.into(),
+                    };
+                    if c.class != Class::Reviewer || fixers.iter().any(|f| f == c.actor) {
+                        return Err(not_allowed());
+                    }
+                    // At that round's head, the replacement head a review
+                    // read, never an older round's (review 1's F1).
+                    let entries = load_all(tx, &e.node.uuid)?;
+                    let Some(latest) = rounds_in(&entries, false).pop().filter(|r| r.head == at)
+                    else {
+                        return Err(EntryError::BadOp("at".into()));
+                    };
+                    let named = entries
+                        .iter()
+                        .find(|r| r.kind == Kind::Review && r.id == latest.id)
+                        .map(|r| r.reviewers())
+                        .unwrap_or_default();
+                    if !named
+                        .iter()
+                        .any(|r| r == c.actor || (r.starts_with("role:") && env.holds(c.actor, r)))
+                    {
+                        return Err(not_allowed());
+                    }
+                    let step = Step {
+                        at_sha: Some(at),
+                        ..plain(name, text.clone())
+                    };
+                    e.data.remove("verified");
                     e.data.remove("attested");
                     changed.push(transition(tx, &mut e, "reopened", step, c)?);
                 }

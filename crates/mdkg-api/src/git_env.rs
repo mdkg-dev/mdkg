@@ -136,15 +136,27 @@ pub fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool
     let opened = strict_repo(repo)?;
     let ancestor = full_commit(&opened, ancestor)?;
     let descendant = full_commit(&opened, descendant)?;
-    match opened
-        .in_history_of(&[&ancestor], &descendant)
-        .map_err(|e| unreadable(e.to_string()))?
-    {
-        Some(found) => Ok(found.first().copied().unwrap_or(false)),
-        None => Err(unreadable(
-            "git reads this repository's history otherwise (grafts or replace refs)",
-        )),
+    reachable_from_any(&opened, &ancestor, &[descendant])
+}
+
+/// Exact ancestry for resolved commit ids, independent of their commit times.
+fn reachable_from_any(
+    repo: &SourceRepo,
+    commit: &str,
+    tips: &[String],
+) -> Result<bool, GraphError> {
+    for tip in tips {
+        let found = repo
+            .in_history_of(&[commit], tip)
+            .map_err(|e| unreadable(e.to_string()))?
+            .ok_or_else(|| {
+                unreadable("git reads this repository's history otherwise (grafts or replace refs)")
+            })?;
+        if found.first() == Some(&true) {
+            return Ok(true);
+        }
     }
+    Ok(false)
 }
 
 /// The commit `name` (a full commit id or a full ref) names, as a full id.
@@ -484,8 +496,12 @@ impl Env for GitEnv {
         self.memo.contains.read(
             full_ids(&[ancestor, head]).then(|| (ancestor.to_string(), head.to_string())),
             || {
-                mdkg_git::history::is_ancestor_in_common(&self.common, ancestor, head)
-                    .map_err(git_error)
+                // Through `git_answer`, so the no-spawn scope names the
+                // layout ([`in_process_only`]).
+                let args = mdkg_git::history::ancestor_args(ancestor, head);
+                let out = git_answer(&self.common, &args)?;
+                mdkg_git::history::ancestor_status(Some(out.code))
+                    .ok_or_else(|| git_error(format!("can't tell whether {ancestor} is in {head}")))
             },
         )
     }
@@ -781,6 +797,32 @@ impl Env for GitEnv {
             })
     }
 
+    /// Read strictly in-process (`rev-parse --verify --quiet <c>^{tree}`,
+    /// [`read_in_process`]), never through the Git fallback: a commit
+    /// that names no tree, or a repository the in-process reads don't
+    /// support (shallow, grafted, reftable), is an error, and nothing is
+    /// started (review 1's F1 on ENTRYREPOINT).
+    fn commit_tree(&self, c: &str) -> Result<String, EntryError> {
+        self.memo
+            .trees
+            .read(full_ids(&[c]).then(|| c.to_string()), || {
+                let spec = format!("{c}^{{tree}}");
+                match read_in_process(&self.common, &["rev-parse", "--verify", "--quiet", &spec]) {
+                    StrictRead::Available(out) if out.code == 0 => {
+                        let tree = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if tree.is_empty() {
+                            return Err(git_error(format!("git named no tree for {c}")));
+                        }
+                        Ok(tree)
+                    }
+                    StrictRead::Available(_) => Err(git_error(format!("{c} names no tree"))),
+                    StrictRead::Unavailable(why) => Err(git_error(format!(
+                        "the tree of {c} can't be read in-process, and no git is started: {why}"
+                    ))),
+                }
+            })
+    }
+
     fn tree_entry(&self, at: &str, path: &str) -> Result<Option<String>, EntryError> {
         self.memo.entries.read(
             full_ids(&[at]).then(|| (at.to_string(), path.to_string())),
@@ -866,6 +908,7 @@ struct GitMemo {
     diffs: Memo<(String, String), std::collections::BTreeSet<String>>,
     commit_paths: Memo<String, (std::collections::BTreeSet<String>, Option<String>)>,
     entries: Memo<(String, String), Option<String>>,
+    trees: Memo<String, String>,
     blobs: Memo<String, Vec<u8>>,
 }
 
@@ -1054,10 +1097,15 @@ pub fn committed_graph_config(
 /// What `git <args>` against the common directory prints and exits with:
 /// read in-process for the read commands [`mdkg_git::history::read`]
 /// answers, so the gate starts no `git` (the architecture boundary rule,
-/// DECISION of 2026-11-12), and run by git for any other.
+/// DECISION of 2026-11-12), and run by git for any other. Inside
+/// [`in_process_only`], any other is refused as [`Unanswered`].
 pub fn git_answer(common: &Path, args: &[&str]) -> Result<mdkg_git::history::Output, EntryError> {
     if let Some(out) = mdkg_git::history::read(common, args).map_err(git_error)? {
         return Ok(out);
+    }
+    let read = args.first().copied().unwrap_or("git");
+    if let Some(refused) = unanswered(history_layout(common), read) {
+        return Err(refused);
     }
     let out = git::common_command(common)
         .args(args)
@@ -1068,6 +1116,233 @@ pub fn git_answer(common: &Path, args: &[&str]) -> Result<mdkg_git::history::Out
         code: out.status.code().unwrap_or(-1),
         stdout: out.stdout,
     })
+}
+
+/// A repository layout the kernel's in-process reads don't answer, met
+/// inside [`in_process_only`]: where, outside it, the kernel starts git
+/// (dec-01a211ab-5937: such a layout is unanswered, never git's answer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GitLayout {
+    /// Refs kept in a reftable.
+    Reftable,
+    /// Grafts (`info/grafts`), which change the parents git reads.
+    Grafts,
+    /// A shallow clone's boundary (`shallow`), which does too.
+    Shallow,
+    /// A history read of a form the in-process reader doesn't take.
+    HistoryForm,
+    /// A branch's upstream only git maps: a config include, per-worktree
+    /// config, a capital in the branch or remote name, a negative or
+    /// many-glob fetch refspec, more than one mapping, or a mapped name
+    /// git's ref rules refuse.
+    Upstream,
+    /// A checkout only git's discovery places (a config include, a
+    /// discovery override).
+    Discovery,
+    /// Any other read the kernel hands to git: a git child the call
+    /// would have started.
+    Other,
+}
+
+impl GitLayout {
+    /// The layout's stable name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GitLayout::Reftable => "reftable",
+            GitLayout::Grafts => "grafts",
+            GitLayout::Shallow => "shallow",
+            GitLayout::HistoryForm => "history_form",
+            GitLayout::Upstream => "upstream",
+            GitLayout::Discovery => "discovery",
+            GitLayout::Other => "other",
+        }
+    }
+
+    fn told(self) -> &'static str {
+        match self {
+            GitLayout::Reftable => "the repository keeps its refs in a reftable",
+            GitLayout::Grafts => "the repository has grafts (info/grafts)",
+            GitLayout::Shallow => "the repository is a shallow clone",
+            GitLayout::HistoryForm => "the read's form is one only git answers",
+            GitLayout::Upstream => "the branch's upstream is configured in a form only git maps",
+            GitLayout::Discovery => "only git's discovery places the checkout",
+            GitLayout::Other => "the read is one only git answers",
+        }
+    }
+}
+
+/// [`in_process_only`]'s refusal: the layout a read met where the kernel
+/// would have started git, and that read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unanswered {
+    pub layout: GitLayout,
+    /// The read that met it, for a person (`rev-parse`, `main's
+    /// upstream`).
+    pub read: String,
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: {}, which the in-process read doesn't answer; no git was started",
+            self.read,
+            self.layout.told()
+        )
+    }
+}
+
+impl std::error::Error for Unanswered {}
+
+/// What an [`in_process_only`] scope has seen on this thread.
+#[derive(Debug, Clone, Default)]
+struct Met {
+    /// The first layout a read named where it would have started git.
+    first: Option<Unanswered>,
+    /// The repository's own layout, when it's one the in-process reads
+    /// defer on ([`note_repository`]): what a fallback no read names met.
+    repository: Option<GitLayout>,
+}
+
+impl Met {
+    fn or(self, inner: Met) -> Met {
+        Met {
+            first: self.first.or(inner.first),
+            repository: self.repository.or(inner.repository),
+        }
+    }
+}
+
+thread_local! {
+    // `None` outside `in_process_only`.
+    static MET: std::cell::RefCell<Option<Met>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `call` (a kernel call, such as [`crate::Call::run`] of
+/// `entry.gate`, or of `msg.send` opening a review round) on this thread
+/// with no git process: a read the kernel would have handed to git is
+/// refused instead, and the call's answer with it, as [`Unanswered`]
+/// naming the layout. Even a refusal a lower layer took as a missing
+/// value fails the whole call ([`mdkg_git::children::without_spawn`]).
+/// The scope is this thread's: `call` runs synchronously, as every kernel
+/// call does. Nested scopes pass what they met to the enclosing one.
+/// Outside the scope, the kernel answers as before.
+pub fn in_process_only<T>(call: impl FnOnce() -> T) -> Result<T, Unanswered> {
+    struct Restore(Option<Met>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            MET.with(|met| {
+                let mut met = met.borrow_mut();
+                let inner = met.take().unwrap_or_default();
+                *met = outer.map(|outer| outer.or(inner));
+            });
+        }
+    }
+    let restore = Restore(MET.with(|met| met.borrow_mut().replace(Met::default())));
+    let mut refusal = None;
+    let answer = mdkg_git::children::without_spawn(|| {
+        let answer = call();
+        refusal = scope_refusal();
+        answer
+    });
+    drop(restore);
+    match (answer, refusal) {
+        (Ok(answer), None) => Ok(answer),
+        (_, Some(refused)) => Err(refused),
+        (Err(_), None) => Err(unnamed(None)),
+    }
+}
+
+/// Inside [`in_process_only`], what the scope has refused on this
+/// thread so far: the first layout a read named, else, when any launch
+/// was refused (one a lower layer took as a missing value included), the
+/// repository's noted layout. `None` outside the scope, or when nothing
+/// was refused. A write in the scope checks it before it commits, so a
+/// refused call leaves nothing written.
+pub(crate) fn scope_refusal() -> Option<Unanswered> {
+    MET.with(|met| {
+        let met = met.borrow();
+        let met = met.as_ref()?;
+        met.first
+            .clone()
+            .or_else(|| mdkg_git::children::refused().then(|| unnamed(met.repository)))
+    })
+}
+
+/// A refused launch no read named, told by the repository's layout when
+/// one was noted.
+fn unnamed(repository: Option<GitLayout>) -> Unanswered {
+    Unanswered {
+        layout: repository.unwrap_or(GitLayout::Other),
+        read: "a kernel read".into(),
+    }
+}
+
+/// Inside [`in_process_only`], notes the layout of the repository whose
+/// common folder is `common` when it's one the in-process reads defer
+/// on (a reftable, grafts, a shallow boundary), so a fallback no read
+/// names is told by it. Nothing outside the scope.
+pub(crate) fn note_repository(common: &Path) {
+    MET.with(|met| {
+        if let Some(met) = met.borrow_mut().as_mut()
+            && met.repository.is_none()
+        {
+            met.repository = Some(history_layout(common)).filter(|l| *l != GitLayout::HistoryForm);
+        }
+    });
+}
+
+/// Inside [`in_process_only`], `layout` met at `read`: recorded for the
+/// scope, and the read's refusal, so no git starts. `None` outside it,
+/// where git answers.
+fn unanswered(layout: GitLayout, read: &str) -> Option<EntryError> {
+    MET.with(|met| {
+        let mut met = met.borrow_mut();
+        let met = met.as_mut()?;
+        let found = Unanswered {
+            layout,
+            read: read.into(),
+        };
+        let refused = git_error(&found);
+        met.first.get_or_insert(found);
+        Some(refused)
+    })
+}
+
+/// `read`, a kernel read with its own git fallback: inside
+/// [`in_process_only`] run with no git, and a fallback it would have
+/// started names `layout` at `what`. Outside the scope, `read` as is.
+pub(crate) fn naming<T>(
+    layout: GitLayout,
+    what: &str,
+    read: impl FnOnce() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    if MET.with(|met| met.borrow().is_none()) {
+        return read();
+    }
+    mdkg_git::children::without_spawn(read).unwrap_or_else(|refused| {
+        let _ = unanswered(layout, what);
+        Err(refused)
+    })
+}
+
+/// Why [`mdkg_git::history::read`] left a read to git, as a
+/// [`GitLayout`]: the repository's layout when it has one the reader
+/// defers on, else the read's form. Names the refusal only; the reader
+/// decides what it answers.
+fn history_layout(common: &Path) -> GitLayout {
+    let has = |name: &str| std::fs::symlink_metadata(common.join(name)).is_ok();
+    if has("reftable") {
+        GitLayout::Reftable
+    } else if has("info/grafts") {
+        GitLayout::Grafts
+    } else if has("shallow") {
+        GitLayout::Shallow
+    } else {
+        GitLayout::HistoryForm
+    }
 }
 
 /// The object `rev` names, if any: `None` only when git says it names
@@ -1135,6 +1410,9 @@ fn own_config(common: &Path, key: &str) -> Result<Option<String>, GraphError> {
 fn configured_upstream(common: &Path, branch: &str) -> Result<Option<String>, EntryError> {
     if let Some(upstream) = plain_upstream(common, branch) {
         return Ok(upstream);
+    }
+    if let Some(refused) = unanswered(GitLayout::Upstream, &format!("{branch}'s upstream")) {
+        return Err(refused);
     }
     let full = format!("refs/heads/{branch}");
     let out = git::common_command(common)
@@ -1341,6 +1619,7 @@ pub struct SendRound {
     node: NodeLink,
     base: String,
     head: String,
+    landing_ref: Option<String>,
     /// A code round; a round on a graph range, a design node's text, whose
     /// rounds never anchor on main ([`Env::graph_range`]); or a verify
     /// round ([`SendRound::verifying`]).
@@ -1350,7 +1629,7 @@ pub struct SendRound {
     /// opens (`--withdraw-round`, REVIEWWITHDRAW): its id, the request that
     /// opened it, and why.
     withdraw: Option<(String, String, Option<String>)>,
-    refused: Option<EntryError>,
+    refused: Option<GraphError>,
     opened: Option<OpenedRound>,
 }
 
@@ -1411,6 +1690,7 @@ impl SendRound {
             node,
             base,
             head,
+            landing_ref: None,
             kind,
             title,
             withdraw: None,
@@ -1425,6 +1705,12 @@ impl SendRound {
     /// Rounds it opens record `routing` from the graph's designation.
     pub fn withdrawing(mut self, round: String, request: String, reason: Option<String>) -> Self {
         self.withdraw = Some((round, request, reason));
+        self
+    }
+
+    /// The room's landing ref from the host's call inputs.
+    pub(crate) fn with_landing_ref(mut self, landing_ref: Option<String>) -> Self {
+        self.landing_ref = landing_ref;
         self
     }
 
@@ -1471,6 +1757,120 @@ impl SendRound {
         self.withdraw.clone()
     }
 
+    fn check_range(&self) -> Result<(), GraphError> {
+        let (base, head) = (&self.base, &self.head);
+        // The own-commit walk follows stored parents. A shallow boundary
+        // can make it treat an off-task commit as part of main's history.
+        match std::fs::symlink_metadata(self.env.common.join("shallow")) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(unreadable(format!(
+                    "can't read review range {base}..{head} in a shallow repository"
+                )));
+            }
+            Err(error) => {
+                return Err(unreadable(format!(
+                    "can't check the shallow boundary for review range {base}..{head}: {error}"
+                )));
+            }
+        }
+        if !is_ancestor(&self.env.top, base, head)? {
+            return Err(GraphError::conflict(
+                Code::EntryRangeNotAncestor,
+                format!("review range head {head} doesn't descend from its base {base}"),
+            ));
+        }
+        let repo = strict_repo(&self.env.top)?;
+        let main = code_base_in(repo.common_dir())?;
+        // Landed refs belong to the repository. Resolve symbolic targets
+        // in its common directory, even when the request came from a linked worktree.
+        let landing = self
+            .landing_ref
+            .as_ref()
+            .filter(|r| Some(*r) != main.as_ref());
+        let mut tips = vec![base.clone()];
+        for reference in main.iter().chain(landing) {
+            if !literal_ref(reference) {
+                return Err(GraphError::usage(
+                    Code::UsageInvalidArguments,
+                    "a review landing ref must be a literal full Git ref (refs/...)",
+                ));
+            }
+            if let Some(tip) = ref_commit_of(repo.common_dir(), reference)? {
+                tips.push(tip);
+            }
+        }
+        let own = repo
+            .own_commits(base, head, tips.iter().map(String::as_str))
+            .map_err(|e| unreadable(e.to_string()))?
+            .ok_or_else(|| unreadable(format!("can't read the review range {base}..{head}")))?;
+        // Exact ancestry, not the walk's order, says a commit is in the
+        // range: after a clock correction the time-ordered walks can list
+        // one the base already holds (review 1's F1).
+        let base_tip = std::slice::from_ref(base);
+        let in_range = |commit: &str| -> Result<bool, GraphError> {
+            Ok(!reachable_from_any(&repo, commit, base_tip)?)
+        };
+        // The task's commit, as range_wrong_task reads it: a non-merge
+        // commit (both walks list only those) naming this task and no
+        // other, outside the base. A range holding none (main..main, a
+        // worker's merge of main, others' landed commits) has nothing of
+        // the task to review and opens no round (EMPTYRANGE), judged
+        // before range_wrong_task so the caller hears why. The task's own
+        // commits main already holds still count: only when no commit off
+        // main is the task's is the whole range read.
+        let mut attributed = false;
+        for (commit, message) in &own.commits {
+            if self.names_only_task(message) && in_range(commit)? {
+                attributed = true;
+                break;
+            }
+        }
+        if !attributed {
+            let all = repo
+                .own_commits(base, head, base_tip.iter().map(String::as_str))
+                .map_err(|e| unreadable(e.to_string()))?
+                .ok_or_else(|| unreadable(format!("can't read the review range {base}..{head}")))?;
+            for (commit, message) in &all.commits {
+                if self.names_only_task(message) && in_range(commit)? {
+                    attributed = true;
+                    break;
+                }
+            }
+        }
+        if !attributed {
+            return Err(GraphError::conflict(
+                Code::EntryRangeEmpty,
+                format!(
+                    "review range {base}..{head} holds no non-merge commit naming only {}",
+                    self.node.id
+                ),
+            )
+            .with_hint("request the round over a range that holds the task's commits"));
+        }
+        for (commit, message) in &own.commits {
+            // Git's time-ordered range walk can still list a landed commit
+            // after a clock correction. Check its parents before refusing it.
+            if !self.names_only_task(message) && !reachable_from_any(&repo, commit, &tips)? {
+                return Err(GraphError::conflict(
+                    Code::EntryRangeWrongTask,
+                    format!(
+                        "review range commit {commit} must name exactly {} on its Task: lines",
+                        self.node.id
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a commit's `Task:` lines name this round's task and no
+    /// other: the task's commit, for both range checks.
+    fn names_only_task(&self, message: &[u8]) -> bool {
+        let tasks = task_trailers(message);
+        tasks.len() == 1 && tasks.contains(&self.node.uuid)
+    }
+
     /// The send's hook: opens the round in the send's transaction, its
     /// reviewers the message's recipients, first withdrawing the round it
     /// replaces, if any, whose withdrawer `classes` judges (none refuses
@@ -1482,6 +1882,9 @@ impl SendRound {
         message: &mdkg_coord_sqlite::mail::Message,
         classes: Option<&dyn Env>,
     ) -> Result<(), mdkg_coord_sqlite::mail::MailError> {
+        if let Err(error) = self.check_range() {
+            return Err(self.refuse(error));
+        }
         let opened = match (&self.withdraw, classes) {
             (None, _) => entries::rounds::open_round_in(
                 tx,
@@ -1531,18 +1934,27 @@ impl SendRound {
                 })
             }),
         };
+        // In the no-spawn scope, a refusal anything in this send met, even
+        // one a lower layer took as a missing value, refuses the round,
+        // and the send's transaction with it, before it commits.
+        let opened = opened.and_then(|opened| match scope_refusal() {
+            Some(refused) => Err(git_error(&refused)),
+            None => Ok(opened),
+        });
         match opened {
             Ok(opened) => {
                 self.opened = opened;
                 Ok(())
             }
-            Err(e) => {
-                self.refused = Some(e);
-                Err(mdkg_coord_sqlite::mail::MailError::Store(
-                    mdkg_coord_sqlite::StoreError::Schema("the review round was refused".into()),
-                ))
-            }
+            Err(e) => Err(self.refuse(entry_failure(e))),
         }
+    }
+
+    fn refuse(&mut self, error: GraphError) -> mdkg_coord_sqlite::mail::MailError {
+        self.refused = Some(error);
+        mdkg_coord_sqlite::mail::MailError::Store(mdkg_coord_sqlite::StoreError::Schema(
+            "the review round was refused".into(),
+        ))
     }
 
     /// The range, resolved: part of the send's request, so a retry with
@@ -1553,7 +1965,7 @@ impl SendRound {
 
     /// Why the round refused, when it did.
     pub fn refusal(&mut self) -> Option<GraphError> {
-        self.refused.take().map(entry_failure)
+        self.refused.take()
     }
 
     /// The round this send opened (none on a retried send, whose request
@@ -1593,7 +2005,7 @@ mod tests {
             assert!(out.status.success(), "git {args:?}: {out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
-        git(&["init", "-q", "-b", "main", "--template="]);
+        crate::test_git::init_with(&dir, "main", &["--template="]);
         git(&["commit", "-q", "--allow-empty", "-m", "one"]);
         let one = git(&["rev-parse", "HEAD"]);
         git(&["commit", "-q", "--allow-empty", "-m", "two"]);
@@ -1760,7 +2172,7 @@ mod tests {
             assert!(out.status.success(), "git {args:?}");
             String::from_utf8(out.stdout).unwrap()
         };
-        git(&["init", "-q"], None);
+        crate::test_git::init(&dir, "main");
         git(&["commit", "-q", "--allow-empty", "-m", "first"], None);
         let head = git(&["rev-parse", "HEAD"], None).trim().to_string();
         git(&["tag", "-a", "-m", "t", "v1"], None);
@@ -1956,10 +2368,7 @@ mod tests {
                 std::env::temp_dir().join(format!("mdkg-strict-{}", mdkg_format::Uuid7::now()));
             let repo = root.join("repo");
             std::fs::create_dir_all(&repo).unwrap();
-            ok_git(
-                &repo,
-                &["init", "-qb", "main", "--template=", "--object-format=sha1"],
-            );
+            crate::test_git::init_with(&repo, "main", &["--template=", "--object-format=sha1"]);
             ok_git(&repo, &["commit", "--allow-empty", "-qm", "base"]);
             let base = ok_git(&repo, &["rev-parse", "HEAD"]);
             let side = ok_git(
@@ -2230,6 +2639,28 @@ mod tests {
         assert_eq!(tally(), before);
     }
 
+    /// Review 1's F1 on ENTRYREPOINT: a commit's tree is read in-process
+    /// only. `side` was made from `base`'s tree, so the two share it and
+    /// `first` has another; in a shallow repository, which the in-process
+    /// reads don't support, the read refuses rather than start git.
+    #[test]
+    fn a_commit_tree_is_read_in_process_and_never_starts_git() {
+        let f = StrictFixture::new();
+        let env = GitEnv::new(&f.repo).unwrap();
+        let trees = mdkg_git::children::without_spawn(|| {
+            [&f.base, &f.side, &f.first].map(|c| env.commit_tree(c).unwrap())
+        })
+        .expect("no Git fallback");
+        assert_eq!(trees[0], trees[1]);
+        assert_ne!(trees[0], trees[2]);
+        assert!(full_ids(&[&trees[0], &trees[2]]), "{trees:?}");
+        std::fs::write(f.repo.join(".git/shallow"), format!("{}\n", f.first)).unwrap();
+        let shallow = GitEnv::new(&f.repo).unwrap();
+        let read = mdkg_git::children::without_spawn(|| shallow.commit_tree(&f.first))
+            .expect("no Git fallback");
+        assert!(read.is_err(), "{read:?}");
+    }
+
     #[test]
     fn verification_uses_the_present_interval_and_preserves_merge_parents() {
         let f = StrictFixture::new();
@@ -2319,6 +2750,7 @@ mod tests {
         let shallow = f.root.join("shallow");
         let origin = format!("file://{}", f.repo.display());
         ok_git(&f.root, &["clone", "-q", "--depth=1", &origin, "shallow"]);
+        crate::test_git::set_identity(&shallow);
         let common = shallow.join(".git");
         assert!(common.join("shallow").is_file());
         let revision = format!("{}..{}", f.first, f.head);
@@ -2362,6 +2794,90 @@ mod tests {
             tally().0 > spawned,
             "the compatibility fallback started Git"
         );
+    }
+
+    /// NOSPAWNEXPORT R1 and N1: inside [`in_process_only`], a read
+    /// `git_answer` would hand to git is refused as [`Unanswered`] naming
+    /// its layout and read, with no git run; a refusal a lower layer
+    /// swallows still fails the scope, and a nested scope passes it out.
+    /// R3: outside the scope, git answers the same read.
+    #[test]
+    fn in_process_only_refuses_a_fallback_naming_its_layout() {
+        let f = StrictFixture::new();
+        let common = f.repo.join(".git");
+        // `--end-of-options` is a form the in-process reader doesn't take.
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            "HEAD",
+        ];
+        let expected = Unanswered {
+            layout: GitLayout::HistoryForm,
+            read: "rev-parse".into(),
+        };
+        let before = tally();
+        let refused = in_process_only(|| git_answer(&common, &args)).unwrap_err();
+        assert_eq!(refused, expected);
+        let swallowed = in_process_only(|| git_answer(&common, &args).ok());
+        assert_eq!(swallowed.unwrap_err(), expected);
+        let nested = in_process_only(|| {
+            assert!(in_process_only(|| git_answer(&common, &args)).is_err());
+            "answered"
+        });
+        assert_eq!(nested.unwrap_err(), expected);
+        assert_eq!(tally(), before, "no git run was attempted");
+
+        // A form the reader takes answers inside the scope.
+        let plain = ["rev-parse", "--verify", "--quiet", "HEAD"];
+        let answered = in_process_only(|| git_answer(&common, &plain)).unwrap();
+        assert_eq!(
+            answered.unwrap().stdout,
+            format!("{}\n", f.head).into_bytes()
+        );
+        assert_eq!(tally(), before);
+
+        let out = git_answer(&common, &args).unwrap();
+        assert_eq!(out.stdout, format!("{}\n", f.head).into_bytes());
+        assert!(tally().0 > before.0, "outside the scope, git answers");
+    }
+
+    /// NOSPAWNEXPORT R1: each layout the history reader leaves to git is
+    /// named, and a fallback inside the kernel's own git crate, which no
+    /// mdkg-api site names, is refused as [`GitLayout::Other`]; neither
+    /// starts a child (N1).
+    #[test]
+    fn in_process_only_names_each_history_layout_and_refuses_any_other_child() {
+        for (file, layout) in [
+            ("shallow", GitLayout::Shallow),
+            ("info/grafts", GitLayout::Grafts),
+            ("reftable", GitLayout::Reftable),
+        ] {
+            let f = StrictFixture::new();
+            let common = f.repo.join(".git");
+            if file == "reftable" {
+                std::fs::create_dir(common.join(file)).unwrap();
+            } else {
+                std::fs::create_dir_all(common.join("info")).unwrap();
+                std::fs::write(common.join(file), format!("{}\n", f.base)).unwrap();
+            }
+            let before = tally();
+            let args = ["rev-list", "--end-of-options", &f.head];
+            let refused = in_process_only(|| git_answer(&common, &args)).unwrap_err();
+            assert_eq!(refused.layout, layout, "{file}");
+            assert_eq!(refused.read, "rev-list");
+            assert!(
+                refused.to_string().contains("no git was started"),
+                "{refused}"
+            );
+            let other = in_process_only(|| {
+                mdkg_git::history::is_ancestor_in_common(&common, &f.base, &f.head)
+            })
+            .unwrap_err();
+            assert_eq!(other.layout, GitLayout::Other, "{file}");
+            assert_eq!(tally().0, before.0, "{file}: no child started");
+        }
     }
 
     #[test]
@@ -2691,7 +3207,7 @@ mod tests {
         let dir = scratch.join("repo");
         std::fs::create_dir(&dir).unwrap();
         let git = |args: &[&str]| ok_git(&dir, args);
-        git(&["init", "-q", "-b", "main", "--template="]);
+        crate::test_git::init_with(&dir, "main", &["--template="]);
         let commit = |at: &Path, message: &str| {
             ok_git(at, &["commit", "-q", "--allow-empty", "-m", message]);
             ok_git(at, &["rev-parse", "HEAD"])
@@ -2757,7 +3273,7 @@ mod tests {
         // include: every strict read answers, with no git.
         let odd = scratch.join("odd");
         std::fs::create_dir(&odd).unwrap();
-        ok_git(&odd, &["init", "-q", "-b", "main", "--template="]);
+        crate::test_git::init_with(&odd, "main", &["--template="]);
         let head = commit(&odd, "one");
         std::fs::write(scratch.join("extra.config"), "[core]\n\tfilemode = true\n").unwrap();
         ok_git(
@@ -2813,7 +3329,10 @@ mod tests {
             std::env::temp_dir().join(format!("mdkg-strict-rt-{}", mdkg_format::Uuid7::now()));
         std::fs::create_dir_all(&dir).unwrap();
         let dir = dir.canonicalize().unwrap();
-        if !fixture_git(&dir, &["init", "-q", "-b", "main", "--ref-format=reftable"]).0 {
+        if !crate::test_git::try_init_with(&dir, "main", &["--ref-format=reftable"])
+            .status
+            .success()
+        {
             // A git too old to write a reftable can't make the fixture.
             std::fs::remove_dir_all(&dir).unwrap();
             return;
@@ -2837,7 +3356,11 @@ mod tests {
     #[test]
     fn graph_record_selection_matches_git_without_starting_it() {
         let dir = std::env::temp_dir().join(format!("mdkg-recorded-{}", mdkg_format::Uuid7::now()));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::test_git::init(&dir, "main");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".git/HEAD")).unwrap(),
+            "ref: refs/heads/main\n"
+        );
         let run = |args: &[&std::ffi::OsStr]| {
             std::process::Command::new("git")
                 .arg("-C")
@@ -2848,7 +3371,6 @@ mod tests {
                 .output()
                 .unwrap()
         };
-        assert!(run(&["init".as_ref(), "-q".as_ref()]).status.success());
         let file = dir.join(".git/config");
         let included = dir.join("included");
         std::fs::write(&included, "[mdkg \"graph\"]\nref = refs/mdkg/graph\n").unwrap();
@@ -2907,7 +3429,7 @@ mod tests {
                 .expect("git");
             assert!(out.status.success(), "git {args:?}");
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&dir, "main");
         let common = dir.join(".git");
         let main_ref = || anchoring_main_ref(&common);
         assert_eq!(
@@ -2990,6 +3512,16 @@ mod tests {
             "+refs/heads/main:refs/remotes/origin/only-main",
         ]);
         assert_eq!(plain_upstream(&common, "main"), None);
+        // NOSPAWNEXPORT R1: in the no-spawn scope, that's unanswered.
+        let before = tally();
+        assert_eq!(
+            in_process_only(|| configured_upstream(&common, "main")).unwrap_err(),
+            Unanswered {
+                layout: GitLayout::Upstream,
+                read: "main's upstream".into(),
+            }
+        );
+        assert_eq!(tally(), before);
         assert_eq!(
             configured_upstream(&common, "main")
                 .expect("git answers")
@@ -3056,7 +3588,7 @@ mod tests {
             r#"{"schema_version": 3, "format_version": "0.7", "work": {"location": "git"}}"#,
         )
         .expect("config");
-        git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&dir, "main");
         git(&["add", "."]);
         git(&["commit", "-qm", "one"]);
         let one = git(&["rev-parse", "HEAD"]);

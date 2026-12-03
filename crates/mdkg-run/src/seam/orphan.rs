@@ -357,6 +357,7 @@ pub(crate) fn refusal(held: &[(std::path::PathBuf, LiveRecord, TurnState)]) -> R
         mdkg_format::program::BIN
     ));
     error.facts = Some(Box::new(mdkg_format::Facts {
+        armed_for_secs: None,
         turns: held
             .iter()
             .map(|(_, r, s)| mdkg_session::seam::classify::HarnessTurn::of(r, *s).fact())

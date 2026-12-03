@@ -11,11 +11,11 @@ use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -88,11 +88,11 @@ fn copy_tree(src: &Path, dest: &Path) {
 /// `agent/lane-agent`, the worker `lane-agent`'s own.
 fn repo() -> (Scratch, PathBuf, PathBuf) {
     let dir = common::temp::dir("mdkg-cli-run");
-    repo_in(fs::canonicalize(dir).expect("canonical"))
+    repo_in(dir.canonical())
 }
 
 /// [`repo`] in the folder `dir`, which the returned scratch removes.
-fn repo_in(dir: PathBuf) -> (Scratch, PathBuf, PathBuf) {
+fn repo_in(dir: common::temp::Root) -> (Scratch, PathBuf, PathBuf) {
     let repo = dir.join("repo");
     let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
     let (base, case) = (
@@ -116,7 +116,7 @@ fn repo_in(dir: PathBuf) -> (Scratch, PathBuf, PathBuf) {
                 "*.args\n*.prompt\n*.environ\n/.worktrees/\n",
             )
             .expect("ignore");
-            sh(repo, &["init", "-q", "-b", "main"]);
+            common::test_git::init(repo, "main");
             sh(repo, &["add", "."]);
             sh(repo, &["commit", "-q", "-m", "init"]);
             // Keep the legacy handles while committing the graph's 0.7 identity.
@@ -164,7 +164,12 @@ fn commit_graph_config(graph: &Path) {
 }
 
 fn mdkg(root: &Path, actor: &str, args: &[&str]) -> (i32, Value) {
+    mdkg_with_env(root, actor, args, &[])
+}
+
+fn mdkg_with_env(root: &Path, actor: &str, args: &[&str], vars: &[(&str, &str)]) -> (i32, Value) {
     let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .envs(vars.iter().copied())
         .current_dir(root)
         .arg("--root")
         .arg(root)
@@ -1485,10 +1490,10 @@ fn install_and_doctor_enforce_git_floor_before_install_writes() {
 
     // Exercise first install: the shared repo() fixture already migrates and
     // installs, creating the coordinator this refusal must not create.
-    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-git-floor")).expect("scratch"));
+    let dir = Scratch(common::temp::dir("mdkg-cli-git-floor").canonical());
     let repo = dir.0.join("repo");
     fs::create_dir(&repo).expect("repo");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     ok(&repo, "launcher", &["init"]);
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-qm", "initial graph"]);
@@ -1534,7 +1539,7 @@ fn install_and_doctor_enforce_git_floor_before_install_writes() {
         assert_eq!(fs::read(repo.join(".git/config")).unwrap(), git_config);
         assert_eq!(fs::read(repo.join("AGENTS.md")).ok(), agents);
         let graph_ref = isolated(Command::new(real_git).arg("-C").arg(&repo))
-            .args(["show-ref", "--verify", "--quiet", "refs/heads/mdkg-graph"])
+            .args(["show-ref", "--verify", "--quiet", "refs/heads/mdkg-sync"])
             .output()
             .expect("check graph ref");
         assert_eq!(
@@ -2053,7 +2058,7 @@ fn zero_limits_and_watch_only_flags_are_refused() {
     )
     .expect("config");
     let (code, out) = mdkg(&bare, "launcher", &["turn", "a", "--limit", "0"]);
-    fs::remove_dir_all(&bare).ok();
+    bare.cleanup();
     assert_eq!(
         (code, out["diagnostics"][0]["code"].as_str()),
         (1, Some("usage.bad_limit")),
@@ -2101,7 +2106,7 @@ fn install_refuses_a_graph_below_the_top_and_run_refuses_a_folder_outside() {
         fs::create_dir_all(&d).expect("mkdir");
         d
     });
-    sh(&nested, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&nested, "main");
     sh(&nested, &["add", "."]);
     sh(&nested, &["commit", "-q", "-m", "init"]);
     assert!(!nested.join(".mdkg").exists());
@@ -2122,7 +2127,7 @@ fn run_refuses_folders_that_arent_this_repositorys_worktrees() {
     let (dir, repo, lane) = repo();
     let nested = lane.join("nested");
     fs::create_dir_all(&nested).expect("mkdir");
-    sh(&nested, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&nested, "main");
     let missing = dir.0.join("missing");
     let git_dir = repo.join(".git");
     for cwd in [&missing, &git_dir, &nested] {
@@ -2502,7 +2507,10 @@ fn with_a_declared_subgraph_mcp_opens_it_and_a_worker_there_is_refused() {
     let nested = dir.0.join("nested");
     fs::create_dir_all(nested.join("sub/.mdkg")).expect("mkdir");
     copy_tree(&_repo.join(".mdkg"), &nested.join("sub/.mdkg"));
-    sh(&nested, &["init", "-q", "-b", "main"]);
+    let task = nested.join("sub/.mdkg/work/task-1-basic.md");
+    let text = fs::read_to_string(&task).expect("active task");
+    fs::write(task, format!("{text}\n{}", common::ACTIVE_TASK_BODY)).expect("active task");
+    common::test_git::init(&nested, "main");
     // The supported 0.7 layout has a root graph declaring this workspace.
     // The rootless layout's refusal is pinned by
     // install_refuses_a_graph_below_the_top_and_run_refuses_a_folder_outside.
@@ -2549,7 +2557,7 @@ fn with_a_declared_subgraph_mcp_opens_it_and_a_worker_there_is_refused() {
     assert_eq!(refused["diagnostics"][0]["code"], "run.branch_refused");
     let hint = refused["diagnostics"][0]["hint"].as_str().expect("hint");
     assert!(
-        hint.contains("worktree add .worktrees/graph -b mdkg-graph main")
+        hint.contains("worktree add .worktrees/graph -b mdkg-sync main")
             && hint.contains("/.worktrees/graph/sub agents up"),
         "{hint}"
     );
@@ -3493,16 +3501,35 @@ fn an_idle_supervisor_wakes_for_mail_sent_while_it_waits() {
 #[test]
 fn an_idle_supervisor_in_a_deep_repository_starts_no_process() {
     use std::os::unix::fs::PermissionsExt;
+
+    // The supervisor can recreate the store after Scratch removes it. Stop
+    // and reap it before teardown, including when a status assertion fails.
+    struct StopSupervisor<'a>(&'a mut std::process::Child);
+    impl Drop for StopSupervisor<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            if let Err(error) = self.0.wait() {
+                eprintln!("failed to reap fixture supervisor {}: {error}", self.0.id());
+            }
+        }
+    }
+
     let outer = common::temp::short("mdkg-cli-deep");
-    let outer = Scratch(fs::canonicalize(outer).expect("canonical"));
-    let deep = outer.0.join("d".repeat(120));
-    fs::create_dir_all(&deep).expect("deep");
+    let outer = Scratch(outer.canonical());
+    let deep = common::temp::create_in(
+        &outer.0,
+        &"d".repeat(120),
+        &std::sync::atomic::AtomicU64::new(0),
+    )
+    .expect("deep");
     let runtime = outer.0.join("rt");
     fs::create_dir(&runtime).expect("runtime");
     fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).expect("0700");
     let (_dir, repo, lane) = repo_in(deep);
     let cwd = lane.to_str().expect("utf-8");
-    ok(
+    // Only the supervisor under test should allocate a short doorbell folder.
+    // The setup turn polls, so it never leaves a folder in the host runtime.
+    let (code, out) = mdkg_with_env(
         &graph(&repo),
         "launcher",
         &[
@@ -3517,17 +3544,11 @@ fn an_idle_supervisor_in_a_deep_repository_starts_no_process() {
             "--prompt",
             "hello",
         ],
+        &[("MDKG_WAKE", "poll")],
     );
+    assert_eq!(code, 0, "{out}");
     let root = graph(&repo);
-    // The setup's one-shot turn armed its counts writer's doorbell from
-    // this test's own environment (no XDG_RUNTIME_DIR), and the record
-    // beside the store names that folder for every later waiter: start the
-    // supervisor on a store with no doorbell yet.
-    let record = repo.join(".git/mdkg/wake.folder");
-    if let Ok(folder) = fs::read_to_string(&record) {
-        let _ = fs::remove_dir_all(folder.trim());
-        fs::remove_file(&record).expect("the doorbell's record");
-    }
+    assert!(!repo.join(".git/mdkg/wake.folder").try_exists().unwrap());
     let other = std::env::var_os("MDKG_MEASURE_BIN").map(PathBuf::from);
     let program = other
         .clone()
@@ -3556,7 +3577,8 @@ fn an_idle_supervisor_in_a_deep_repository_starts_no_process() {
         if mode == "poll" {
             cmd.env("MDKG_WAKE", "poll");
         }
-        let mut supervisor = cmd.spawn().expect("supervisor");
+        let mut child = cmd.spawn().expect("supervisor");
+        let supervisor = StopSupervisor(&mut child);
         // Warm-up: its start (a debug build's takes seconds) and its first
         // look, until the tally has been still for 3 s.
         let size = || fs::metadata(&tally).expect("tally").len();
@@ -3569,7 +3591,7 @@ fn an_idle_supervisor_in_a_deep_repository_starts_no_process() {
             last = now;
         }
         // Its CPU time, as `ps` shows it, for the measurement.
-        let pid = supervisor.id().to_string();
+        let pid = supervisor.0.id().to_string();
         let cpu = || {
             let out = Command::new("ps")
                 .args(["-o", "time=", "-p", &pid])
@@ -3616,9 +3638,9 @@ fn an_idle_supervisor_in_a_deep_repository_starts_no_process() {
         let (before, cpu_before) = (size(), cpu());
         std::thread::sleep(std::time::Duration::from_secs(secs));
         let (after, cpu_after) = (size(), cpu());
-        let running = supervisor.try_wait().expect("wait").is_none();
-        let _ = supervisor.kill();
-        let out = supervisor.wait_with_output().expect("output");
+        let running = supervisor.0.try_wait().expect("wait").is_none();
+        drop(supervisor);
+        let out = child.wait_with_output().expect("output");
         assert!(
             running,
             "the supervisor waits: {}",
@@ -3907,7 +3929,7 @@ fn codex_hook_trust_receipts_distinguish_cli_previews_and_spawn_attempts() {
 
 #[test]
 fn a_template_key_changes_with_either_binary_and_each_input() {
-    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-template-key")).unwrap());
+    let dir = Scratch(common::temp::dir("mdkg-template-key").canonical());
     let (mdkg, test, input) = (dir.0.join("mdkg"), dir.0.join("test"), dir.0.join("in"));
     fs::write(&mdkg, "mdkg").unwrap();
     fs::write(&test, "test").unwrap();
@@ -4092,19 +4114,12 @@ fn templates_hold_no_git_folder_until_copied() {
     // A template is a git repository; one inside the worktree makes mdkg
     // refuse every turn there (run.cwd_outside). Its git folder is kept
     // under another name and is `.git` only in a test's copy.
-    let dest = Scratch(fs::canonicalize(common::temp::dir("mdkg-template-root")).unwrap());
+    let dest = Scratch(common::temp::dir("mdkg-template-root").canonical());
     common::template::copy(
         "template-root-test",
         &[],
         |at: &Path| {
-            assert!(
-                Command::new("git")
-                    .args(["init", "-q"])
-                    .arg(at)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            common::test_git::init(at, "main");
         },
         &dest.0,
     );
@@ -4133,7 +4148,7 @@ fn templates_hold_no_git_folder_until_copied() {
 
 #[test]
 fn a_template_check_refuses_a_file_that_names_the_building_test_folder() {
-    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-template-outside")).unwrap());
+    let dir = Scratch(common::temp::dir("mdkg-template-outside").canonical());
     let (built, home) = (dir.0.join("built"), dir.0.join("home"));
     fs::create_dir_all(built.join("nested")).unwrap();
     fs::write(built.join("nested/state.json"), "{}").unwrap();
@@ -4214,7 +4229,7 @@ fn a_template_check_refuses_a_file_that_names_the_building_test_folder() {
 
 #[test]
 fn a_template_copy_names_its_own_folder_and_refuses_a_database_that_names_the_build() {
-    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-template-copy")).unwrap());
+    let dir = Scratch(common::temp::dir("mdkg-template-copy").canonical());
     let build = |at: &Path| {
         fs::create_dir(at.join("nested")).unwrap();
         fs::write(
@@ -4296,7 +4311,7 @@ fn install_and_doctor_warn_about_the_legacy_projections_default() {
     assert_eq!(warned[0]["severity"], "warning", "{install}");
     let message = warned[0]["message"].as_str().expect("message");
     assert!(message.contains("`projections`"), "{message}");
-    assert!(message.contains("0.7.6"), "{message}");
+    assert!(message.contains("future release"), "{message}");
     assert!(message.contains("agents-md"), "{message}");
     let hint = warned[0]["hint"].as_str().expect("hint");
     assert!(hint.contains("config set projections '["), "{hint}");
