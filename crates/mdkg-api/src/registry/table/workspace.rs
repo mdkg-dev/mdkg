@@ -37,7 +37,7 @@ pub(super) const OPS: &[OpSpec] = &[
     // published on the graph ref in ref mode, committed where the config
     // is read in checkout mode, under an exclusive lease on the file. Host
     // operations: they write this clone's graph and checkout, so serve
-    // never routes them; an in-process host (Omni's room setup) and MCP
+    // never routes them; an in-process host and MCP
     // reach them. With no actor named, the folder's own name acts, as the
     // CLI's default.
     OpSpec {
@@ -93,6 +93,22 @@ pub(super) const OPS: &[OpSpec] = &[
             "mdkg.context.unpin.v1",
             &[tools::CONTEXT_UNPIN],
         )
+    },
+    // The render writes only AGENTS.md's block in the caller's checkout,
+    // from the committed pins, in process: a host operation in a folder,
+    // as pin is, that serve never routes.
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::context::render_op)),
+        ..write(
+            "context.render",
+            &["context", "render"],
+            None,
+            "mdkg.context.render.v1",
+        )
+        .class(Class::Host)
+        .folder()
+        .no_actor()
+        .tools(&[tools::CONTEXT_RENDER])
     },
     // Diagnostics of this host and checkout. Repair writes only clone-local
     // identity records. Neither the local diagnostics nor repair is served.
@@ -355,6 +371,21 @@ pub(super) const OPS: &[OpSpec] = &[
             .when("status", "true")
             .no_actor()
     },
+    // Routing this checkout to its graph's store on another machine
+    // (REACH1 R7): the far side must answer `status` for the graph before
+    // the machine-local config is written. A folder operation of the host.
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::reach::join_op)),
+        ..write(
+            "machine.join",
+            &["machine", "join"],
+            None,
+            "mdkg.machine.join.v1",
+        )
+        .class(Class::Host)
+        .folder()
+        .no_actor()
+    },
     // Localizing work rewrites this checkout and commits the conversion,
     // so it runs only on the host, like other checkout migrations.
     OpSpec {
@@ -381,6 +412,27 @@ pub(super) const OPS: &[OpSpec] = &[
     },
     // The store's copies, and putting one back: the store is found with
     // no graph or store opened, so they work when neither will open.
+    mcp_op!(
+        store.snapshot,
+        crate::backup::snapshot_op,
+        "Capture a coordinator snapshot",
+        "Write a standalone coordinator snapshot to a new local file.",
+        None,
+        write(&["store", "snapshot"], None, "mdkg.store.snapshot.v1")
+    )
+    .class(Class::Host)
+    .folder(),
+    mcp_op!(
+        store.verify,
+        crate::backup::verify_snapshot_op,
+        "Verify a coordinator snapshot",
+        "Check the integrity and recorded log head of a closed local snapshot file.",
+        None,
+        read(&["store", "verify"], None, "mdkg.store.verify.v1")
+    )
+    .class(Class::Host)
+    .folder()
+    .no_actor(),
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::backup::snapshots_op)),
         ..read(

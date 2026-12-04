@@ -4,11 +4,29 @@
 
 use mdkg_api::{ErrorKind, GraphError};
 use mdkg_format::Diagnostic;
+use mdkg_format::program::BIN;
 use serde::Serialize;
 
 pub use mdkg_api::records::{ListData, ShowData};
 
 pub use mdkg_api::validate::ValidateData;
+
+/// Help or `--version` text, built with the name `mdkg`, as the binary is
+/// invoked: the version line, the usage lines, the examples and any
+/// `` `mdkg …` `` in the prose.
+pub(crate) fn localize_help(text: &str) -> String {
+    let bin = BIN.as_str();
+    let text = mdkg_format::program::localize(text);
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let named = ["Usage: ", "  ", ""].iter().find_map(|lead| {
+            let tail = line.strip_prefix(lead)?.strip_prefix("mdkg ")?;
+            Some(format!("{lead}{bin} {tail}"))
+        });
+        out.push_str(named.as_deref().unwrap_or(line));
+    }
+    out
+}
 
 /// How a command ended: data, diagnostics, and the error class if it failed.
 #[derive(Debug)]
@@ -104,13 +122,26 @@ pub fn emit<T: Serialize>(
     let report = report.with(take_notices());
     let code = report.exit_code();
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&mdkg_api::envelope::envelope(command, report.into()))
-                .unwrap_or_default()
-        );
+        let envelope = mdkg_api::envelope::envelope(command, report.into());
+        // A routed write whose answer was lost: its outcome and request id,
+        // whatever the family's printer decoded (REACH1 R5).
+        let lost = (envelope.data.is_none() && code == ErrorKind::Unavailable.exit_code())
+            .then(crate::remote::lost_outcome)
+            .flatten();
+        let text = match lost {
+            Some(outcome) => {
+                let mut envelope = serde_json::to_value(&envelope).unwrap_or_default();
+                envelope["data"] = outcome;
+                serde_json::to_string_pretty(&envelope)
+            }
+            None => serde_json::to_string_pretty(&envelope),
+        };
+        println!("{}", text.unwrap_or_default());
     } else {
-        if let Some(data) = &report.data {
+        // A lost write's data describes uncertainty, which the diagnostic already prints.
+        let lost_write = report.failure == Some(ErrorKind::Unavailable)
+            && crate::remote::lost_outcome().is_some();
+        if !lost_write && let Some(data) = &report.data {
             text(data);
         }
         for d in &report.diagnostics {
@@ -120,29 +151,7 @@ pub fn emit<T: Serialize>(
     code
 }
 
-pub use mdkg_api::shown::shown;
-
-/// A message body for a terminal: lines and tabs kept, every other
-/// control, format or bidirectional character escaped, so a body can't
-/// hide, erase or rewrite what the reader sees. Other text is kept.
-pub fn shown_body(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        let mut buf = [0u8; 4];
-        // A line's `\r\n` ending is kept; a lone `\r` would let the rest
-        // of the line overwrite its start.
-        let kept = c == '\n' || c == '\t' || (c == '\r' && chars.peek() == Some(&'\n'));
-        if !kept && crate::coord::hidden_characters(c.encode_utf8(&mut buf)) {
-            out.push_str(&c.escape_unicode().to_string());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-pub use mdkg_api::shown::shown_path;
+pub use mdkg_api::shown::{shown, shown_body, shown_path};
 
 /// A diagnostic's hint for a terminal: each line as [`shown_path`] shows
 /// it, so every control, format and bidirectional character stays

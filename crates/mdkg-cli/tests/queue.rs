@@ -3,8 +3,6 @@
 //! and cancel, a boot re-opening a dead incarnation's claims, the
 //! per-agent summary, and an external session's leased claims.
 
-use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::Value;
@@ -13,11 +11,11 @@ mod common;
 
 const TASK: &str = "task-01920000-0000-7000-8000-0000000000aa";
 
-struct Fixture(PathBuf);
+struct Fixture(common::temp::Root);
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -38,16 +36,8 @@ fn isolated(c: &mut Command) -> &mut Command {
 impl Fixture {
     fn new() -> Self {
         let dir = common::temp::dir("mdkg-queue");
-        let f = Self(fs::canonicalize(&dir).expect("fixture path"));
-        let git = isolated(
-            Command::new("git")
-                .arg("-C")
-                .arg(&f.0)
-                .args(["init", "-q", "-b", "main"]),
-        )
-        .output()
-        .expect("git runs");
-        assert!(git.status.success());
+        let f = Self(dir.canonical());
+        common::test_git::init(&f.0, "main");
         let (init, _) = f.run(&["init", "--graph-only", "--work", "local", "--no-gitignore"]);
         assert_eq!(init["ok"], true, "{init}");
         f

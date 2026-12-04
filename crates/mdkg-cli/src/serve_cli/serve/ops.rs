@@ -115,7 +115,7 @@ impl Ops {
             Err(r) => return r,
         };
         let route = op.http.expect("a routed operation has a route");
-        let args = match route.bind(params, Some(Value::Object(given))) {
+        let mut args = match route.bind(params, Some(Value::Object(given))) {
             Ok(args) => args,
             Err(message) => return usage(&message),
         };
@@ -143,14 +143,65 @@ impl Ops {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             Arc::clone(&req.cancel.poll)
         });
-        let report = self.moved(
-            op,
-            &args,
-            actor,
-            header("idempotency-key"),
-            cancel,
-            req.peer,
-        );
+        // A raw HTTP client receives the full page only after the socket write.
+        // A forwarding client may already own the deferred mark.
+        let wait = (op.name == "msg.wait")
+            .then(|| {
+                serde_json::from_value::<mdkg_api::mail::reads::WaitRequest>(args.clone()).ok()
+            })
+            .flatten()
+            .filter(|request| !request.no_mark && !request.defer_mark);
+        let events = op.name == "events.wait"
+            && serde_json::from_value::<mdkg_api::events::WaitRequest>(args.clone())
+                .is_ok_and(|request| !request.defer_mark);
+        if wait.is_some() {
+            args["defer_mark"] = Value::Bool(true);
+        }
+        let report = {
+            let mailbox = (op.name == "msg.ack")
+                .then(|| req.marking.mailbox(&actor, args["mailbox"].as_str()));
+            let _marking = mailbox.as_ref().map(|mailbox| mailbox.lock());
+            self.moved(
+                op,
+                &args,
+                actor.clone(),
+                header("idempotency-key"),
+                cancel,
+                req.peer,
+            )
+        };
+        if report.failure.is_none()
+            && let Some(envelope) = &report.data
+        {
+            let data = &envelope["data"];
+            let mark = if let Some(request) = wait {
+                let listed = data["messages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(mdkg_api::mail::reads::delivered_body)
+                    .collect::<Vec<_>>();
+                (!listed.is_empty()).then_some((request.mailbox, listed))
+            } else if events {
+                serde_json::from_value::<mdkg_api::events::wait::MailDelivery>(
+                    data["delivery"].clone(),
+                )
+                .ok()
+                .map(|delivery| (Some(delivery.mailbox), vec![delivery.listed]))
+            } else {
+                None
+            };
+            if let Some((mailbox, mark_shown)) = mark {
+                *req.cancel.mail.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+                    actor,
+                    mdkg_api::mail::reads::InboxRequest {
+                        mailbox,
+                        mark_shown,
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
         let mut status = mdkg_ops::codes::http_status(Some(op), &report);
         // A claim of a lease you already hold renews it: it creates
         // nothing, so it's 200, not a create's 201 (A12).
@@ -189,6 +240,18 @@ impl Ops {
                 None,
                 &report.diagnostics,
             ),
+        }
+    }
+
+    pub(super) fn mark_delivered(
+        &self,
+        actor: String,
+        mark: mdkg_api::mail::reads::InboxRequest,
+        peer: Peer,
+    ) {
+        if let Some(op) = mdkg_api::find("msg.inbox") {
+            let args = serde_json::json!({"mailbox": mark.mailbox, "mark_shown": mark.mark_shown});
+            self.moved(op, &args, actor, None, None, peer);
         }
     }
 
@@ -317,9 +380,73 @@ mod tests {
             head: &head,
             body: &serde_json::to_vec(body).expect("body"),
             cancel: &super::super::local::Cancel::default(),
+            marking: &Default::default(),
         });
         let envelope = serde_json::from_slice(&response.body).expect("json");
         (response.status, envelope)
+    }
+
+    /// A failed transport can discard either wait's receipt and redeliver the body.
+    /// Only the receipt from a successful write authorizes the ack.
+    #[test]
+    fn both_wait_routes_return_receipts_that_can_be_discarded_and_retried() {
+        use super::super::local::Cancel;
+        let root = crate::dispatch::tests::graph("http-wait-receipt");
+        std::fs::write(
+            root.join(".mdkg/config.json"),
+            json!({
+                "schema_version": 3, "format_version": "0.7", "graph_id": GRAPH,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let binary = Arc::new(Binary::fixed(Path::new("/nonexistent")));
+        let ops = Ops::new(crate::registry::ops(), &root, GRAPH, binary);
+        let post = |path, actor, body| served(&ops, SOCKET, path, actor, &body).1;
+        let sent = post(
+            "/v1/messages",
+            "sender",
+            json!({"to":"reader","kind":"note","id":"m1","text":"body"}),
+        );
+        assert_eq!(sent["ok"], true, "{sent}");
+        let ack = || post("/v1/mailboxes/reader:ack", "reader", json!({"ids":["m1"]}));
+        let marking = Default::default();
+        let wait = |path: &str, query: &str| {
+            let head = mdkg_wire::codec::RequestHead {
+                method: "GET".into(),
+                path: path.into(),
+                query: Some(query.into()),
+                headers: vec![("mdkg-actor".into(), "reader".into())],
+            };
+            let cancel = Cancel::default();
+            let response = ops.answer(&Request {
+                peer: SOCKET,
+                head: &head,
+                body: b"",
+                cancel: &cancel,
+                marking: &marking,
+            });
+            assert_eq!(
+                response.status,
+                200,
+                "{}",
+                String::from_utf8_lossy(&response.body)
+            );
+            cancel.mail.into_inner().unwrap()
+        };
+        // Drop the first receipt, as on a failed socket write. A forwarding
+        // events reader can then read the body without taking a receipt here.
+        assert!(wait("/v1/mailboxes/reader:wait", "watch=test&timeout=0").is_some());
+        let events = "/v1/events:wait";
+        let query = "mailbox=reader&after=start&types=mdkg.message.sent&timeout=0";
+        assert!(wait(events, &format!("{query}&defer_mark=true")).is_none());
+        assert_eq!(ack()["diagnostics"][0]["code"], "msg.not_shown");
+        let (actor, mark) = wait(events, query).unwrap();
+        assert_eq!(ack()["diagnostics"][0]["code"], "msg.not_shown");
+        ops.mark_delivered(actor, mark, SOCKET);
+        let acked = ack();
+        assert_eq!(acked["data"]["acked"][0]["messageId"], "m1", "{acked}");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// MCPAUTH R1: on loopback, which can't see the caller's process, a
@@ -419,10 +546,6 @@ mod tests {
         let git = |args: &[&str]| -> String {
             let out = std::process::Command::new("git")
                 .current_dir(&root)
-                .env("GIT_AUTHOR_NAME", "Test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-                .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
                 .args(args)
                 .output()
                 .unwrap();
@@ -455,7 +578,7 @@ mod tests {
         )
         .unwrap();
         git(&["add", "."]);
-        git(&["commit", "-qm", "fixture"]);
+        crate::test_git::commit(&root, &["-qm", "fixture"]);
         git(&[
             "worktree",
             "add",
@@ -469,11 +592,12 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/lib.rs"), "// reviewed\n").unwrap();
         git(&["add", "src/lib.rs"]);
-        git(&["commit", "-qm", "fix"]);
+        let node = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
+        // The task's commit: a round's range holds one (EMPTYRANGE).
+        crate::test_git::commit(&root, &["-qm", &format!("fix\n\nTask: {node}")]);
         let range = format!("{base}..{}", git(&["rev-parse", "HEAD"]));
         let binary = Arc::new(Binary::fixed(Path::new("/nonexistent/mdkg")));
         let ops = Ops::new(crate::registry::ops(), &root, GRAPH, binary);
-        let node = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
         let nodes = format!("/v1/graphs/{GRAPH}/nodes/{node}");
         let findings = || {
             let head = mdkg_wire::codec::RequestHead {
@@ -487,6 +611,7 @@ mod tests {
                 head: &head,
                 body: b"",
                 cancel: &super::super::local::Cancel::default(),
+                marking: &Default::default(),
             });
             let listed: Value = serde_json::from_slice(&listed.body).expect("json");
             assert_eq!(listed["ok"], true, "{listed}");
@@ -665,6 +790,7 @@ mod tests {
             head: &head,
             body: br#"{"all": true}"#,
             cancel: &super::super::local::Cancel::default(),
+            marking: &Default::default(),
         });
         let envelope: Value = serde_json::from_slice(&response.body).expect("json");
         assert_eq!(response.status, 200, "{envelope}");
@@ -713,6 +839,7 @@ mod tests {
             head: &head,
             body: &body,
             cancel: &super::super::local::Cancel::default(),
+            marking: &Default::default(),
         });
         let envelope: Value = serde_json::from_slice(&response.body).expect("json");
         assert_eq!(response.status, 200, "{envelope}");
@@ -815,6 +942,7 @@ mod tests {
                 head: &head,
                 body: &serde_json::to_vec(&given).unwrap(),
                 cancel: &super::super::local::Cancel::default(),
+                marking: &Default::default(),
             });
             let envelope: Value = serde_json::from_slice(&response.body).unwrap();
             assert_eq!(envelope["ok"], false, "{given}: {envelope}");

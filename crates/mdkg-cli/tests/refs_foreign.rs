@@ -25,19 +25,19 @@ const STALE: &str = "edd-0192f3a4-0000-7000-8000-0000000000b2";
 const GONE: &str = "task-0192f3a4-0000-7000-8000-0000000000b9";
 const PIN: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000abc";
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         if std::env::var_os("MDKG_KEEP_SCRATCH").is_none() {
-            fs::remove_dir_all(&self.0).ok();
+            self.0.cleanup();
         }
     }
 }
 
 impl Scratch {
     fn new() -> Self {
-        let dir = fs::canonicalize(common::temp::dir("mdkg-refs-foreign")).expect("canonical");
+        let dir = common::temp::dir("mdkg-refs-foreign").canonical();
         fs::create_dir_all(dir.join("home")).expect("home");
         Self(dir)
     }
@@ -100,7 +100,7 @@ impl Scratch {
             fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
             fs::write(p, text).expect("write");
         }
-        self.git(&dir, &["init", "-q", "-b", "main"]);
+        common::test_git::init(&dir, "main");
         self.git(&dir, &["add", "."]);
         self.git(&dir, &["commit", "-q", "-m", "init"]);
         dir

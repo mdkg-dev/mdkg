@@ -138,13 +138,14 @@ pub fn run(args: &BenchArgs) -> Result<(), String> {
 /// what the binary printed.
 fn time_call(binary: &Path, root: &Path, call: &[&str]) -> Result<(f64, Output), String> {
     let start = Instant::now();
-    let out = crate::check::command(binary)
-        .arg("--root")
-        .arg(root)
-        .args(call)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("{}: {e}", binary.display()))?;
+    let out = crate::check::output(
+        crate::check::command(binary)
+            .arg("--root")
+            .arg(root)
+            .args(call)
+            .stdin(Stdio::null()),
+    )
+    .map_err(|e| format!("{}: {e}", binary.display()))?;
     Ok((start.elapsed().as_secs_f64() * 1e3, out))
 }
 

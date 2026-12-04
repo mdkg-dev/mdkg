@@ -12,17 +12,17 @@ mod common;
 
 const T1: &str = ".mdkg/work/task-1-basic.md";
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-release-many");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn isolated(cmd: &mut Command) -> &mut Command {
@@ -104,7 +104,7 @@ fn setup(dir: &Scratch) -> (PathBuf, PathBuf) {
     fs::write(repo.join("notes/a.txt"), "a\n").expect("note");
     fs::write(repo.join("notes/b.txt"), "b\n").expect("note");
     fs::write(repo.join("lib.txt"), "lib\n").expect("file");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     let wt = dir.0.join("wt-a");
@@ -483,7 +483,7 @@ fn profile_c_node_leases_go_too() {
     fs::write(&path, config.to_string()).expect("write config");
     common::claimable_work_template(&repo, "task");
     fs::write(repo.join("lib.txt"), "lib\n").expect("file");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     let task = ok(&repo, "a", &["new", "task", "Local"]);

@@ -223,6 +223,12 @@ impl RefMode {
     }
 
     pub fn writer(&self) -> Result<RefWriter, GraphError> {
+        if let Some(config) = NATIVE_WRITER_CONFIG.with_borrow(Clone::clone) {
+            return self
+                .binder()?
+                .for_call_write(&config.tracking, &config.commit)
+                .map_err(from_write);
+        }
         self.graph
             .writer(&self.checkout, LockMode::Local)
             .map_err(from_ref)?
@@ -243,10 +249,42 @@ impl RefMode {
     }
 }
 
+#[derive(Clone)]
+struct NativeWriterConfig {
+    tracking: Vec<PathBuf>,
+    commit: mdkg_git::plumbing::ident::CommitConfig,
+}
+
 // Per thread: a command runs on one thread (MCP runs each call as its own
 // process), and tests bind different fixtures side by side.
 thread_local! {
+    static NATIVE_WRITER_CONFIG: std::cell::RefCell<Option<NativeWriterConfig>> = const { std::cell::RefCell::new(None) };
     static BOUND: std::cell::RefCell<Option<Arc<RefMode>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Use the native ref writer for this checkpoint, with the same tracking
+/// protections and configuration inputs as a kernel call's intent replay.
+pub(crate) fn with_native_writer<T>(inputs: &crate::CallInputs, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<NativeWriterConfig>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NATIVE_WRITER_CONFIG.replace(self.0.take());
+        }
+    }
+    // Git accepts /dev/null as an explicitly empty global or system file.
+    let tracking = inputs
+        .git_config_files
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| p.as_path() != Path::new("/dev/null"))
+        .cloned()
+        .collect();
+    let _restore = Restore(NATIVE_WRITER_CONFIG.replace(Some(NativeWriterConfig {
+        tracking,
+        commit: inputs.git_commit_config.clone(),
+    })));
+    f()
 }
 
 /// The bound ref mode, if any.

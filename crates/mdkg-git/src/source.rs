@@ -60,12 +60,26 @@ pub struct SourceRepo {
     repo: gix::Repository,
     /// The common git folder, canonical.
     common: PathBuf,
-    /// A checkout's top folder, canonical; `None` for a repository opened
-    /// by its path.
-    top: Option<PathBuf>,
+    /// The checked worktree, when the repository was opened through one.
+    checkout: Option<crate::Checkout>,
     /// Opened by [`SourceRepo::confined`]: names resolve only as
     /// [`SourceRepo::confined_name`] allows.
     confined: bool,
+}
+
+/// A regular file entry in a checkout's index.
+#[derive(Debug)]
+pub struct IndexedFile<'a> {
+    pub path: PathBuf,
+    id: gix::ObjectId,
+    repo: &'a SourceRepo,
+}
+
+impl IndexedFile<'_> {
+    /// Test the indexed blob's prefix without opening its working copy.
+    pub fn starts_with<const N: usize>(&self, prefix: &[u8; N]) -> io::Result<bool> {
+        objects::blob_starts_with(&self.repo.repo, self.id, prefix)
+    }
 }
 
 impl std::fmt::Debug for SourceRepo {
@@ -116,8 +130,8 @@ impl SourceRepo {
         let repo = objects::repo_for(&checkout)?.ok_or_else(reftable)?;
         Ok(Self {
             repo,
-            common: checkout.common,
-            top: Some(checkout.top),
+            common: checkout.common.clone(),
+            checkout: Some(checkout),
             confined: false,
         })
     }
@@ -141,7 +155,7 @@ impl SourceRepo {
         Ok(Self {
             repo: objects::kept(&git_dir)?,
             common,
-            top: None,
+            checkout: None,
             confined: false,
         })
     }
@@ -158,7 +172,8 @@ impl SourceRepo {
     /// [`confined_dirs`] and the config are checked, and only then do the
     /// checks [`SourceRepo::at_checkout_root`] makes (under the current
     /// trust pins) read the repository. Refused: a config include,
-    /// includeIf or `core.worktree`, alternates, `config.worktree`, and a
+    /// includeIf, `core.worktree` or `extensions.worktreeConfig`,
+    /// alternates, a non-regular `config` or `config.worktree`, and a
     /// `commondir` or `gitdir` that isn't a linked worktree's. Names
     /// resolve only as [`SourceRepo::confined_name`] allows. Opened afresh,
     /// not from the thread's cache, so a repository opened before the
@@ -207,30 +222,43 @@ impl SourceRepo {
             return Err(denied());
         };
         confined_dirs(&git_dir, &common)?;
-        let config = std::fs::read(common.join("config"))?;
+        let config =
+            crate::config::read_regular(&common.join("config"), crate::REF_CONFIG_LIMIT + 1)
+                .map_err(|e| {
+                    if e.kind() == io::ErrorKind::NotFound {
+                        e
+                    } else {
+                        denied()
+                    }
+                })?;
+        if config.len() as u64 > crate::REF_CONFIG_LIMIT {
+            return Err(denied());
+        }
         let listing = crate::parse_config_snapshot(&common, &config)?;
         if listing.split(|byte| *byte == 0).any(|record| {
             let key = record.split(|b| *b == b'\n').next().unwrap_or_default();
             let key = String::from_utf8_lossy(key).to_ascii_lowercase();
-            key.starts_with("include.") || key.starts_with("includeif.") || key == "core.worktree"
+            key.starts_with("include.")
+                || key.starts_with("includeif.")
+                || key == "core.worktree"
+                || key == "extensions.worktreeconfig"
         }) {
             return Err(denied());
         }
         if std::fs::symlink_metadata(common.join("reftable")).is_ok() {
             return Err(reftable());
         }
-        if git_dir != common {
-            let found = crate::discover::at_top(&top)
-                .and_then(Result::ok)
-                .filter(|found| found.0 == git_dir && found.1 == common)
-                .ok_or_else(denied)?;
-            let trust = crate::WorktreeTrust::current();
+        let found = crate::discover::at_top(&top)
+            .and_then(Result::ok)
+            .filter(|found| found.0 == git_dir && found.1 == common)
+            .ok_or_else(denied)?;
+        let trust = crate::WorktreeTrust::current();
+        let checkout =
             crate::validate_checkout(&top, &trust, found, |_| None).map_err(|_| denied())?;
-        }
         Ok(Self {
             repo: objects::open_repo(&git_dir)?,
             common,
-            top: Some(top),
+            checkout: Some(checkout),
             confined: true,
         })
     }
@@ -331,7 +359,33 @@ impl SourceRepo {
     /// A checkout's top folder, canonical; `None` for a repository opened
     /// by its path ([`SourceRepo::open`]).
     pub fn top(&self) -> Option<&Path> {
-        self.top.as_deref()
+        self.checkout
+            .as_ref()
+            .map(|checkout| checkout.top.as_path())
+    }
+
+    /// The checkout's regular index entries, including regular entries
+    /// at conflict stages. No content, symlink target or submodule is read.
+    pub fn index_regular_files(&self) -> io::Result<Vec<IndexedFile<'_>>> {
+        use crate::status::{self, Budget, Spent};
+        use gix::index::entry::Mode;
+
+        let checkout = self
+            .checkout
+            .as_ref()
+            .ok_or_else(|| failure("index paths require a checkout"))?;
+        let mut spent = Spent::new(Budget::UNLIMITED);
+        let (index, _) = status::decode_index(&self.repo, checkout, &mut spent)?;
+        Ok(index
+            .entries()
+            .iter()
+            .filter(|entry| matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE))
+            .map(|entry| IndexedFile {
+                path: status::path_of(entry.path(&index)),
+                id: entry.id,
+                repo: self,
+            })
+            .collect())
     }
 
     /// The repository's common git folder, canonical.
@@ -950,13 +1004,15 @@ fn git_dir_of(path: &Path) -> io::Result<PathBuf> {
 
 /// What [`SourceRepo::confined`] reads is what it seems. In each git
 /// folder (the common one and a linked worktree's own) every top-level
-/// entry is a plain file or folder, or a link to a folder (a shared hooks
-/// folder, which the reader never opens), and every entry under `refs/`
-/// and `objects/` is a plain file or folder. `commondir` and `gitdir`
-/// belong only in a linked worktree's own folder; neither folder has a
-/// `.git`, `config.worktree` or alternates. The rest of `.git` (the
-/// index, logs, hooks, tools' scratch) isn't walked: the reader never
-/// opens it.
+/// entry has an ASCII name and is a plain file or folder, or a link to a
+/// folder (a shared hooks folder, which the reader never opens), and every
+/// entry under `refs/` and `objects/` is a plain file or folder.
+/// `commondir` and `gitdir` belong only in a linked worktree's own folder
+/// as plain regular files; `config` and an inert `config.worktree` must
+/// be plain regular files; neither folder has alternates. Special names
+/// are also probed directly so filesystem case/Unicode folding cannot
+/// bypass the check. Nested `.git` entries are ignored.
+/// The index, logs, hooks and tools' scratch aren't walked.
 fn confined_dirs(git_dir: &Path, common: &Path) -> io::Result<()> {
     let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
     let mut folders = vec![(common, false)];
@@ -968,10 +1024,18 @@ fn confined_dirs(git_dir: &Path, common: &Path) -> io::Result<()> {
         for entry in std::fs::read_dir(folder)? {
             let entry = entry?;
             let name = entry.file_name();
+            if name == ".git" {
+                continue;
+            }
             let kind = entry.file_type()?;
-            let refused = match name.to_str() {
-                Some("commondir" | "gitdir") => !worktree,
-                Some(".git" | "config.worktree") => true,
+            let lower = name
+                .to_str()
+                .filter(|s| s.is_ascii())
+                .map(str::to_ascii_lowercase);
+            let refused = match lower.as_deref() {
+                None => true,
+                Some("commondir" | "gitdir") => !worktree || !kind.is_file(),
+                Some("config" | "config.worktree") => !kind.is_file(),
                 Some("refs" | "objects") => !kind.is_dir(),
                 _ if kind.is_symlink() => {
                     !std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir())
@@ -981,8 +1045,35 @@ fn confined_dirs(git_dir: &Path, common: &Path) -> io::Result<()> {
             if refused {
                 return Err(denied());
             }
-            if kind.is_dir() && matches!(name.to_str(), Some("refs" | "objects")) {
+            if kind.is_dir() && matches!(lower.as_deref(), Some("refs" | "objects")) {
                 walk.push(entry.path());
+            }
+        }
+        for special in [
+            "commondir",
+            "gitdir",
+            "config",
+            "config.worktree",
+            "refs",
+            "objects",
+        ] {
+            let path = folder.join(special);
+            let kind = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta.file_type(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let refused = match special {
+                "commondir" | "gitdir" => !worktree || !kind.is_file(),
+                "config" | "config.worktree" => !kind.is_file(),
+                "refs" | "objects" => !kind.is_dir(),
+                _ => false,
+            };
+            if refused {
+                return Err(denied());
+            }
+            if matches!(special, "refs" | "objects") && !walk.contains(&path) {
+                walk.push(path);
             }
         }
     }
@@ -1103,17 +1194,18 @@ impl SourceRepo {
     }
 
     /// [`history::own_commits_in`]: `head`'s own commits since `base`, and
-    /// the main commits they build on, given `main` (all full commit
-    /// ids). `None` for grafts or replace refs.
-    pub fn own_commits(
+    /// the landed commits they build on, given the landed tips (all full
+    /// commit ids). With no tips, walks the first-parent line. `None` for
+    /// grafts or replace refs.
+    pub fn own_commits<'a>(
         &self,
         base: &str,
         head: &str,
-        main: Option<&str>,
+        landed: impl IntoIterator<Item = &'a str>,
     ) -> io::Result<Option<history::OwnCommits>> {
         let id = |hex: &str| gix::ObjectId::from_hex(hex.as_bytes()).map_err(read_error);
-        let main = main.map(id).transpose()?;
-        history::own_commits_in(&self.repo, id(base)?, id(head)?, main)
+        let tips = landed.into_iter().map(id).collect::<io::Result<Vec<_>>>()?;
+        history::own_commits_in(&self.repo, id(base)?, id(head)?, tips)
     }
 
     /// The code base's ref as [`crate::code_main_ref`] names it, read
@@ -1238,5 +1330,456 @@ mod diff_tests {
         );
         // A last line with no newline still ends its own line.
         assert_eq!(unified_diff("a", "b"), "@@ -1,1 +1,1 @@\n-a\n+b\n");
+    }
+}
+
+#[cfg(test)]
+mod confined_tests {
+    use std::fs;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use super::SourceRepo;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("mdkg-source-confined-{}-{id}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            Self(fs::canonicalize(dir).unwrap())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_COMMON_DIR")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    fn init_repo(scratch: &Scratch) -> PathBuf {
+        let repo = scratch.0.join("repo");
+        fs::create_dir(&repo).unwrap();
+        crate::test_git::init(&repo, "main");
+        fs::write(repo.join("hello.txt"), "hello\n").unwrap();
+        git(&repo, &["add", "hello.txt"]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        repo
+    }
+
+    #[test]
+    fn confined_accepts_inert_regular_worktree_config_after_sparse_checkout_disable() {
+        let s = Scratch::new();
+        let repo = init_repo(&s);
+        // Reproduce actions/checkout@v4 cleanup: sparse-checkout creates
+        // `.git/config.worktree` and sets `core.repositoryformatversion=1`,
+        // then `disable` + `--unset-all extensions.worktreeConfig` leaves an
+        // inert regular `.git/config.worktree` behind.
+        git(&repo, &["sparse-checkout", "init"]);
+        git(&repo, &["sparse-checkout", "disable"]);
+        git(
+            &repo,
+            &[
+                "config",
+                "--local",
+                "--unset-all",
+                "extensions.worktreeConfig",
+            ],
+        );
+        let worktree_cfg = repo.join(".git/config.worktree");
+        assert!(worktree_cfg.is_file(), "expected leftover config.worktree");
+
+        let opened = SourceRepo::confined(&repo).unwrap();
+        assert_eq!(opened.code_main_ref().unwrap(), "refs/heads/main");
+        assert!(opened.head_commit().unwrap().is_some());
+
+        // Hostile directives inside the inert regular `config.worktree` must
+        // be completely ignored by both `discover::at_top` and `gix`.
+        fs::write(
+            &worktree_cfg,
+            "[core]\n\tworktree = /nonexistent-worktree\n\
+             [include]\n\tpath = /nonexistent-include\n\
+             [mdkg]\n\tmainRef = poisoned-from-worktree-config\n",
+        )
+        .unwrap();
+        let opened = SourceRepo::confined(&repo).unwrap();
+        assert_eq!(opened.code_main_ref().unwrap(), "refs/heads/main");
+
+        // Also check a linked worktree with its own inert regular
+        // `config.worktree` when `extensions.worktreeConfig` is absent.
+        let linked = s.0.join("linked");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                linked.to_str().unwrap(),
+            ],
+        );
+        let linked_cfg = repo.join(".git/worktrees/linked/config.worktree");
+        fs::write(&linked_cfg, "[mdkg]\n\tmainRef = poisoned-linked\n").unwrap();
+        let opened_linked = SourceRepo::confined(&linked).unwrap();
+        assert_eq!(opened_linked.code_main_ref().unwrap(), "refs/heads/main");
+    }
+
+    #[test]
+    fn confined_refuses_extensions_worktree_config_with_any_value() {
+        for value in ["true", "false", "maybe"] {
+            let s = Scratch::new();
+            let repo = init_repo(&s);
+            fs::write(
+                repo.join(".git/config.worktree"),
+                "[core]\n\tbare = false\n",
+            )
+            .unwrap();
+            git(
+                &repo,
+                &["config", "--local", "core.repositoryformatversion", "1"],
+            );
+            git(
+                &repo,
+                &["config", "--local", "extensions.worktreeConfig", value],
+            );
+            let err = SourceRepo::confined(&repo).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied,
+                "extensions.worktreeConfig={value}: {err}"
+            );
+        }
+        // Bare valueless key is also refused.
+        let s = Scratch::new();
+        let repo = init_repo(&s);
+        fs::write(repo.join(".git/config.worktree"), "[core]\n").unwrap();
+        let cfg_path = repo.join(".git/config");
+        let mut text = fs::read_to_string(&cfg_path).unwrap();
+        text.push_str("[extensions]\n\tworktreeConfig\n");
+        fs::write(&cfg_path, text).unwrap();
+        let err = SourceRepo::confined(&repo).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+
+        // `extensions.worktreeConfig` present WITHOUT any `config.worktree` file
+        // is still refused for both `true` and `false`.
+        for value in ["true", "false"] {
+            let s = Scratch::new();
+            let repo = init_repo(&s);
+            assert!(!repo.join(".git/config.worktree").exists());
+            git(
+                &repo,
+                &["config", "--local", "core.repositoryformatversion", "1"],
+            );
+            git(
+                &repo,
+                &["config", "--local", "extensions.worktreeConfig", value],
+            );
+            let err = SourceRepo::confined(&repo).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied,
+                "no config.worktree, extensions.worktreeConfig={value}: {err}"
+            );
+        }
+
+        // Mixed-case section and key `[EXTENSIONS]\n\tWorktreeConfig = true`
+        // written raw into `.git/config` is refused.
+        let s = Scratch::new();
+        let repo = init_repo(&s);
+        let cfg_path = repo.join(".git/config");
+        let mut text = fs::read_to_string(&cfg_path).unwrap();
+        text.push_str("[EXTENSIONS]\n\tWorktreeConfig = true\n");
+        fs::write(&cfg_path, text).unwrap();
+        let err = SourceRepo::confined(&repo).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::PermissionDenied,
+            "mixed-case WorktreeConfig: {err}"
+        );
+    }
+
+    #[test]
+    fn confined_refuses_non_regular_worktree_config_and_disallowed_config_keys() {
+        let s = Scratch::new();
+        let repo = init_repo(&s);
+        let target_file = s.0.join("target.cfg");
+        fs::write(&target_file, "[core]\n").unwrap();
+        let target_dir = s.0.join("target-dir");
+        fs::create_dir(&target_dir).unwrap();
+        let worktree_cfg = repo.join(".git/config.worktree");
+
+        // Symlink to file, symlink to directory, plain directory, and FIFO are
+        // all refused even when `extensions.worktreeConfig` is absent.
+        std::os::unix::fs::symlink(&target_file, &worktree_cfg).unwrap();
+        assert_eq!(
+            SourceRepo::confined(&repo).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::remove_file(&worktree_cfg).unwrap();
+
+        std::os::unix::fs::symlink(&target_dir, &worktree_cfg).unwrap();
+        assert_eq!(
+            SourceRepo::confined(&repo).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::remove_file(&worktree_cfg).unwrap();
+
+        fs::create_dir(&worktree_cfg).unwrap();
+        assert_eq!(
+            SourceRepo::confined(&repo).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::remove_dir(&worktree_cfg).unwrap();
+
+        assert!(
+            Command::new("mkfifo")
+                .arg(&worktree_cfg)
+                .status()
+                .unwrap()
+                .success(),
+            "mkfifo {}",
+            worktree_cfg.display()
+        );
+        assert_eq!(
+            SourceRepo::confined(&repo).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::remove_file(&worktree_cfg).unwrap();
+
+        // Linked worktree symlinked and directory `config.worktree` are also refused.
+        let linked = s.0.join("linked");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                linked.to_str().unwrap(),
+            ],
+        );
+        let linked_cfg = repo.join(".git/worktrees/linked/config.worktree");
+        std::os::unix::fs::symlink(&target_file, &linked_cfg).unwrap();
+        assert_eq!(
+            SourceRepo::confined(&linked).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::remove_file(&linked_cfg).unwrap();
+
+        fs::create_dir(&linked_cfg).unwrap();
+        assert_eq!(
+            SourceRepo::confined(&linked).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::remove_dir(&linked_cfg).unwrap();
+
+        // Non-regular `.git/config` itself (symlink-to-file, symlink-to-dir,
+        // directory, and FIFO) is refused on both case-sensitive and
+        // case-insensitive filesystems.
+        let cfg_path = repo.join(".git/config");
+        let saved_cfg = fs::read(&cfg_path).unwrap();
+        fs::remove_file(&cfg_path).unwrap();
+
+        std::os::unix::fs::symlink(&target_file, &cfg_path).unwrap();
+        assert_eq!(
+            SourceRepo::confined(&repo).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied,
+            "symlink-to-file .git/config"
+        );
+        fs::remove_file(&cfg_path).unwrap();
+
+        std::os::unix::fs::symlink(&target_dir, &cfg_path).unwrap();
+        assert_eq!(
+            SourceRepo::confined(&repo).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied,
+            "symlink-to-dir .git/config"
+        );
+        fs::remove_file(&cfg_path).unwrap();
+
+        fs::create_dir(&cfg_path).unwrap();
+        assert_eq!(
+            SourceRepo::confined(&repo).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied,
+            "dir .git/config"
+        );
+        fs::remove_dir(&cfg_path).unwrap();
+
+        assert!(
+            Command::new("mkfifo")
+                .arg(&cfg_path)
+                .status()
+                .unwrap()
+                .success(),
+            "mkfifo {}",
+            cfg_path.display()
+        );
+        assert_eq!(
+            SourceRepo::confined(&repo).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied,
+            "fifo .git/config"
+        );
+        fs::remove_file(&cfg_path).unwrap();
+
+        fs::write(&cfg_path, &saved_cfg).unwrap();
+
+        // `include.*`, `includeIf.*`, and `core.worktree` remain refused.
+        for (key, value) in [
+            ("include.path", target_file.to_str().unwrap()),
+            ("includeIf.gitdir:/.path", target_file.to_str().unwrap()),
+            ("core.worktree", target_dir.to_str().unwrap()),
+        ] {
+            let s2 = Scratch::new();
+            let r2 = init_repo(&s2);
+            git(&r2, &["config", "--local", key, value]);
+            let err = SourceRepo::confined(&r2).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied,
+                "{key}={value}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn confined_matches_special_git_entries_case_insensitively() {
+        let s = Scratch::new();
+        let repo = init_repo(&s);
+        let target_dir = s.0.join("target-dir");
+        fs::create_dir(&target_dir).unwrap();
+
+        // Mixed/upper-case `config.worktree` as a directory or symlink-to-directory
+        // must be refused (e.g., on case-insensitive APFS).
+        for variant in ["Config.Worktree", "CONFIG.WORKTREE"] {
+            let path = repo.join(".git").join(variant);
+            fs::create_dir(&path).unwrap();
+            assert_eq!(
+                SourceRepo::confined(&repo).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied,
+                "dir {variant}"
+            );
+            fs::remove_dir(&path).unwrap();
+
+            std::os::unix::fs::symlink(&target_dir, &path).unwrap();
+            assert_eq!(
+                SourceRepo::confined(&repo).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied,
+                "symlink-to-dir {variant}"
+            );
+            fs::remove_file(&path).unwrap();
+        }
+
+        // Case variants of `commondir`/`gitdir` in the common dir are refused.
+        for variant in ["CommonDir", "GitDir"] {
+            let path = repo.join(".git").join(variant);
+            fs::write(&path, ".\n").unwrap();
+            assert_eq!(
+                SourceRepo::confined(&repo).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied,
+                "common {variant}"
+            );
+            fs::remove_file(&path).unwrap();
+        }
+
+        // On case-sensitive filesystems, also verify `Config` dir and `Refs`
+        // symlink-to-dir are refused rather than bypassing `confined_dirs`.
+        let config_upper = repo.join(".git/Config");
+        if fs::create_dir(&config_upper).is_ok() {
+            assert_eq!(
+                SourceRepo::confined(&repo).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied,
+                "dir Config"
+            );
+            fs::remove_dir(&config_upper).unwrap();
+        }
+        let refs_upper = repo.join(".git/Refs");
+        if std::os::unix::fs::symlink(&target_dir, &refs_upper).is_ok() {
+            assert_eq!(
+                SourceRepo::confined(&repo).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied,
+                "symlink-to-dir Refs"
+            );
+            fs::remove_file(&refs_upper).unwrap();
+        }
+
+        // Non-ASCII top-level git-dir entries (including Unicode case-folding
+        // look-alikes such as U+017F long-s `ref\u{017f}` / `object\u{017f}` on
+        // APFS) are refused even when pointing at a directory.
+        let git_dir = repo.join(".git");
+        for (unicode_name, canonical_twin) in [
+            ("ref\u{017f}", Some("refs")),
+            ("object\u{017f}", Some("objects")),
+            ("config.worktre\u{00e9}", None),
+        ] {
+            let path = git_dir.join(unicode_name);
+            let saved = match std::os::unix::fs::symlink(&target_dir, &path) {
+                Ok(()) => None,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    let twin = canonical_twin.unwrap_or_else(|| {
+                        panic!("unexpected AlreadyExists creating {unicode_name}: {e}")
+                    });
+                    let orig = git_dir.join(twin);
+                    let backup = git_dir.join(format!("{twin}-saved"));
+                    fs::rename(&orig, &backup).unwrap();
+                    std::os::unix::fs::symlink(&target_dir, &path).unwrap();
+                    Some((orig, backup))
+                }
+                Err(e) => panic!("symlink {unicode_name}: {e}"),
+            };
+            assert_eq!(
+                SourceRepo::confined(&repo).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied,
+                "unicode symlink-to-dir {unicode_name}"
+            );
+            fs::remove_file(&path).unwrap();
+            if let Some((orig, backup)) = saved {
+                fs::rename(&backup, &orig).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn confined_refuses_oversized_common_config() {
+        let s = Scratch::new();
+        let repo = init_repo(&s);
+        let cfg_path = repo.join(".git/config");
+        let mut bytes = fs::read(&cfg_path).unwrap();
+        let pad = (crate::REF_CONFIG_LIMIT as usize) + 64;
+        bytes.reserve(pad);
+        bytes.push(b'\n');
+        while bytes.len() <= crate::REF_CONFIG_LIMIT as usize {
+            bytes.extend_from_slice(b"# padding line for oversized config test\n");
+        }
+        fs::write(&cfg_path, bytes).unwrap();
+        let err = SourceRepo::confined(&repo).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::PermissionDenied,
+            "oversized .git/config: {err}"
+        );
     }
 }

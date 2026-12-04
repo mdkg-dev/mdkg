@@ -566,7 +566,7 @@ mod tests {
                 std::env::temp_dir().join(format!("mdkg-watch-head-{}", uuid::Uuid::now_v7()));
             std::fs::create_dir(&dir).unwrap();
             let repo = Self(std::fs::canonicalize(dir).unwrap());
-            repo.git(&repo.0, &["init", "-q", "-b", "main"]);
+            crate::test_git::init(&repo.0, "main");
             repo.commit(&repo.0, "one");
             repo
         }
@@ -783,14 +783,7 @@ mod tests {
         // later; this project supports older ones).
         let table = GitRepo::new();
         std::fs::remove_dir_all(table.0.join(".git")).unwrap();
-        let made = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&table.0)
-            .args(["init", "-q", "-b", "main", "--ref-format=reftable"])
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .unwrap();
+        let made = crate::test_git::try_init_with(&table.0, "main", &["--ref-format=reftable"]);
         if !made.status.success() {
             return; // git before 2.45
         }

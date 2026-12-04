@@ -254,6 +254,24 @@ pub fn read_lease_record(path: &Path) -> Option<LeaseRecord> {
         .and_then(|b| serde_json::from_slice(&b).ok())
 }
 
+/// Published and pending records that name this lease holder.
+pub(crate) fn holder_records(
+    dir: &Path,
+    name: &str,
+    holder: &str,
+) -> impl Iterator<Item = (PathBuf, LeaseRecord)> {
+    [lease_record_path(dir, name), pending_record_path(dir, name)]
+        .into_iter()
+        .filter_map(move |path| {
+            let record = read_lease_record(&path)?;
+            (record.holder == holder).then_some((path, record))
+        })
+}
+
+pub(crate) fn records_holder(dir: &Path, name: &str, holder: &str) -> bool {
+    read_lease_record(&lease_record_path(dir, name)).is_some_and(|r| r.holder == holder)
+}
+
 /// Writes a holder record whole: to a temporary file, then renamed.
 pub fn write_lease_record(path: &Path, record: &LeaseRecord) -> std::io::Result<()> {
     let tmp = path.with_extension(format!(
@@ -302,13 +320,8 @@ pub fn lock_lease_record(dir: &Path, name: &str) -> Result<fs::File, RunError> {
 
 /// Caller holds lock_lease_record through this comparison and removal.
 pub fn remove_lease_record(dir: &Path, name: &str, holder: &str) {
-    let path = lease_record_path(dir, name);
-    let own = mdkg_git::read_capped(&path, 65536)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<LeaseRecord>(&b).ok())
-        .is_some_and(|r| r.holder == holder);
-    if own {
-        let _ = fs::remove_file(path);
+    if records_holder(dir, name, holder) {
+        let _ = fs::remove_file(lease_record_path(dir, name));
     }
 }
 
@@ -335,6 +348,23 @@ pub fn read_release_failure(dir: &Path, name: &str) -> Option<ReleaseFailure> {
     mdkg_git::read_capped(&release_failure_path(dir, name), 65536)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+pub(crate) fn failure_names(dir: &Path, name: &str, holder: &str) -> bool {
+    read_release_failure(dir, name).is_some_and(|f| f.holder == holder)
+}
+
+/// Records the holder whose lease release should be retried.
+pub(crate) fn note_release_failure(dir: &Path, name: &str, holder: &str, e: &RunError) {
+    let failure = ReleaseFailure {
+        holder: holder.to_string(),
+        code: e.code.to_string(),
+        message: e.message.clone(),
+        at_ms: now_ms(),
+    };
+    if let Err(w) = write_release_failure(dir, name, &failure) {
+        eprintln!("warning: can't record the failed turn lease release: {w}");
+    }
 }
 
 /// Records `failure`, whole. Caller holds [`lock_lease_record`].

@@ -132,7 +132,7 @@ fn write(dir: &Path, path: &str, text: &str) {
 /// A repository with a config and one commit; returns it and that commit.
 fn repo() -> (Scratch, String) {
     let s = scratch();
-    git(&s.0, &["init", "-q", "-b", "main"]);
+    test_git::init(&s.0, "main");
     write(
         &s.0,
         ".mdkg/config.json",
@@ -404,6 +404,7 @@ fn a_shallow_clone_without_the_history_says_to_fetch_more() {
     let url = format!("file://{}", s.0.display());
     git(&clone.0, &["clone", "-q", "--depth", "1", &url, "c"]);
     let c = clone.0.join("c");
+    test_git::set_identity(&c);
     git(&c, &["fetch", "-q", "--depth", "1", "origin", &base]);
     let (_, v) = affected(&c, &["--base", &base]);
     assert_eq!(codes(&v)[0], "base_not_ancestor", "{v}");
@@ -649,6 +650,7 @@ fn a_partial_clone_is_full_without_reading_anything() {
     let url = format!("file://{}", s.0.display());
     git(&clone.0, &["clone", "-q", "--filter=blob:none", &url, "c"]);
     let c = clone.0.join("c");
+    test_git::set_identity(&c);
     let (exit, v) = affected(&c, &["--base", &base]);
     assert_eq!(exit, 0);
     assert_eq!(codes(&v), ["partial_clone"], "{v}");
@@ -699,7 +701,7 @@ fn selected_go(v: &Value) -> Vec<String> {
 /// The config (committed with the base) carries `rules`.
 fn go_repo(rules: &str) -> (Scratch, String) {
     let s = scratch();
-    git(&s.0, &["init", "-q", "-b", "main"]);
+    test_git::init(&s.0, "main");
     write(
         &s.0,
         ".mdkg/config.json",
@@ -935,7 +937,7 @@ fn an_invalid_config_section_is_full() {
 /// A Cargo workspace: cli depends on core, tests dev-depends on cli.
 fn rust_repo() -> (Scratch, String) {
     let s = scratch();
-    git(&s.0, &["init", "-q", "-b", "main"]);
+    test_git::init(&s.0, "main");
     write(
         &s.0,
         ".mdkg/config.json",
@@ -1760,7 +1762,7 @@ fn graph_ref_rules_apply_to_code_without_a_graph_checkout() {
 fn inherited_git_overrides_cannot_redirect_affected_to_another_repository() {
     let (s, base) = repo();
     let other = scratch();
-    git(&other.0, &["init", "-q", "-b", "main"]);
+    test_git::init(&other.0, "main");
     git(&s.0, &["update-ref", "refs/heads/mdkg-graph", &base]);
     git(&s.0, &["config", "mdkg.graph.ref", "refs/heads/mdkg-graph"]);
     git(
@@ -5186,3 +5188,6 @@ fn content_path_rules_fail_closed_when_the_base_is_not_readable() {
     assert_eq!(v["ok"], false, "{v}");
     assert!(v.get("data").is_none(), "{v}");
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

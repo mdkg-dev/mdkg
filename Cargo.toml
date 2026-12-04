@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 # Crates that take `version.workspace = true` (mdkg-session) read it here; a
 # release bump changes it with every crate's own version.
-version = "0.7.5"
+version = "0.7.6"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/mdkg-dev/mdkg"

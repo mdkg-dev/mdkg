@@ -934,9 +934,10 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("mdkg-reload-{}", uuid::Uuid::now_v7()));
             std::fs::create_dir_all(dir.join(".mdkg/agents")).expect("fixture");
             let repo = Self(std::fs::canonicalize(dir).expect("canonical"));
-            let mut init = vec!["init", "-q", "-b", "main"];
-            init.extend(extra);
-            if !git_status(&repo.0, &init).success() {
+            if !crate::test_git::try_init_with(&repo.0, "main", extra)
+                .status
+                .success()
+            {
                 return None;
             }
             std::fs::write(repo.0.join(".mdkg/config.json"), "{}").expect("config");
@@ -998,10 +999,6 @@ mod tests {
     fn git_in(dir: &Path, args: &[&str]) {
         let out = git_command(dir, args).output().expect("git");
         assert!(out.status.success(), "{args:?}: {out:?}");
-    }
-
-    fn git_status(dir: &Path, args: &[&str]) -> std::process::ExitStatus {
-        git_command(dir, args).output().expect("git").status
     }
 
     /// Advance only the read limiter; the filesystem and authority reads remain real.

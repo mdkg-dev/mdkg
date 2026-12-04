@@ -1,6 +1,6 @@
 //! The findings a reviewer's reply lists, as the importer reads them
 //! (FINDINGSIMPORT R1): one per `F<n>` line, with the lines after it up
-//! to the next one as its text. Ported from Omni's single-use verdict
+//! to the next one as its text. Ported from the host's single-use verdict
 //! reader (SUROUNDCLOSE), whose recording path moved here.
 
 use super::TITLE_MAX;

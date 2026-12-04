@@ -947,7 +947,7 @@ mod tests {
                 std::env::temp_dir().join(format!("mdkg-done-race-{}", mdkg_format::Uuid7::now()));
             std::fs::create_dir_all(&dir).expect("tmp");
             let s = Self(std::fs::canonicalize(&dir).expect("canonical"));
-            s.git(&["init", "-q", "-b", "trunk"]);
+            crate::test_git::init(&s.0, "trunk");
             s.git(&["config", "user.name", "Graph Test"]);
             s.git(&["config", "user.email", "graph@example.invalid"]);
             s.git(&["config", "mdkg.mainRef", "trunk"]);

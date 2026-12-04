@@ -97,14 +97,14 @@ impl Default for Options {
 /// The kernel, long-lived in its host and shared by its threads.
 #[derive(Debug)]
 pub struct Kernel {
-    options: Options,
+    lease_ttl_ms: u64,
     host: Arc<Host>,
 }
 
 /// What the kernel reads once about the program that links it, for the
 /// trusted-callers rule (DECISION 3, 2026-11-12): never from the host's
 /// options.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Host {
     /// This program, canonicalized; `None` when it can't be found.
     pub(crate) exe: Option<PathBuf>,
@@ -151,8 +151,17 @@ impl Kernel {
             launcher_ops: options.launcher_ops,
         };
         Self {
-            options,
+            lease_ttl_ms: options.lease_ttl_ms,
             host: Arc::new(host),
+        }
+    }
+
+    /// Open another repository on the same local host, retaining the caller's
+    /// trust policy, clock and hooks across a multi-repository operation.
+    pub(crate) fn related(call: &crate::Call) -> Self {
+        Self {
+            lease_ttl_ms: call.clock().lease_ttl_ms,
+            host: Arc::new(call.host().clone()),
         }
     }
 
@@ -301,7 +310,7 @@ impl Kernel {
             options,
             store_opening,
             skips_unreadable,
-            lease_ttl_ms: self.options.lease_ttl_ms,
+            lease_ttl_ms: self.lease_ttl_ms,
             switch: Arc::new(Switch::new(options)),
             files: OnceLock::new(),
             tip: Mutex::new(None),
@@ -353,7 +362,7 @@ impl Kernel {
             state: Arc::new(FolderState {
                 folder: folder.to_path_buf(),
                 options,
-                lease_ttl_ms: self.options.lease_ttl_ms,
+                lease_ttl_ms: self.lease_ttl_ms,
                 switch: Arc::new(Switch::new(options)),
             }),
             host: Arc::clone(&self.host),
@@ -481,6 +490,11 @@ pub struct OpenOptions {
 }
 
 impl OpenOptions {
+    /// Whether a graph opened with these options is read-only.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// Upgrade an older coordinator store (copying it first) instead of
     /// refusing it with `coord.store_upgrade_needed`: a host's own choice,
     /// [`OpenOptions::upgrade`] with [`Upgrade::Allow`] or
@@ -512,9 +526,9 @@ impl OpenOptions {
     /// Never write the coordinator store, as the CLI's `--read-only`
     /// doesn't, through the same switch, held for this graph's store work
     /// and its calls: the store is opened for queries only, a write is
-    /// refused with `store.read_only`, and a store in WAL mode missing its
-    /// `-wal` or `-shm` is refused with `store.read_would_create`, since
-    /// reading it would create them. Nothing is created or changed: a
+    /// refused with `store.read_only`, and a WAL store with both side
+    /// files absent reports `store.read_idle_wal`. A single missing side
+    /// file gives `store.read_would_create`. A
     /// search reads the derived index as it stands, never syncing it
     /// ([`crate::derived::read_kept`]).
     pub fn read_only(mut self, read_only: bool) -> Self {
@@ -596,7 +610,7 @@ impl Library<'_> {
 
     /// The lease length the host's stores are created with.
     pub(crate) fn lease_ttl_ms(&self) -> u64 {
-        self.kernel.options.lease_ttl_ms
+        self.kernel.lease_ttl_ms
     }
 }
 
@@ -901,7 +915,7 @@ impl GraphState {
         let mode = mode.map_err(|error| {
             if matches!(
                 transport,
-                mdkg_ops::Transport::Mcp | mdkg_ops::Transport::Http
+                mdkg_ops::Transport::Mcp | mdkg_ops::Transport::Http | mdkg_ops::Transport::Remote
             ) {
                 let diagnostic = Diagnostic::error(
                     error.diagnostic.code,
@@ -1369,7 +1383,8 @@ impl GraphState {
 fn needs_a_write(e: &StoreError) -> bool {
     matches!(
         e,
-        StoreError::ReadWouldCreate(_)
+        StoreError::ReadIdleWal
+            | StoreError::ReadWouldCreate(_)
             | StoreError::ReadUpgradeRequired { .. }
             | StoreError::ReadRecoveryRequired(_)
             | StoreError::WritesForbidden
@@ -1460,9 +1475,8 @@ impl GraphState {
 /// every interface reports ([`crate::store::store_error_in`], its hints
 /// naming the graph `root`), except that a writable open names a newer
 /// store and one that needs an upgrade by their own codes (DECISION 6,
-/// 2026-11-12). A read-only open's refusal is the read's own,
-/// `store.read_only` or `store.read_would_create`, a newer store's too
-/// (DECISION 3, 2026-11-14).
+/// 2026-11-12). A read-only open uses the read's own diagnostic, including
+/// for a newer store (DECISION 3, 2026-11-14).
 pub(crate) fn store_error(e: StoreError, root: &Path) -> GraphError {
     let read_only = mdkg_coord_sqlite::store_writes_forbidden();
     if read_only && matches!(e, StoreError::Schema(_)) {

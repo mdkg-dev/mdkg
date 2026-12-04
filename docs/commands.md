@@ -32,10 +32,12 @@ Commands:
   queue      The graph's work queue: items the agent service's rules act on
   events     The graph's event log: wait for the first event for an agent, mailbox or channel after a cursor
   work       Change where work definitions live
-  node       Edit a node's body when the graph lives on the graph ref
+  node       Edit and save node bodies in checkout and graph-ref mode
   config     Inspect configuration layers and their sources
   context    Show, pin and unpin the session context: the rulings and working practices in force
   pack       Build a markdown context pack around a node or a query, in a token budget
+  handover   Publish checkpoints and mail the next orchestrator a dated start pack
+  orient     Read the handover pack, or render current context and work
   refs       List the graph's refs into other graphs and, given a map of graph ids to repositories, check that each names a node there
   validate   Validate the graph
   new        Create a node
@@ -95,7 +97,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -105,11 +107,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -172,7 +174,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -182,11 +184,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -237,7 +239,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -247,11 +249,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -319,7 +321,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -329,11 +331,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -373,7 +375,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -383,11 +385,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -428,7 +430,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -438,11 +440,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -483,7 +485,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -493,11 +495,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -546,7 +548,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -556,11 +558,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -606,7 +608,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -616,11 +618,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -665,7 +667,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -675,11 +677,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -719,7 +721,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -729,11 +731,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -772,7 +774,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -782,11 +784,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -823,7 +825,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -833,11 +835,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -881,7 +883,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -891,11 +893,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -934,7 +936,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -944,11 +946,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -998,7 +1000,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1008,11 +1010,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1057,7 +1059,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1067,11 +1069,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1112,7 +1114,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1122,11 +1124,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1168,7 +1170,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1178,11 +1180,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1230,7 +1232,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1240,11 +1242,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1283,7 +1285,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1293,11 +1295,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1338,7 +1340,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1348,11 +1350,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1394,7 +1396,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1404,11 +1406,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1447,7 +1449,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1457,11 +1459,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1505,7 +1507,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1515,11 +1517,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1573,7 +1575,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1583,11 +1585,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1629,7 +1631,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1639,11 +1641,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1687,7 +1689,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1697,11 +1699,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1751,7 +1753,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1761,11 +1763,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1808,7 +1810,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1818,11 +1820,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1865,7 +1867,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1875,11 +1877,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -1958,7 +1960,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -1968,11 +1970,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2035,7 +2037,10 @@ Options:
 
 
       --harness-session-reason <REASON>
-          Why the harness session was replaced
+          Why the harness session was replaced or cleared
+
+      --clear-harness-session
+          Clear the harness session, with --harness-session-reason; leaving --harness-session out keeps the old one
 
       --cwd <PATH>
 
@@ -2059,7 +2064,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2069,11 +2074,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2122,7 +2127,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2132,11 +2137,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2181,7 +2186,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2191,11 +2196,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2257,7 +2262,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2267,11 +2272,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2314,7 +2319,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2324,11 +2329,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2368,7 +2373,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2378,11 +2383,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2447,7 +2452,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2457,11 +2462,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2528,7 +2533,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2538,11 +2543,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2597,7 +2602,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2607,11 +2612,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2665,7 +2670,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2675,11 +2680,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2718,7 +2723,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2728,11 +2733,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2771,6 +2776,9 @@ Options:
       --agent <NAME>
           Events for this agent: queue items for it or claimed by it, review rounds it reviews or requested, and its mail
 
+      --queue
+          Select only changes to this graph's work queue
+
       --timeout <SECONDS>
           Give up after this many seconds and answer no event (600 by default, and at most)
 
@@ -2787,7 +2795,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2797,11 +2805,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2841,7 +2849,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2851,11 +2859,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2895,7 +2903,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2905,11 +2913,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2929,7 +2937,7 @@ Examples:
 ### `mdkg node`
 
 ```text
-Edit a node's body when the graph lives on the graph ref
+Edit and save node bodies in checkout and graph-ref mode
 
 Usage: mdkg node [OPTIONS] <COMMAND>
 
@@ -2949,7 +2957,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -2959,11 +2967,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -2993,7 +3001,7 @@ Arguments:
 
 Options:
       --dir <FOLDER>
-          The folder to put the copy under
+          The folder to put the copy under. A missing one inside the checkout is made; one anywhere else must exist already
 
       --discard
           Start over from the graph's bytes, replacing an unsaved copy
@@ -3011,7 +3019,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3021,11 +3029,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3075,7 +3083,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3085,11 +3093,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3127,7 +3135,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3137,11 +3145,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3178,7 +3186,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3188,11 +3196,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3232,7 +3240,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3242,11 +3250,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3296,7 +3304,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3306,11 +3314,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3356,7 +3364,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3366,11 +3374,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3395,10 +3403,11 @@ Show, pin and unpin the session context: the rulings and working practices in fo
 Usage: mdkg context [OPTIONS] <COMMAND>
 
 Commands:
-  show   Show the session context: the rulings and working practices in force, as AGENTS.md's session-context block holds them
-  pin    Pin a committed node of this graph into the session context, with exactly one lifetime
-  unpin  Remove a pin from the session context, and rewrite AGENTS.md's block
-  help   Print this message or the help of the given subcommand(s)
+  show    Show the session context: the rulings and working practices in force, as AGENTS.md's session-context block holds them
+  pin     Pin a committed node of this graph into the session context, with exactly one lifetime
+  unpin   Remove a pin from the session context, and rewrite AGENTS.md's block
+  render  Write AGENTS.md's session-context block from the committed pins
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -3411,7 +3420,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3421,11 +3430,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3465,7 +3474,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3475,11 +3484,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3535,7 +3544,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3545,11 +3554,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3596,7 +3605,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3606,11 +3615,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3625,6 +3634,63 @@ Global options:
 Examples:
   mdkg context unpin <id>
   mdkg context unpin <id> --ruling "<their words>"
+```
+
+#### `mdkg context render`
+
+```text
+Write AGENTS.md's session-context block from the committed pins.
+
+Writes only between the `mdkg:context` markers AGENTS.md already has: one dated line per pin in force, Rulings then Working practices, in the pinned order. An expired pin is left out and reported. A pin whose id no longer resolves, a file with no markers or a broken block, or a rewrite that would change text outside the markers is refused, and nothing is written.
+
+Usage: mdkg context render [OPTIONS]
+
+Options:
+      --check
+          Write nothing; exit non-zero when the block isn't the render
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg context render
+  mdkg context render --check
 ```
 
 ### `mdkg pack`
@@ -3676,7 +3742,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3686,11 +3752,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3704,6 +3770,144 @@ Global options:
 
 Examples:
   mdkg pack <id>
+```
+
+### `mdkg handover`
+
+```text
+Publish checkpoints and mail the next orchestrator a dated start pack
+
+Usage: mdkg handover [OPTIONS] --to <TO> --notes <NOTES> <SUMMARY_DIR>
+
+Arguments:
+  <SUMMARY_DIR>
+          Directory of <repo-name>.md summaries and optional next.md
+
+Options:
+      --to <TO>
+          Incoming actor's mailbox in each repository
+
+      --notes <NOTES>
+          Existing directory for the start note and dated packs
+
+      --repo <REPO>
+          Repository to hand over, in order (repeatable). Defaults to --root
+
+      --budget <BUDGET>
+          Maximum estimated tokens per pack (default 20000)
+
+      --request-id <REQUEST_ID>
+          Repeat a previous invocation with the same inputs to resume it
+
+      --dry-run
+          Validate and print the planned handover.
+
+          Preview preserves the schema, leases, mail read marks, queue items, and graph and pack caches. By default, SQLite may create an empty -wal file and a -shm index on an idle WAL store. --read-only creates no files and refuses with store.read_idle_wal if both WAL side files are absent. A live connection holding both files open permits the full preview.
+
+      --roleless
+          Hand over without a role lease, as a coordinator outside turns
+
+      --json
+
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+```
+
+### `mdkg orient`
+
+```text
+Read the handover pack, or render current context and work.
+
+The recipient's saved pack needs no coordinator read. With --live, with --goal, or before the first handover, orient reads current data. The schema, records, and graph and pack caches stay unchanged. By default, SQLite may create an empty -wal file and a -shm index on an idle WAL store.
+
+--read-only creates no files. If a required side file is missing, live coordination sources show as unavailable (store.read_idle_wal). A live connection holding both files open permits the full read.
+
+Usage: mdkg orient [OPTIONS]
+
+Options:
+      --live
+          Render current data instead of reading the recipient's saved snapshot.
+
+          Live reads preserve the schema, leases, mail read marks, queue items, and graph and pack caches. By default, SQLite may create an empty -wal file and a -shm index on an idle WAL store. --read-only creates no files. If both WAL side files are absent, coordination sources show as unavailable (store.read_idle_wal). A live connection holding both files open permits the full caller-visible read.
+
+      --goal <GOAL>
+          Render current data around this goal
+
+      --budget <BUDGET>
+          Maximum estimated tokens when rendering live
+
+      --json
+
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 ### `mdkg refs`
@@ -3733,7 +3937,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3743,11 +3947,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3784,6 +3988,12 @@ Options:
       --changed-only
           Report only on files changed since the branch left main
 
+      --legacy
+          Report historical task files matching the approved baseline as warnings
+
+      --emit-baseline <COMMIT>
+          Print the shrink-only EARS baseline for this full starting commit ID
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -3794,7 +4004,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3804,11 +4014,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3906,7 +4116,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3916,11 +4126,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -3933,7 +4143,7 @@ Global options:
           For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
-  mdkg new task Fix the login timeout --status todo
+  mdkg new task Fix the login timeout
   mdkg new task "Add retries" --parent <goal-id> --priority 2 --json
   mdkg new task "Add retries" --status todo --body-file task.md
 ```
@@ -3975,7 +4185,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -3985,11 +4195,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4033,7 +4243,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4043,11 +4253,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4095,7 +4305,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4105,11 +4315,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4151,7 +4361,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4161,11 +4371,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4208,7 +4418,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4218,11 +4428,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4263,7 +4473,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4273,11 +4483,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4321,7 +4531,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4331,11 +4541,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4377,7 +4587,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4387,11 +4597,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4432,7 +4642,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4442,11 +4652,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4487,7 +4697,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4497,11 +4707,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4545,7 +4755,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4555,11 +4765,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4604,7 +4814,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4614,11 +4824,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4669,7 +4879,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4679,11 +4889,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4735,7 +4945,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4745,11 +4955,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4788,7 +4998,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4798,11 +5008,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4845,7 +5055,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4855,11 +5065,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4903,7 +5113,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4913,11 +5123,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -4957,7 +5167,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -4967,11 +5177,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5025,7 +5235,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5035,11 +5245,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5091,7 +5301,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5101,11 +5311,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5148,7 +5358,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5158,11 +5368,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5207,7 +5417,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5217,11 +5427,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5256,7 +5466,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5266,11 +5476,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5296,7 +5506,7 @@ Usage: mdkg entry [OPTIONS] <COMMAND>
 Commands:
   list       List a node's entries, several nodes' or every node's. Every requirement in a node's body is listed, `unverified` until its first verdict records it (`retired` if the body retires it). An unfiltered list includes the latest recorded completion reason
   show       Show one entry and its history
-  gate       Check the node's gate: what `done` would refuse for (A29)
+  gate       Check the node's gate: what `done` would refuse for
   standing   Read an actor's roles and write classes from the committed graph
   landing    Check the task's landing alone: the merges that brought its reviewed heads in and what no cover holds (condition 2's landing check), writing nothing
   update     Apply op objects, one JSON object per line, from a file or `-`
@@ -5310,7 +5520,7 @@ Commands:
   fix        Mark a finding fixed at a SHA
   verify     Verify a finding's fix at a reviewed SHA
   attest     Attest that a head (`--at`) holds every fix commit of a finding, or of a requirement a review left unmet (`--commits`): with each in a main tip, it settles `fixes_unverified` or `requirements_open`, never verifies the finding or meets the requirement
-  reopen     Reopen a fixed finding (`--at` the reviewed SHA), or a disputed one
+  reopen     Reopen a fixed finding (`--at` the reviewed SHA), a verified one whose fix the latest round's head lacks (by its reviewer, `--at` that head, `--text` why), or a disputed one
   reject     Reject a finding, or a proposed decision, with a reason
   dispute    Dispute a rejected finding
   residual   Accept a failure as residual (a person or a coordinator)
@@ -5335,7 +5545,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5345,11 +5555,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5410,7 +5620,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5420,11 +5630,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5465,7 +5675,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5475,11 +5685,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5495,7 +5705,7 @@ Global options:
 #### `mdkg entry gate`
 
 ```text
-Check the node's gate: what `done` would refuse for (A29)
+Check the node's gate: what `done` would refuse for
 
 Usage: mdkg entry gate [OPTIONS] <NODE>
 
@@ -5520,7 +5730,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5530,11 +5740,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5572,7 +5782,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5582,11 +5792,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5627,7 +5837,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5637,11 +5847,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5682,7 +5892,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5692,11 +5902,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5767,7 +5977,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5777,11 +5987,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5849,7 +6059,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5859,11 +6069,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5907,7 +6117,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5917,11 +6127,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -5968,7 +6178,7 @@ Options:
           With `--for`: the person's words, as they gave them
 
       --override <round_cap>
-          For `decide`: the policy a person's decision overrides once. `round_cap` allows one more code review round on the node
+          For `decide`: the policy a person's decision overrides once. `round_cap` allows one more code review round on the node. Counts only for a person's own decision or with `--for` and `--ruling`
 
       --json
 
@@ -5983,7 +6193,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -5993,11 +6203,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6047,7 +6257,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6057,11 +6267,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6108,7 +6318,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6118,11 +6328,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6172,7 +6382,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6182,11 +6392,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6225,6 +6435,9 @@ Options:
       --supersede
           For `fix` on a reopened finding, by one of its fixers: these commits replace every one declared before (recorded as `supersede`)
 
+      --repoint <SHA>
+          For `fix` on a fixed or verified finding, by one of its fixers or a coordinator: the fix commit `--sha` replaces, which has the same tree (an amend that changed only the commit's identity). It's recorded as `repoint`, with no reopen and no new round
+
       --json
 
 
@@ -6238,7 +6451,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6248,11 +6461,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6296,7 +6509,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6306,11 +6519,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6373,7 +6586,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6383,11 +6596,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6403,7 +6616,7 @@ Global options:
 #### `mdkg entry reopen`
 
 ```text
-Reopen a fixed finding (`--at` the reviewed SHA), or a disputed one
+Reopen a fixed finding (`--at` the reviewed SHA), a verified one whose fix the latest round's head lacks (by its reviewer, `--at` that head, `--text` why), or a disputed one
 
 Usage: mdkg entry reopen [OPTIONS] <NODE> [ENTRY]
 
@@ -6434,7 +6647,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6444,11 +6657,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6492,7 +6705,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6502,11 +6715,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6550,7 +6763,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6560,11 +6773,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6620,7 +6833,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6630,11 +6843,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6678,7 +6891,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6688,11 +6901,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6736,7 +6949,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6746,11 +6959,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6791,7 +7004,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6801,11 +7014,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6846,7 +7059,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6856,11 +7069,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6901,7 +7114,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6911,11 +7124,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -6956,7 +7169,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -6966,11 +7179,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7014,7 +7227,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7024,11 +7237,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7084,7 +7297,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7094,11 +7307,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7133,7 +7346,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7143,11 +7356,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7191,7 +7404,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7201,11 +7414,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7240,7 +7453,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7250,11 +7463,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7295,7 +7508,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7305,11 +7518,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7359,7 +7572,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7369,11 +7582,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7416,6 +7629,9 @@ Options:
       --agent <NAME>
           Events for this agent: queue items for it or claimed by it, review rounds it reviews or requested, and its mail
 
+      --queue
+          Select only changes to this graph's work queue
+
       --watch <NAME>
           Keep this watch's position in the store under this name, for your actor and this selection: each event counts as handled once the next is written, and a watch opened again with the same name resumes after the last one handled, with the events that came while it was down. With --after, keeps that position first
 
@@ -7435,7 +7651,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7445,11 +7661,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7552,7 +7768,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7562,11 +7778,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7637,7 +7853,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7647,11 +7863,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7700,7 +7916,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7710,11 +7926,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7758,7 +7974,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7768,11 +7984,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7818,7 +8034,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7828,11 +8044,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7880,7 +8096,19 @@ Options:
           [default: 600]
 
       --watch <NAME>
-          Keep this watch's position in the store under this name, so a watch armed again resumes where it was and gets the mail that arrived while it was down. With --after, keeps that position first (how far you got: the `cursor` of the page you handled); without, resumes after the position kept last, or from your first unacked message. A named watch reads one mailbox: yours, or the one --mailbox names (watch a role you hold with `--mailbox role:<name>`)
+          Keep this watch's position in the store under this name, so a watch armed again resumes where it was and gets the mail that arrived while it was down. With --after, keeps that position first (how far you got: the `cursor` of the page you handled); without, resumes after the position kept last, or from your first unacked message. A named watch reads one mailbox: yours, or the one --mailbox names (watch a role you hold with `--mailbox role:<name>`). Between its arms the watch stays with the process that ran them while it runs (a server's, when the command is served), until --done
+
+      --done
+          With --watch: complete the watch instead of waiting, releasing the lease this process (or the server serving it) keeps between arms, so the next waiter takes it at once
+
+      --thread <CONTEXT>
+          Only mail in this conversation (a `contextId`)
+
+      --reply-to <MESSAGE_ID>
+          Only replies to this message id
+
+      --signal <NAME>
+          Only typed signals of this name (a `note` whose `data` part has this `name`, a whole-number `version` and a `payload`)
 
       --no-mark
           List without counting as shown (see `inbox --no-mark`)
@@ -7898,7 +8126,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7908,11 +8136,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -7928,6 +8156,7 @@ Examples:
   mdkg msg wait --timeout 300
   mdkg msg wait --after 42 --json
   mdkg msg wait --watch mail --after 42 --json
+  mdkg msg wait --watch mail --done --json
 ```
 
 #### `mdkg msg ack`
@@ -7958,6 +8187,12 @@ Options:
 
           Keep credentials out of it: it is metadata and stays after the body is purged. An empty or blank one records none.
 
+      --attempt <TOKEN>
+          The `attempt` a named watch's wait delivered the message under (one id only): refused `msg.watch_fenced` unless that attempt delivered it
+
+      --disposition <handled|failed>
+          `handled` (the default) acks; `failed` reports handling failed in --attempt instead, and parks the delivery outside later waits at `coordination.messages.park_after_failures` failures (default 3)
+
       --json
           Print JSON
 
@@ -7971,7 +8206,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -7981,11 +8216,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8048,7 +8283,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8058,11 +8293,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8124,7 +8359,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8134,11 +8369,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8201,7 +8436,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8211,11 +8446,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8278,7 +8513,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8288,11 +8523,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8359,7 +8594,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8369,11 +8604,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8415,7 +8650,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8425,11 +8660,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8470,7 +8705,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8480,11 +8715,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8531,7 +8766,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8541,11 +8776,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8583,7 +8818,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8593,11 +8828,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8642,7 +8877,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8652,11 +8887,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8700,7 +8935,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8710,11 +8945,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8758,7 +8993,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8768,11 +9003,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8812,7 +9047,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8822,11 +9057,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8877,7 +9112,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -8887,11 +9122,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -8994,7 +9229,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9004,11 +9239,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9107,7 +9342,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9117,11 +9352,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9159,7 +9394,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9169,11 +9404,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9247,7 +9482,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9257,11 +9492,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9304,7 +9539,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9314,11 +9549,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9372,7 +9607,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9382,11 +9617,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9441,7 +9676,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9451,11 +9686,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9507,7 +9742,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9517,11 +9752,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9572,7 +9807,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9582,11 +9817,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9629,7 +9864,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9639,11 +9874,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9682,7 +9917,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9692,11 +9927,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9738,7 +9973,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9748,11 +9983,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9802,7 +10037,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9812,11 +10047,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9855,7 +10090,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9865,11 +10100,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9907,7 +10142,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9917,11 +10152,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -9965,7 +10200,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -9975,11 +10210,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10032,7 +10267,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10042,11 +10277,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10087,7 +10322,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10097,11 +10332,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10142,7 +10377,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10152,11 +10387,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10197,7 +10432,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10207,11 +10442,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10252,7 +10487,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10262,11 +10497,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10327,6 +10562,9 @@ Options:
       --checkout-mode
           Go back to checkout mode (0.7.0's layout) in this build: unsets mdkg.graph.ref and keeps the graph ref
 
+      --mcp-actor <ACTOR>
+          The actor the MCP servers it registers start as: install sets MDKG_ACTOR to it in each mcp:* entry's environment, keeping the entry's other variables. Everyone who starts a server from a committed config acts as this name
+
       --json
           Print JSON
 
@@ -10340,7 +10578,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10350,11 +10588,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10383,6 +10621,8 @@ List or restore copies of the coordinator store
 Usage: mdkg store [OPTIONS] <COMMAND>
 
 Commands:
+  snapshot   Capture a standalone coordinator snapshot into a new local file
+  verify     Verify the integrity and recorded log head of a closed snapshot
   snapshots  List the copies of the coordinator store taken before upgrades and restores
   restore    Put a store copy back
   help       Print this message or the help of the given subcommand(s)
@@ -10398,7 +10638,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10408,11 +10648,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10426,6 +10666,110 @@ Global options:
 
 Examples:
   mdkg store snapshots
+```
+
+#### `mdkg store snapshot`
+
+```text
+Capture a standalone coordinator snapshot into a new local file
+
+Usage: mdkg store snapshot [OPTIONS] <DESTINATION>
+
+Arguments:
+  <DESTINATION>
+
+
+Options:
+      --json
+
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+```
+
+#### `mdkg store verify`
+
+```text
+Verify the integrity and recorded log head of a closed snapshot
+
+Usage: mdkg store verify [OPTIONS] <SNAPSHOT>
+
+Arguments:
+  <SNAPSHOT>
+
+
+Options:
+      --json
+
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 ```
 
 #### `mdkg store snapshots`
@@ -10449,7 +10793,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10459,11 +10803,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10507,7 +10851,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10517,11 +10861,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10563,7 +10907,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10573,11 +10917,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10625,7 +10969,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10635,11 +10979,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10686,7 +11030,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10696,11 +11040,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10722,7 +11066,7 @@ Examples:
 ```text
 Check the repository's architecture rules against its baselines.
 
-guard.toml at the repository root names the checks and the folder of their baselines: spawn-allowlist, one-spawner, timer-allowlist, cli-op-modules, not-moved, process-table, git-spawn-budgets, layers, file-size, clippy-lints, negative-kill, test-hygiene, interim, clippy-expect and deny-exceptions. Exit codes: 0 no violations; 2 a violation (guard.violation); 3 no guard.toml (guard.config_missing); 1 invalid configuration or input; 4 the sources can't be read.
+guard.toml at the repository root names the checks and the folder of their baselines: spawn-allowlist, one-spawner, timer-allowlist, cli-op-modules, not-moved, process-table, git-spawn-budgets, layers, file-size, script-files, clippy-lints, negative-kill, test-hygiene, interim, clippy-expect and deny-exceptions. Exit codes: 0 no violations; 2 a violation (guard.violation); 3 no guard.toml (guard.config_missing); 1 invalid configuration or input; 4 the sources can't be read.
 
 Usage: mdkg guard [OPTIONS]
 
@@ -10734,7 +11078,7 @@ Options:
           Current workspace JSON from cargo metadata --no-deps --format-version 1. Without this file, only the layer policy is checked
 
       --base <REF>
-          Reject baseline growth since REF unless the branch's own commits (those neither REF nor the main ref reaches) have a DECISION: line naming its kind: owner, expiry, split or count. Growth main already has isn't the branch's. Use the branch's cut point or the main it last merged: over a range crossing other tasks' landings, approvals apply across the range
+          Reject baseline growth since REF unless the branch's own commits (those neither REF nor the main ref reaches) have a DECISION: line naming its kind: owner, expiry, split, count or script-files. Growth main already has isn't the branch's. Use the branch's cut point or the main it last merged: over a range crossing other tasks' landings, approvals apply across the range
 
       --clippy <FILE>
           Output of cargo clippy --workspace --all-targets --message-format=json for clippy-lints, run with -W for each lint it lists, whose counts it reports. Without this file, only that check's baseline is read
@@ -10752,7 +11096,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10762,11 +11106,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10833,7 +11177,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10843,11 +11187,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10886,7 +11230,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10896,11 +11240,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -10955,7 +11299,7 @@ Options:
           Start a new graph even though a fetched ref (any `refs/remotes/...` whose tip has a committed `.mdkg/config.json`) may hold this repository's graph, or git couldn't check. Without it, init refuses; for a graph it found, it names both ways to get it: merge the team's default branch (checkout mode) or `install` (ref mode)
 
       --setup <SETUP>
-          Start the graph straight on the graph ref (refs/heads/mdkg-graph) in this setup, as `install --setup` names them: `personal` (the graph syncs with origin), `professional` (with --graph-remote) or `local` (no remote). No branch gets a commit and the checkout is unchanged; nothing is pushed. Refused, before anything is written, when the clone already has a graph: at the checkout's root (`install --setup` moves it), staged but missing, nested below the root, in any other worktree of the clone, on the graph ref, or `mdkg.graph.ref` set already; and when a fetched branch sits at the setup's own graph destination
+          Start the graph straight on the graph ref (refs/heads/mdkg-sync) in this setup, as `install --setup` names them: `personal` (the graph syncs with origin), `professional` (with --graph-remote) or `local` (no remote). No branch gets a commit and the checkout is unchanged; nothing is pushed. Refused, before anything is written, when the clone already has a graph: at the checkout's root (`install --setup` moves it), staged but missing, nested below the root, in any other worktree of the clone, on the graph ref, or `mdkg.graph.ref` set already; and when a fetched branch sits at the setup's own graph destination
 
           Possible values:
           - personal:     `graph.remote = origin`: the graph syncs with the code's own remote
@@ -10978,7 +11322,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -10988,11 +11332,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11044,7 +11388,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11054,11 +11398,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11101,7 +11445,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11111,11 +11455,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11161,7 +11505,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11171,11 +11515,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11220,7 +11564,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11230,11 +11574,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11276,7 +11620,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11286,11 +11630,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11335,7 +11679,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11345,11 +11689,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11390,7 +11734,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11400,11 +11744,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11448,7 +11792,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11458,11 +11802,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11515,7 +11859,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11525,11 +11869,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11574,7 +11918,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11584,11 +11928,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11630,7 +11974,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11640,11 +11984,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11687,7 +12031,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11697,11 +12041,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11745,7 +12089,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11755,11 +12099,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11806,7 +12150,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11816,11 +12160,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11841,13 +12185,17 @@ Examples:
 ### `mdkg schema`
 
 ```text
-Print the JSON Schema of a command's output
+Print the JSON Schema of a command's output.
+
+Run mdkg schema without a name to list schema IDs such as mdkg.msg.send.v1. To print one schema, supply the command name, joining subcommands with dots (msg.send for msg send).
+
+The listed room.* schemas belong to the deprecated room alias. Use channel and its channel.* schemas instead.
 
 Usage: mdkg schema [OPTIONS] [COMMAND]
 
 Arguments:
   [COMMAND]
-          Command name (default: list them)
+          Command name in dotted form for subcommands (default: list schema IDs)
 
 Options:
       --out <OUT>
@@ -11863,7 +12211,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11873,11 +12221,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11890,8 +12238,8 @@ Global options:
           For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
 
 Examples:
-  mdkg schema
-  mdkg schema next
+  mdkg schema msg.send
+  mdkg schema agents.status
 ```
 
 ### `mdkg serve`
@@ -11915,6 +12263,9 @@ Options:
       --json
           Print the start as one JSON envelope
 
+      --peer <NAME>
+          Restrict stdio to this enrolled peer
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -11925,7 +12276,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11935,11 +12286,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -11973,7 +12324,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -11983,11 +12334,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -12009,12 +12360,10 @@ Usage: mdkg machine [OPTIONS] [COMMAND]
 
 Commands:
   show  This machine's harnesses: whether each is installed, its version, whether it is signed in (true, false, or null when that can't be told), and the command that signs it in
+  join  Route this checkout to its graph's store on the machine that owns it: every command and MCP tool then runs there, over the transport, and this checkout's own store is never opened
   help  Print this message or the help of the given subcommand(s)
 
 Options:
-      --json
-          Print JSON
-
   -h, --help
           Print help (see a summary with '-h')
 
@@ -12025,7 +12374,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -12035,11 +12384,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -12075,7 +12424,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -12085,11 +12434,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -12104,6 +12453,78 @@ Global options:
 Examples:
   mdkg machine show
   mdkg machine show --json
+```
+
+#### `mdkg machine join`
+
+```text
+Route this checkout to its graph's store on the machine that owns it: every command and MCP tool then runs there, over the transport, and this checkout's own store is never opened.
+
+Runs `status` over the transport, which the far side answers only for GRAPH_ID; then writes `machine.id` and `reach.<GRAPH_ID>` to the machine-local config (<git common dir>/mdkg/config.local.json) only. A failed check writes nothing.
+
+Usage: mdkg machine join [OPTIONS] --machine <ID> --host <ID> --host-root <PATH> --transport <ARGV>... <GRAPH_ID>
+
+Arguments:
+  <GRAPH_ID>
+          The graph's id, as its `.mdkg/config.json` names it
+
+Options:
+      --machine <ID>
+          This machine's name (`machine.id`)
+
+      --host <ID>
+          The machine that owns the graph's store
+
+      --host-root <PATH>
+          The graph's root on that machine: the far side's `--root`
+
+      --peer <NAME>
+          Enrolled hub peer. Place before --transport
+
+      --transport <ARGV>...
+          The program and arguments that reach that machine's mdkg (the far mdkg's absolute path last); `--root <PATH> serve --stdio` follows them. Everything after it is the transport
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg machine join 01a14e1c-d1d0-7736-ad27-52784b651f79 --machine mac --host desktop --host-root /srv/repo/.worktrees/graph --transport ssh desktop /usr/local/bin/mdkg
 ```
 
 ### `mdkg git-serve`
@@ -12128,7 +12549,7 @@ Global options:
       --as <ACTOR>
           Act as this actor in coordination commands.
 
-          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. With no named actor, `mdkg mcp` uses launcher worktree identity and has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
 
       --allow-store-upgrade
           Let this command upgrade a managed coordinator store.
@@ -12138,11 +12559,11 @@ Global options:
       --read-only
           Never write the coordinator store.
 
-          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `main contains`, `main receipt`, `main wave --dry-run`, and `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait` and `msg thread`. Other commands are refused with `store.read_only` (exit 1).
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
 
           Status observations, graph index updates and mail read marks are skipped.
 
-          A coordinator read that would need to create SQLite's `-wal` or `-shm` files can fail with `store.read_would_create` (exit 1). This can happen with `status`, `goal next` and mail reads on a quiet repo. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
 
       --traceparent <TRACEPARENT>
           Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
@@ -12246,3 +12667,4 @@ signal number. `events wait` exits 0 on timeout and returns
 | 5 | A conflict or refusal based on current state, such as a lease someone else holds, a claim blocked by task template placeholders, or `migrate --dry-run` on an already migrated graph. Read the diagnostic before retrying. |
 | 6 | `msg wait` or `agents stop --wait` ran out of time |
 | 7 | A handle names several nodes; the diagnostic lists them |
+| 69 | The graph's store is on another machine (a reach entry in the machine-local config), and its transport couldn't be started or exited without an answer. Nothing ran locally. |

@@ -2,7 +2,7 @@
 
 mdkg is one Rust binary, `mdkg`. Install it with any of these:
 
-| | |
+| Method | Install command |
 |---|---|
 | Homebrew | `brew install mdkg-dev/tap/mdkg` |
 | npm | `npm install --global mdkg` |
@@ -24,19 +24,21 @@ There are prebuilt binaries for macOS (Apple silicon and Intel) and Linux
 checksums in `sha256.sum`. Windows isn't supported yet; use WSL. mdkg
 requires Git 2.41 or later.
 
+The Linux GNU release archives target glibc 2.35 or later (Ubuntu 22.04).
+
 `mdkg doctor`, run in a repository, checks the binary, `PATH`, Git, the
-graph, the code base, the config and the store. If `mdkg --version`
+graph, the config and the store. In graph-ref mode it also checks the
+configured code base. If `mdkg --version`
 prints a 0.6 version, the old TypeScript CLI comes first on `PATH`: see
 [migrating from 0.6](migrating-from-0.6.md#before-you-start).
 
 ## FIDO2 security keys on Linux
 
-The Linux PyPI wheels leave out FIDO2 security keys, so they bundle no
-system libraries; their `mdkg --version` says so. The musl builds have no
-FIDO2 either. Person keys aren't usable from the CLI yet in this release
-(`mdkg person` is still to come), so nothing needs FIDO2 today; once they
-are, use a gnu release archive, the shell installer, Homebrew or
-`cargo install mdkg` on Linux for a FIDO2 person key.
+Linux GNU release archives and default Cargo builds on glibc include FIDO2
+support. The shell installer, npm and Homebrew provide FIDO2 when they
+install a GNU build. All Linux PyPI wheels and musl builds omit FIDO2.
+`mdkg --version` reports when FIDO2 is unavailable. The `mdkg person`
+commands are planned for a later release.
 
 ### Building from source on Linux
 

@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use mdkg_coord::Status;
 use mdkg_coord_sqlite::Store;
@@ -15,12 +16,13 @@ use mdkg_format::Code;
 
 use crate::GraphError;
 use crate::hook::builtins::{
-    AuditFingerprint, AuditRefusal, Changes, Finished, Holds, Lease, MailSource, Reminded,
+    AuditFingerprint, AuditRefusal, Changes, Finished, Holds, Lease, MailSource, Reached, Reminded,
     TurnClaim, TurnClaims,
 };
 use crate::hook::mail::Mail;
 use crate::leases::inputs::Inputs;
 use crate::leases::repo::{Repo, normalize};
+use serde_json::Value;
 
 pub use mdkg_git::Budget;
 
@@ -129,6 +131,7 @@ impl MailSource for Live<'_> {
             all: false,
             limit: None,
             now_ms: now,
+            ..InboxQuery::default()
         };
         let inbox = store.inbox(&q).map_err(|e| e.to_string())?;
         Ok(inbox
@@ -191,6 +194,7 @@ impl MailSource for Rung<'_> {
             all: false,
             limit: None,
             now_ms: now,
+            ..InboxQuery::default()
         };
         let selection = LookQuery {
             actor: &self.live.actor,
@@ -614,6 +618,194 @@ impl Live<'_> {
     }
 }
 
+/// A routed checkout's hook reads (REACHHOOKS): asked of the machine that
+/// owns its graph's store over the checkout's reach transport
+/// ([`crate::reach::Link`], the one `Transport` spawn site), as the actor
+/// and read-only, so the owner neither creates nor changes its store for
+/// them (review 1 F2). The hook has one budget, the rule's timeout, from
+/// when it began: each call gets what's left of it (F3). One link serves
+/// every call of the hook, and once a call has lost it (no answer in time,
+/// a transport that exited or couldn't start), every later call fails at
+/// once, starting nothing. A reach that can't be used fails every read, so
+/// no hook reads the store behind a broken route.
+pub struct Reaching<'a> {
+    live: &'a Live<'a>,
+    route: Result<crate::reach::Route, String>,
+    link: RefCell<Option<crate::reach::Link>>,
+    /// Why the owner was lost, once it was.
+    lost: RefCell<Option<String>>,
+    /// When the hook began, which its one budget counts from.
+    began: Instant,
+}
+
+impl std::fmt::Debug for Reaching<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reaching")
+            .field("route", &self.route)
+            .field("lost", &self.lost)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> Reaching<'a> {
+    /// The checkout of the graph at `root`, as `live` reads it, when it's
+    /// routed: a route ([`crate::reach::route`]), or a reach config that
+    /// can't be used. `None` when its store is here.
+    pub fn of(live: &'a Live<'a>, root: &Path) -> Option<Self> {
+        let route = match crate::reach::route(root) {
+            Ok(None) => return None,
+            Ok(Some(route)) => Ok(route),
+            Err(e) => Err(e.diagnostic.message),
+        };
+        Some(Self {
+            live,
+            route,
+            link: RefCell::new(None),
+            lost: RefCell::new(None),
+            began: Instant::now(),
+        })
+    }
+
+    /// `op` with `body` on the owner, read-only, answered within what's
+    /// left of the hook's `budget`: its data, or why there's none (a
+    /// refusal, a link that didn't start or was lost, the budget spent, an
+    /// answer not in time).
+    fn call(&self, op: &str, body: Value, budget: Duration) -> Result<Value, String> {
+        data(self.answer(op, body, budget)?)
+    }
+
+    /// [`Reaching::call`]'s report from the owner, refusals included; an
+    /// `Err` when there's no answer, which loses the owner.
+    fn answer(&self, op: &str, body: Value, budget: Duration) -> Result<crate::Report, String> {
+        let route = self.route.as_ref().map_err(Clone::clone)?;
+        if let Some(why) = self.lost.borrow().as_ref() {
+            return Err(why.clone());
+        }
+        let left = budget.saturating_sub(self.began.elapsed());
+        if left.is_zero() {
+            return Err(self.lose("the hook's timeout was spent".into()));
+        }
+        let spec = crate::registry::find(op).ok_or_else(|| format!("this build has no {op}"))?;
+        let mut link = self.link.borrow_mut();
+        let link = match &mut *link {
+            Some(link) => link,
+            None => match crate::reach::Link::open(route) {
+                Ok(opened) => link.insert(opened),
+                Err(e) => return Err(self.lose(e.diagnostic.message)),
+            },
+        };
+        let how = crate::reach::Calling {
+            actor: Some(&self.live.actor),
+            read_only: true,
+            interface: crate::reach::Interface::Cli,
+        };
+        let report = link.call_within(spec, body, &how, left);
+        if report.failure.is_some() && !link.alive() {
+            let why = report
+                .diagnostics
+                .first()
+                .map_or_else(|| "no answer".to_owned(), |d| d.message.clone());
+            return Err(self.lose(why));
+        }
+        Ok(report)
+    }
+
+    /// Records the owner as lost, for every later call: `why`.
+    fn lose(&self, why: String) -> String {
+        *self.lost.borrow_mut() = Some(why.clone());
+        why
+    }
+
+    /// Whether the owner says the actor holds a lease covering `scope` on
+    /// the branch the worktree at `at` has checked out, as a local check
+    /// asks it (review 1 F1); detached when it has none.
+    fn held(&self, scope: &str, at: &Path, budget: Duration) -> Result<Lease, String> {
+        let body = match crate::leases::engine::checked_out_branch(at) {
+            Some(branch) => serde_json::json!({"scope": scope, "branch": branch}),
+            None => serde_json::json!({"scope": scope, "detached": true}),
+        };
+        let data = self.call("lease.holds", body, budget)?;
+        match data.get("holds").and_then(Value::as_bool) {
+            Some(true) => Ok(Lease::Held),
+            Some(false) => Ok(Lease::Unheld(scope.to_owned())),
+            None => Err("the owner's answer names no lease".into()),
+        }
+    }
+}
+
+impl Reached for Reaching<'_> {
+    /// As [`Live`]'s: `msg inbox` on the owner, marking nothing shown.
+    /// A note's `own_reply` isn't asked for: the notice doesn't read it.
+    /// An owner with no store yet has no mail (review 2 F2). The read-only
+    /// refusal also covers stores that need an upgrade or crash recovery,
+    /// so check the exact missing-store diagnostic.
+    fn unread(&self, budget: Duration) -> Result<Vec<Mail>, String> {
+        let report = self.answer("msg.inbox", serde_json::json!({"no_mark": true}), budget)?;
+        let no_store = report.failure.is_some()
+            && report.diagnostics.first().is_some_and(|d| {
+                d.code == Code::StoreReadOnly && d.message == crate::mail::reads::NO_STORE_READ_ONLY
+            });
+        if no_store {
+            return Ok(Vec::new());
+        }
+        let data = data(report)?;
+        let inbox: crate::mail::InboxData =
+            serde_json::from_value(data).map_err(|e| format!("the owner's inbox: {e}"))?;
+        Ok(inbox
+            .messages
+            .into_iter()
+            .map(|m| Mail {
+                seq: m.seq,
+                kind: m.kind,
+                sender: m.sender,
+                room: m.channel.or(m.room),
+                own_reply: false,
+            })
+            .collect())
+    }
+
+    /// Placed here as [`Live`]'s is, since the path is this checkout's;
+    /// then `holds` on the owner for its scope, on the branch of the
+    /// worktree holding it.
+    fn lease(&self, path: &str, budget: Duration) -> Result<Lease, String> {
+        let open = |root: &Path| self.live.host.open(root);
+        match place(&open, &self.live.root, self.live.cwd.as_deref(), path)
+            .map_err(|e| e.diagnostic.message)?
+        {
+            Placed::GitAdmin => Ok(Lease::GitAdmin),
+            Placed::External => Ok(Lease::External),
+            Placed::Scope { root, scope } => self.held(&scope, &root, budget),
+        }
+    }
+}
+
+/// An owner's report as its data, or why it has none.
+fn data(report: crate::Report) -> Result<Value, String> {
+    match (report.failure, report.data) {
+        (None, Some(data)) => Ok(data),
+        _ => Err(report
+            .diagnostics
+            .first()
+            .map_or_else(|| "no answer".to_owned(), |d| d.message.clone())),
+    }
+}
+
+/// [`Entries`] on a routed checkout: each entry's lease asked of the
+/// owner by the path git reports, on the branch of the worktree `at` (a
+/// git hook's), all within the hook's one budget.
+#[derive(Debug)]
+pub struct ReachedEntries<'a> {
+    pub reaching: &'a Reaching<'a>,
+    pub at: &'a Path,
+    pub budget: Duration,
+}
+
+impl Holds for ReachedEntries<'_> {
+    fn lease(&self, path: &str) -> Result<Lease, String> {
+        self.reaching.held(path, self.at, self.budget)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,11 +856,12 @@ mod tests {
         write(&top.join("src/lib.rs"), "// lib\n");
         write(&top.join("README.md"), "hi\n");
         let store = dir.join("store").to_string_lossy().into_owned();
-        let mut init = vec!["init", "-q", "-b", "main"];
-        if separate {
-            init.extend(["--separate-git-dir", &store]);
-        }
-        git(&top, &init);
+        let options: &[&str] = if separate {
+            &["--separate-git-dir", &store]
+        } else {
+            &[]
+        };
+        crate::test_git::init_with(&top, "main", options);
         git(&top, &["add", "-A"]);
         git(&top, &["commit", "-qm", "init"]);
         Scratch { dir, top }

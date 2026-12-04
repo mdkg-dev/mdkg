@@ -158,6 +158,64 @@ pub trait HookHost {
     /// A built-in rule the host runs itself (`git.protect`, `secret.scan`):
     /// its verdict, when it has one.
     fn hosted(&self, rule: &Rule, name: &str, e: &HookEvent) -> Option<Said>;
+    /// Where the store's owner answers, when the session's checkout reaches
+    /// its graph's store on another machine (REACH1 R8, REACHHOOKS): the
+    /// mail notice and the edit guard ask it; the other rules that read
+    /// the store say `remote.hook_unsupported` and allow, reading nothing.
+    fn routed(&self) -> Option<&dyn Reached> {
+        None
+    }
+}
+
+/// A routed checkout's reads, from the machine that owns its graph's
+/// store, read-only, all within the one `budget` the hook began with (its
+/// rule's timeout), whatever number of calls it makes: an answer that
+/// doesn't come in time is an `Err`, never "no mail" or "held", and once a
+/// call has lost the owner, every later one fails at once.
+pub trait Reached {
+    /// The actor's unacked mail, oldest first, as the owner lists it.
+    fn unread(&self, budget: Duration) -> Result<Vec<Mail>, String>;
+    /// The actor's lease on a path an edit writes: placed in this
+    /// checkout, then asked of the owner by its scope.
+    fn lease(&self, path: &str, budget: Duration) -> Result<Lease, String>;
+}
+
+/// A routed checkout's reads within a rule's own timeout, as the rules
+/// read them.
+struct By<'a>(&'a dyn Reached, Duration);
+
+impl MailSource for By<'_> {
+    fn unread(&self) -> Result<Vec<Mail>, String> {
+        self.0.unread(self.1)
+    }
+}
+
+impl Holds for By<'_> {
+    fn lease(&self, path: &str) -> Result<Lease, String> {
+        self.0.lease(path, self.1)
+    }
+}
+
+/// What a store-reading rule says on a routed checkout ([`HookHost::routed`]).
+pub(crate) const ROUTED_NOTICE: &str = "remote.hook_unsupported: this checkout reaches its graph's \
+     store on another machine, so mdkg's stop and idle mail checks, its turn-end lease checks, \
+     task.fresh and lease.committed don't run here; check mail and leases with `msg inbox` and \
+     `holds`";
+
+/// The mail notice on a routed checkout that couldn't read the owner's inbox.
+fn mail_unavailable(diagnostic: &str) -> String {
+    // Identify the owner's store refusals by their fixed prefixes. The
+    // diagnostic itself can contain machine-local details.
+    let reason = if diagnostic.starts_with("the coordinator store needs an upgrade from ") {
+        "the coordinator store needs an upgrade"
+    } else if diagnostic
+        .starts_with("coordinator store needs SQLite journal recovery before this read:")
+    {
+        "the coordinator store needs crash recovery"
+    } else {
+        "the owner's inbox couldn't be read"
+    };
+    format!("Your mdkg mail is unavailable ({reason}). Check it with `{BIN} msg inbox`.")
 }
 
 /// The default rules that apply to `e`, run in order on `host`'s reads as
@@ -170,6 +228,7 @@ pub fn decide(e: &HookEvent, host: &dyn HookHost) -> Decision {
 pub fn evaluate(rules: &[Rule], e: &HookEvent, host: &dyn HookHost) -> Decision {
     let git = e.tool.as_ref().and_then(|t| t.git.as_ref());
     let mut said = Vec::new();
+    let mut noticed = false;
     for rule in rules {
         if !rules::applies(rule, e, git) {
             continue;
@@ -177,7 +236,27 @@ pub fn evaluate(rules: &[Rule], e: &HookEvent, host: &dyn HookHost) -> Decision 
         let Some(name) = rule.uses.strip_prefix("builtin:") else {
             continue;
         };
-        if let Some((verdict, text, code)) = builtin(rule, name, e, host) {
+        let got = match host.routed() {
+            // On a routed checkout the mail notice and the edit guard ask
+            // the store's owner, within the rule's own timeout; another
+            // rule that reads the store reads nothing: one notice for them
+            // all, and the hook allows. The git rules, which read only
+            // this checkout, still run.
+            Some(reached) if !matches!(name, "git.protect" | "secret.scan") => match name {
+                "mail.notice" | "lease.edit" => {
+                    let within = Duration::from_secs(rule.timeout);
+                    routed(name, e, host, &By(reached, within))
+                }
+                _ if !std::mem::replace(&mut noticed, true) => Some((
+                    Verdict::Context,
+                    ROUTED_NOTICE.to_owned(),
+                    mdkg_format::Code::RemoteHookUnsupported.as_str(),
+                )),
+                _ => None,
+            },
+            _ => builtin(rule, name, e, host),
+        };
+        if let Some((verdict, text, code)) = got {
             said.push(rules::Said {
                 rule: rule.id.clone(),
                 verdict: rules::moded(rule, verdict),
@@ -213,6 +292,27 @@ fn builtin(rule: &Rule, name: &str, e: &HookEvent, host: &dyn HookHost) -> Optio
     }
 }
 
+/// The mail notice and the edit guard on a routed checkout (REACHHOOKS),
+/// on the owner's answers within the rule's timeout: mail it can't list
+/// is said to be unavailable, and an edit whose lease it can't establish
+/// is refused.
+fn routed(name: &str, e: &HookEvent, host: &dyn HookHost, by: &By<'_>) -> Option<Said> {
+    use Verdict as V;
+    match name {
+        "mail.notice" if !host.launcher_turn() => match by.unread() {
+            Ok(unread) => told(e, &unread, host.reminded())
+                .map(|line| (V::Context, line, "hook.mail_notice.context")),
+            Err(why) => Some((
+                V::Context,
+                mail_unavailable(&why),
+                mdkg_format::Code::RemoteUnreachable.as_str(),
+            )),
+        },
+        "lease.edit" => edit(e, by).map(|why| (V::Deny, why, "hook.lease_edit.denied")),
+        _ => None,
+    }
+}
+
 /// The session `e` names, or none.
 fn session(e: &HookEvent) -> &str {
     e.session.as_deref().unwrap_or("")
@@ -226,8 +326,12 @@ fn paths(e: &HookEvent) -> &[String] {
 /// `mail.notice`: the mail line, as context; the session is then told
 /// through the newest message listed.
 pub fn start(e: &HookEvent, mail: &dyn MailSource, reminded: &dyn Reminded) -> Option<String> {
-    let unread = mail.unread().ok()?;
-    let line = mail_line(&unread)?;
+    told(e, &mail.unread().ok()?, reminded)
+}
+
+/// [`start`]'s line for mail already read, once the session is told.
+fn told(e: &HookEvent, unread: &[Mail], reminded: &dyn Reminded) -> Option<String> {
+    let line = mail_line(unread)?;
     let newest = unread.iter().map(|m| m.seq).max().unwrap_or(0);
     reminded.confirm(session(e), newest).ok()?;
     Some(line)

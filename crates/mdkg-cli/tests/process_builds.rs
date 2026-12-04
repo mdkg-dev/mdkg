@@ -19,13 +19,13 @@ const BIN: &str = env!("CARGO_BIN_EXE_mdkg");
 const STARTUP: Duration = Duration::from_secs(30);
 
 struct Fixture {
-    top: PathBuf,
+    top: common::temp::Root,
     graph: PathBuf,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.top).ok();
+        self.top.cleanup();
     }
 }
 
@@ -74,7 +74,7 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 fn fixture() -> Fixture {
-    let top = std::env::temp_dir().join(format!("mdkg-process-builds-{}", uuid::Uuid::now_v7()));
+    let top = common::temp::dir("mdkg-process-builds");
     let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
     copy_tree(&conformance.join("base"), &top);
     copy_tree(&conformance.join("cases/g01-valid-basic"), &top);
@@ -84,10 +84,10 @@ fn fixture() -> Fixture {
         "/.worktrees/\n*.environ\n*.args\n*.prompt\n",
     )
     .expect("ignore");
-    git(&top, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&top, "main");
     git(&top, &["add", "."]);
     git(&top, &["commit", "-q", "-m", "fixture"]);
-    let top = fs::canonicalize(top).expect("canonical fixture");
+    let top = top.canonical();
     let migration = envelope(&top, &["migrate", "--dry-run", "--json"]);
     assert_eq!(migration["ok"], true, "{migration}");
     let plan = migration["data"]["plan"].as_str().expect("migration plan");

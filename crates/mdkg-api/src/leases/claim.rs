@@ -18,7 +18,6 @@ use super::repo::{
 use super::{authority, inputs::Inputs, model::*};
 use crate::store::store_error;
 use crate::{Call, GraphRef, Report};
-use mdkg_format::time::rfc3339;
 
 type Plan = super::engine::Plan<Repo>;
 
@@ -273,8 +272,9 @@ fn local_notes(
     Ok((sync, notes))
 }
 
-/// Resolves and checks a claim: the scope, its mode, the actor. Nothing
-/// is granted, locally or by an authority.
+/// Resolves and checks a claim: the scope, its mode, the actor, and a
+/// node body that isn't still the bundled task template. Nothing is
+/// granted, locally or by an authority.
 pub fn plan(
     root: &Path,
     inputs: &Inputs,
@@ -282,6 +282,23 @@ pub fn plan(
     opts: &ClaimOptions,
     notices: &mut Vec<Diagnostic>,
 ) -> Result<Plan, GraphError> {
+    let (plan, template_body) = resolve(root, inputs, target, opts, notices)?;
+    if template_body {
+        return Err(template_body_error());
+    }
+    Ok(plan)
+}
+
+/// [`plan`] without the template-body refusal, which it reports instead:
+/// a lease request asks a holder first and refuses nothing for it
+/// (LEASEREQ-TEMPLATE).
+pub(crate) fn resolve(
+    root: &Path,
+    inputs: &Inputs,
+    target: &str,
+    opts: &ClaimOptions,
+    notices: &mut Vec<Diagnostic>,
+) -> Result<(Plan, bool), GraphError> {
     {
         // Nothing hidden reaches a message, even a refusal's.
         refuse_hidden(target)?;
@@ -382,9 +399,6 @@ pub fn plan(
                 .by_uuid(uuid)
                 .is_some_and(|node| has_template_body(&node.body));
         }
-        if resolved.template_body {
-            return Err(template_body_error());
-        }
         // The config's mode; a host's `--mode` can only make it stricter, so
         // nobody can ask for a shared lease on a node, a role, a turn or a
         // path the config keeps exclusive.
@@ -416,6 +430,7 @@ pub fn plan(
             node,
             qid,
             node_key,
+            template_body,
             ..
         } = resolved;
         // A launcher's session holds what its process claims; a role or a
@@ -439,7 +454,7 @@ pub fn plan(
         // Every holder is named to other actors, so it needs a mailbox's
         // name: no hidden characters to forge text with.
         crate::mail::check_actor_mailbox(&actor, named)?;
-        Ok(Plan {
+        let plan = Plan {
             repo,
             scope,
             label,
@@ -458,7 +473,8 @@ pub fn plan(
             // role or a turn is the launcher's own, never the session's.
             session,
             caller_session: inputs.env.session.clone(),
-        })
+        };
+        Ok((plan, template_body))
     }
 }
 
@@ -842,10 +858,10 @@ fn refuse_held(
             let mut d = Diagnostic::error(
                 Code::CoordLeaseHeld,
                 format!(
-                    "{}: {} is held by another lease until {} ({})",
+                    "{}: {} is held by another lease {} ({})",
                     plan.target,
                     plan.label,
-                    rfc3339(h.deadline),
+                    blocking_lease_term(h),
                     h.id
                 ),
             )
@@ -939,7 +955,7 @@ pub(super) mod tests {
             serde_json::json!({"coordination": {"leases": {"max_per_actor": cap}}}).to_string(),
         )
         .expect("graph config");
-        git(&fx.0, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&fx.0, "main");
         git(&fx.0, &["add", "-A"]);
         git(
             &fx.0,

@@ -2,14 +2,14 @@
 # baselines in the folder `baselines` names, one file per check. Each
 # baseline only shrinks. Affected checks compare the baseline at their base
 # commit and require, for growth, a DECISION: line naming its kind (owner,
-# expiry, split or count) in one of the branch's own commits since the base.
+# expiry, split, count or script-files) in one of the branch's own commits since the base.
 # `mdkg guard --help` names the checks and the exit codes. `tests` names
 # source files that are test code, which the scans skip as they skip
 # `#[cfg(test)]` items.
 baselines = "guard"
 # `not-moved` reads crates/mdkg-api/src/registry/not_moved.txt, beside
 # the op registry; the binary's merged op table's test reads it too.
-checks = ["spawn-allowlist", "one-spawner", "timer-allowlist", "cli-op-modules", "not-moved", "process-table", "git-spawn-budgets", "layers", "file-size", "clippy-lints", "negative-kill", "test-hygiene", "interim", "clippy-expect", "deny-exceptions"]
+checks = ["spawn-allowlist", "one-spawner", "timer-allowlist", "cli-op-modules", "not-moved", "process-table", "git-spawn-budgets", "layers", "file-size", "script-files", "clippy-lints", "negative-kill", "test-hygiene", "interim", "clippy-expect", "deny-exceptions"]
 tests = ["crates/*/src/**/tests.rs", "crates/*/src/**/tests/**", "crates/*/src/**/testutil.rs"]
 # The one spawner: the files where product code may start a process
 # itself (`Command::new`, std's or tokio's). Everything else starts

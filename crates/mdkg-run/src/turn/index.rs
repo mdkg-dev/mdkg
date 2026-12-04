@@ -4,7 +4,7 @@
 //! D6 completion:
 //!
 //! - start: `{line: "start", turn_id, number, files, started_at,
-//!   supervisor_id, host, pid, pid_started_at}`, naming the launcher
+//!   supervisor_id, host, pid, pid_started_at, pid_start_token}`, naming the launcher
 //!   process that runs it and the `turn-<M>` stem of its raw logs;
 //! - end: `{line: "end", turn_id, ended_at, outcome}`.
 //!
@@ -31,6 +31,8 @@ use serde_json::Value;
 
 use mdkg_session::RunError;
 use mdkg_session::journal;
+use mdkg_session::seam::classify::Starts;
+use mdkg_session::seam::procs::{ProcessStart, StartToken};
 
 pub const FILE: &str = "turns.jsonl";
 /// Past this many turns, the writer trims to [`KEEP`].
@@ -59,6 +61,9 @@ pub struct Start {
     pub host: String,
     pub pid: u32,
     pub pid_started_at: Option<String>,
+    /// Boot and native process start. Older index entries have only the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid_start_token: Option<StartToken>,
     /// Why a turn with no mail started on its own: `resumed_after_restart`
     /// for a supervisor's resumed turn, `claimed_task` for one that starts
     /// a task the last turn claimed. Absent for every other turn.
@@ -295,13 +300,11 @@ fn rewrite(path: &Path, lines: &[Line]) -> std::io::Result<()> {
 /// The launcher process a start line names: this one. Its host is read
 /// afresh, so a renamed host is recorded by its new name.
 pub fn launcher() -> (String, u32, Option<String>) {
-    static STARTED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let pid = std::process::id();
-    let started = STARTED.get_or_init(|| mdkg_session::host::started(pid).ok().flatten());
     (
         mdkg_session::host::this_host().unwrap_or_default(),
         pid,
-        started.clone(),
+        ProcessStart::current().map(|s| s.text.clone()),
     )
 }
 
@@ -347,34 +350,42 @@ pub fn receipt_outcome(path: &Path) -> Option<String> {
 /// lease: no other launcher can run one of its turns then, so a supervisor
 /// record that doesn't show the agent running is enough to close it. A
 /// supervisor lives across many turns and agents, so its process being
-/// alive isn't enough: its record must still be live, be that process,
-/// and show the agent running. A launcher with no supervisor (a plain
-/// `run`) counts while its process is alive. Readers without the lease
-/// use [`launcher_alive`].
+/// alive isn't enough: its record must name that process, count as live,
+/// and still show the agent running. A launcher with no supervisor
+/// (a plain `run`) counts while its process is alive. Readers without
+/// the lease use [`launcher_alive`].
 pub fn turn_running(run_dir: &Path, agent: &str, start: &Start) -> bool {
+    turn_running_with(run_dir, agent, start, ProcessStart::read)
+}
+
+fn turn_running_with(
+    run_dir: &Path,
+    agent: &str,
+    start: &Start,
+    started: impl Fn(u32) -> std::io::Result<Option<ProcessStart>>,
+) -> bool {
+    let launcher_may_run = || launcher_alive_with(start, &started);
     let Some(id) = &start.supervisor_id else {
-        return launcher_alive(start);
+        return launcher_may_run();
     };
-    let Ok((found, _)) = crate::supervise::registry::list(run_dir) else {
-        // Can't tell: never prove it gone.
-        return launcher_alive(start);
+    let Ok((found, _)) = crate::supervise::registry::list_with(run_dir, &started) else {
+        return launcher_may_run();
     };
     found.iter().any(|f| {
         f.live
             && f.record.supervisor_id == *id
             && f.record.pid == start.pid
             && f.record.agents.get(agent) == Some(&crate::supervise::registry::AgentState::Running)
-    }) && launcher_alive(start)
+    }) && launcher_may_run()
 }
 
-/// Whether the launcher the start line names is alive: its pid running
-/// here with the start time it recorded, or, with none recorded, its pid
-/// running. A process that can't be read in place (a sandbox, or
-/// another user's), or a pid that `kill(pid, 0)` still finds, never proves
-/// it gone. The host isn't
-/// compared (decision of 2026-11-04, Terra #18919): a host renamed during
-/// the turn keeps its launcher alive, and a launcher on another host is
-/// gone here unless a local process has its pid and start time.
+/// Whether the launcher the start line names may still be alive: its pid
+/// running here without a provably different start time. On Linux, a
+/// one-second shift in the displayed time alone cannot end a turn. A
+/// different native start token proves the PID was reused. An unreadable identity leaves
+/// the turn running. If the lookup finds no process, `kill(pid, 0)` must
+/// confirm its absence. A host rename during the turn keeps its launcher
+/// alive: only the local pid and start time matter (Terra #18919).
 ///
 /// This is the one rule for whether a turn with no terminal evidence
 /// (receipt, end line, journal `turn.ended`) is still running, for every
@@ -382,8 +393,20 @@ pub fn turn_running(run_dir: &Path, agent: &str, start: &Start) -> bool {
 /// record that doesn't show the agent running doesn't end a turn whose
 /// launcher lives, since a failed write leaves the record behind.
 pub fn launcher_alive(start: &Start) -> bool {
-    match mdkg_session::host::started(start.pid) {
-        Ok(Some(now)) => start.pid_started_at.as_deref().is_none_or(|s| s == now),
+    launcher_alive_with(start, ProcessStart::read)
+}
+
+fn launcher_alive_with(
+    start: &Start,
+    started: impl FnOnce(u32) -> std::io::Result<Option<ProcessStart>>,
+) -> bool {
+    match started(start.pid) {
+        Ok(Some(now)) => {
+            now.compare(
+                start.pid_started_at.as_deref(),
+                start.pid_start_token.as_ref(),
+            ) != Some(Starts::Other)
+        }
         // No process read: gone only when `kill(pid, 0)` agrees.
         Ok(None) => !mdkg_session::host::pid_absent(start.pid),
         Err(_) => true,
@@ -470,6 +493,14 @@ pub fn derive(
 /// is left open, since the lease it held may only have lapsed and its own
 /// end line is still to come. It never runs a harness again.
 pub fn finalize_orphans(run_dir: &Path, agent: &str) -> Result<(), RunError> {
+    finalize_orphans_with(run_dir, agent, ProcessStart::read)
+}
+
+pub(crate) fn finalize_orphans_with(
+    run_dir: &Path,
+    agent: &str,
+    started: impl Fn(u32) -> std::io::Result<Option<ProcessStart>>,
+) -> Result<(), RunError> {
     let index = read(run_dir, agent)?;
     let (own_host, own_pid, _) = launcher();
     for entry in index.entries.iter().filter(|e| e.end.is_none()) {
@@ -477,7 +508,8 @@ pub fn finalize_orphans(run_dir: &Path, agent: &str) -> Result<(), RunError> {
             .ok()
             .flatten();
         let derived = derive(run_dir, agent, entry, events.as_deref(), |s| {
-            (s.host != own_host || s.pid != own_pid) && turn_running(run_dir, agent, s)
+            (s.host != own_host || s.pid != own_pid)
+                && turn_running_with(run_dir, agent, s, &started)
         });
         if derived.state == "running" {
             continue;
@@ -543,6 +575,7 @@ pub(crate) mod tests {
             // place, which never proves its launcher gone.
             pid: std::process::id(),
             pid_started_at: Some("never".into()),
+            pid_start_token: None,
             cause: None,
             session_start: None,
         })
@@ -704,6 +737,7 @@ pub(crate) mod tests {
             host,
             pid,
             pid_started_at,
+            pid_start_token: ProcessStart::current().map(|s| s.token.clone()),
             cause: None,
             session_start: None,
         };
@@ -743,6 +777,63 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn near_launcher_start_does_not_end_turn() {
+        let (_scratch, run) = scratch();
+        let Line::Start(mut start) = start("t1", 1) else {
+            unreachable!()
+        };
+        start.pid_started_at = Some("Tue Dec  1 00:00:00 2026".into());
+        let mut entry = Entry { start, end: None };
+        let one_second = if cfg!(target_os = "linux") {
+            "running"
+        } else {
+            "ended"
+        };
+        let token = |native, boot: Option<&str>| {
+            Some(StartToken {
+                native,
+                boot_id: boot.map(str::to_owned),
+            })
+        };
+        for (now, recorded_token, expected) in [
+            ("Tue Dec 1 00:00:00 2026", None, "running"),
+            ("Tue Dec 1 00:00:01 2026", None, one_second),
+            ("Tue Dec 1 00:00:02 2026", None, "ended"),
+            (
+                "Tue Dec 1 00:00:01 2026",
+                token(123, Some("boot")),
+                "running",
+            ),
+            ("Tue Dec 1 00:00:01 2026", token(122, Some("boot")), "ended"),
+            ("Tue Dec 1 00:00:00 2026", token(122, None), "ended"),
+            ("Tue Dec 1 00:00:01 2026", token(123, None), one_second),
+            (
+                "Tue Dec 1 00:00:00 2026",
+                token(123, Some("old-boot")),
+                "ended",
+            ),
+        ] {
+            entry.start.pid_start_token = recorded_token;
+            let turn = derive(&run, "a", &entry, None, |s| {
+                launcher_alive_with(s, |_| {
+                    Ok(Some(ProcessStart {
+                        text: now.into(),
+                        token: StartToken {
+                            native: 123,
+                            boot_id: Some("boot".into()),
+                        },
+                    }))
+                })
+            });
+            assert_eq!(
+                turn.state, expected,
+                "{now} {:?}",
+                entry.start.pid_start_token
+            );
+        }
+    }
+
     /// The one rule for readers (review of ade58853): with no terminal
     /// evidence, a turn whose launcher lives is running, whatever its
     /// supervisor record says, and only a launcher proven gone ends it.
@@ -762,6 +853,7 @@ pub(crate) mod tests {
             host: host.clone(),
             pid,
             pid_started_at,
+            pid_start_token: ProcessStart::current().map(|s| s.token.clone()),
             cause: None,
             session_start: None,
         };
@@ -787,6 +879,7 @@ pub(crate) mod tests {
         // The same pid with another start time: gone.
         let reused = Start {
             pid_started_at: Some("Thu Jan  1 00:00:00 1970".into()),
+            pid_start_token: None,
             ..s.clone()
         };
         assert!(!launcher_alive(&reused));
@@ -836,6 +929,7 @@ pub(crate) mod tests {
             host: mdkg_session::host::this_host().expect("this host"),
             pid,
             pid_started_at: mdkg_session::host::started(pid).unwrap(),
+            pid_start_token: None,
             cause: None,
             session_start: None,
         };

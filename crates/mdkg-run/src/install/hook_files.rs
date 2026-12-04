@@ -1353,6 +1353,7 @@ mod tests {
         let server = Server {
             command: "/opt/it's tools/mdkg-next",
             args: &["mcp"],
+            actor: None,
         };
         install_changing(&r, &server, &["hooks:codex"], &[], true, None).expect("dry run");
         assert!(!r.join(".mdkg/hooks/codex/hooks.json").exists());
@@ -1434,6 +1435,7 @@ mod tests {
         let server = Server {
             command: "/opt/it's tools/mdkg-next",
             args: &["mcp"],
+            actor: None,
         };
         install_changing(&r, &server, &["hooks:codex"], &[], false, None).expect("enable");
         assert!(crate::codex_hooks::only_mdkg_hooks(

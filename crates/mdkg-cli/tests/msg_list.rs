@@ -12,11 +12,11 @@ use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -56,7 +56,7 @@ fn copy_tree(src: &Path, dest: &Path) {
 
 /// A committed graph in a fresh repository.
 fn repo() -> (Scratch, PathBuf) {
-    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-msg-list")).expect("canonical"));
+    let dir = Scratch(common::temp::dir("mdkg-cli-msg-list").canonical());
     let repo = dir.0.join("repo");
     let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
     fs::create_dir_all(&repo).expect("repo");
@@ -64,7 +64,7 @@ fn repo() -> (Scratch, PathBuf) {
     copy_tree(&conformance.join("cases/g01-valid-basic"), &repo);
     fs::remove_file(repo.join("commands")).ok();
     fs::remove_file(repo.join("README.md")).ok();
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
     (dir, repo)
@@ -329,7 +329,7 @@ fn only_a_person_outside_an_agent_turn_lists() {
     // there that another process launched isn't.
     let other = repo.parent().expect("scratch").join("other");
     fs::create_dir_all(&other).expect("other");
-    sh(&other, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&other, "main");
     let turn = live_turn(&other, &other, "lane-y", std::process::id());
     refused(
         &other,
@@ -1166,14 +1166,14 @@ fn the_role_holder_reads_and_acks_the_orchestrator_mailbox_by_name() {
             "orchestrator",
         ][..],
     ] {
-        let (code, out) = run(&repo, "omni", args);
+        let (code, out) = run(&repo, "host", args);
         assert_eq!(
             (code, code_of(&out).as_str()),
             (5, "msg.not_holder"),
             "{args:?}: {out}"
         );
     }
-    ok(&repo, "omni", &["claim", "role:orchestrator"]);
+    ok(&repo, "host", &["claim", "role:orchestrator"]);
     // Inside an agent's turn, refused.
     for args in [
         &["msg", "inbox", "--mailbox", "orchestrator"][..],
@@ -1188,7 +1188,7 @@ fn the_role_holder_reads_and_acks_the_orchestrator_mailbox_by_name() {
             "orchestrator",
         ][..],
     ] {
-        let (code, out) = run_env(&repo, "omni", &[("MDKG_RUN_TURN", "1")], args);
+        let (code, out) = run_env(&repo, "host", &[("MDKG_RUN_TURN", "1")], args);
         assert_eq!(
             (code, code_of(&out).as_str()),
             (1, "run.turn_active"),
@@ -1196,17 +1196,17 @@ fn the_role_holder_reads_and_acks_the_orchestrator_mailbox_by_name() {
         );
     }
     // Its own inbox doesn't take in the mailbox.
-    assert!(ids(&ok(&repo, "omni", &["msg", "inbox"])).is_empty());
+    assert!(ids(&ok(&repo, "host", &["msg", "inbox"])).is_empty());
     // R1: read by name, then acked as itself.
     let read = ok(
         &repo,
-        "omni",
+        "host",
         &["msg", "inbox", "--mailbox", "orchestrator"],
     );
     assert_eq!(ids(&read), ["q1"]);
     let acked = ok(
         &repo,
-        "omni",
+        "host",
         &["msg", "ack", "q1", "--mailbox", "orchestrator"],
     );
     assert_eq!(
@@ -1216,13 +1216,13 @@ fn the_role_holder_reads_and_acks_the_orchestrator_mailbox_by_name() {
     let listed = ok(&repo, "human:peer", &["msg", "list", "--state", "any"]);
     let delivery = &message(&listed, "q1")["deliveries"][0];
     assert_eq!(delivery["mailbox"], "orchestrator");
-    assert_eq!(delivery["ackedBy"], "omni");
+    assert_eq!(delivery["ackedBy"], "host");
     // A wait on it returns new mail.
     send(&repo, "lane-a", "orchestrator", "question", "q2");
     let after = q1["seq"].as_u64().expect("seq").to_string();
     let waited = ok(
         &repo,
-        "omni",
+        "host",
         &[
             "msg",
             "wait",
@@ -1238,7 +1238,7 @@ fn the_role_holder_reads_and_acks_the_orchestrator_mailbox_by_name() {
     // A forward from it by role acks the source as the holder (review 1).
     let forwarded = ok(
         &repo,
-        "omni",
+        "host",
         &[
             "msg",
             "forward",
@@ -1254,21 +1254,21 @@ fn the_role_holder_reads_and_acks_the_orchestrator_mailbox_by_name() {
         "{forwarded}"
     );
     // R3: a send is from the holder's own actor.
-    let sent = send(&repo, "omni", "lane-a", "note", "n1");
-    assert_eq!(sent["sender"], "omni");
+    let sent = send(&repo, "host", "lane-a", "note", "n1");
+    assert_eq!(sent["sender"], "host");
     // Only mailbox `orchestrator` opens by role.
-    ok(&repo, "omni", &["claim", "role:lane-a"]);
-    let (code, out) = run(&repo, "omni", &["msg", "inbox", "--mailbox", "lane-a"]);
+    ok(&repo, "host", &["claim", "role:lane-a"]);
+    let (code, out) = run(&repo, "host", &["msg", "inbox", "--mailbox", "lane-a"]);
     assert_eq!(
         (code, code_of(&out).as_str()),
         (5, "msg.not_holder"),
         "{out}"
     );
     // Once released, refused again.
-    ok(&repo, "omni", &["release", "role:orchestrator"]);
+    ok(&repo, "host", &["release", "role:orchestrator"]);
     let (code, out) = run(
         &repo,
-        "omni",
+        "host",
         &["msg", "inbox", "--mailbox", "orchestrator"],
     );
     assert_eq!(

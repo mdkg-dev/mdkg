@@ -49,13 +49,37 @@ struct Dependency {
     // Cargo gives the package name here even when its dependency key is renamed.
     name: String,
     path: Option<PathBuf>,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DepKind {
+    Normal,
+    Build,
+    Dev,
+}
+
+impl DepKind {
+    fn parse(kind: Option<&str>) -> Result<Self, GraphError> {
+        match kind {
+            None | Some("normal") => Ok(Self::Normal),
+            Some("build") => Ok(Self::Build),
+            Some("dev") => Ok(Self::Dev),
+            Some(other) => Err(invalid_metadata(format!(
+                "unknown Cargo dependency kind {other}"
+            ))),
+        }
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Policy {
     ranks: BTreeMap<String, i64>,
     allowed: BTreeSet<Edge>,
-    exceptions: BTreeSet<Edge>,
+    allowed_build: BTreeSet<Edge>,
+    allowed_dev: BTreeSet<Edge>,
+    exceptions: BTreeSet<(DepKind, Edge)>,
     rules: Rules,
 }
 
@@ -142,42 +166,83 @@ impl Policy {
         };
 
         let mut allowed = BTreeSet::new();
+        let mut allowed_build = BTreeSet::new();
+        let mut allowed_dev = BTreeSet::new();
         if let Some(value) = doc.get("allow") {
             for (from, row) in value.as_table_like().ok_or("expected [allow]")?.iter() {
                 let source = Entry::Row(format!("allow.{from}"));
-                let targets = if ownership.historical() && row.is_array() {
-                    Some(row)
-                } else {
-                    let row = row.as_table_like().ok_or_else(|| {
-                        format!("{source} needs a table of targets and ownership")
-                    })?;
-                    ownership.check(source.clone(), row)?;
-                    row.get("targets")
-                };
-                let Some(targets) = targets else { continue };
-                let targets = targets
-                    .as_array()
-                    .ok_or_else(|| format!("{from} needs an array of targets"))?;
-                for target in targets {
-                    // A string inherits the source row's lifecycle. An owned
-                    // target can expire independently without changing its edge.
-                    let to = if let Some(row) = target.as_inline_table() {
-                        let to = row
-                            .get("to")
-                            .and_then(|v| v.as_str())
-                            .ok_or_else(|| format!("allow.{from}: owned target needs to"))?;
-                        ownership.check(Entry::Edge(from.to_owned(), to.to_owned()), row)?;
-                        to
-                    } else {
-                        let to = target.as_str().ok_or_else(|| {
-                            format!("allow.{from} needs a target name or an owned target")
-                        })?;
-                        ownership.inherit(Entry::Edge(from.to_owned(), to.to_owned()), &source);
-                        to
+                let parse_kind = |targets: &Item,
+                                  kind: DepKind,
+                                  dest: &mut BTreeSet<Edge>,
+                                  ownership: &mut Ownership<'_>|
+                 -> Result<(), String> {
+                    let key = match kind {
+                        DepKind::Normal => "targets",
+                        DepKind::Build => "build_targets",
+                        DepKind::Dev => "dev_targets",
                     };
-                    if !allowed.insert(edge(from, to)?) {
-                        return Err(format!("duplicate allowed edge {from} -> {to}"));
+                    let targets = targets
+                        .as_array()
+                        .ok_or_else(|| format!("{from} needs an array for {key}"))?;
+                    for target in targets {
+                        // A string inherits the source row's lifecycle. An owned
+                        // target can expire independently without changing its edge.
+                        let make_entry = |to: &str| match kind {
+                            DepKind::Normal => Entry::Edge(from.to_owned(), to.to_owned()),
+                            DepKind::Build => Entry::Row(format!("{from} -> {to} (build)")),
+                            DepKind::Dev => Entry::Row(format!("{from} -> {to} (dev)")),
+                        };
+                        let to = if let Some(row) = target.as_inline_table() {
+                            let to = row
+                                .get("to")
+                                .and_then(|v| v.as_str())
+                                .ok_or_else(|| format!("allow.{from}: owned target needs to"))?;
+                            ownership.check(make_entry(to), row)?;
+                            to
+                        } else {
+                            let to = target.as_str().ok_or_else(|| {
+                                format!("allow.{from} needs a target name or an owned target")
+                            })?;
+                            ownership.inherit(make_entry(to), &source);
+                            to
+                        };
+                        if !dest.insert(edge(from, to)?) {
+                            return Err(format!("duplicate {key} edge {from} -> {to}"));
+                        }
                     }
+                    Ok(())
+                };
+                if ownership.historical() && row.is_array() {
+                    parse_kind(row, DepKind::Normal, &mut allowed, ownership)?;
+                    continue;
+                }
+                let row = row
+                    .as_table_like()
+                    .ok_or_else(|| format!("{source} needs a table of targets and ownership"))?;
+                if let Some((unknown, _)) = row.iter().find(|(k, _)| {
+                    !matches!(
+                        *k,
+                        "targets"
+                            | "build_targets"
+                            | "dev_targets"
+                            | "owner"
+                            | "expires"
+                            | "permanent"
+                    )
+                }) {
+                    return Err(format!(
+                        "{source} has unknown key `{unknown}` (expected targets, build_targets, dev_targets, and ownership)"
+                    ));
+                }
+                ownership.check(source.clone(), row)?;
+                if let Some(targets) = row.get("targets") {
+                    parse_kind(targets, DepKind::Normal, &mut allowed, ownership)?;
+                }
+                if let Some(targets) = row.get("build_targets") {
+                    parse_kind(targets, DepKind::Build, &mut allowed_build, ownership)?;
+                }
+                if let Some(targets) = row.get("dev_targets") {
+                    parse_kind(targets, DepKind::Dev, &mut allowed_dev, ownership)?;
                 }
             }
         }
@@ -193,9 +258,24 @@ impl Policy {
                     .get("to")
                     .and_then(Item::as_str)
                     .ok_or("missing exception to")?;
-                ownership.check(Entry::Edge(from.to_owned(), to.to_owned()), row)?;
+                let kind = match row.get("kind") {
+                    None => DepKind::Normal,
+                    Some(value) => DepKind::parse(Some(
+                        value.as_str().ok_or("expected exception kind string")?,
+                    ))
+                    .map_err(|_| "expected normal, build or dev exception kind")?,
+                };
+                let (allow, entry) = match kind {
+                    DepKind::Normal => (&allowed, Entry::Edge(from.to_owned(), to.to_owned())),
+                    DepKind::Build => (
+                        &allowed_build,
+                        Entry::Row(format!("{from} -> {to} (build)")),
+                    ),
+                    DepKind::Dev => (&allowed_dev, Entry::Row(format!("{from} -> {to} (dev)"))),
+                };
+                ownership.check(entry, row)?;
                 let edge = edge(from, to)?;
-                if allowed.contains(&edge) || !exceptions.insert(edge) {
+                if allow.contains(&edge) || !exceptions.insert((kind, edge)) {
                     return Err(format!("duplicate edge {from} -> {to}"));
                 }
             }
@@ -204,6 +284,8 @@ impl Policy {
         Ok(Self {
             ranks,
             allowed,
+            allowed_build,
+            allowed_dev,
             exceptions,
             rules,
         })
@@ -249,9 +331,31 @@ impl Policy {
                 .map(|(from, to)| format!("allowed edge {from} -> {to}")),
         );
         grown.extend(
+            self.allowed_build
+                .iter()
+                .filter(|edge| {
+                    !base.allowed_build.contains(*edge)
+                        || (downward(self, edge) && !downward(base, edge))
+                })
+                .map(|(from, to)| format!("allowed build edge {from} -> {to}")),
+        );
+        grown.extend(
+            self.allowed_dev
+                .iter()
+                .filter(|edge| {
+                    !base.allowed_dev.contains(*edge)
+                        || (downward(self, edge) && !downward(base, edge))
+                })
+                .map(|(from, to)| format!("allowed dev edge {from} -> {to}")),
+        );
+        grown.extend(
             self.exceptions
                 .difference(&base.exceptions)
-                .map(|(from, to)| format!("exception {from} -> {to}")),
+                .map(|(kind, (from, to))| match kind {
+                    DepKind::Normal => format!("exception {from} -> {to}"),
+                    DepKind::Build => format!("build exception {from} -> {to}"),
+                    DepKind::Dev => format!("dev exception {from} -> {to}"),
+                }),
         );
         grown.extend(self.rules.growth(&base.rules));
         grown
@@ -377,6 +481,29 @@ impl CargoMetadata {
         }
         Ok(sources)
     }
+
+    /// Each workspace member's directory under `top`, sorted deepest first so
+    /// a nested member matches before an enclosing workspace root package.
+    pub(super) fn member_dirs(&self, top: &Path) -> std::io::Result<Vec<PathBuf>> {
+        let invalid = || std::io::Error::other("invalid workspace package in Cargo metadata");
+        let members = self.members(top).map_err(|_| invalid())?;
+        let mut dirs: Vec<PathBuf> = members
+            .keys()
+            .map(|dir| {
+                let rel = dir
+                    .strip_prefix(&self.workspace_root)
+                    .map_err(|_| invalid())?;
+                Ok(top.join(rel))
+            })
+            .collect::<Result<_, std::io::Error>>()?;
+        dirs.sort_by(|a, b| {
+            b.components()
+                .count()
+                .cmp(&a.components().count())
+                .then_with(|| a.cmp(b))
+        });
+        Ok(dirs)
+    }
 }
 
 pub(super) fn check(
@@ -384,13 +511,16 @@ pub(super) fn check(
     policy: &Policy,
     metadata: &CargoMetadata,
 ) -> Result<Vec<Violation>, GraphError> {
-    let mut exceptions = policy.exceptions.clone();
     let root = &metadata.workspace_root;
     let members = metadata.members(top)?;
 
     let names: BTreeSet<&str> = members.values().map(|p| p.name.as_str()).collect();
     let mut found = Vec::new();
-    let mut used = BTreeSet::new();
+    let mut used_normal = BTreeSet::new();
+    let mut used_build = BTreeSet::new();
+    let mut used_dev = BTreeSet::new();
+    let mut used_exceptions = BTreeSet::new();
+    let mut reported_upward = BTreeSet::new();
     for package in members.values() {
         let from = &package.name;
         let path = Some(relative_manifest(root, &package.manifest_path));
@@ -404,9 +534,10 @@ pub(super) fn check(
 
         let mut targets = BTreeSet::new();
         for dep in &package.dependencies {
+            let kind = DepKind::parse(dep.kind.as_deref())?;
             if let Some(dir) = dep.path.as_deref() {
                 if let Some(target) = members.get(dir) {
-                    targets.insert(target.name.as_str());
+                    targets.insert((kind, target.name.as_str()));
                     continue;
                 }
                 if dir.starts_with(root) {
@@ -424,46 +555,121 @@ pub(super) fn check(
             }
             // A registry or Git declaration can also name a workspace crate.
             if names.contains(dep.name.as_str()) {
-                targets.insert(dep.name.as_str());
+                targets.insert((kind, dep.name.as_str()));
             }
         }
 
-        for to in targets {
+        for (kind, to) in targets {
             let edge = (from.clone(), to.to_owned());
-            if exceptions.remove(&edge) {
+            if policy.exceptions.contains(&(kind, edge.clone())) {
+                used_exceptions.insert((kind, edge));
                 continue;
             }
             let entry = Some(format!("{from} -> {to}"));
             let refused = policy.refused(&edge);
-            used.insert(edge.clone());
             if let Some((from_rank, to_rank)) = policy.ranks.get(from).zip(policy.ranks.get(to))
                 && to_rank > from_rank
             {
+                reported_upward.insert(edge);
                 found.push(violation(
                     path.clone(),
                     entry,
                     format!("{from} -> {to} goes upward (rank {from_rank} -> {to_rank})"),
                 ));
             } else if let Some(message) = refused {
+                match kind {
+                    DepKind::Normal => {
+                        used_normal.insert(edge);
+                    }
+                    DepKind::Build => {
+                        used_build.insert(edge);
+                    }
+                    DepKind::Dev => {
+                        used_dev.insert(edge);
+                    }
+                }
                 found.push(violation(path.clone(), entry, message));
-            } else if !policy.allowed.contains(&edge) {
-                found.push(violation(
-                    path.clone(),
-                    entry,
-                    format!("{from} -> {to} is not listed in layers.toml"),
-                ));
+            } else {
+                match kind {
+                    DepKind::Normal => {
+                        if policy.allowed.contains(&edge) {
+                            used_normal.insert(edge);
+                        } else if policy.allowed_dev.contains(&edge) {
+                            found.push(violation(
+                                path.clone(),
+                                entry,
+                                format!(
+                                    "{from} -> {to} is dev-only in layers.toml and cannot be used \
+                                     as a normal dependency"
+                                ),
+                            ));
+                        } else if policy.allowed_build.contains(&edge) {
+                            found.push(violation(
+                                path.clone(),
+                                entry,
+                                format!(
+                                    "{from} -> {to} is build-only in layers.toml and cannot be \
+                                     used as a normal dependency"
+                                ),
+                            ));
+                        } else {
+                            found.push(violation(
+                                path.clone(),
+                                entry,
+                                format!("{from} -> {to} is not listed in layers.toml"),
+                            ));
+                        }
+                    }
+                    DepKind::Build => {
+                        if policy.allowed_build.contains(&edge) {
+                            used_build.insert(edge);
+                        } else {
+                            found.push(violation(
+                                path.clone(),
+                                entry,
+                                format!(
+                                    "{from} -> {to} is a build dependency and is not listed in \
+                                     build_targets in layers.toml"
+                                ),
+                            ));
+                        }
+                    }
+                    DepKind::Dev => {
+                        if policy.allowed_dev.contains(&edge) {
+                            used_dev.insert(edge);
+                        } else {
+                            found.push(violation(
+                                path.clone(),
+                                entry,
+                                format!(
+                                    "{from} -> {to} is a dev dependency and is not listed in \
+                                     dev_targets in layers.toml"
+                                ),
+                            ));
+                        }
+                    }
+                }
             }
         }
     }
-    // A listed edge the rules refuse fails even while nothing uses it.
-    for edge in policy.allowed.difference(&used) {
-        if let Some(message) = policy.refused(edge) {
+    for (allowed, used, label) in [
+        (&policy.allowed, &used_normal, "allowed"),
+        (&policy.allowed_build, &used_build, "build"),
+        (&policy.allowed_dev, &used_dev, "dev"),
+    ] {
+        for edge in allowed.difference(used) {
+            if reported_upward.contains(edge) {
+                continue;
+            }
             let entry = format!("{} -> {}", edge.0, edge.1);
-            let message = format!("{message}; remove it from [allow]");
+            let message = match policy.refused(edge) {
+                Some(message) => format!("{message}; remove it from [allow]"),
+                None => format!("remove the unused {label} edge {entry} from [allow]"),
+            };
             found.push(violation(None, Some(entry), message));
         }
     }
-    for (from, to) in exceptions {
+    for (_, (from, to)) in policy.exceptions.difference(&used_exceptions) {
         let edge = format!("{from} -> {to}");
         let message = format!("remove the unused exception {edge} from layers.toml");
         found.push(violation(None, Some(edge), message));
@@ -494,5 +700,135 @@ fn violation(path: Option<String>, entry: Option<String>, message: String) -> Vi
         line: None,
         entry,
         message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guard::baseline::{Baseline, Rules};
+    use serde_json::json;
+
+    fn metadata(top: &Path, deps: &[(&str, &str, Option<&str>)]) -> CargoMetadata {
+        let pkg = |name: &str| {
+            let list: Vec<_> = deps
+                .iter()
+                .filter(|(from, _, _)| *from == name)
+                .map(|(_, to, kind)| {
+                    json!({
+                        "name": to,
+                        "path": top.join("crates").join(to),
+                        "kind": kind,
+                    })
+                })
+                .collect();
+            json!({
+                "id": format!("path+file://{name}"),
+                "name": name,
+                "manifest_path": top.join("crates").join(name).join("Cargo.toml"),
+                "dependencies": list,
+                "targets": [{"kind": ["lib"], "src_path": top.join("crates").join(name).join("src/lib.rs")}],
+            })
+        };
+        serde_json::from_value(json!({
+            "version": 1,
+            "workspace_root": top,
+            "workspace_members": ["path+file://lower", "path+file://mid", "path+file://top"],
+            "packages": [pkg("lower"), pkg("mid"), pkg("top")],
+        }))
+        .expect("metadata")
+    }
+
+    fn policy(text: &str) -> Policy {
+        let (baseline, expired) = Baseline::parse(
+            Check::Layers,
+            "guard/layers.toml",
+            text,
+            Some("2026-12-02"),
+            None,
+        )
+        .expect("policy");
+        assert!(expired.is_empty());
+        match baseline.rules {
+            Rules::Layers(policy) => policy,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn existing_normal_edge_does_not_approve_new_build_or_dev_allowances() {
+        let base = "[rank]\nlower = 0\ntop = 1\n[allow.top]\ntargets = [\"lower\"]\npermanent = \"fixture\"\n";
+        for kind in ["build", "dev"] {
+            let expanded = policy(&format!("{base}{kind}_targets = [\"lower\"]"));
+            assert_eq!(
+                expanded.growth(&policy(base)),
+                [format!("allowed {kind} edge top -> lower")]
+            );
+            assert!(expanded.growth(&expanded).is_empty());
+        }
+    }
+
+    #[test]
+    fn unused_allow_edge_and_dev_promotion_both_fail() {
+        let top = PathBuf::from("/workspace");
+        let pol = policy(
+            r#"
+[rank]
+lower = 0
+mid = 1
+top = 2
+
+[allow.mid]
+targets = ["lower"]
+permanent = "mid uses lower"
+
+[allow.top]
+targets = ["mid"]
+build_targets = ["lower"]
+dev_targets = ["lower"]
+permanent = "top uses mid normally and lower in build/dev"
+"#,
+        );
+
+        let clean = metadata(
+            &top,
+            &[
+                ("mid", "lower", None),
+                ("top", "mid", None),
+                ("top", "lower", Some("build")),
+                ("top", "lower", Some("dev")),
+            ],
+        );
+        assert!(check(&top, &pol, &clean).unwrap().is_empty());
+
+        // Negative fixture 1: stale unused [allow] edge fails.
+        let stale = metadata(
+            &top,
+            &[
+                ("top", "mid", None),
+                ("top", "lower", Some("build")),
+                ("top", "lower", Some("dev")),
+            ],
+        );
+        let stale_found = check(&top, &pol, &stale).unwrap();
+        assert_eq!(stale_found.len(), 1, "{stale_found:?}");
+        assert_eq!(stale_found[0].entry.as_deref(), Some("mid -> lower"));
+        assert!(stale_found[0].message.contains("unused allowed edge"));
+
+        // Negative fixture 2: dev-only edge promoted to normal fails.
+        let promoted = metadata(
+            &top,
+            &[
+                ("mid", "lower", None),
+                ("top", "mid", None),
+                ("top", "lower", None),
+                ("top", "lower", Some("build")),
+                ("top", "lower", Some("dev")),
+            ],
+        );
+        let promoted_found = check(&top, &pol, &promoted).unwrap();
+        assert_eq!(promoted_found.len(), 1, "{promoted_found:?}");
+        assert_eq!(promoted_found[0].entry.as_deref(), Some("top -> lower"));
+        assert!(promoted_found[0].message.contains("dev-only"));
     }
 }

@@ -35,7 +35,7 @@ impl Repo {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("repo")).unwrap();
         let repo = Repo(base.canonicalize().unwrap().join("repo"));
-        repo.git(&["-c", "init.templateDir=", "init", "--quiet", "-b", "main"]);
+        crate::test_git::init_with(&repo.0, "main", &["--template="]);
         repo
     }
 
@@ -231,10 +231,7 @@ fn classes_fixture() -> Repo {
     for dir in ["build", "empty/inner", "fake/.git"] {
         std::fs::create_dir_all(repo.0.join(dir)).unwrap();
     }
-    git_in(
-        &repo.0.join("nested"),
-        &["-c", "init.templateDir=", "init", "--quiet"],
-    );
+    crate::test_git::init_with(&repo.0.join("nested"), "main", &["--template="]);
     std::os::unix::fs::symlink("a.txt", repo.0.join("ln")).unwrap();
     std::os::unix::fs::symlink("../rules.txt", repo.0.join("linkdir/.gitignore")).unwrap();
     repo.write(".git/info/exclude", "excluded-here\n");
@@ -845,10 +842,7 @@ fn nested_repositories_are_told_as_git_tells_them() {
     repo.git(&["branch", "side"]);
     for dir in ["fresh", "skipped", "tracked"] {
         std::fs::create_dir_all(repo.0.join(dir)).unwrap();
-        git_in(
-            &repo.0.join(dir),
-            &["-c", "init.templateDir=", "init", "--quiet"],
-        );
+        crate::test_git::init_with(&repo.0.join(dir), "main", &["--template="]);
     }
     repo.git(&["worktree", "add", "--quiet", "linked", "side"]);
     repo.write("empty-file/.git", "");
@@ -951,10 +945,7 @@ fn nested_markers_git_would_follow_are_refused() {
 fn a_nested_repository_in_an_ignored_folder_stays_ignored() {
     let repo = classes_fixture();
     std::fs::create_dir_all(repo.0.join("target/inner/a/b")).unwrap();
-    git_in(
-        &repo.0.join("target/inner"),
-        &["-c", "init.templateDir=", "init", "--quiet"],
-    );
+    crate::test_git::init_with(&repo.0.join("target/inner"), "main", &["--template="]);
     std::fs::write(repo.0.join("target/inner/a/b/c"), "c\n").unwrap();
     let walked = |asked| repo.entries(&one(asked), &Budget::DEFAULT).unwrap();
     assert_eq!(
@@ -1095,7 +1086,7 @@ fn generated_trees_walk_the_same_and_refuse_only_past_their_budget() {
                 5 if next(3) == 0 => {
                     let dir = repo.0.join(parent.join(format!("n{i}")));
                     std::fs::create_dir_all(&dir).unwrap();
-                    git_in(&dir, &["-c", "init.templateDir=", "init", "--quiet"]);
+                    crate::test_git::init_with(&dir, "main", &["--template="]);
                     std::fs::write(dir.join("inside"), "").unwrap();
                 }
                 _ => std::fs::write(at(format!("f{i}")), "").unwrap(),

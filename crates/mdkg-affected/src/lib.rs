@@ -1,6 +1,6 @@
 //! The affected planner: the tests a change needs. Its one caller is this
-//! repository's check runner (`xtask check --affected`); mdkg has no
-//! `affected` command since 0.7.5 (selection belongs to Omni).
+//! repository's check runner (`xtask check --affected`). The `affected`
+//! command was removed from mdkg in 0.7.5.
 //!
 //! It reads the paths that differ between two commits and decides whether
 //! a run can be selective, and if so which packages, crates and suites it
@@ -40,6 +40,7 @@ mod rust;
 mod select;
 mod tree;
 
+pub use select::rust_rule_selection;
 pub use tree::{Place, Skipped};
 
 /// The selection, or the reasons it fell back to a full run.

@@ -110,7 +110,7 @@ fn copy_tree(src: &Path, dest: &Path, skip_top_level: &[&str]) {
     }
 }
 
-fn assemble(case: &str) -> PathBuf {
+fn assemble(case: &str) -> common::temp::Root {
     let root = common::temp::dir("mdkg-conf");
     copy_tree(&conformance_dir().join("base"), &root, &[]);
     copy_tree(
@@ -420,7 +420,7 @@ fn check(entry: &str) -> Vec<String> {
         .env("NO_COLOR", "1")
         .output()
         .expect("run mdkg");
-    fs::remove_dir_all(&root).ok();
+    root.cleanup();
 
     let mut diffs = Vec::new();
     let exit = i64::from(output.status.code().unwrap_or(-1));

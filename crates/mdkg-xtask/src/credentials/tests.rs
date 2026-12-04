@@ -24,7 +24,7 @@ impl Repo {
         std::fs::create_dir_all(base.join("repo")).unwrap();
         std::fs::write(base.join("machine.json"), "{}").unwrap();
         let repo = Repo(base.canonicalize().unwrap().join("repo"));
-        repo.git(&["-c", "init.templateDir=", "init", "--quiet"]);
+        crate::test_git::init_with(&repo.0, "main", &["--template="]);
         repo.write(".gitignore", "ignored/\n");
         repo.write("clean.txt", "nothing to see\n");
         repo.git(&["add", "."]);

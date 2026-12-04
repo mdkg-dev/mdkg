@@ -14,7 +14,7 @@ use crate::msg::{
     RoomData, RoomListData, SendData, ThreadData,
 };
 use crate::output::{ListData, ShowData, ValidateData};
-use mdkg_api::backup::{RestoreData, SnapshotsData};
+use mdkg_api::backup::{RestoreData, SnapshotData, SnapshotsData};
 use mdkg_api::envelope::schema_id;
 use mdkg_api::goals::{GoalChangeData, GoalCurrentData, GoalNextData, NextData};
 use mdkg_api::leases::update::UpdateData;
@@ -66,7 +66,10 @@ pub const COMMANDS: &[&str] = &[
     "context.show",
     "context.pin",
     "context.unpin",
+    "context.render",
     "pack",
+    "orient",
+    "handover",
     "refs",
     "show",
     "validate",
@@ -134,6 +137,8 @@ pub const COMMANDS: &[&str] = &[
     "agents.use-key",
     "install",
     "cli",
+    "store.snapshot",
+    "store.verify",
     "store.snapshots",
     "store.restore",
     "anchor",
@@ -158,6 +163,7 @@ pub const COMMANDS: &[&str] = &[
     "serve",
     "serve.status",
     "machine.show",
+    "machine.join",
     "req.list",
     "run.fault",
     "run.supervisor_counts",
@@ -353,6 +359,9 @@ fn output_schema(command: &str) -> Option<Schema> {
         "config.set" | "config.unset" => envelope::<mdkg_api::config::set::SetData>(command),
         "context.show" => envelope::<mdkg_api::context::ShowData>(command),
         "context.pin" | "context.unpin" => envelope::<mdkg_api::context::ChangeData>(command),
+        "context.render" => envelope::<mdkg_api::context::RenderData>(command),
+        "orient" => envelope::<mdkg_api::handover::OrientData>(command),
+        "handover" => envelope::<mdkg_api::handover::HandoverData>(command),
         "pack" => envelope::<mdkg_api::pack::PackData>(command),
         "refs" => envelope::<crate::refs_foreign::RefsData>(command),
         "show" => envelope::<ShowData>(command),
@@ -405,6 +414,7 @@ fn output_schema(command: &str) -> Option<Schema> {
         "goal.activate" | "goal.pause" | "goal.done" => envelope::<GoalChangeData>(command),
         "format" => envelope::<FormatData>(command),
         "retype" => envelope::<mdkg_api::record::retype::RetypeData>(command),
+        "store.snapshot" | "store.verify" => envelope::<SnapshotData>(command),
         "store.snapshots" => envelope::<SnapshotsData>(command),
         "store.restore" => envelope::<RestoreData>(command),
         "anchor" => envelope::<mdkg_api::chain::AnchorData>(command),
@@ -429,6 +439,7 @@ fn output_schema(command: &str) -> Option<Schema> {
         "serve" => envelope::<crate::serve_cli::ServeData>(command),
         "serve.status" => envelope::<crate::serve_cli::ServeStatusData>(command),
         "machine.show" => envelope::<crate::serve_cli::MachineShowData>(command),
+        "machine.join" => envelope::<mdkg_api::reach::JoinData>(command),
         "req.list" => envelope::<mdkg_api::requirements::ListOutput>(command),
         "entry.list" => envelope::<crate::entry::ListOutput>(command),
         "entry.show" => envelope::<crate::entry::ShowData>(command),

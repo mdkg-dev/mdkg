@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-coord-sqlite"
-version = "0.7.5"
+version = "0.7.6"
 description = "Shared memory and traffic control for coding agents. The local coordinator backend: SQLite in the git common dir, plus git reads for settlement. Internal to mdkg, no stable API; depend on the mdkg binary"
 edition.workspace = true
 license.workspace = true
@@ -10,14 +10,23 @@ homepage.workspace = true
 readme = "README.md"
 
 [dependencies]
-mdkg-coord = { path = "../mdkg-coord", version = "0.7.5" }
-mdkg-format = { path = "../mdkg-format", version = "0.7.5", features = ["settings-fs"] }
-mdkg-git = { path = "../mdkg-git", version = "0.7.5" }
-mdkg-log = { path = "../mdkg-log", version = "0.7.5" }
-mdkg-session = { path = "../mdkg-session", version = "0.7.5" }
+mdkg-coord = { path = "../mdkg-coord", version = "0.7.6" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.6", features = ["settings-fs"] }
+mdkg-git = { path = "../mdkg-git", version = "0.7.6" }
+mdkg-log = { path = "../mdkg-log", version = "0.7.6" }
+mdkg-session = { path = "../mdkg-session", version = "0.7.6" }
 rusqlite.workspace = true
 rustix = { workspace = true, features = ["event"] }
 serde_json.workspace = true
 
-[lints]
-workspace = true
+# KSNAPSHOT D1 permits one block in sqlite_header. Keep the other workspace lints.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+disallowed_methods = "deny"
+todo = "warn"
+unwrap_used = "warn"

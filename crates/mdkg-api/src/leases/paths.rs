@@ -1026,7 +1026,7 @@ mod tests {
                 std::env::temp_dir().join(format!("mdkg-leaseclean-{}", mdkg_format::Uuid7::now()));
             std::fs::create_dir_all(&dir).expect("dir");
             let repo = Repo(std::fs::canonicalize(dir).expect("canonical"));
-            repo.git(&["init", "-q", "-b", "main"]);
+            crate::test_git::init(&repo.0, "main");
             repo.write(".gitignore", "*.draft\ntarget/\n");
             repo.write("src/lib.rs", "lib\n");
             repo.write("src/keep.rs", "keep\n");
@@ -1251,7 +1251,7 @@ mod tests {
         let r = Repo::new();
         let nested = Repo(r.0.join("nested"));
         std::fs::create_dir_all(&nested.0).expect("nested");
-        nested.git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&nested.0, "main");
         for name in ["a", "f", "z"] {
             nested.write(name, "x\n");
         }
@@ -1341,7 +1341,7 @@ mod tests {
 
         let nested = Repo(r.0.join("nested"));
         std::fs::create_dir_all(&nested.0).expect("nested");
-        nested.git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&nested.0, "main");
         nested.write("f", "f\n");
         r.expect(
             "a nested repository",

@@ -74,6 +74,9 @@ codes! {
     ContextNotRuled => "context.not_ruled", "A pin by a person stands as their ruling: only a coordinator outside every agent's turn records it, with their words (--ruling); nothing was written.";
     ContextLeftOut => "context.left_out", "Whole pins were left out of the session context to keep it within its size limit.";
     ContextBadBlock => "context.bad_block", "AGENTS.md's session-context block is broken or doubled, so it can't be rewritten.";
+    ContextNoBlock => "context.no_block", "AGENTS.md has no mdkg:context block, so `context render` has nowhere to write; nothing was written.";
+    ContextExpiredPin => "context.expired_pin", "A pin's until date has passed, so the render leaves it out.";
+    ContextBlockDiffers => "context.block_differs", "AGENTS.md's session-context block isn't what `context render` would write.";
 
     FrontmatterMissingOpen => "frontmatter.missing_open", "The file doesn't start with a --- line.";
     FrontmatterUnclosed => "frontmatter.unclosed", "The closing --- line is missing.";
@@ -119,6 +122,7 @@ codes! {
     NodeNotFound => "node.not_found", "No node has this id or qid.";
     NodeAmbiguous => "node.ambiguous", "A handle (an id, a unique id prefix, a legacy id or a title fragment) names several nodes.";
     NodeResolved => "node.resolved", "A handle that isn't a full id named this node; the message gives its id and title.";
+    NodeGraphCopy => "node.graph_copy", "This checkout's copy of a node has another id or other requirements than the room's graph's, and the gate judged the graph's (a warning).";
     NodeExists => "node.exists", "A file for the new node already exists.";
     NodeBodyEmpty => "node.body_empty", "The body given for a new node (`new --body-file`, MCP's `body`) is empty or only whitespace.";
     NodeBodyInvalid => "node.body_invalid", "The body given for a new node opens with a block the front matter parser reads as front matter: a whole node file, not a body.";
@@ -227,7 +231,11 @@ codes! {
     MsgNotShown => "msg.not_shown", "The message hasn't been listed to you yet, so it can't be acked.";
     MsgNotSender => "msg.not_sender", "A send supersedes a message another sender sent: only its sender replaces a message; nothing was sent.";
     MsgWaitTimeout => "msg.wait_timeout", "No matching mail arrived before the timeout.";
+    MsgWatchBusy => "msg.watch_busy", "Another waiter holds this mailbox's named watch, whatever its filter; nothing was read. Wait for it to end or its lease to lapse on the hub's clock.";
+    MsgWatchFenced => "msg.watch_fenced", "The named watch's arm lapsed or another arm took the watch, so its delivery or release has no effect; or an ack or failure report names an attempt that didn't deliver that message. Nothing was written.";
     MsgWakePolling => "msg.wake_polling", "The wait couldn't arm its doorbell, so it polls the store as before; the message says why.";
+    WakeRingDenied => "wake.ring_denied", "Permission to ring a coordinator doorbell was denied after a write.";
+    WakeRingFailed => "wake.ring_failed", "A coordinator doorbell notification could not be sent after a write.";
     MsgWakeMissed => "msg.wake_missed", "A look after the doorbell's safety poll found what no ring announced (a writer that doesn't ring), so the wait polls the store for the rest of it.";
     MsgHeadWatchOff => "msg.head_watch_off", "msg watch can't watch the graph head's ref folders, so it reads the head only when the doorbell rings; the message says why.";
     MsgReplayPassedOver => "msg.replay_passed_over", "msg watch passed over a saved replay state (another replay format, unreadable, or one that didn't replay) and replayed from further back; the events are the same. The message says why.";
@@ -250,6 +258,9 @@ codes! {
     EntryFixAfterRange => "entry.fix_after_range", "A reopen's reviewed SHA doesn't hold the finding's fix: the fix landed after the range.";
     EntryNotCovered => "entry.not_covered", "A SHA doesn't hold a finding's fix, or the gated head doesn't hold a verified fix or its reviewed chain.";
     EntryRangeMismatch => "entry.range_mismatch", "A review.complete names a range other than its round's.";
+    EntryRangeNotAncestor => "entry.range_not_ancestor", "A review range's head doesn't descend from its base.";
+    EntryRangeEmpty => "entry.range_empty", "A review range holds no non-merge commit outside its base whose Task: lines name only the reviewed task, such as main..main or a merge of main; a refused review_request sends nothing.";
+    EntryRangeWrongTask => "entry.range_wrong_task", "A review range's non-merge commit outside main doesn't name exactly the reviewed task.";
     EntryHeadMismatch => "entry.head_mismatch", "A reviewer's verdict, round completion or verify came from a checkout whose HEAD isn't the head it names.";
     EntryUnknownCommit => "entry.unknown_commit", "A SHA isn't in the repository, or an abbreviation isn't unique.";
     EntryGit => "entry.git", "Git couldn't answer an ancestry or content check.";
@@ -263,6 +274,7 @@ codes! {
 
     McpCallTimeout => "mcp.call_timeout", "The tool's CLI call outlasted its timeout and was stopped.";
     McpCliFailed => "mcp.cli_failed", "The tool's CLI call couldn't run or printed no JSON envelope.";
+    McpNoActor => "mcp.no_actor", "The MCP server has no actor, so a tool that acts as one refuses: start it with --as <name> or MDKG_ACTOR set, or from a folder an agent definition or the worktree pattern maps.";
 
     // mdkg run and install (harness v0.1, M3 and M5)
     RunUnknownAgent => "run.unknown_agent", "No agent has this name yet; start it with --harness and --role.";
@@ -282,7 +294,7 @@ codes! {
     RunHarnessOrphaned => "run.harness_orphaned", "An agent's earlier harness still runs with no launcher, or can't be shown gone; no new turn of the agent starts until it ends.";
     InstallUnmergeable => "install.unmergeable", "A config file can't be merged safely, so install left it alone.";
     InstallUnsupportedLayout => "install.unsupported_layout", "install needs the graph at the top of its worktree.";
-    InstallLegacyProjections => "install.legacy_projections", "The config has no projections key, so install uses the legacy default list; in 0.7.6 a config without the key lists none.";
+    InstallLegacyProjections => "install.legacy_projections", "The config has no projections key, so install uses the legacy default list; in a future release a config without the key lists none.";
     InitExists => "init.exists", "The folder already has an mdkg graph (.mdkg/config.json).";
     DoctorCheckFailed => "doctor.check_failed", "A doctor check failed; its record in the output says which and why.";
     DoctorCheckWarned => "doctor.check_warned", "A doctor check found something to look at; its record says what.";
@@ -322,6 +334,15 @@ codes! {
     ApiOutputGone => "api.output_gone", "The turn's output was purged; the receipt is the lasting record.";
     ApiUnknownResource => "api.unknown_resource", "No resource has this path.";
     ApiUnsupported => "api.unsupported", "This build, or this coordinator, doesn't implement the operation or capability.";
+
+    // A checkout that reaches its graph's store on another machine (REACH1):
+    // the machine-local config's `reach.<graph_id>` names the transport.
+    RemoteUnsupported => "remote.unsupported", "The operation, or the actor, isn't served over a reach transport: only `any`-class operations by agent actors are, never an operator, launcher or host operation, a stream, or a `human:*` actor.";
+    RemoteAuthRequired => "remote.auth_required", "The transport requires interactive authentication.";
+    StoreDiskFull => "store.disk_full", "The coordinator filesystem has insufficient space.";
+    RemoteUnreachable => "remote.unreachable", "The reach transport to the graph's store couldn't start, or exited without an answer; nothing ran locally, and the local store wasn't opened.";
+    RemoteVersion => "remote.version", "The far side of the reach transport speaks another protocol version; install the same mdkg build on both machines.";
+    RemoteHookUnsupported => "remote.hook_unsupported", "This checkout reaches its graph's store on another machine; the mail notice and the lease guards ask that machine, and the other hook rules that read the store (the stop and idle mail checks, the turn-end lease checks, task.fresh, lease.committed) don't run here; the hook allows.";
     ApiUnauthenticated => "api.unauthenticated", "A remote request without a valid signature from an enrolled machine.";
     ApiRefusedByCheck => "api.refused_by_check", "The configured outside check refused the request.";
     ApiServeRunning => "api.serve_running", "A serve process already holds this repository's serve lock.";
@@ -444,7 +465,22 @@ codes! {
     UsageBadMap => "usage.bad_map", "A map file isn't a JSON object of graph ids to absolute repository paths.";
     MsgReservedId => "msg.reserved_id", "Message ids and new conversations beginning `fault.` are reserved to mdkg's own senders.";
     StoreReadOnly => "store.read_only", "The command would write the coordinator store, and `--read-only` forbids that; nothing was written.";
-    StoreReadWouldCreate => "store.read_would_create", "The coordinator store is in WAL mode with no `-wal` or `-shm` beside it (no mdkg process holds it open), and SQLite can't read it without creating them, which `--read-only` forbids; nothing was read or created.";
+    StoreReadIdleWal => "store.read_idle_wal", "The WAL coordinator has neither side file. This strict read returns no coordinator snapshot.";
+    StoreReadWouldCreate => "store.read_would_create", "A WAL side file is missing. A strict read would have to create it to read the coordinator.";
+    StoreSnapshotSource => "store.snapshot_source", "The source coordinator is missing or isn't an eligible SQLite file.";
+    StoreSnapshotBusy => "store.snapshot_busy", "The snapshot could not acquire its SQLite read or exclusive lock.";
+    StoreSnapshotRecovery => "store.snapshot_recovery_needed", "A rollback journal or an incomplete WAL/SHM pair must be handled by a writer before capture.";
+    StoreSnapshotChanged => "store.snapshot_changed", "The source or snapshot changed during the operation.";
+    StoreSnapshotFilesystem => "store.snapshot_filesystem", "The source filesystem does not provide supported SQLite locking.";
+    StoreSnapshotDestination => "store.snapshot_destination_conflict", "The destination or an adjacent SQLite file already exists, or the destination is inside the live store directory.";
+    StoreSnapshotInvalid => "store.snapshot_invalid", "The snapshot file is missing, unreadable, or not a regular file.";
+    StoreSnapshotUnsupported => "store.snapshot_unsupported", "The snapshot format or schema is unsupported.";
+    StoreSnapshotLength => "store.snapshot_length", "The snapshot file length does not match its SQLite pages.";
+    StoreSnapshotIntegrity => "store.snapshot_integrity", "SQLite found corruption in the snapshot.";
+    StoreSnapshotChain => "store.snapshot_chain", "The snapshot record chain does not verify against its journal and recorded head.";
+    StoreSnapshotState => "store.snapshot_state", "The snapshot coordinator state does not match its journal sequence.";
+    StoreSnapshotDeadline => "store.snapshot_deadline", "Exclusive snapshot capture exceeded its copy budget.";
+    StoreSnapshotDurability => "store.snapshot_durability", "A snapshot durability barrier failed. A complete image may already be visible.";
     StoreSideFileCreated => "store.side_file_created", "A `--read-only` read found the store's side files in place, but the last process holding the store closed it, deleting them, before the read opened it, and the read made new ones; they are left, and the store's contents are unchanged.";
     StoreUpgradeRefused => "store.upgrade_refused", "The coordinator store is older than this build, and its host owns its upgrades. Restart the service that manages the store to upgrade it. You can also pass `--allow-store-upgrade` for a store marked `coordination.store.managed` if the host has not set `MDKG_REFUSE_STORE_UPGRADE`. Nothing changed.";
     StoreIntegrity => "store.integrity", "The store holds a row its own rules forbid, such as a message under a fault's id that isn't that fault; nothing was taken from it.";
@@ -560,6 +596,8 @@ pub struct Location {
 /// reused or reshaped. An empty kind is omitted from the output.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
+    /// Effective duration of a timed-out named mail watch arm.
+    pub armed_for_secs: Option<u64>,
     /// Turns that may still run (`run.harness_orphaned`), each as
     /// `agents status --json` lists it in `harness_turns`.
     pub turns: Vec<TurnFact>,
@@ -568,7 +606,7 @@ pub struct Facts {
 impl Facts {
     /// Whether it holds no fact of any kind.
     pub fn is_empty(&self) -> bool {
-        self.turns.is_empty()
+        self.turns.is_empty() && self.armed_for_secs.is_none()
     }
 }
 

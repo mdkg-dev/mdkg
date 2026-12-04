@@ -26,4 +26,4 @@ pub use registry::{
     CAPABILITIES, Class, GraphRef, Handler, Keyed, Kind, LONG_POLLS, LongPoll, Method, NOT_OPS,
     NotOp, OpSpec, Person, Route, Scope, StreamHandler, When,
 };
-pub use wire::{Apply, Backend, BackendKind, Report, Request, Transaction};
+pub use wire::{Apply, Report, Request, Transaction};

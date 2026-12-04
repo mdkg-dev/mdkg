@@ -660,7 +660,7 @@ pub enum Waited<T> {
 /// (every commit to the store rings, mail or not).
 pub fn wait_for<T, E>(
     store: &Path,
-    deadline: Instant,
+    deadline: impl Into<Option<Instant>>,
     safety_poll: Option<Duration>,
     stop: Option<&dyn Fn() -> bool>,
     note: &mut dyn FnMut(&Note),
@@ -675,14 +675,14 @@ pub fn wait_for<T, E>(
 pub fn wait_for_mailbox<T, E>(
     store: &Path,
     mailbox: Option<&str>,
-    deadline: Instant,
+    deadline: impl Into<Option<Instant>>,
     safety_poll: Option<Duration>,
     stop: Option<&dyn Fn() -> bool>,
     note: &mut dyn FnMut(&Note),
     check: impl FnMut() -> Result<Option<T>, E>,
 ) -> Result<Waited<T>, E> {
     let waiter = Waiter::arm_for(store, mailbox).with_safety_poll(safety_poll);
-    wait_armed(waiter, deadline, stop, false, note, check)
+    wait_armed(waiter, deadline.into(), stop, false, note, check)
 }
 
 /// [`wait_for_mailbox`] for a caller whose every stop rings: whatever makes
@@ -693,7 +693,7 @@ pub fn wait_for_mailbox<T, E>(
 pub fn wait_for_mailbox_rung<T, E>(
     store: &Path,
     mailbox: Option<&str>,
-    deadline: Instant,
+    deadline: impl Into<Option<Instant>>,
     safety_poll: Option<Duration>,
     stop: &dyn Fn() -> bool,
     note: &mut dyn FnMut(&Note),
@@ -708,7 +708,7 @@ pub fn wait_for_mailbox_rung<T, E>(
 /// every 200 ms, while the waiter has a doorbell.
 fn wait_armed<T, E>(
     mut waiter: Waiter,
-    deadline: Instant,
+    deadline: Option<Instant>,
     stop: Option<&dyn Fn() -> bool>,
     rung: bool,
     note: &mut dyn FnMut(&Note),
@@ -735,7 +735,7 @@ fn wait_armed<T, E>(
             }
             return Ok(Waited::Found(found));
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
             return Ok(Waited::Deadline);
         }
         // The private pipe works across any bell replacement. A named
@@ -1030,12 +1030,12 @@ impl Waiter {
     /// usable wake, the waiter checks the flag every 200 ms.
     pub fn wait_for_rung<T, E>(
         self,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
         stop: Option<&dyn Fn() -> bool>,
         note: &mut dyn FnMut(&Note),
         check: impl FnMut() -> Result<Option<T>, E>,
     ) -> Result<Waited<T>, E> {
-        wait_armed(self, deadline, stop, true, note, check)
+        wait_armed(self, deadline.into(), stop, true, note, check)
     }
 
     /// Whether this waiter polls instead of waiting on the doorbell.
@@ -1064,15 +1064,20 @@ impl Waiter {
     }
 
     /// Blocks until a ring, the safety poll (when set, or while it polls),
-    /// `until`, the cancel pipe closing, or `stop` returning true. With
+    /// `until` (None waits indefinitely), the cancel pipe closing, or `stop` returning true. With
     /// `stop`, it is asked at least every 200 ms. Rings queued during
     /// the caller's check end the block at once; those queued by the time it
     /// ends are drained, so one wake answers them all. A ring after the
     /// store file was replaced is [`Woke::Stale`]: a restore rings.
-    pub fn wait(&mut self, until: Instant, stop: Option<&dyn Fn() -> bool>) -> Woke {
+    pub fn wait(
+        &mut self,
+        until: impl Into<Option<Instant>>,
+        stop: Option<&dyn Fn() -> bool>,
+    ) -> Woke {
+        let until = until.into();
         let polled = self.polls();
-        if self.toward.is_none_or(|(to, _)| to != until) {
-            self.toward = Some((until, Instant::now()));
+        if self.toward.map(|(to, _)| to) != until {
+            self.toward = until.map(|to| (to, Instant::now()));
         }
         let period = self.period();
         // What the latest wait is, from when it starts: a wait with no
@@ -1161,7 +1166,7 @@ impl Waiter {
         }
     }
 
-    fn block_until(&mut self, until: Instant, stop: Option<&dyn Fn() -> bool>) -> Woke {
+    fn block_until(&mut self, until: Option<Instant>, stop: Option<&dyn Fn() -> bool>) -> Woke {
         self.after_safety = false;
         // Counted from the last look, not from this call: a caller whose
         // own deadlines come sooner (a heartbeat) still gets its safety poll.
@@ -1186,7 +1191,7 @@ impl Waiter {
             if limit.is_some_and(|limit| now >= limit) {
                 return self.safety();
             }
-            if now >= until {
+            if until.is_some_and(|until| now >= until) {
                 if let Ok(bell) = &self.bell
                     && !self.broken
                     && bell.drain()
@@ -1195,12 +1200,12 @@ impl Waiter {
                 }
                 return Woke::Deadline;
             }
-            let mut slice = limit.map_or(until, |limit| until.min(limit)) - now;
+            let mut slice = limit.into_iter().chain(until).min().map(|at| at - now);
             // Ending this block only to ask the stop is a wake of its own,
             // counted for [`health`].
-            let looks_at_stop = stop.is_some() && STOP_SLICE < slice;
+            let looks_at_stop = stop.is_some() && slice.is_none_or(|span| STOP_SLICE < span);
             if looks_at_stop {
-                slice = STOP_SLICE;
+                slice = Some(STOP_SLICE);
             }
             let looks_at_stop = looks_at_stop && self.counted;
             #[cfg(unix)]
@@ -1219,7 +1224,9 @@ impl Waiter {
                 continue;
             }
             match &self.bell {
-                Ok(_) if self.broken => sleep_slice(slice, looks_at_stop),
+                Ok(_) if self.broken => {
+                    sleep_slice(slice.expect("fallback has a poll interval"), looks_at_stop)
+                }
                 Ok(bell) => match bell.block(slice) {
                     Ok(true) => {
                         self.failures = 0;
@@ -1237,10 +1244,11 @@ impl Waiter {
                         if self.failures >= MOST_FAILURES {
                             self.broken = true;
                             self.poll_instead(format!("the doorbell's socket keeps failing: {e}"));
+                            return Woke::Safety;
                         }
                     }
                 },
-                Err(_) => sleep_slice(slice, looks_at_stop),
+                Err(_) => sleep_slice(slice.expect("fallback has a poll interval"), looks_at_stop),
             }
         }
     }
@@ -1309,9 +1317,9 @@ impl Waiter {
 fn block_with_cancel(
     cancel: &std::io::PipeReader,
     bell: Option<&Bell>,
-    slice: Duration,
+    slice: Option<Duration>,
 ) -> rustix::io::Result<Option<Woke>> {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::event::{PollFd, PollFlags, poll};
 
     // The first descriptor always watches cancellation. The second is
     // used only when there's a store doorbell to watch.
@@ -1325,9 +1333,8 @@ fn block_with_cancel(
     } else {
         1
     };
-    let timeout = Timespec::try_from(slice.clamp(Duration::from_millis(1), MOST_BLOCK))
-        .expect("the block is at most a day");
-    if poll(&mut fds[..count], Some(&timeout))? == 0 {
+    let timeout = poll_timeout(slice);
+    if poll(&mut fds[..count], timeout.as_ref())? == 0 {
         return Ok(None);
     }
     if fds[0].revents().contains(PollFlags::HUP) {
@@ -1340,6 +1347,12 @@ fn block_with_cancel(
         return Ok(Some(Woke::Rung));
     }
     Err(rustix::io::Errno::IO)
+}
+
+#[cfg(unix)]
+fn poll_timeout(slice: Option<Duration>) -> Option<rustix::event::Timespec> {
+    slice
+        .map(|span| rustix::event::Timespec::try_from(span.min(MOST_BLOCK)).expect("at most a day"))
 }
 
 impl Bell {
@@ -1404,15 +1417,15 @@ impl Bell {
     /// Waits up to `slice` for a byte: whether one came, or the socket's
     /// error (after the slice has passed, so a broken socket never spins).
     #[cfg(unix)]
-    fn block(&self, slice: Duration) -> std::io::Result<bool> {
+    fn block(&self, slice: Option<Duration>) -> std::io::Result<bool> {
         // A receive timeout past a day is refused on some systems (EDOM on
         // macOS): a longer block is several, which wakes nothing anyone sees.
-        let slice = slice.clamp(Duration::from_millis(1), MOST_BLOCK);
+        let slice = slice.map(|span| span.clamp(Duration::from_millis(1), MOST_BLOCK));
         let started = Instant::now();
         let mut byte = [0u8; 16];
         let got = self
             .socket
-            .set_read_timeout(Some(slice))
+            .set_read_timeout(slice)
             .and_then(|()| self.socket.recv(&mut byte));
         match got {
             Ok(_) => Ok(true),
@@ -1421,15 +1434,19 @@ impl Bell {
                 if matches!(e.kind(), WouldBlock | TimedOut | Interrupted) {
                     return Ok(false);
                 }
-                std::thread::sleep(slice.saturating_sub(started.elapsed()));
+                std::thread::sleep(
+                    slice
+                        .unwrap_or(STOP_SLICE)
+                        .saturating_sub(started.elapsed()),
+                );
                 Err(e)
             }
         }
     }
 
     #[cfg(not(unix))]
-    fn block(&self, slice: Duration) -> std::io::Result<bool> {
-        std::thread::sleep(slice);
+    fn block(&self, slice: Option<Duration>) -> std::io::Result<bool> {
+        std::thread::sleep(slice.expect("fallback has a poll interval"));
         Ok(false)
     }
 
@@ -1506,8 +1523,14 @@ pub struct RingStats {
     pub rung: u64,
     /// Sockets the last commit rang.
     pub last_rung: u64,
+    /// Failed sends and sender setup failures, including permission denials.
+    pub failed: u64,
+    /// Permission denials (EACCES or EPERM), a subset of failed.
+    pub denied: u64,
 }
 
+static FAILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DENIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static BROADCASTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RUNG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1608,6 +1631,8 @@ pub fn health() -> Health {
 pub fn stats() -> RingStats {
     use std::sync::atomic::Ordering::Relaxed;
     RingStats {
+        failed: FAILED.load(Relaxed),
+        denied: DENIED.load(Relaxed),
         commits: COMMITS.load(Relaxed),
         broadcasts: BROADCASTS.load(Relaxed),
         rung: RUNG.load(Relaxed),
@@ -1636,6 +1661,9 @@ pub fn ring(store: &Path) -> usize {
     ring_to(store, &Rung::All)
 }
 
+/// Ring all keyed and unkeyed waiters after a sandboxed turn exits.
+pub use ring as ring_all;
+
 /// Rings the waiters of the store at `store` armed for one of `mailboxes`,
 /// and the watchers, and returns how many it rang. A waiter armed for one
 /// of them is never left out for a waiter of another mailbox: for a write
@@ -1659,6 +1687,44 @@ fn ring_to(store: &Path, rung: &Rung) -> usize {
     sent
 }
 
+thread_local! {
+    static SEND_FAILURES: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// Counts on this writer thread (denied, other), for a host reporting
+/// one call. Reading the counters neither writes the store nor rings it.
+pub fn ring_failures_here() -> (u64, u64) {
+    SEND_FAILURES.get()
+}
+
+#[cfg(unix)]
+fn ring_failed(error: &std::io::Error) {
+    use std::sync::atomic::Ordering::Relaxed;
+    FAILED.fetch_add(1, Relaxed);
+    let (denied, other) = SEND_FAILURES.get();
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        DENIED.fetch_add(1, Relaxed);
+        SEND_FAILURES.set((denied + 1, other));
+    } else {
+        SEND_FAILURES.set((denied, other + 1));
+    }
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    // Simulate the sandbox's denial at the send syscall, even in root-run tests.
+    static SEND_ERROR: Cell<Option<rustix::io::Errno>> = const { Cell::new(None) };
+}
+
+#[cfg(unix)]
+fn send_ring(sender: &UnixDatagram, path: &Path) -> std::io::Result<usize> {
+    #[cfg(test)]
+    if let Some(error) = SEND_ERROR.take() {
+        return Err(error.into());
+    }
+    sender.send_to(&[1], path)
+}
+
 fn send_rings(store: &Path, rung: &Rung) -> usize {
     #[cfg(unix)]
     {
@@ -1670,18 +1736,22 @@ fn send_rings(store: &Path, rung: &Rung) -> usize {
             return 0;
         };
         // Never through a link or into a folder others may write.
-        if !usable(&dir, store_owner(store)) {
-            return 0;
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if private(&meta, store_owner(store)) => {}
+            Ok(_) => return 0,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return 0,
+            Err(e) => {
+                ring_failed(&e);
+                return 0;
+            }
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return 0;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                ring_failed(&error);
+                return 0;
+            }
         };
-        let Ok(sender) = UnixDatagram::unbound() else {
-            return 0;
-        };
-        if sender.set_nonblocking(true).is_err() {
-            return 0;
-        }
         let keys: Option<BTreeSet<u32>> = match rung {
             Rung::All => None,
             Rung::Mailboxes(m) => Some(m.iter().map(|m| mailbox_key(m)).collect()),
@@ -1692,26 +1762,39 @@ fn send_rings(store: &Path, rung: &Rung) -> usize {
             (_, None) | (None, _) => true,
             (Some(k), Some(keys)) => keys.contains(&k),
         };
-        let names: Vec<std::ffi::OsString> = entries
-            .flatten()
+        let names: Vec<_> = entries
+            .filter_map(|entry| entry.inspect_err(ring_failed).ok())
             .map(|e| e.file_name())
             .filter(|n| n.to_str().is_some_and(|n| is_socket_name(n) && wanted(n)))
             .collect();
+        if names.is_empty() {
+            return 0;
+        }
+        let sender = match UnixDatagram::unbound().and_then(|sender| {
+            sender.set_nonblocking(true)?;
+            Ok(sender)
+        }) {
+            Ok(sender) => sender,
+            Err(error) => {
+                ring_failed(&error);
+                return 0;
+            }
+        };
         let mut sent = 0;
         // Every one: a waiter left out would sleep until a later ring
         // reached it, with no safety poll to catch it by default.
         for name in names {
             let path = dir.join(name);
-            match sender.send_to(&[1], &path) {
+            match send_ring(&sender, &path) {
                 Ok(_) => sent += 1,
                 // A full queue already holds a ring: it counts as rung.
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => sent += 1,
-                // Anything else but a dead socket is left for the safety
-                // poll.
                 Err(e) => {
                     use std::io::ErrorKind::{ConnectionRefused, NotFound};
                     if matches!(e.kind(), ConnectionRefused | NotFound) {
                         remove_dead_socket(&path);
+                    } else {
+                        ring_failed(&e);
                     }
                 }
             }
@@ -1888,15 +1971,32 @@ fn after_commit(wal: &rusqlite::hooks::Wal, pages: std::ffi::c_int) -> rusqlite:
 }
 
 #[cfg(all(test, unix))]
+mod ring_all_tests {
+    use super::tests::{Dir, armed, soon};
+    use super::{Woke, ring_all};
+
+    #[test]
+    fn ring_all_reaches_keyed_and_unkeyed_waiters_without_a_commit() {
+        let dir = Dir::new();
+        let path = dir.store();
+        let mut keyed = armed(&path, Some("worker"));
+        let mut watcher = armed(&path, None);
+        assert_eq!(ring_all(&path), 2);
+        assert_eq!(keyed.wait(soon(), None), Woke::Rung);
+        assert_eq!(watcher.wait(soon(), None), Woke::Rung);
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use rusqlite::Connection;
 
-    struct Dir(PathBuf);
+    pub(super) struct Dir(PathBuf);
     impl Dir {
         /// Under `/tmp`, so the socket paths fit beside the store.
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self::under(Path::new("/tmp"))
         }
         fn under(root: &Path) -> Self {
@@ -1911,7 +2011,7 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             Self(d)
         }
-        fn store(&self) -> PathBuf {
+        pub(super) fn store(&self) -> PathBuf {
             self.0.join("s.sqlite")
         }
     }
@@ -1930,7 +2030,7 @@ mod tests {
         c
     }
 
-    fn soon() -> Instant {
+    pub(super) fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
     }
 
@@ -1938,7 +2038,7 @@ mod tests {
         std::fs::read_dir(dir).map_or(0, |e| e.count())
     }
 
-    fn armed(path: &Path, mailbox: Option<&str>) -> Waiter {
+    pub(super) fn armed(path: &Path, mailbox: Option<&str>) -> Waiter {
         let mut w = Waiter::arm_for(path, mailbox);
         assert!(!w.polls(), "{:?}", w.take_notes());
         w
@@ -1961,6 +2061,52 @@ mod tests {
         }
         tx.execute("INSERT INTO t VALUES (1)", []).unwrap();
         tx.commit().unwrap();
+    }
+
+    #[test]
+    fn denied_doorbell_is_observable_after_one_committed_write() {
+        for denial in [rustix::io::Errno::ACCESS, rustix::io::Errno::PERM] {
+            let dir = Dir::new();
+            let path = dir.store();
+            let conn = writer(&path);
+            let bells = folder(&path);
+            make_private(&bells, store_owner(&path)).unwrap();
+            let address = bells.join(socket_name(None));
+            std::fs::write(&address, []).unwrap();
+            SEND_ERROR.set(Some(denial));
+            let before = stats();
+            let (denied, other) = ring_failures_here();
+            conn.execute("INSERT INTO t VALUES (1)", []).unwrap();
+            assert!(
+                SEND_ERROR.take().is_none(),
+                "the WAL hook attempted delivery"
+            );
+            let after = stats();
+            assert!(after.denied > before.denied && after.failed > before.failed);
+            assert_eq!(last_rung_here(), Some(0));
+            assert_eq!(ring_failures_here(), (denied + 1, other));
+            assert!(address.exists(), "a denied doorbell stays registered");
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM t", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn cancel_pipe_interrupts_an_infinite_poll() {
+        assert_eq!(poll_timeout(None), None);
+        assert_eq!(
+            poll_timeout(Some(STOP_SLICE)).unwrap(),
+            STOP_SLICE.try_into().unwrap()
+        );
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(writer);
+        assert_eq!(
+            block_with_cancel(&reader, None, None).unwrap(),
+            Some(Woke::Stopped)
+        );
     }
 
     #[test]

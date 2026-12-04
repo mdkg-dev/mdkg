@@ -10,17 +10,17 @@ use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-work");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn copy_tree(src: &Path, dest: &Path) {
@@ -53,11 +53,8 @@ fn repo(dir: &Scratch) -> PathBuf {
     copy_tree(&conformance.join("base"), &repo);
     copy_tree(&conformance.join("cases/g01-valid-basic"), &repo);
     fs::remove_file(repo.join("commands")).ok();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "."],
-        &["commit", "-q", "-m", "init"],
-    ] {
+    common::test_git::init(&repo, "main");
+    for args in [&["add", "."][..], &["commit", "-q", "-m", "init"]] {
         let out = isolated(Command::new("git").arg("-C").arg(&repo).args(args))
             .output()
             .expect("git");

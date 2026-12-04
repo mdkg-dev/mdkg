@@ -125,8 +125,7 @@ mod tests {
                 .status()
                 .expect("git")
         };
-        let init = git(&["init", "-q"]);
-        assert!(init.success());
+        crate::test_git::init(&dir, "main");
         let bare = git(&["config", "core.bare", "true"]);
         assert!(bare.success());
         let found = super::nested_root(&dir, "01a19fa0-0000-7000-8000-000000000003");

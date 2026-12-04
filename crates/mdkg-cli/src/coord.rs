@@ -111,6 +111,37 @@ pub(crate) fn git_config_files() -> Option<Vec<PathBuf>> {
     Some(files)
 }
 
+/// The graph committer uses configured identities, including the user's
+/// usual files when the launcher substitutes /dev/null as its global config.
+pub(crate) fn commit_config(
+    env: &mdkg_api::config::CallerEnv,
+) -> mdkg_git::plumbing::ident::CommitConfig {
+    let mut files = Vec::new();
+    if std::env::var_os("GIT_CONFIG_NOSYSTEM").as_deref() != Some("1".as_ref()) {
+        files.push(PathBuf::from("/etc/gitconfig"));
+    }
+    let global = std::env::var_os("GIT_CONFIG_GLOBAL")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty() && p.as_path() != Path::new("/dev/null"));
+    if let Some(global) = global {
+        files.push(global);
+    } else {
+        let xdg = env
+            .xdg_config_home
+            .clone()
+            .or_else(|| env.home.as_ref().map(|p| p.join(".config")));
+        files.extend(xdg.map(|p| p.join("git/config")));
+        files.extend(env.home.as_ref().map(|p| p.join(".gitconfig")));
+    }
+    mdkg_git::plumbing::ident::CommitConfig {
+        files,
+        home: env.home.clone(),
+        cwd: env.cwd.clone(),
+        has_inline_config: std::env::var_os("GIT_CONFIG_PARAMETERS").is_some_and(|v| !v.is_empty())
+            || std::env::var_os("GIT_CONFIG_COUNT").is_some_and(|v| !v.is_empty() && v != "0"),
+    }
+}
+
 /// This program's merge driver command.
 pub(crate) fn own_merge_driver() -> Option<String> {
     mdkg_run::program::this_binary()
@@ -171,7 +202,6 @@ impl Repo {
             .actor(flag.or_else(|| crate::caller().actor.clone()))
     }
 }
-pub(crate) use mdkg_api::leases::repo::hidden_characters;
 
 /// A lease's age for text output: `12 min`, `1h 5m`.
 fn age_text(ms: u64) -> String {
@@ -216,11 +246,11 @@ fn print_claimed(lease: &LeaseRecord, renewed: bool) {
     println!(
         "{}",
         output::shown(&format!(
-            "{verb}{shared} {}{} as {} until {} ({})",
+            "{verb}{shared} {}{} as {} {} ({})",
             lease.scope,
             NodeName::suffix(lease.node.as_ref()),
             lease.owner,
-            lease.until,
+            lease_term_text(lease, None),
             lease.id
         ))
     );
@@ -231,26 +261,34 @@ fn print_holds(d: &mdkg_api::leases::holds::HoldsOutput) {
         (Some(l), Some(_)) => println!(
             "{}",
             output::shown(&format!(
-                "held: {} by {} until {}",
-                l.scope, l.owner, l.until
+                "held: {} by {} {}",
+                l.scope,
+                l.owner,
+                lease_term_text(l, None)
             ))
         ),
         (None, Some(actor)) => println!(
             "{}",
             output::shown(&format!("not held: {} by {actor}", d.scope))
         ),
-        (Some(l), None) => println!(
-            "{}",
-            output::shown(&format!(
-                "held: {}{} ({}{}{})",
-                l.scope,
-                NodeName::suffix(l.node.as_ref()),
-                l.id,
-                l.age_ms
-                    .map_or(String::new(), |ms| format!(", age {}", age_text(ms))),
-                paths_text(l)
-            ))
-        ),
+        (Some(l), None) => {
+            let term = l
+                .session
+                .as_ref()
+                .map_or_else(String::new, |_| format!(", {NO_LEASE_TERM}"));
+            println!(
+                "{}",
+                output::shown(&format!(
+                    "held: {}{} ({}{term}{}{})",
+                    l.scope,
+                    NodeName::suffix(l.node.as_ref()),
+                    l.id,
+                    l.age_ms
+                        .map_or(String::new(), |ms| format!(", age {}", age_text(ms))),
+                    paths_text(l)
+                ))
+            );
+        }
         (None, None) => println!(
             "{}",
             output::shown(&format!(
@@ -322,24 +360,38 @@ fn print_renew(d: &RenewData) {
     for l in &d.renewed {
         println!(
             "{}",
-            output::shown(&format!("renewed {} until {} ({})", l.scope, l.until, l.id))
+            output::shown(&format!(
+                "renewed {} {} ({})",
+                l.scope,
+                lease_term_text(l, None),
+                l.id
+            ))
         );
     }
     for l in &d.not_renewed {
         println!(
             "{}",
             output::shown(&format!(
-                "not renewed {} (no changes here) until {} ({})",
-                l.scope, l.until, l.id
+                "not renewed {} (no changes here) {} ({})",
+                l.scope,
+                lease_term_text(l, None),
+                l.id
             ))
         );
     }
     for l in &d.kept {
+        let detail = if l.session.is_some() {
+            ""
+        } else {
+            ": just claimed, renewed once it has changes"
+        };
         println!(
             "{}",
             output::shown(&format!(
-                "kept {} until {} ({}): just claimed, renewed once it has changes",
-                l.scope, l.until, l.id
+                "kept {} {} ({}){detail}",
+                l.scope,
+                lease_term_text(l, None),
+                l.id
             ))
         );
     }
@@ -603,24 +655,27 @@ pub(crate) fn release_after_commit(root: &Path, actor: &str) -> Result<Vec<Strin
 /// taken from the worktree's folder name, resolved exactly as
 /// [`Repo::actor`] resolves it: a blank `--as` hides `$MDKG_ACTOR`.
 pub(crate) fn named_actor(flag: Option<&String>) -> bool {
-    flag.cloned()
-        .or_else(|| crate::caller().actor.clone())
-        .is_some_and(|a| !a.trim().is_empty())
+    mdkg_ops::caller::named(flag.map(String::as_str), crate::caller().actor.as_deref()).is_some()
 }
 
-/// The deadline with the time left, so nobody has to compare a UTC time
-/// with a local clock.
-fn until_text(l: &LeaseRecord, now: u64) -> String {
+/// The lease's term, with the time left when the caller supplies a clock.
+pub(crate) fn lease_term_text(l: &LeaseRecord, now: Option<u64>) -> String {
+    if l.session.is_some() {
+        return format!("with {NO_LEASE_TERM}");
+    }
+    let Some(now) = now else {
+        return format!("until {}", l.until);
+    };
     let mins = l.deadline_ms.saturating_sub(now).div_ceil(60_000);
     if l.expiring == Some(true) {
         format!(
-            "{} (expires in {mins} min; `{BIN} renew` extends it)",
+            "until {} (expires in {mins} min; `{BIN} renew` extends it)",
             l.until
         )
     } else if mins >= 60 {
-        format!("{} ({}h {}m left)", l.until, mins / 60, mins % 60)
+        format!("until {} ({}h {}m left)", l.until, mins / 60, mins % 60)
     } else {
-        format!("{} ({mins} min left)", l.until)
+        format!("until {} ({mins} min left)", l.until)
     }
 }
 
@@ -668,12 +723,12 @@ fn print_status(out: &mdkg_api::leases::status::StatusOutput, now: u64, mine: bo
             .as_ref()
             .map_or(String::new(), |b| format!(" on branch {b}"));
         say(format!(
-            "lease {} {}{}{branch} by {}{shared} until {}{age}{idle}",
+            "lease {} {}{}{branch} by {}{shared} {}{age}{idle}",
             l.id,
             l.scope,
             NodeName::suffix(l.node.as_ref()),
             l.owner,
-            until_text(l, now)
+            lease_term_text(l, Some(now))
         ));
         for c in &l.merge_conflicts {
             say(format!(
@@ -811,7 +866,7 @@ mod tests {
         let top = std::env::temp_dir().join(format!("mdkg-merge-probe-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(top.join(".mdkg/work")).unwrap();
         let top = std::fs::canonicalize(top).unwrap();
-        git_in(&top, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&top, "main");
         git_in(&top, &["config", "user.name", "t"]);
         git_in(&top, &["config", "user.email", "t@example.invalid"]);
         let marker = top.join("driver-ran");
@@ -974,9 +1029,9 @@ mod tests {
         ));
         std::fs::create_dir_all(dir.join("sub")).expect("dir");
         std::fs::write(dir.join("sub/x"), "x").expect("file");
+        crate::test_git::init(&dir, "main");
         for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["add", "."],
+            &["add", "."][..],
             &[
                 "-c",
                 "user.name=t",
@@ -1064,7 +1119,7 @@ mod tests {
             (a.clone(), "sub/")
         );
         // A repository made in the subfolder: it's its own top now.
-        git_in(&sub, &["init", "-q"]);
+        crate::test_git::init(&sub, "main");
         let inner = Repo::open(&sub).expect("inner");
         assert_eq!(
             (inner.top.clone(), inner.prefix.as_str()),
@@ -1090,7 +1145,7 @@ mod tests {
         for (wt, gd) in [(&wt_a, &gd_a), (&wt_b, &gd_b)] {
             std::fs::create_dir_all(wt).expect("dir");
             let gd = gd.to_str().expect("utf-8");
-            git_in(wt, &["init", "-q", "--separate-git-dir", gd]);
+            crate::test_git::init_with(wt, "main", &["--separate-git-dir", gd]);
         }
         let link = base.join("current");
         std::os::unix::fs::symlink(&gd_a, &link).expect("link");
@@ -1225,14 +1280,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&late).expect("dir");
         assert!(Repo::open(&late).is_err(), "not a repository yet");
-        let ok = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&late)
-            .args(["init", "-q"])
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .status()
-            .is_ok_and(|s| s.success());
-        assert!(ok);
+        crate::test_git::init(&late, "main");
         let late = std::fs::canonicalize(&late).expect("canonical");
         assert_eq!(Repo::open(&late).expect("late").top, late);
         for dir in [&a, &b, &link, &late] {

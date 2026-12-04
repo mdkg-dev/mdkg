@@ -21,7 +21,8 @@ pub enum NodeCommand {
     Edit {
         /// The node: an id, a legacy id, a unique prefix or a title.
         id: String,
-        /// The folder to put the copy under.
+        /// The folder to put the copy under. A missing one inside the
+        /// checkout is made; one anywhere else must exist already.
         #[arg(long, value_name = "FOLDER")]
         dir: Option<PathBuf>,
         /// Start over from the graph's bytes, replacing an unsaved copy.

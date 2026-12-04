@@ -14,7 +14,7 @@
 //! renews it under the supervisor id it inherits, before it does anything
 //! that can fail. A holder whose supervisor is provably gone
 //! ([`registry::holder_gone`]) is released as that holder; any other
-//! holder (another `agents up`, an attached session, Omni's service, or a
+//! holder (another `agents up`, an attached session, the host service, or a
 //! supervisor that left no evidence) refuses the start until it releases
 //! the lease or it expires.
 

@@ -76,14 +76,19 @@ pub struct RepoEnv<'a> {
     /// ([`RepoEnv::take_notes`]).
     notes: std::cell::RefCell<Vec<mdkg_format::Diagnostic>>,
     /// The graph authority's config and index at [`RepoEnv::graph_tip`],
-    /// read once, when a head-checked op first needs it
+    /// read once, when a head-checked op or the gate first needs it
     /// ([`RepoEnv::resolve_on_graph`]).
-    authority: std::cell::OnceCell<Result<(mdkg_graph::Config, mdkg_graph::Index), GraphError>>,
+    authority: std::cell::OnceCell<Result<Authority, GraphError>>,
     /// The op the ledger judges checks the reviewer's head
     /// ([`Env::head_checked`]): its node handles and folders are read on
     /// the graph authority.
     head_checked: std::cell::Cell<bool>,
 }
+
+/// The graph authority as read: its config, its index, and the graph
+/// commit it was read at, or `None` where this checkout's own files are
+/// the authority (ref mode, or no graph ref and no graph checkout).
+type Authority = (mdkg_graph::Config, mdkg_graph::Index, Option<String>);
 
 /// The graph lock, shared, for reading agent classes from the graph ref
 /// (A27 rule 4, "When it's judged"; Terra's code review #6278, finding 3,
@@ -246,7 +251,9 @@ impl<'a> RepoEnv<'a> {
     /// blobs in the common directory, never the graph ref's classes or
     /// node folders: it takes no graph lock, so `done` run by a graph
     /// writer that holds the writers' lock never waits on itself. Its
-    /// class and folder reads refuse.
+    /// class and folder reads refuse. Its node lookup
+    /// ([`RepoEnv::resolve_graph_first`]) reads the graph authority's
+    /// committed objects at one tip, which no ref publish changes.
     pub fn git_only(repo: &'a Repo, inputs: &'a Inputs<'a>) -> Result<Self, GraphError> {
         let git = GitEnv::new(&repo.top)?;
         Ok(Self {
@@ -294,8 +301,83 @@ impl<'a> RepoEnv<'a> {
         &self,
         handle: &str,
     ) -> Result<(IndexNode, Vec<mdkg_format::Diagnostic>), GraphError> {
-        let (_, index) = self.authority()?;
+        let (_, index, _) = self.authority()?;
         noted_node(index, handle, "id").map(|(n, notes)| (n.clone(), notes))
+    }
+
+    /// The gate's node (GATEGRAPH): on the graph authority
+    /// ([`RepoEnv::resolve_on_graph`]), so a node filed on the room's graph
+    /// is found before any `graph sync-checkout`, and in this checkout
+    /// ([`RepoEnv::resolve`]) only where the graph has no node the handle
+    /// names. It reads the two and moves neither. A node both hold is the
+    /// graph's copy, with a `node.graph_copy` warning when this checkout's
+    /// copy differs in what the gate judges (its id or requirements). A
+    /// handle neither names is `node.not_found`, naming both places looked
+    /// in; any other refusal on the graph (an ambiguous handle, an
+    /// unreadable authority) is the answer, with no fallback.
+    ///
+    /// Where the authority is the one place there is, the miss names it:
+    /// in ref mode the graph ref, whose cache this repository's files are
+    /// (a code checkout holds no graph to fall back to: `graph.checkout_read`),
+    /// and with no graph ref or graph checkout recorded, this checkout.
+    ///
+    /// It reads committed objects and files only, so the gate's
+    /// [`RepoEnv::git_only`] env, which takes no graph lock, serves it.
+    pub fn resolve_graph_first(
+        &self,
+        handle: &str,
+    ) -> Result<(IndexNode, Vec<mdkg_format::Diagnostic>), GraphError> {
+        let found = self.resolve_on_graph(handle);
+        let (_, _, at) = self.authority()?;
+        let Some(at) = at else {
+            let place = match &self.repo.mode {
+                Some(m) => format!("on the room's graph ref {}", m.graph.name),
+                None => "in this checkout, which holds the room's graph (no graph ref or \
+                         graph checkout is recorded)"
+                    .to_string(),
+            };
+            return found.map_err(|e| not_in(e, handle, &place));
+        };
+        let places = format!("on the room's graph at {at} or in this checkout");
+        match found {
+            Ok((node, mut notes)) => {
+                // This checkout's copy of the same node (its UUID, under
+                // any type) agrees when it agrees on what the gate judges
+                // of the node: its id, and its requirements (each one's id,
+                // statement, relations, verify clause and retirement; not
+                // the line it's on).
+                let uuid = |n: &IndexNode| NodeLink::of(&n.id).ok().map(|l| l.uuid);
+                if let Ok((here, _)) = self.resolve(&node.id)
+                    && (here.id == node.id || uuid(&here).is_some() && uuid(&here) == uuid(&node))
+                    && (here.id != node.id || judged(&here.body) != judged(&node.body))
+                {
+                    let named = if here.id == node.id {
+                        String::new()
+                    } else {
+                        format!(" (as {})", here.id)
+                    };
+                    notes.push(
+                        mdkg_format::Diagnostic::warning(
+                            Code::NodeGraphCopy,
+                            format!(
+                                "{}{named} differs in this checkout from the room's graph at \
+                                 {at} in its id or requirements: the gate judged the graph's copy",
+                                node.id
+                            ),
+                        )
+                        .with_hint(
+                            "the graph's copy is the one the gate judges; bring this checkout \
+                             up to the graph to read the same node here",
+                        ),
+                    );
+                }
+                Ok((node, notes))
+            }
+            Err(e) if e.code() == Code::NodeNotFound => {
+                self.resolve(handle).map_err(|e| not_in(e, handle, &places))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// A head-checked op's node ([`Action::checks_head`]), named only by
@@ -322,19 +404,20 @@ impl<'a> RepoEnv<'a> {
         Ok((node, notes))
     }
 
-    /// The graph authority's config and index ([`RepoEnv::resolve_on_graph`]).
-    fn authority(&self) -> Result<&(mdkg_graph::Config, mdkg_graph::Index), GraphError> {
+    /// The graph authority's config and index, and the graph commit they
+    /// were read at ([`RepoEnv::resolve_on_graph`]).
+    fn authority(&self) -> Result<&Authority, GraphError> {
         self.authority
             .get_or_init(|| self.read_authority())
             .as_ref()
             .map_err(Clone::clone)
     }
 
-    fn read_authority(&self) -> Result<(mdkg_graph::Config, mdkg_graph::Index), GraphError> {
+    fn read_authority(&self) -> Result<Authority, GraphError> {
         let worktree = || {
             let config = mdkg_graph::config::load(&self.repo.root)?;
             let index = mdkg_graph::index::build(&self.repo.root, &config)?;
-            Ok((config, index))
+            Ok((config, index, None))
         };
         if self.repo.mode.is_some() {
             return worktree();
@@ -352,13 +435,14 @@ impl<'a> RepoEnv<'a> {
             )
         })?;
         crate::graph_ref::committed_graph(&self.repo.root, &self.repo.top, &tip, graph_root, &dir)
+            .map(|(config, index)| (config, index, Some(tip)))
     }
 
     /// Whether the graph authority holds `node` as machine-local work: a
     /// file in the store's work folder that the authority's own config
     /// names, never the one this checkout's config would.
     fn local_on_graph(&self, node: &NodeLink) -> Result<bool, EntryError> {
-        let (config, index) = self
+        let (config, index, _) = self
             .authority()
             .map_err(|e| unclassed(e.diagnostic.message))?;
         let Some(dir) = &config.store_work_dir else {
@@ -664,6 +748,10 @@ impl Env for RepoEnv<'_> {
 
     fn tree_entry(&self, at: &str, path: &str) -> Result<Option<String>, EntryError> {
         self.git.tree_entry(at, path)
+    }
+
+    fn commit_tree(&self, c: &str) -> Result<String, EntryError> {
+        self.git.commit_tree(c)
     }
 
     fn blob(&self, oid: &str) -> Result<Vec<u8>, EntryError> {
@@ -1027,6 +1115,34 @@ pub fn resolve_node(
     noted_node(&index, target, "id").map(|(n, notes)| (n.clone(), notes))
 }
 
+/// `e`, when it says a handle names no node, saying where the handle was
+/// looked for ([`RepoEnv::resolve_graph_first`]; GATEGRAPH R2): the handle
+/// itself when it's a full canonical id, which carries no typed text, and
+/// "that handle" otherwise, as the orchestrator's E2/E4 ruling has every
+/// unresolved handle reported, quoting nothing typed. Its hint stays.
+fn not_in(mut e: GraphError, handle: &str, places: &str) -> GraphError {
+    if e.code() == Code::NodeNotFound {
+        let named = if is_full_id(handle) {
+            handle
+        } else {
+            "that handle"
+        };
+        e.diagnostic.message = format!("no node matches {named} {places}");
+    }
+    e
+}
+
+/// A node body's requirements as the gate judges them
+/// ([`RepoEnv::resolve_graph_first`]): every one parsed, with its line
+/// left out, so prose moving them never makes two copies differ.
+fn judged(body: &str) -> Vec<mdkg_graph::requirements::Requirement> {
+    mdkg_graph::requirements::parse(body)
+        .requirements
+        .into_iter()
+        .map(|r| mdkg_graph::requirements::Requirement { line: 0, ..r })
+        .collect()
+}
+
 /// [`resolve_noted`](mdkg_index::resolve::resolve_noted)'s node, with its
 /// notes for the caller to show.
 pub fn noted_node<'a>(
@@ -1061,17 +1177,6 @@ mod tests {
             std::env::temp_dir().join(format!("mdkg-req-reader-{}", mdkg_format::Uuid7::now()));
         let inner = dir.join("inner");
         std::fs::create_dir_all(inner.join(".mdkg")).expect("dir");
-        let git = |at: &Path, args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(at)
-                .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .output()
-                .expect("git");
-            assert!(out.status.success(), "git {args:?}");
-        };
         std::fs::write(
             inner.join(".mdkg/config.json"),
             serde_json::json!({"schema_version": 3, "format_version": "0.7",
@@ -1079,9 +1184,9 @@ mod tests {
             .to_string(),
         )
         .expect("config");
-        git(&dir, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&dir, "main");
         drop(Store::open_for_repo(&dir, 1_000).expect("outer store"));
-        git(&inner, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&inner, "main");
         drop(Store::open_for_repo(&inner, 1_000).expect("inner store"));
         // Refused while git skips it. No config-file inputs: no git read
         // is cached across the two opens.

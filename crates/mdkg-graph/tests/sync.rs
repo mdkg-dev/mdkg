@@ -65,7 +65,7 @@ impl World {
         std::fs::create_dir_all(&root).expect("root");
         let root = Dir(root.canonicalize().expect("canonical"));
         for bare in ["code.git", "graphs.git", "other.git"] {
-            git(&root.0, &["init", "-q", "--bare", "-b", "trunk", bare]);
+            test_git::init_with(&root.0.join(bare), "trunk", &["--bare"]);
         }
         Self { root }
     }
@@ -122,7 +122,7 @@ impl World {
 
 impl Clone {
     fn init(&self) {
-        git(&self.dir, &["init", "-q", "-b", "trunk"]);
+        test_git::init(&self.dir, "trunk");
         let world = self.dir.parent().expect("world");
         for (k, v) in [
             ("user.name", "Sync Test".to_owned()),
@@ -1010,7 +1010,7 @@ fn a_url_changed_only_by_trailing_space_is_refused() {
     let a = world.first("a");
     a.approve();
     let spaced = format!("{} ", world.path("graphs.git").display());
-    git(&world.path(""), &["init", "-q", "--bare", &spaced]);
+    test_git::init_with(Path::new(&spaced), "main", &["--bare"]);
     a.git(&["remote", "set-url", "mine", &spaced]);
     let e = a.sync(Who::Launcher, true).expect_err("ambiguous URL");
     assert_eq!(e.code, "graph.remote_invalid", "{}", e.message);
@@ -1027,7 +1027,7 @@ fn a_url_or_push_url_ending_in_a_newline_is_refused() {
         let a = world.first("a");
         a.approve();
         let other = format!("{}\n", world.path("graphs.git").display());
-        git(&world.path(""), &["init", "-q", "--bare", &other]);
+        test_git::init_with(Path::new(&other), "main", &["--bare"]);
         a.git(&["config", key, &other]);
         let e = a.sync(Who::Launcher, true).expect_err("ambiguous URL");
         assert_eq!(e.code, "graph.remote_invalid", "{key}: {}", e.message);
@@ -1051,11 +1051,9 @@ fn a_local_path_that_isnt_utf8_is_refused() {
     let first = odd(0x80);
     // Created where the file system allows it (macOS refuses such names);
     // the setting alone is refused either way.
-    Command::new("git")
-        .args(["init", "-q", "--bare"])
-        .arg(&first)
-        .output()
-        .expect("git");
+    if std::fs::create_dir(&first).is_ok() {
+        test_git::init_with(&first, "main", &["--bare"]);
+    }
     let status = Command::new("git")
         .current_dir(&a.dir)
         .args(["config", "remote.mine.url"])
@@ -1155,12 +1153,7 @@ fn links_to_two_non_utf8_repositories_are_not_one_pin() {
     };
     for (b, link) in [(0x80, "read%2egit"), (0x81, "write%2egit")] {
         let target = odd(b);
-        let status = Command::new("git")
-            .args(["init", "-q", "--bare"])
-            .arg(&target)
-            .status()
-            .expect("git");
-        assert!(status.success());
+        test_git::init_with(&target, "main", &["--bare"]);
         std::os::unix::fs::symlink(&target, world.path(link)).expect("link");
     }
     a.git(&[
@@ -1447,7 +1440,7 @@ fn a_worktree_only_push_url_is_seen_by_the_guard() {
         "--detach",
         &linked.display().to_string(),
     ]);
-    git(&world.path(""), &["init", "-q", "--bare", "other.git"]);
+    test_git::init_with(&world.path("").join("other.git"), "main", &["--bare"]);
     git(
         &linked,
         &[
@@ -2529,7 +2522,7 @@ fn a_checkout_that_isnt_the_clones_refuses_network_commands() {
     let common = a.graph().common;
     let elsewhere = world.path("elsewhere");
     std::fs::create_dir_all(&elsewhere).expect("mkdir");
-    git(&elsewhere, &["init", "-q"]);
+    test_git::init(&elsewhere, "main");
     let e = net::checkout(&common, &elsewhere).expect_err("another repository");
     assert_eq!(e.code, "graph.git", "{}", e.message);
     assert!(net::network_command(&common, &elsewhere).is_err());
@@ -2548,21 +2541,15 @@ fn a_separate_git_folder_runs_the_checkouts_own_hooks() {
     let world = World::new();
     let parent = world.path("sep");
     let checkout = parent.join("checkout");
-    std::fs::create_dir_all(&parent).expect("mkdir");
-    git(
-        &parent,
-        &[
-            "init",
-            "-q",
-            "--separate-git-dir",
-            &parent.join(".git").display().to_string(),
-            &checkout.display().to_string(),
-        ],
+    let common = parent.join(".git");
+    test_git::init_with(
+        &checkout,
+        "main",
+        &["--separate-git-dir", common.to_str().expect("fixture path")],
     );
-    git(&checkout, &["config", "user.name", "Sync Test"]);
-    git(&checkout, &["config", "user.email", "sync@example.invalid"]);
+    assert_eq!(git(&checkout, &["symbolic-ref", "HEAD"]), "refs/heads/main");
     git(&checkout, &["config", "core.hooksPath", ".githooks"]);
-    git(&checkout, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    test_git::commit(&checkout, &["-q", "--allow-empty", "-m", "one"]);
     let hook = checkout.join(".githooks/pre-push");
     std::fs::create_dir_all(hook.parent().expect("hooks")).expect("mkdir");
     std::fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("hook");
@@ -2570,7 +2557,6 @@ fn a_separate_git_folder_runs_the_checkouts_own_hooks() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    let common = parent.join(".git");
     assert_eq!(
         net::checkout(&common, &checkout).expect("verified"),
         checkout.canonicalize().expect("canonical")
@@ -2636,7 +2622,7 @@ fn a_linked_worktrees_own_hooks_path_runs_on_its_pushes() {
             .run(None)
             .expect("git")
     };
-    git(&world.path(""), &["init", "-q", "--bare", "other.git"]);
+    test_git::init_with(&world.path("").join("other.git"), "main", &["--bare"]);
     assert!(!push(&linked).status.success(), "the worktree's hook ran");
     assert_eq!(git(&world.path("other.git"), &["for-each-ref"]), "");
     // The main checkout has no such hook.
@@ -2793,3 +2779,6 @@ fn an_unreachable_remote_is_a_classified_failure_and_recovers() {
     let state = sync::State::load(&a.graph().common).expect("state");
     assert!(state.last_error.is_none() && state.last_ok.is_some());
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

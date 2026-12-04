@@ -14,7 +14,7 @@ use super::decision::{Approvals, Kind};
 use super::size::{self, Sizes};
 use super::{
     CONFIG, Check, Config, Violation, bad_baseline, deny, expectations, interim, invalid_baseline,
-    layers, ratchet, scan,
+    layers, ratchet, scan, scripts,
 };
 
 /// One entry a baseline grows by against the base's, and its kind.
@@ -40,9 +40,11 @@ impl Grown {
 pub(super) enum Rules {
     Sites(Sites),
     Modules(BTreeSet<String>),
+    CliModules(BTreeMap<String, usize>),
     Budgets(ratchet::Budgets),
     Layers(layers::Policy),
     Sizes(Sizes),
+    Scripts(BTreeSet<String>),
     /// The lints `clippy-lints` counts and reports.
     Lints(Vec<String>),
     Deny(deny::Policy),
@@ -101,19 +103,40 @@ impl Baseline {
             check,
             Check::CliOpModules | Check::NotMoved | Check::NegativeKill | Check::TestHygiene
         ) {
-            let mut entries = BTreeSet::new();
+            let mut entries = BTreeMap::new();
             for (entry, lifetime) in ratchet::list_rows(text) {
-                if !entries.insert(entry.to_owned()) {
+                let counted = check == Check::CliOpModules && entry.contains('#');
+                let lifetime = list_lifetime(entry, lifetime, counted)
+                    .map_err(|m| invalid_baseline(rel, m))?;
+                let count = match lifetime.get("count") {
+                    Some(value) => value
+                        .as_integer()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| {
+                            invalid_baseline(rel, format!("{entry} needs a positive count"))
+                        })?,
+                    None if counted && !ownership.historical() => {
+                        return Err(invalid_baseline(
+                            rel,
+                            format!("{entry} needs a measured count"),
+                        ));
+                    }
+                    None => 1,
+                };
+                if entries.insert(entry.to_owned(), count).is_some() {
                     return Err(invalid_baseline(rel, format!("{entry} is listed twice")));
                 }
-                let lifetime =
-                    list_lifetime(entry, lifetime).map_err(|m| invalid_baseline(rel, m))?;
                 ownership
                     .check(Entry::Row(entry.to_owned()), &lifetime)
                     .map_err(|message| invalid_baseline(rel, message))?;
             }
             let baseline = Self {
-                rules: Rules::Modules(entries),
+                rules: if check == Check::CliOpModules {
+                    Rules::CliModules(entries)
+                } else {
+                    Rules::Modules(entries.into_keys().collect())
+                },
                 lifetimes: ownership.lifetimes,
                 move_keys: BTreeMap::new(),
             };
@@ -165,6 +188,10 @@ impl Baseline {
                 move_keys = rows_but_path(&doc, "oversized", "file");
                 Rules::Sizes(sizes)
             }
+            Check::ScriptFiles => Rules::Scripts(
+                scripts::parse(&doc, &mut ownership)
+                    .map_err(|message| invalid_baseline(rel, message))?,
+            ),
             _ => {
                 let allowed = ratchet::allowlist(name, &doc).map_err(|w| bad_baseline(rel, w))?;
                 ownership.rows(rel, &doc, "site", "file")?;
@@ -222,6 +249,15 @@ impl Baseline {
             (Rules::Sites(sites), Rules::Sites(earlier)) => {
                 sites.growth(earlier, &mut moved, [&self.lifetimes, &base.lifetimes])
             }
+            (Rules::Scripts(paths), Rules::Scripts(earlier)) => paths
+                .difference(earlier)
+                .cloned()
+                .map(|entry| Grown {
+                    kind: Kind::ScriptFiles,
+                    entry,
+                    what: "grows the baseline from".to_owned(),
+                })
+                .collect(),
             (rules, earlier) => rules
                 .growth(earlier, &mut moved)
                 .into_iter()
@@ -297,7 +333,7 @@ fn lint_names(doc: &DocumentMut) -> Result<Vec<String>, String> {
 /// TOML table of `owner` and `expires`, or of `permanent`, and nothing
 /// else. An empty rest is an empty table, which [`Ownership::check`]
 /// refuses (outside history from before G0B).
-fn list_lifetime(entry: &str, rest: &str) -> Result<InlineTable, String> {
+fn list_lifetime(entry: &str, rest: &str, counted: bool) -> Result<InlineTable, String> {
     let wrong = || {
         format!(
             "{entry}: write its lifetime after it on its line, as \
@@ -313,10 +349,9 @@ fn list_lifetime(entry: &str, rest: &str) -> Result<InlineTable, String> {
         .and_then(|v| v.as_inline_table())
         .filter(|_| doc.len() == 1)
         .ok_or_else(wrong)?;
-    if let Some((key, _)) = table
-        .iter()
-        .find(|(k, _)| !matches!(*k, "owner" | "expires" | "permanent"))
-    {
+    if let Some((key, _)) = table.iter().find(|(k, _)| {
+        !(matches!(*k, "owner" | "expires" | "permanent") || counted && *k == "count")
+    }) {
         return Err(format!(
             "{entry}: its lifetime has `{key}`; it takes only owner and expires, or permanent"
         ));
@@ -356,13 +391,15 @@ fn ratcheted_from_g0b(check: Check) -> bool {
 impl Rules {
     fn empty(check: Check) -> Self {
         match check {
-            Check::CliOpModules | Check::NotMoved | Check::NegativeKill | Check::TestHygiene => {
+            Check::CliOpModules => Self::CliModules(BTreeMap::new()),
+            Check::NotMoved | Check::NegativeKill | Check::TestHygiene => {
                 Self::Modules(BTreeSet::new())
             }
             Check::DenyExceptions => Self::Deny(deny::Policy::default()),
             Check::GitSpawnBudgets => Self::Budgets(BTreeMap::new()),
             Check::Layers => Self::Layers(layers::Policy::default()),
             Check::FileSize => Self::Sizes(Sizes::default()),
+            Check::ScriptFiles => Self::Scripts(BTreeSet::new()),
             Check::ClippyLints => Self::Lints(Vec::new()),
             Check::Interim => Self::Interims(interim::Rows::default()),
             Check::ClippyExpect => Self::Expectations(expectations::Rows::default()),
@@ -380,6 +417,11 @@ impl Rules {
             (Self::Modules(modules), Self::Modules(earlier)) => {
                 modules.difference(earlier).cloned().collect()
             }
+            (Self::CliModules(current), Self::CliModules(earlier)) => current
+                .iter()
+                .filter(|(key, count)| earlier.get(*key).is_none_or(|old| *count > old))
+                .map(|(key, _)| key.clone())
+                .collect(),
             (Self::Budgets(commands), Self::Budgets(earlier)) => commands
                 .iter()
                 .filter(|&(command, ceiling)| earlier.get(command).is_none_or(|old| ceiling > old))
@@ -664,24 +706,34 @@ pub(super) struct Base {
     data: super::BaseData,
 }
 
-/// How `current` loosens guard.toml against `base`'s: each check it
-/// disables, packages or scan roots narrowed, and a tests or spawner glob
-/// added.
-fn loosened(base: &Config, current: &Config) -> Vec<String> {
-    let mut how: Vec<String> = base
+/// How `current` loosens the base's guard and which approval each change needs.
+fn loosened(base: &Config, current: &Config, missing_script_baseline: bool) -> Vec<(Kind, String)> {
+    let mut how: Vec<_> = base
         .checks
         .iter()
         .filter(|c| !current.checks.contains(c))
-        .map(|check| format!("{CONFIG} disabled {}", check.name()))
+        .map(|check| {
+            let kind = if *check == Check::ScriptFiles {
+                Kind::ScriptFiles
+            } else {
+                Kind::Count
+            };
+            (kind, format!("{CONFIG} disabled {}", check.name()))
+        })
         .collect();
+    if missing_script_baseline && base.checks.contains(&Check::ScriptFiles) {
+        let rel = current.baseline(Check::ScriptFiles);
+        how.push((Kind::ScriptFiles, format!("removed {rel}")));
+    }
     let packages_narrowed = match (&base.packages, &current.packages) {
         (Some(before), Some(after)) => before.iter().any(|path| !after.contains(path)),
         (None, None) => false,
         _ => true,
     };
     if packages_narrowed {
-        how.push(format!(
-            "{CONFIG}'s packages narrow or change the scan layout"
+        how.push((
+            Kind::Count,
+            format!("{CONFIG}'s packages narrow or change the scan layout"),
         ));
     }
     let roots_narrowed = match (&base.scan_roots, &current.scan_roots) {
@@ -690,8 +742,9 @@ fn loosened(base: &Config, current: &Config) -> Vec<String> {
         _ => true,
     };
     if roots_narrowed {
-        how.push(format!(
-            "{CONFIG}'s scan_roots narrow or change the scan layout"
+        how.push((
+            Kind::Count,
+            format!("{CONFIG}'s scan_roots narrow or change the scan layout"),
         ));
     }
     for (key, head, base) in [
@@ -701,7 +754,7 @@ fn loosened(base: &Config, current: &Config) -> Vec<String> {
         let mut remaining: Vec<_> = base.iter().collect();
         for glob in head {
             let Some(index) = remaining.iter().position(|old| *old == glob) else {
-                how.push(format!("{CONFIG}'s {key} grows"));
+                how.push((Kind::Count, format!("{CONFIG}'s {key} grows")));
                 break;
             };
             remaining.swap_remove(index);
@@ -771,23 +824,36 @@ impl Base {
         };
         let mut sides = Vec::new();
         for commit in std::iter::once(commit).chain(own.credited) {
-            let config = Config::parse(&read(&repo, &commit, CONFIG, confined)?)
-                .map_err(|e| super::private_error(confined, CONFIG, e))?;
+            let text = read_optional(&repo, &commit, CONFIG, confined)?;
+            let text = match text.as_deref() {
+                Some(text) => text,
+                // A repository adopting just script-files starts with no
+                // allowances even when it has never run guard before.
+                None if current.checks == [Check::ScriptFiles] => {
+                    "baselines = \"guard\"\nchecks = []\n"
+                }
+                None => return Err(missing_baseline(&commit, CONFIG)),
+            };
+            let config =
+                Config::parse(text).map_err(|e| super::private_error(confined, CONFIG, e))?;
             sides.push((commit, config));
         }
-        // guard.toml's loosening is the branch's when no credited commit
-        // has it.
-        let mut own_loosening = loosened(&sides[0].1, current);
+        let missing_script_baseline = current.checks.contains(&Check::ScriptFiles)
+            && super::repository_file(top, Path::new(&current.baseline(Check::ScriptFiles)))
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        // A loosening is the branch's when no credited commit has it.
+        let mut own_loosening = loosened(&sides[0].1, current, missing_script_baseline);
         for (_, merged) in &sides[1..] {
-            let there = loosened(merged, current);
+            let there = loosened(merged, current, missing_script_baseline);
             own_loosening.retain(|how| there.contains(how));
         }
-        if !approvals.approves(Kind::Count)
-            && let Some(how) = own_loosening.first()
+        if let Some((kind, how)) = own_loosening
+            .into_iter()
+            .find(|(kind, _)| !approvals.approves(*kind))
         {
             return Err(super::invalid(format!(
                 "{how} from --base {revision} {}",
-                Kind::Count.missing()
+                kind.missing()
             )));
         }
         Ok(Self {
@@ -803,6 +869,10 @@ impl Base {
     /// commits whose lines approve and what, and the credited commits.
     pub(super) fn data(&self) -> &super::BaseData {
         &self.data
+    }
+
+    pub(super) fn source(&self) -> &SourceRepo {
+        &self.repo
     }
 
     /// What `current` (HEAD's baseline of `check`) grows against the
@@ -1048,11 +1118,23 @@ impl Base {
 }
 
 fn read(repo: &SourceRepo, commit: &str, rel: &str, confined: bool) -> Result<String, GraphError> {
+    read_optional(repo, commit, rel, confined)?.ok_or_else(|| missing_baseline(commit, rel))
+}
+
+fn missing_baseline(commit: &str, rel: &str) -> GraphError {
+    invalid_baseline(rel, format!("{commit}:{rel}: missing regular file"))
+}
+
+fn read_optional(
+    repo: &SourceRepo,
+    commit: &str,
+    rel: &str,
+    confined: bool,
+) -> Result<Option<String>, GraphError> {
     // Baselines are small text files. Bound the size of historical objects.
     const MAX_BYTES: u64 = 1024 * 1024;
     let invalid = |message| invalid_baseline(rel, format!("{commit}:{rel}: {message}"));
-    let bytes = repo
-        .read_regular_file(commit, rel, MAX_BYTES)
+    repo.read_regular_file(commit, rel, MAX_BYTES)
         .map_err(|e| {
             invalid(if confined {
                 e.kind().to_string()
@@ -1060,6 +1142,93 @@ fn read(repo: &SourceRepo, commit: &str, rel: &str, confined: bool) -> Result<St
                 e.to_string()
             })
         })?
-        .ok_or_else(|| invalid("missing regular file".to_owned()))?;
-    String::from_utf8(bytes).map_err(|e| invalid(e.to_string()))
+        .map(String::from_utf8)
+        .transpose()
+        .map_err(|e| invalid(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn cli_api_counts_only_grow_when_the_same_api_gains_sites() {
+        let policy = |count| {
+            let row = format!(
+                "crates/mdkg-cli/src/run.rs#launcher/watch::prepare() {{ count = {count}, permanent = \"fixture\" }}"
+            );
+            Baseline::parse(
+                Check::CliOpModules,
+                "guard/cli-op-modules.txt",
+                &row,
+                Some("2026-12-02"),
+                None,
+            )
+            .unwrap()
+            .0
+        };
+        assert!(policy(1).growth(&policy(2)).is_empty());
+        assert_eq!(policy(2).growth(&policy(1)).len(), 1);
+    }
+
+    #[test]
+    fn expiry_date_boundary_rejects_past_dates_and_accepts_today() {
+        let text = concat!(
+            "[[site]]\n",
+            "file = \"crates/example/src/lib.rs\"\n",
+            "functions = { run = 1 }\n",
+            "reason = \"boundary test\"\n",
+            "owner = \"task-01a1e576-4087-7187-aac0-ca880d61fc79\"\n",
+            "expires = 2026-12-10\n",
+        );
+        let (_, on_day) = Baseline::parse(
+            Check::SpawnAllowlist,
+            "guard/spawn-allowlist.toml",
+            text,
+            Some("2026-12-10"),
+            None,
+        )
+        .expect("parse on expiry date");
+        assert!(on_day.is_empty(), "date == today must pass: {on_day:?}");
+
+        let (_, day_after) = Baseline::parse(
+            Check::SpawnAllowlist,
+            "guard/spawn-allowlist.toml",
+            text,
+            Some("2026-12-11"),
+            None,
+        )
+        .expect("parse after expiry date");
+        assert_eq!(day_after.len(), 1, "date < today must fail: {day_after:?}");
+        assert!(
+            day_after[0].message.contains("expired on 2026-12-10"),
+            "{day_after:?}"
+        );
+    }
+
+    #[test]
+    fn repository_baselines_have_zero_rows_expiring_on_2026_12_11() {
+        let top = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root");
+        let config = Config::load(top).expect("guard.toml");
+        let spawn_rel = config.baseline(Check::SpawnAllowlist);
+        let spawn_text = fs::read_to_string(top.join(&spawn_rel)).expect("spawn-allowlist.toml");
+        for &check in &config.checks {
+            let rel = config.baseline(check);
+            let text = fs::read_to_string(top.join(&rel)).expect("baseline");
+            let spawn =
+                (check == Check::ClippyExpect).then_some((spawn_rel.as_str(), spawn_text.as_str()));
+            let (_, expired) =
+                Baseline::parse(check, &rel, &text, Some("2026-12-11"), spawn).expect("parse");
+            assert!(
+                expired.is_empty(),
+                "{rel} still has rows expiring before 2026-12-11: {expired:?}"
+            );
+        }
+    }
 }

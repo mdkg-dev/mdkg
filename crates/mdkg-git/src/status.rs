@@ -768,6 +768,40 @@ pub(crate) fn read_index_with(
     intent_to_add: bool,
     spent: &mut Spent,
 ) -> Result<gix::index::File, Refusal> {
+    read_index_found(repo, checkout, intent_to_add, spent).map(|(index, _)| index)
+}
+
+/// [`read_index_with`], and whether its open found an index file: `false`
+/// when there was none, and the index answered is empty.
+pub(crate) fn read_index_found(
+    repo: &gix::Repository,
+    checkout: &crate::Checkout,
+    intent_to_add: bool,
+    spent: &mut Spent,
+) -> Result<(gix::index::File, bool), Refusal> {
+    let (index, present) = decode_index(repo, checkout, spent)?;
+    let layout = |layout| Refusal::unanswered(layout, Path::new("index"));
+    let entries = index.entries();
+    if entries.iter().any(|e| e.mode == Mode::COMMIT) {
+        return Err(layout(Layout::Submodule));
+    }
+    if !intent_to_add
+        && entries
+            .iter()
+            .any(|e| e.flags.contains(Flags::INTENT_TO_ADD))
+    {
+        return Err(layout(Layout::IntentToAdd));
+    }
+    Ok((index, present))
+}
+
+/// The shared index decoder, with sparse directories refused because they
+/// stand in for paths that aren't listed in the index.
+pub(crate) fn decode_index(
+    repo: &gix::Repository,
+    checkout: &Checkout,
+    spent: &mut Spent,
+) -> Result<(gix::index::File, bool), Refusal> {
     let path = checkout.git_dir.join("index");
     let unreadable = |e: &dyn std::fmt::Display| Refusal::Unreadable {
         at: path.clone(),
@@ -776,7 +810,7 @@ pub(crate) fn read_index_with(
     };
     let Some(fd) = admin_file(&path)? else {
         let empty = gix::index::State::new(repo.object_hash());
-        return Ok(gix::index::File::from_state(empty, path));
+        return Ok((gix::index::File::from_state(empty, path), false));
     };
     let mut entries = index_header(&fd, &path)?;
     let mut shared = 0;
@@ -802,22 +836,10 @@ pub(crate) fn read_index_with(
         gix::index::File::at(&path, from, false, options)
     }
     .map_err(|e| unreadable(&e))?;
-    let layout = |layout| Refusal::unanswered(layout, Path::new("index"));
     if index.is_sparse() {
-        return Err(layout(Layout::SparseIndex));
+        return Err(Refusal::unanswered(Layout::SparseIndex, Path::new("index")));
     }
-    let entries = index.entries();
-    if entries.iter().any(|e| e.mode == Mode::COMMIT) {
-        return Err(layout(Layout::Submodule));
-    }
-    if !intent_to_add
-        && entries
-            .iter()
-            .any(|e| e.flags.contains(Flags::INTENT_TO_ADD))
-    {
-        return Err(layout(Layout::IntentToAdd));
-    }
-    Ok(index)
+    Ok((index, true))
 }
 
 /// Names of shared index files in Git's administrative directory. Callers
@@ -1562,7 +1584,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mdkg-git-budget-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let dir = std::fs::canonicalize(dir).unwrap();
-        git(&dir, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&dir, "main");
         for (path, text) in files {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1664,50 +1686,83 @@ mod tests {
 
     #[test]
     fn a_file_git_reads_through_its_attributes_is_never_read_as_changed() {
-        let s = fixture("sha1");
+        let s = repo_with(&[(".gitattributes", "*.id ident\n"), ("v.id", "$Id$\n")]);
         let dir = s.0.as_path();
-        std::fs::write(dir.join(".gitattributes"), "*.id ident\n").unwrap();
-        std::fs::write(dir.join("v.id"), "$Id$\n").unwrap();
-        git(dir, &["add", ".gitattributes", "v.id"]);
-        git(dir, &["commit", "-q", "-m", "ident"]);
         // Checked out again, the file holds its expanded id.
-        std::fs::remove_file(dir.join("v.id")).unwrap();
+        let id = dir.join("v.id");
+        std::fs::remove_file(&id).unwrap();
         git(dir, &["checkout", "--", "v.id"]);
-        let expanded = std::fs::read(dir.join("v.id")).unwrap();
+        let expanded = std::fs::read(&id).unwrap();
         assert!(expanded.starts_with(b"$Id: "), "{expanded:?}");
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        run(dir, &["update-index", "--refresh", "-q"]);
-        same_as_git(dir, "in-tree attributes, nothing to read");
 
-        // Written again, unchanged: git compares the contracted copy and
-        // finds nothing; the raw bytes differ from the entry's, so this
-        // read leaves the answer to git.
-        std::fs::write(dir.join("v.id"), &expanded).unwrap();
-        let want = git_answer(dir);
-        assert!(want.unstaged.is_empty(), "{want:?}");
-        assert_eq!(ours(dir), None, "a file read through ident");
+        // Both cached mtimes must predate the index for status to trust them.
+        let old = std::time::UNIX_EPOCH;
+        let file = std::fs::File::open(&id).unwrap();
+        file.set_modified(old).unwrap();
+        std::fs::File::open(dir.join(".gitattributes"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        git(dir, &["update-index", "--refresh", "-q"]);
+        let status = || read(dir, Conversion::Exact, &Budget::DEFAULT);
+        assert!(status().unwrap().unstaged.is_empty());
+
+        // Touch only v.id. Check the refusal before Git's diff can refresh
+        // its cached stat after comparing the contracted contents.
+        file.set_modified(old + std::time::Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(
+            status(),
+            Err(Refusal::Unanswered {
+                layout: Layout::Conversion,
+                at: PathBuf::from("v.id"),
+            })
+        );
+        git(dir, &["diff", "--quiet", "--", "v.id"]);
     }
 
     #[test]
     fn an_untracked_attributes_file_counts_for_the_folders_under_it() {
-        let s = fixture("sha1");
+        let s = repo_with(&[("a.md", "a\n"), ("sub/c.md", "c\n")]);
         let dir = s.0.as_path();
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        run(dir, &["update-index", "--refresh", "-q"]);
-        std::fs::write(dir.join("sub/.gitattributes"), "*.md text\n").unwrap();
-        // Outside its folder, a file to read is read in-process.
-        std::fs::write(dir.join("a.md"), "a\n").unwrap();
-        same_as_git(dir, "a file outside the attributes' folder");
-        std::fs::write(dir.join("sub/c.md"), "c\n").unwrap();
-        assert_eq!(ours(dir), None, "a file under an untracked attributes file");
+        let inside = PathBuf::from("sub/c.md");
+        let outside = PathBuf::from("a.md");
+        let attributes = PathBuf::from("sub/.gitattributes");
+        let read_status = || read(dir, Conversion::Exact, &Budget::DEFAULT);
+        let conversion = Err(Refusal::Unanswered {
+            layout: Layout::Conversion,
+            at: inside.clone(),
+        });
+
+        // Record an mtime older than the index so the untouched file below
+        // the attributes is stat-clean even when the fixture was just made.
+        std::fs::File::open(dir.join(&inside))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        git(dir, &["update-index", "--refresh", "-q"]);
+        std::fs::write(dir.join(&attributes), "*.md text\n").unwrap();
+        std::fs::write(dir.join(&outside), "outside edit\n").unwrap();
+        assert_eq!(
+            read_status().unwrap().unstaged,
+            std::slice::from_ref(&outside)
+        );
+
+        // A different size forces a content check even after Git refreshes
+        // the index while staging the attributes file below.
+        std::fs::write(dir.join(&inside), "inside edit\n").unwrap();
+        assert_eq!(read_status(), conversion, "untracked converting attributes");
         // One that only names a merge driver converts nothing, tracked or
         // not; tracked and gone from the worktree, git reads the index's.
-        std::fs::write(dir.join("sub/.gitattributes"), "/*.md merge=mine\n").unwrap();
-        same_as_git(dir, "a file under a merge-only attributes file");
+        std::fs::write(dir.join(&attributes), "/*.md merge=mine\n").unwrap();
+        let edited = [outside, inside];
+        assert_eq!(read_status().unwrap().unstaged, edited);
         git(dir, &["add", "sub/.gitattributes"]);
-        same_as_git(dir, "a file under a tracked merge-only attributes file");
-        std::fs::remove_file(dir.join("sub/.gitattributes")).unwrap();
-        assert_eq!(ours(dir), None, "attributes only the index holds");
+        let tracked = read_status().unwrap();
+        assert_eq!(tracked.unstaged, edited);
+        assert_eq!(tracked.staged, std::slice::from_ref(&attributes));
+        std::fs::remove_file(dir.join(&attributes)).unwrap();
+        assert_eq!(read_status(), conversion, "attributes only the index holds");
     }
 
     #[test]

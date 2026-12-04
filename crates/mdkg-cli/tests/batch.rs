@@ -12,17 +12,11 @@ mod common;
 
 const GRAPH: &str = "refs/heads/mdkg-graph";
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // The graph cache is read-only by design.
-        Command::new("chmod")
-            .args(["-R", "u+w"])
-            .arg(&self.0)
-            .status()
-            .ok();
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -31,11 +25,11 @@ impl Scratch {
     /// committed in the checkout, or made on the graph ref.
     fn new(ref_mode: bool) -> Self {
         let dir = common::temp::dir("mdkg-batch");
-        let dir = fs::canonicalize(dir).expect("canonical");
+        let dir = dir.canonical();
         fs::create_dir_all(dir.join("home")).expect("home");
         fs::create_dir_all(dir.join("repo")).expect("repo");
         let s = Self(dir);
-        s.git(&["init", "-q", "-b", "main"]);
+        common::test_git::init(&s.repo(), "main");
         s.git(&["config", "user.name", "Batch Test"]);
         s.git(&["config", "user.email", "batch@example.invalid"]);
         if ref_mode {
@@ -173,12 +167,31 @@ fn first_batch() -> Value {
              "body": "# Overview\n\nThe epic.\n"},
             {"key": "ONE", "type": "task", "title": "First task", "epic": "EPIC",
              "priority": 1, "tags": ["x"],
-             "body": "# Overview\n\nPart of {EPIC}.\n\n# Test Plan\n\nRun it.\n"},
+             "body": "# Overview\n\nPart of {EPIC}.\n\n# Requirements\n- R1: The batch shall link this task to its epic.\n# Out of scope\nOther epics.\n# Done when\nThe link resolves.\n# Test Plan\n\nRun it.\n"},
             {"key": "TWO", "type": "task", "title": "Second task", "blocked_by": ["ONE"],
              "fields": {"x-test.note": "see {ONE}"}}
         ],
         "edits": [{"node": "TWO", "append": "Appended to {EPIC}."}]
     })
+}
+
+#[test]
+fn ears_batch_validates_the_final_body() {
+    let s = Scratch::new(false);
+    let mut req = json!({
+        "nodes": [{"key": "A", "type": "task", "title": "Active",
+            "status": "todo", "body": "# Requirements\n- R1: The service should retry.\n# Out of scope\nExpired requests.\n# Done when\nThe retry succeeds.\n"}]
+    });
+    let head = s.head(false);
+    for dry in [true, false] {
+        let (status, out) = s.batch(&req, dry);
+        assert_ne!(status, 0, "{out}");
+        assert!(codes(&out).contains(&"req.not_ears".into()), "{out}");
+        assert_eq!(s.head(false), head);
+    }
+    req["edits"] = json!([{"node": "A", "replace": [{"old": "should", "new": "shall"}]}]);
+    let (status, out) = s.batch(&req, false);
+    assert_eq!(status, 0, "{out}");
 }
 
 /// The dry plan, the real run's matching plan and its ids, and one commit

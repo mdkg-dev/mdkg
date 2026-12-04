@@ -52,6 +52,8 @@ pub fn started(pid: u32) -> std::io::Result<Option<String>> {
             std::io::ErrorKind::PermissionDenied,
             format!("process {pid} can't be read in place"),
         )),
+        #[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
+        Lookup::Unsupported => Err(std::io::ErrorKind::Unsupported.into()),
     }
 }
 

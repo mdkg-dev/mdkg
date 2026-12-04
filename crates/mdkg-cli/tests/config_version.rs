@@ -12,11 +12,11 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -66,7 +66,7 @@ fn repo_with(config: &str) -> (Scratch, PathBuf) {
     fs::write(repo.join(".mdkg/config.json"), config).expect("config");
     fs::create_dir_all(repo.join("src")).expect("src");
     fs::write(repo.join("src/file.rs"), "x").expect("file");
-    git(&repo, &home, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     git(&repo, &home, &["add", "-A"]);
     git(&repo, &home, &["commit", "-qm", "init"]);
     (Scratch(dir), repo)

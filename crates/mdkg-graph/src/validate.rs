@@ -6,9 +6,10 @@
 //! projections, visibility rules, agent workflow contract warnings, event log
 //! checks and manifest sibling conflicts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
+use mdkg_format::frontmatter::{Frontmatter, Value};
 use mdkg_format::node::{FormatVersion, ParseOptions, is_agent_type, is_date, parse_node};
 use mdkg_format::{Code, Diagnostic, Uuid7};
 
@@ -161,6 +162,129 @@ fn extract_headings(body: &str) -> HashSet<String> {
         .filter_map(|line| heading_text(line.strip_suffix('\r').unwrap_or(line)))
         .map(|h| h.to_lowercase())
         .collect()
+}
+
+/// Active task authoring rules. A whole template line is a placeholder even
+/// inside its example fence. Prose quoting part of an example is ordinary text.
+fn task_body_errors(
+    fields: &Frontmatter,
+    body: &str,
+    content: &str,
+    path: &str,
+) -> Vec<Diagnostic> {
+    let field = |key| fields.get(key).and_then(Value::as_str);
+    let tags = fields.get("tags").and_then(Value::as_list).unwrap_or(&[]);
+    if field("type") != Some("task")
+        || matches!(field("status"), Some("done" | "archived" | "backlog"))
+        || tags
+            .iter()
+            .any(|tag| crate::index::withdrawal_reason(tag) == Some("archived"))
+    {
+        return Vec::new();
+    }
+    static PLACEHOLDERS: std::sync::LazyLock<HashSet<&str>> = std::sync::LazyLock::new(|| {
+        let (_, body) = include_str!("../bundled/default/task.md")
+            .split_once("\n---\n")
+            .expect("bundled task frontmatter");
+        body.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("```"))
+            .collect()
+    });
+    let offset = content.lines().count().saturating_sub(body.lines().count());
+    let at = |code, message, line: Option<usize>| {
+        Diagnostic::error(code, message).at(path, line.map(|n| n + offset))
+    };
+    let mut errors = Vec::new();
+    for (i, line) in body.lines().enumerate() {
+        let line = line.trim();
+        if PLACEHOLDERS.contains(line)
+            || matches!(
+                line.strip_prefix("- ").unwrap_or(line),
+                "R1: The component shall perform the specified behavior."
+                    | "R1: The component shall perform the specified behavior. (verify: name the check)"
+            )
+        {
+            errors.push(at(
+                Code::ReqBadLine,
+                format!("unfilled task template line: {line}"),
+                Some(i + 1),
+            ));
+        }
+    }
+    let parsed = requirements::parse_task(body);
+    if parsed.requirements.is_empty() {
+        errors.push(at(
+            Code::ReqMissing,
+            "a task needs a Requirements section with an R<n>: item".into(),
+            None,
+        ));
+    }
+    for line in parsed.bad_lines {
+        errors.push(at(
+            Code::ReqBadLine,
+            "expected an R<n>: requirement item".into(),
+            Some(line),
+        ));
+    }
+    for r in parsed.requirements {
+        // Inline HTML comments are author's notes, including when split
+        // across continuation lines. Only the visible statement counts.
+        if !requirements::visible_text(&r.statement).any(|text| contains_word(text, "shall")) {
+            errors.push(at(
+                Code::ReqNotEars,
+                format!("{}: the requirement must contain the word 'shall'", r.id),
+                Some(r.line),
+            ));
+        }
+    }
+    for (section, title) in [
+        (parsed.out_of_scope, "Out of scope"),
+        (parsed.done_when, "Done when"),
+    ] {
+        match section {
+            requirements::TaskSection::Missing => errors.push(at(
+                Code::NodeHeadingMissing,
+                format!("missing required task section: {title}"),
+                None,
+            )),
+            requirements::TaskSection::Empty(line) => errors.push(at(
+                Code::NodeHeadingMissing,
+                format!("empty required task section: {title}"),
+                Some(line),
+            )),
+            requirements::TaskSection::Filled => {}
+        }
+    }
+    errors
+}
+
+/// Check finalized format 0.7 node bytes before a write. Refusals use the
+/// same file lines as graph validation. Reads of historical nodes stay valid.
+pub fn check_task_write(content: &str, path: &str) -> Result<(), GraphError> {
+    let parsed = mdkg_format::frontmatter::parse_with(
+        content,
+        path,
+        mdkg_format::frontmatter::Lexical::Ascii,
+    )
+    .map_err(|e| GraphError::from_format(&e, Path::new("")))?;
+    check_task_fields(&parsed.frontmatter, &parsed.body, content, path)
+}
+
+/// The same write check for a caller that already parsed the final bytes.
+pub fn check_task_fields(
+    fields: &Frontmatter,
+    body: &str,
+    content: &str,
+    path: &str,
+) -> Result<(), GraphError> {
+    if let Some(d) = task_body_errors(fields, body, content, path)
+        .into_iter()
+        .next()
+    {
+        return Err(GraphError::new(crate::ErrorKind::Validation, d));
+    }
+    Ok(())
 }
 
 /// Case-insensitive `\bWORD\b` for an ASCII word.
@@ -412,6 +536,8 @@ pub struct Receipt {
     pub checked: usize,
     pub errors: Vec<Diagnostic>,
     pub warnings: Vec<Diagnostic>,
+    /// Exact file digests of active tasks with authoring findings.
+    pub task_digests: BTreeMap<String, String>,
 }
 
 impl Receipt {
@@ -434,10 +560,32 @@ pub fn validate(root: &Path, config: &Config) -> Result<Receipt, GraphError> {
 /// Validates the graph at `root`, reading its sources (`.` and the source
 /// cache) from the checkout `top`.
 pub fn validate_at(root: &Path, top: &Path, config: &Config) -> Result<Receipt, GraphError> {
+    validate_files(root, top, config, None)
+}
+
+/// Include the authoring checks used by `graph.validate`. Format-only
+/// consumers (for example, migrations) still validate historical graphs.
+/// Each reviewed legacy path is bound to the digest of its entire file.
+pub fn validate_tasks_at(
+    root: &Path,
+    top: &Path,
+    config: &Config,
+    legacy: &HashMap<String, String>,
+) -> Result<Receipt, GraphError> {
+    validate_files(root, top, config, Some(legacy))
+}
+
+fn validate_files(
+    root: &Path,
+    top: &Path,
+    config: &Config,
+    task_baseline: Option<&HashMap<String, String>>,
+) -> Result<Receipt, GraphError> {
     let tpl = templates::load(root, config)?;
     let documents = discovery::discover(root, config)?;
     let mut errors: Vec<Diagnostic> = Vec::new();
     let mut warnings: Vec<Diagnostic> = Vec::new();
+    let mut task_digests = BTreeMap::new();
     if root.join(".mdkg/graph.json").exists() {
         errors.push(
             Diagnostic::error(
@@ -499,9 +647,7 @@ pub fn validate_at(root: &Path, top: &Path, config: &Config) -> Result<Receipt, 
             checked += 1;
             let label = file.display().to_string();
             let rel = relative_path(root, file);
-            let content = match std::fs::read(file)
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-            {
+            let bytes = match std::fs::read(file) {
                 Ok(c) => c,
                 Err(e) => {
                     errors.push(
@@ -511,6 +657,7 @@ pub fn validate_at(root: &Path, top: &Path, config: &Config) -> Result<Receipt, 
                     continue;
                 }
             };
+            let content = String::from_utf8_lossy(&bytes);
             let node = match parse_node(&content, &label, &opts) {
                 Ok(n) => n,
                 Err(e) => {
@@ -608,6 +755,27 @@ pub fn validate_at(root: &Path, top: &Path, config: &Config) -> Result<Receipt, 
             }
             warnings.extend(manifest_compat_warnings(&node_ref, file, &node));
             if v07 {
+                if let Some(baseline) = task_baseline {
+                    let findings = task_body_errors(&node.frontmatter, &node.body, &content, &rel);
+                    let exempt = if findings.is_empty() {
+                        false
+                    } else {
+                        let digest = mdkg_format::Digest::of_bytes(&bytes).to_string();
+                        let exempt = baseline.get(&rel) == Some(&digest);
+                        task_digests.insert(rel.clone(), digest);
+                        exempt
+                    };
+                    for finding in findings {
+                        let mut d = finding.for_node(&qid);
+                        if exempt {
+                            d.severity = mdkg_format::Severity::Warning;
+                            d.message = format!("legacy task: {}", d.message);
+                            warnings.push(d);
+                        } else {
+                            errors.push(d);
+                        }
+                    }
+                }
                 warnings.extend(v07_node_warnings(&node_ref, &node));
                 let lines = |text: &str| text.bytes().filter(|b| *b == b'\n').count();
                 body_offsets.insert(
@@ -680,6 +848,7 @@ pub fn validate_at(root: &Path, top: &Path, config: &Config) -> Result<Receipt, 
         checked,
         errors: dedupe(errors),
         warnings: dedupe(warnings),
+        task_digests,
     })
 }
 

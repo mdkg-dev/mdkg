@@ -1180,6 +1180,8 @@ pub(crate) fn record(
             host,
             pid,
             pid_started_at,
+            pid_start_token: mdkg_session::seam::procs::ProcessStart::current()
+                .map(|s| s.token.clone()),
             cause: opts.cause.map(str::to_string),
             session_start: Some(session_start.to_string()),
         }),

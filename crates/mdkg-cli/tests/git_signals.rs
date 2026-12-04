@@ -1,4 +1,4 @@
-//! SIGTERM and SIGINT reach the git mdkg started (o-omni item 1): each git
+//! SIGTERM and SIGINT reach the git mdkg started: each git
 //! runs in its own process group, so mdkg forwards the signal, waits a
 //! bounded time, kills what's left and ends by the same signal. After mdkg
 //! exits, nothing it started is still running. A slow `git` on `PATH`
@@ -11,11 +11,11 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -23,7 +23,7 @@ impl Drop for Scratch {
         for pid in pids(&self.0) {
             signal(pid, "-KILL");
         }
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -56,19 +56,17 @@ fn copy_tree(src: &Path, dest: &Path) {
 /// `<scratch>/pids` and waits on that child for 60 s. With `ignore_term`
 /// it and its child ignore SIGTERM, so only a kill ends them.
 fn setup(ignore_term: bool, slow_on: &str) -> Scratch {
-    let dir = fs::canonicalize(common::temp::dir("mdkg-cli-git-signals")).expect("canonical");
-    let scratch = Scratch(dir.clone());
+    let dir = common::temp::dir("mdkg-cli-git-signals").canonical();
+    let scratch = Scratch(dir);
+    let dir = &scratch.0;
     let repo = dir.join("repo");
     fs::create_dir_all(&repo).expect("repo");
     let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
     copy_tree(&conformance.join("base"), &repo);
     copy_tree(&conformance.join("cases/g01-valid-basic"), &repo);
     fs::remove_file(repo.join("commands")).ok();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "."],
-        &["commit", "-q", "-m", "init"],
-    ] {
+    common::test_git::init(&repo, "main");
+    for args in [&["add", "."][..], &["commit", "-q", "-m", "init"]] {
         let ok = isolated(Command::new("git").arg("-C").arg(&repo).args(args))
             .status()
             .expect("git runs")

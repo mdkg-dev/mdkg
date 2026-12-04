@@ -22,3 +22,4 @@ addressing the exception. Look up its ID below to see what that task covers.
 | `task-01a20e79-dfb0-75aa-9261-07e99d7d481f` | Reject a zero MCP progress interval to keep the long-poll timer from spinning. |
 | `task-01a21684-253c-77ed-8ce0-0e627ea23e91` | This task owns 56 directory-read rows (92 calls) through 2027-02-28. Move calls to the descriptor walker or a named, bounded read. |
 | `task-01a21684-2972-7335-bcf8-4aef824acb09` | This task owns 20 library environment-read rows (44 reads) through 2027-03-31. Move reads to configuration entry points. |
+| `task-01a23830-a02e-77cf-8404-71f6e421f82b` | SERVE-MOVE: move CLI server implementation loops and timers out of `mdkg-cli` into `mdkg-serve` / `mdkg-api`. |

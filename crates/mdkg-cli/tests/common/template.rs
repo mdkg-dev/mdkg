@@ -92,12 +92,12 @@ fn copy_keyed(name: &str, key: u64, build: impl FnOnce(&Path), dest: &Path) {
         let staging =
             super::temp::create_in(&root, &format!(".{name}"), &NEXT).expect("template staging");
         copy_all(&built, &staging).expect("stage template");
-        fs::remove_dir_all(&built).ok();
+        built.cleanup();
         if fs::rename(&staging, &ready).is_ok() {
             prune(&root, name, &ready);
         } else {
             assert!(ready.is_dir(), "template {} wasn't made", ready.display());
-            fs::remove_dir_all(&staging).ok();
+            staging.cleanup();
         }
     }
     copy_tree(&ready, dest).expect("copy template");

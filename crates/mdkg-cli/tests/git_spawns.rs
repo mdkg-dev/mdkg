@@ -14,14 +14,14 @@ use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 /// This process's scratch folders, which [`isolated`] settles before each
 /// mdkg run.
 static SCRATCH: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 impl Scratch {
-    fn new(path: PathBuf) -> Self {
+    fn new(path: common::temp::Root) -> Self {
         SCRATCH
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -35,8 +35,8 @@ impl Drop for Scratch {
         SCRATCH
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|p| p != &self.0);
-        fs::remove_dir_all(&self.0).ok();
+            .retain(|p| p != self.0.as_path());
+        self.0.cleanup();
     }
 }
 
@@ -147,11 +147,8 @@ fn setup_in(format: &str) -> Scratch {
             copy_tree(&conformance.join("base"), repo);
             copy_tree(&conformance.join("cases/g01-valid-basic"), repo);
             fs::remove_file(repo.join("commands")).ok();
-            for args in [
-                &["init", "-q", "-b", "main", object_format.as_str()][..],
-                &["add", "."],
-                &["commit", "-q", "-m", "init"],
-            ] {
+            common::test_git::init_with(repo, "main", &[object_format.as_str()]);
+            for args in [&["add", "."][..], &["commit", "-q", "-m", "init"]] {
                 fixture_git(repo, args);
             }
         },
@@ -177,7 +174,7 @@ fn setup_in(format: &str) -> Scratch {
     )
     .expect("shim");
     fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("chmod");
-    Scratch::new(fs::canonicalize(dir).expect("canonical"))
+    Scratch::new(dir.canonical())
 }
 
 /// The git calls one command makes.
@@ -394,7 +391,7 @@ fn a_graph_checkout_s_repair_check_starts_no_git() {
             .success();
         assert!(ok, "git {args:?}");
     };
-    git(&["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     mdkg(&["init"]);
     git(&["add", ".mdkg"]);
     git(&["commit", "-q", "-m", "graph"]);
@@ -441,7 +438,7 @@ fn the_ledger_s_operations_start_no_git() {
             .success();
         assert!(ok, "git {args:?}");
     };
-    git(&["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     mdkg(&["init"]);
     let made = mdkg(&["new", "task", "Fix the login page"]);
     let task = made["data"]["node"]["id"].as_str().expect("id").to_string();
@@ -498,7 +495,7 @@ fn a_graph_commit_starts_only_the_identity_read() {
             .success();
         assert!(ok, "git {args:?}");
     };
-    git(&["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     git(&["config", "user.name", "Spawn Test"]);
     git(&["config", "user.email", "spawn@example.invalid"]);
     mdkg(&["init"]);
@@ -781,7 +778,7 @@ fn build_scale(repo: &Path) {
     use std::io::Write as _;
     use std::process::Stdio;
 
-    fixture_git(repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(repo, "main");
     // One import builds real Git objects, ancestry and changed graph
     // blobs without 7,000 fixture commit processes.
     let mut child = isolated(
@@ -1385,7 +1382,7 @@ fn read_commands_start_no_git_in(format: &str, include: bool) {
         &["--as", "w1", "skills", "list"],
         &["--as", "w1", "skills", "show", "demo"],
         &["--as", "w1", "status"],
-        // An ack runs its kernel handler, as Omni's in-process ack does.
+        // An ack runs its kernel handler, just like an in-process ack.
         &["--as", "w1", "msg", "ack", "--through", "1000"],
     ] {
         let log = calls(&s.0, args);
@@ -1768,13 +1765,13 @@ fn done_reads_history_without_git() {
 /// logging `git` in `<scratch>/shim`, as [`setup`] makes one.
 fn setup_ref_mode() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-git-spawns-ref");
-    let s = Scratch::new(fs::canonicalize(&dir).expect("canonical"));
+    let s = Scratch::new(dir.canonical());
     let repo = s.0.join("repo");
     fs::create_dir_all(&repo).expect("repo");
     fs::write(repo.join("code.rs"), "fn main() {}\n").expect("code");
+    common::test_git::init(&repo, "trunk");
     for args in [
-        &["init", "-q", "-b", "trunk"][..],
-        &["config", "user.name", "Graph Test"],
+        &["config", "user.name", "Graph Test"][..],
         &["config", "user.email", "graph@example.invalid"],
         &["add", "code.rs"],
         &["commit", "-q", "-m", "code"],
@@ -1887,7 +1884,8 @@ fn a_graph_write_starts_at_most_two_git_processes() {
     let body = format!(
         "---\nid: {id}\ntype: task\ntitle: Measured task\nstatus: todo\npriority: 2\n\
          created: 2026-11-14T00:00:00.000Z\nupdated: 2026-11-14T00:00:00.000Z\n---\n\
-         # Overview\n\nEdited.\n"
+         # Overview\n\nEdited.\n{}",
+        common::ACTIVE_TASK_BODY
     );
     let log = save_calls(&s.0, &id, body.as_bytes(), &[]);
     assert!(
@@ -1921,7 +1919,8 @@ fn a_ref_mode_save_and_its_replay_start_at_most_their_budgets() {
     let body = format!(
         "---\nid: {id}\ntype: task\ntitle: Saved task\nstatus: todo\npriority: 2\n\
          created: 2026-11-14T00:00:00.000Z\nupdated: 2026-11-14T00:00:00.000Z\n---\n\
-         # Overview\n\nSaved.\n"
+         # Overview\n\nSaved.\n{}",
+        common::ACTIVE_TASK_BODY
     );
     let request = ["--request-id", "save-replay-1", "--preimage", &preimage];
     let log = save_calls(&s.0, &id, body.as_bytes(), &request);
@@ -2035,7 +2034,7 @@ fn setup_lagging_candidate(work: &str) -> (Scratch, PathBuf, PathBuf, PathBuf) {
             .success();
         assert!(ok, "git {args:?}");
     };
-    git(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     mdkg(&["init", "--work", work]);
     git(&repo, &["add", ".mdkg"]);
     git(&repo, &["commit", "-q", "-m", "graph"]);
@@ -2253,7 +2252,7 @@ fn parking_a_sessions_leases_reads_only_its_own_worktree() {
         assert_eq!(v["ok"], true, "{args:?}: {v}");
         v["data"].clone()
     };
-    fixture_git(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     mdkg(
         &["init", "--graph-only", "--work", "local", "--no-gitignore"],
         None,
@@ -2379,5 +2378,80 @@ fn parking_a_sessions_leases_reads_only_its_own_worktree() {
         "{} git processes with {WORKTREES} worktrees:\n{}",
         calls.len(),
         calls.join("\n")
+    );
+}
+
+#[test]
+fn goal_pause_with_ignorecase_matches_non_folding_spawn_budget() {
+    let run_case = |ignorecase: &str| {
+        let s = setup();
+        let repo = s.0.join("repo");
+        fs::remove_dir_all(repo.join(".mdkg")).expect("clear 0.6 graph");
+        fs::create_dir_all(repo.join(".mdkg/work")).expect("work dir");
+        let goal_id = "goal-01920000-0000-7000-8000-0000000000c1";
+        let task_id = "task-01930000-0000-7000-8000-0000000000c1";
+        fs::write(
+            repo.join(".mdkg/config.json"),
+            serde_json::json!({
+                "schema_version": 3,
+                "format_version": "0.7",
+                "graph_id": SCALE_GRAPH,
+                "work": {"location": "git"},
+                "coordination": {"messages": {"ack_grace_days": 7}}
+            })
+            .to_string(),
+        )
+        .expect("config");
+        fs::write(repo.join(".gitignore"), ".mdkg/index/\n.worktrees/\n").expect("gitignore");
+        fs::write(
+            repo.join(".mdkg/work/task-parity.md"),
+            format!(
+                "---\nid: {task_id}\ntype: task\ntitle: Parity task\nstatus: todo\n\
+                 priority: 2\ncreated: 2026-11-01T00:00:00.000Z\n\
+                 updated: 2026-11-12T00:00:00.000Z\n---\n# Requirements\nParity check.\n"
+            ),
+        )
+        .expect("task");
+        fs::write(
+            repo.join(".mdkg/work/goal-parity.md"),
+            format!(
+                "---\nid: {goal_id}\ntype: goal\ntitle: Parity goal\nstatus: todo\n\
+                 goal_state: active\ngoal_condition: Done\nscope_refs: [{task_id}]\n\
+                 created: 2026-11-01T00:00:00.000Z\nupdated: 2026-11-12T00:00:00.000Z\n---\n\
+                 # Objective\nVerify ignorecase spawn parity.\n"
+            ),
+        )
+        .expect("goal");
+        fixture_git(&repo, &["add", "-A"]);
+        fixture_git(&repo, &["commit", "-q", "-m", "format 0.7 goal"]);
+        fixture_git(&repo, &["config", "core.ignorecase", ignorecase]);
+        calls(&s.0, &["--as", "agent-a", "goal", "pause", goal_id])
+    };
+    let case_sensitive = run_case("false");
+    let case_folding = run_case("true");
+    assert_eq!(
+        case_folding.len(),
+        case_sensitive.len(),
+        "core.ignorecase=true spawned {} git processes vs {} for false:\ntrue:\n{}\nfalse:\n{}",
+        case_folding.len(),
+        case_sensitive.len(),
+        case_folding.join("\n"),
+        case_sensitive.join("\n"),
+    );
+    assert!(
+        case_folding.len() <= 16,
+        "goal pause with core.ignorecase=true exceeded budget 16 ({}):\n{}",
+        case_folding.len(),
+        case_folding.join("\n"),
+    );
+    let for_each_ref = case_folding
+        .iter()
+        .filter(|c| c.contains(" for-each-ref "))
+        .count();
+    assert_eq!(
+        for_each_ref,
+        2,
+        "expected 1 for-each-ref per ready_to_write (2 total), got {for_each_ref}:\n{}",
+        case_folding.join("\n"),
     );
 }

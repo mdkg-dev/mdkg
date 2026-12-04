@@ -1,4 +1,4 @@
-//! The macOS cargo target runner: a new test program's first launch runs
+//! A cargo target runner: a new test program's first launch runs
 //! alone, machine-wide.
 //!
 //! When configured to use this runner, Cargo and nextest start each test
@@ -26,8 +26,9 @@
 //! Settings:
 //! - `FIRST_LAUNCH_DIR`: the folder holding the lock. Else the machine
 //!   profile's `first_launch_dir`, else `first-launch` in the account's
-//!   macOS cache folder (`getconf DARWIN_USER_CACHE_DIR`, which a changed
-//!   HOME or TMPDIR doesn't move). Found on first launches only.
+//!   cache folder. On macOS, `getconf DARWIN_USER_CACHE_DIR` finds it. On
+//!   Linux, it is `$XDG_CACHE_HOME` or `$HOME/.cache`. Found on first
+//!   launches only.
 //! - `FIRST_LAUNCH_WAIT`: seconds to wait for the lock (default 120).
 //! - `FIRST_LAUNCH_NEXT`: a runner to run the real command through, split
 //!   on whitespace as cargo splits a runner setting, never globbed. The
@@ -55,8 +56,9 @@ const MARKERS: &str = ".first-launch";
 
 /// The runner, given its arguments (the program and the program's own):
 /// it `exec`s the program and returns only when it couldn't, with the
-/// exit status a shell gives then.
-pub fn run(args: &[OsString]) -> i32 {
+/// exit status a shell gives then. The executable supplies the environment
+/// reader for resolving the Linux cache folder.
+pub fn run(args: &[OsString], read_env: impl Fn(&str) -> Option<OsString>) -> i32 {
     let Some(program) = args.first() else {
         eprintln!("first-launch: usage: mdkg-first-launch <program> [args...]");
         return 64;
@@ -67,7 +69,7 @@ pub fn run(args: &[OsString]) -> i32 {
     }
     let program = Path::new(program);
     if let Some(seen) = unseen_test_program(program) {
-        first_launch(program, &seen);
+        first_launch(program, &seen, read_env);
     }
     exec(args)
 }
@@ -129,9 +131,9 @@ enum Warm {
     KilledTwice,
 }
 
-fn first_launch(program: &Path, seen: &Seen) {
+fn first_launch(program: &Path, seen: &Seen, read_env: impl Fn(&str) -> Option<OsString>) {
     let base = seen.name.to_string_lossy();
-    let dir = match lock_folder() {
+    let dir = match lock_folder(read_env) {
         Ok(dir) => dir,
         Err(why) => {
             eprintln!("first-launch: no cache folder ({why}); running {base} without the lock");
@@ -248,8 +250,8 @@ fn wait_setting() -> Duration {
 
 /// The folder holding the lock: `FIRST_LAUNCH_DIR`, else the machine
 /// profile's `first_launch_dir`, else `first-launch` in the account's
-/// macOS cache folder.
-fn lock_folder() -> Result<PathBuf, String> {
+/// cache folder.
+fn lock_folder(read_env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("FIRST_LAUNCH_DIR").filter(|d| !d.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
@@ -258,6 +260,11 @@ fn lock_folder() -> Result<PathBuf, String> {
         Ok(None) => {}
         Err(why) => eprintln!("first-launch: {why}; ignoring the profile's first_launch_dir"),
     }
+    default_lock_folder(read_env)
+}
+
+#[cfg(target_os = "macos")]
+fn default_lock_folder(_read_env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
     let out = command("/usr/bin/getconf")
         .arg("DARWIN_USER_CACHE_DIR")
         .stdin(Stdio::null())
@@ -275,6 +282,24 @@ fn lock_folder() -> Result<PathBuf, String> {
         return Err("getconf DARWIN_USER_CACHE_DIR failed".to_owned());
     }
     Ok(PathBuf::from(OsString::from_vec(cache)).join("first-launch"))
+}
+
+#[cfg(target_os = "linux")]
+fn default_lock_folder(read_env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
+    let absolute = |name: &str| {
+        read_env(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let cache = absolute("XDG_CACHE_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".cache")))
+        .ok_or("no absolute XDG_CACHE_HOME or HOME")?;
+    Ok(cache.join("first-launch"))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn default_lock_folder(_read_env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
+    Err("no default cache folder for this platform".into())
 }
 
 /// The real command, through `FIRST_LAUNCH_NEXT` when that names a

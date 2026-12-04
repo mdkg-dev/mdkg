@@ -1,23 +1,24 @@
 //! Codex registration uses the checked worktree's actor, not daemon env.
+#[path = "common/temp.rs"]
+mod temp;
+
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
-struct Fixture(PathBuf);
+struct Fixture(temp::Root);
 impl Fixture {
     fn new() -> Self {
-        let root =
-            std::env::temp_dir().join(format!("mdkg-codex-identity-{}", uuid::Uuid::now_v7()));
+        let root = temp::dir("mdkg-codex-identity");
         for dir in [".mdkg", "src"] {
             fs::create_dir_all(root.join(dir)).expect("identity test fixture succeeds");
         }
         fs::write(root.join("src/lib.rs"), "// test\n").expect("identity test fixture succeeds");
-        let f = Self(fs::canonicalize(root).expect("identity test fixture succeeds"));
-        f.git(&["init", "-q", "-b", "main"]);
-        f.config(json!({"alice":{"cwd":f.0}}));
+        let f = Self(root.canonical());
+        test_git::init(&f.0, "main");
+        f.config(json!({"alice":{"cwd":f.0.as_path()}}));
         f
     }
     fn git(&self, args: &[&str]) {
@@ -78,7 +79,7 @@ impl Fixture {
     }
     fn hook(&self, event: &str, explicit_actor: Option<&str>) -> Output {
         let input = json!({
-            "session_id":"019a1111-1111-7111-8111-111111111111", "cwd":self.0,
+            "session_id":"019a1111-1111-7111-8111-111111111111", "cwd":self.0.as_path(),
             "hook_event_name":if event == "edit" {"PreToolUse"} else {"UserPromptSubmit"},
             "tool_name":"apply_patch",
             "tool_input":{"command":"*** Begin Patch\n*** Add File: src/new.rs\n+test\n*** End Patch"}
@@ -125,7 +126,7 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -141,13 +142,13 @@ fn daemon_environment_cannot_change_the_registered_actor() {
     let threads = mdkg_run::hooks::threads(&f.0.join(".git"));
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].actor, "alice");
-    assert_eq!(threads[0].cwd, f.0);
+    assert_eq!(threads[0].cwd, f.0.as_path());
 }
 
 #[test]
 fn ambiguity_prevents_registration_and_denies_edits_even_with_explicit_actor() {
     let f = Fixture::new();
-    f.config(json!({"alice":{"cwd":f.0},"bob":{"cwd":f.0}}));
+    f.config(json!({"alice":{"cwd":f.0.as_path()},"bob":{"cwd":f.0.as_path()}}));
     let start = f.hook("start", None);
     assert_eq!(start.status.code(), Some(1));
     assert!(
@@ -185,7 +186,7 @@ fn session_start_provenance_reaches_the_registry_and_survives_prompt_and_stop() 
         ("stop", "Stop", HarnessEvent::Stop),
     ] {
         let input = json!({
-            "session_id":"019a1111-1111-7111-8111-111111111111", "cwd":f.0,
+            "session_id":"019a1111-1111-7111-8111-111111111111", "cwd":f.0.as_path(),
             "hook_event_name":name, "source":"fork", "agent_id":"agent_01-ABC",
             "prompt":"PRIVATE_PROMPT", "transcript_path":"PRIVATE_TRANSCRIPT",
             "last_assistant_message":"PRIVATE_MESSAGE"
@@ -223,7 +224,7 @@ fn session_start_provenance_reaches_the_registry_and_survives_prompt_and_stop() 
 fn conflicting_daemon_pins_cannot_prevent_registration() {
     let f = Fixture::new();
     let input = json!({
-        "session_id":"019a1111-1111-7111-8111-111111111111", "cwd":f.0,
+        "session_id":"019a1111-1111-7111-8111-111111111111", "cwd":f.0.as_path(),
         "hook_event_name":"UserPromptSubmit"
     });
     let result = f.call_hook_env(
@@ -292,7 +293,7 @@ fn stale_pins_do_not_disable_mail_lease_checks_or_the_stop_audit() {
         "start",
         None,
         &json!({
-            "session_id":session, "cwd":f.0, "hook_event_name":"UserPromptSubmit"
+            "session_id":session, "cwd":f.0.as_path(), "hook_event_name":"UserPromptSubmit"
         }),
         WRONG_PINS,
     );
@@ -310,7 +311,7 @@ fn stale_pins_do_not_disable_mail_lease_checks_or_the_stop_audit() {
     assert_eq!(ack["diagnostics"][0]["code"], "msg.not_shown");
 
     assert!(f.mdkg(&["claim", "src/lib.rs"], &[]).status.success());
-    let mut edit = json!({"session_id":session, "cwd":f.0, "hook_event_name":"PreToolUse",
+    let mut edit = json!({"session_id":session, "cwd":f.0.as_path(), "hook_event_name":"PreToolUse",
         "tool_name":"apply_patch", "tool_input":{"command":"*** Begin Patch\n*** Delete File: src/lib.rs\n*** End Patch"}});
     let held = f.call_hook_env("edit", None, &edit, WRONG_PINS);
     assert!(
@@ -331,7 +332,7 @@ fn stale_pins_do_not_disable_mail_lease_checks_or_the_stop_audit() {
         "stop",
         None,
         &json!({"session_id":session,
-        "cwd":f.0, "hook_event_name":"Stop", "stop_hook_active":false}),
+        "cwd":f.0.as_path(), "hook_event_name":"Stop", "stop_hook_active":false}),
         WRONG_PINS,
     );
     assert_eq!(stop.status.code(), Some(2));
@@ -348,7 +349,7 @@ fn stop_audit_reports_a_status_failure_once_even_on_an_active_stop() {
     fs::write(f.0.join(".git/index"), b"unreadable index").unwrap();
     let input = json!({
         "session_id": "019a1111-1111-7111-8111-111111111111",
-        "cwd": f.0, "hook_event_name": "Stop", "stop_hook_active": true
+        "cwd": f.0.as_path(), "hook_event_name": "Stop", "stop_hook_active": true
     });
     let stop = || f.call_hook("stop", Some("alice"), &input);
     let blocked = stop();
@@ -363,3 +364,6 @@ fn stop_audit_reports_a_status_failure_once_even_on_an_active_stop() {
     );
     assert!(stop().status.success(), "this session was already told");
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

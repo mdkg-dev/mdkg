@@ -1,9 +1,4 @@
-//! The kernel's library interface: the operations, one implementation
-//! each, that every interface (the CLI, MCP, `serve`, and a program that
-//! links this crate) reaches through one registry.
-//!
-//! A host keeps one [`Kernel`] and opens each [`Graph`] by its exact root.
-
+#![doc = include_str!("../README.md")]
 #![deny(dead_code, unused)]
 
 pub mod agents;
@@ -31,6 +26,7 @@ pub mod graph_repair;
 pub mod graph_sync;
 pub mod graph_write;
 pub mod guard;
+pub mod handover;
 pub mod hook;
 pub mod host;
 pub mod init;
@@ -46,6 +42,7 @@ pub mod op;
 pub mod pack;
 pub mod place;
 pub mod queue;
+pub mod reach;
 pub mod record;
 pub mod records;
 #[doc(hidden)]
@@ -82,3 +79,7 @@ pub use mdkg_graph::{ErrorKind, GraphError};
 pub use mdkg_ops::{Caller, GraphRef, OpSpec, Report, Request, Scope, Transport, When};
 pub use registry::{OPS, find, served};
 pub use sub::{Item, Stopper, Subscription};
+
+#[cfg(test)]
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

@@ -10,10 +10,10 @@ mod common;
 
 const BIN: &str = env!("CARGO_BIN_EXE_mdkg");
 
-fn repo(name: &str) -> PathBuf {
+fn repo(name: &str) -> common::temp::Root {
     let dir = common::temp::dir(&format!("mdkg-req-{name}"));
-    let dir = std::fs::canonicalize(&dir).expect("canonical");
-    git(&dir, &["init", "-q", "-b", "main"]);
+    let dir = dir.canonical();
+    common::test_git::init(&dir, "main");
     dir
 }
 
@@ -164,14 +164,14 @@ fn pack_without_requirements_has_an_empty_list_and_no_warning() {
 /// from the registered graph checkout, as `entry` reads classes (A27 rule
 /// 4).
 struct Ledger {
-    dir: PathBuf,
+    dir: common::temp::Root,
     repo: PathBuf,
     home: PathBuf,
 }
 
 impl Drop for Ledger {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.dir).ok();
+        self.dir.cleanup();
     }
 }
 
@@ -186,7 +186,7 @@ impl Ledger {
     /// The fixture with its node in a second workspace at `path` (node
     /// folder `<path>/.mdkg`) instead of the root's.
     fn in_workspace(body: &str, path: Option<&str>) -> Self {
-        let dir = std::fs::canonicalize(common::temp::dir("mdkg-req-ledger")).expect("canonical");
+        let dir = common::temp::dir("mdkg-req-ledger").canonical();
         let f = Self {
             repo: dir.join("repo"),
             home: dir.join("home"),
@@ -227,7 +227,7 @@ impl Ledger {
         )
         .expect("node");
         std::fs::write(f.repo.join(".gitignore"), ".worktrees/\n").expect("ignore");
-        f.git(&["init", "-q", "-b", "main"]);
+        common::test_git::init(&f.repo, "main");
         f.git(&["add", "."]);
         f.git(&["commit", "-qm", "fixture"]);
         f.git(&[

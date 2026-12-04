@@ -3,19 +3,22 @@
 //! repositories. Under profile C nothing of the work types reaches git.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
+#[path = "../common/mod.rs"]
 mod common;
+mod profile_c;
+mod profile_c_writes;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         if std::env::var_os("MDKG_KEEP_SCRATCH").is_none() {
-            fs::remove_dir_all(&self.0).ok();
+            self.0.cleanup();
         }
     }
 }
@@ -44,15 +47,9 @@ fn sh(dir: &Path, args: &[&str]) -> String {
 
 /// A committed scratch graph in the requested work profile.
 fn profile_repo(name: &str, profile: &str) -> Scratch {
-    let dir = std::env::temp_dir().join(format!(
-        "mdkg-cli-profiles-{name}-{}-{}",
-        std::process::id(),
-        mdkg_format::Uuid7::now()
-    ));
-    fs::create_dir_all(&dir).expect("scratch");
-    let dir = fs::canonicalize(dir).expect("canonical");
+    let dir = common::temp::dir(&format!("mdkg-cli-profiles-{name}")).canonical();
     fs::write(dir.join("README.md"), "scratch\n").expect("readme");
-    sh(&dir, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&dir, "main");
     sh(&dir, &["add", "."]);
     sh(&dir, &["commit", "-q", "-m", "start"]);
     ok(&dir, &["init", "--work", profile]);
@@ -194,10 +191,8 @@ fn profile_c_keeps_every_work_node_out_of_git() {
 #[test]
 fn profile_c_work_moves_between_worktrees() {
     let repo = profile_repo("c-worktrees", "local");
-    let linked = repo.0.with_file_name(format!(
-        "{}-wt",
-        repo.0.file_name().expect("name").to_string_lossy()
-    ));
+    let worktree = Scratch(common::temp::dir("mdkg-profile-wt"));
+    let linked = worktree.0.join("checkout");
     sh(
         &repo.0,
         &[
@@ -251,7 +246,6 @@ fn profile_c_work_moves_between_worktrees() {
     let shown = ok(&repo.0, &["show", &id]);
     assert_eq!(shown["data"]["node"]["status"], "done", "{shown}");
     assert!(!everything_git_saw(&repo.0).contains("task-"));
-    fs::remove_dir_all(&linked).ok();
 }
 
 /// Review of 8e48575: a C edit that fails to write puts nothing back over

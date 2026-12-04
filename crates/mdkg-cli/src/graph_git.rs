@@ -232,7 +232,7 @@ pub(crate) mod tests {
             let dir = dir.canonicalize().expect("canonical");
             let graph_id = uuid::Uuid::now_v7().hyphenated().to_string();
             let clone = Self { dir, graph_id };
-            clone.git(&["init", "-q", "-b", "trunk"]);
+            crate::test_git::init(&clone.dir, "trunk");
             clone.git(&["config", "user.name", "Graph Test"]);
             clone.git(&["config", "user.email", "graph@example.invalid"]);
             std::fs::write(clone.dir.join("code.rs"), "fn main() {}\n").expect("code");
@@ -314,7 +314,8 @@ pub(crate) mod tests {
     fn node(status: &str) -> String {
         format!(
             "---\nid: {TASK}\ntype: task\ntitle: A\nstatus: {status}\ncreated: \
-             2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n"
+             2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n{}",
+            include_str!("../tests/common/active-task.md").replace("R7:", "R7 (retired):")
         )
     }
 

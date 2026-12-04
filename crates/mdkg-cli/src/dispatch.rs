@@ -69,21 +69,42 @@ fn given(op: &OpSpec, matches: &ArgMatches) -> bool {
         .is_some_and(|value| value == OsStr::new(when.value))
 }
 
-pub(crate) fn wave_preview(command: &Command) -> bool {
+pub(crate) fn strict_preview_or_read(command: &Command) -> bool {
     matches!(
         command,
         Command::Main(code_main::MainCommand::Wave { dry_run: true, .. })
     )
 }
 
-/// A preview defers to the registry's read-only cache binding. Standing
-/// reads committed authority directly. Neither prepares a graph cache.
+/// Handover previews and orientation bind the committed graph tip themselves.
+/// Their query-only store reads inherit the caller's explicit store policy.
 pub(crate) fn skips_graph_cache_preparation(command: &Command) -> bool {
-    wave_preview(command)
+    strict_preview_or_read(command)
+        || matches!(command, Command::Handover(args) if args.dry_run)
         || matches!(
             command,
-            Command::Entry(entry::EntryCommand::Standing { .. })
+            Command::Orient(_) | Command::Entry(entry::EntryCommand::Standing { .. })
         )
+}
+
+/// Commands with their own graph binding or no graph-file reads.
+pub(crate) fn skips_binding(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Handover(_)
+            | Command::Orient(_)
+            | Command::Install { .. }
+            | Command::Msg(msg::MsgCommand::List(_))
+            | Command::Mcp
+            | Command::Serve(_)
+            | Command::Agents(_)
+            | Command::Migrate(_)
+            | Command::Store(_)
+            | Command::Auth(_)
+            | Command::Version { .. }
+            | Command::Schema { .. }
+            | Command::Refs(_)
+    ) || skips_graph_cache_preparation(command)
 }
 
 /// Commands that can mutate graph files.
@@ -137,11 +158,13 @@ pub(crate) fn read_only_allowed(command: &Command) -> bool {
     matches!(
         command,
         Command::Status { .. }
+            | Command::Events(crate::events::EventsCommand::Wait { .. })
             | Command::Show { .. }
             | Command::List { .. }
             | Command::Search(_)
             | Command::Goal(GoalCommand::Next { .. })
             | Command::Context(context::ContextCommand::Show { .. })
+            | Command::Store(crate::backup::StoreCommand::Verify { .. })
             | Command::Main(code_main::MainCommand::Contains { .. })
             | Command::Main(code_main::MainCommand::Receipt { .. })
             | Command::Agents(agents::AgentsCommand::Status { .. })
@@ -360,7 +383,7 @@ pub(crate) fn checked_report_at<Req: serde::de::DeserializeOwned>(
     global: Global<'_>,
     now_ms: Option<u64>,
 ) -> output::Report<Value> {
-    match request(op, matches).and_then(|body| decoded::<Req>(op, body.clone()).map(|_| body)) {
+    match checked_request::<Req>(op, matches) {
         Ok(body) => {
             let actor = Some((global.actor_named, global.actor_override));
             let on = On {
@@ -371,6 +394,16 @@ pub(crate) fn checked_report_at<Req: serde::de::DeserializeOwned>(
         }
         Err(e) => output::Report::failed(e),
     }
+}
+
+/// Bind the CLI arguments and check them before opening or forwarding the call.
+pub(crate) fn checked_request<Req: serde::de::DeserializeOwned>(
+    op: &OpSpec,
+    matches: &ArgMatches,
+) -> Result<Value, GraphError> {
+    let body = request(op, matches)?;
+    decoded::<Req>(op, body.clone())?;
+    Ok(body)
 }
 
 /// The request a family built from its own parsed arguments (one whose
@@ -398,6 +431,14 @@ pub(crate) fn typed<Data: serde::de::DeserializeOwned>(
     match r.data.map(serde_json::from_value::<Data>).transpose() {
         Ok(data) => output::Report {
             data,
+            diagnostics: r.diagnostics,
+            failure: r.failure,
+        },
+        // A failed report's data needn't be `Data` (a lost write's outcome
+        // isn't): it keeps its own failure, and the envelope printer keeps
+        // that outcome ([`crate::remote::lost_outcome`]).
+        Err(_) if r.failure.is_some() => output::Report {
+            data: None,
             diagnostics: r.diagnostics,
             failure: r.failure,
         },
@@ -616,6 +657,13 @@ where
     E: 'static,
     R: 'static,
 {
+    // A routed checkout's transport answers once: no stream crosses it.
+    if crate::remote::route_for(op).is_some() {
+        return Err(output::Report::failed(crate::remote::stream_refused(
+            op,
+            on.actor.as_deref(),
+        )));
+    }
     let (call, _bound) = on_call(op, on, actor).map_err(output::Report::failed)?;
     let mut sub = call.stream_as(op.name, req).map_err(|r| output::Report {
         data: r.data,
@@ -912,12 +960,26 @@ pub(crate) fn call(op: &'static OpSpec, body: Value, on: On<'_>) -> output::Repo
     call_with(op, body, on, None)
 }
 
+/// [`call`], with whether the CLI named the actor and overrode the
+/// caller's. On a routed checkout (REACH1) the call runs on the far side
+/// instead, over the route's transport, and nothing here opens a store.
 pub(crate) fn call_with(
     op: &'static OpSpec,
     body: Value,
     on: On<'_>,
     actor_metadata: Option<(bool, bool)>,
 ) -> output::Report<Value> {
+    if let Some(route) = crate::remote::route_for(op) {
+        let how = mdkg_api::reach::Calling {
+            actor: on.actor.as_deref(),
+            read_only: on.options.is_read_only(),
+            interface: match on.transport {
+                Transport::Mcp => mdkg_api::reach::Interface::Mcp,
+                _ => mdkg_api::reach::Interface::Cli,
+            },
+        };
+        return crate::remote::forward(route, op, body, &how);
+    }
     let ran = on_call(op, on, actor_metadata)
         .map(|(call, _bound)| call.run(op.name, &Request { op: op.name, body }));
     match ran {
@@ -945,16 +1007,30 @@ pub(crate) fn call_with(
 /// - `install`: a `--binary` that isn't UTF-8 has no JSON form, and
 ///   install refuses it in its own order, or ignores it.
 ///
-/// The registry picks the function, as for every interface.
+/// The registry picks the function, as for every interface. On a routed
+/// checkout the request goes as its JSON form, and the reply comes back
+/// decoded as `Data` ([`typed`]).
 pub(crate) fn typed_call<Req, Data>(
     op: &'static OpSpec,
     req: Req,
     global: Global<'_>,
 ) -> output::Report<Data>
 where
-    Req: Send + 'static,
-    Data: Send + 'static,
+    Req: serde::Serialize + Send + 'static,
+    Data: serde::de::DeserializeOwned + Send + 'static,
 {
+    if let Some(route) = crate::remote::route_for(op) {
+        let how = mdkg_api::reach::Calling {
+            actor: global.actor.as_deref(),
+            read_only: global.options.is_read_only(),
+            interface: mdkg_api::reach::Interface::Cli,
+        };
+        let report = match body_of(&req) {
+            Ok(body) => crate::remote::forward(route, op, body, &how),
+            Err(e) => output::Report::failed(e),
+        };
+        return typed(op, report);
+    }
     let actor = Some((global.actor_named, global.actor_override));
     let ran = on_call(op, cli_on(global), actor).map(|(call, _)| call.run_as(op.name, req));
     ran.map_or_else(output::Report::failed, output::Report::from)
@@ -977,7 +1053,15 @@ fn on_call(
     on: On<'_>,
     actor_metadata: Option<(bool, bool)>,
 ) -> Result<(mdkg_api::Call, Option<FilesLock>), GraphError> {
-    let mut inputs = mdkg_api::CallInputs::default();
+    on_call_with_inputs(op, on, actor_metadata, mdkg_api::CallInputs::default())
+}
+
+fn on_call_with_inputs(
+    op: &OpSpec,
+    on: On<'_>,
+    actor_metadata: Option<(bool, bool)>,
+    mut inputs: mdkg_api::CallInputs,
+) -> Result<(mdkg_api::Call, Option<FilesLock>), GraphError> {
     inputs.leases = on.leases;
     inputs.cancel = on.cancel.clone();
     inputs.caller_unidentified = on.caller_unidentified;
@@ -987,9 +1071,11 @@ fn on_call(
     // the user settings read HOME as the caller set it.
     inputs.env.account_home = std::env::home_dir();
     // A session is the caller's, and a served request names none: never
-    // the daemon's own `MDKG_SESSION` (LEASESESSION). The CLI and the
-    // MCP server are their session's own processes, so they keep it.
-    if on.transport == Transport::Http {
+    // the daemon's own `MDKG_SESSION` (LEASESESSION), nor a reach
+    // transport's far process's (an unidentified caller's, whatever its
+    // interface). The CLI and the MCP server are their session's own
+    // processes, so they keep it.
+    if matches!(on.transport, Transport::Http | Transport::Remote) || on.caller_unidentified {
         inputs.env.session = None;
     }
     if let Some((named, overridden)) = actor_metadata {
@@ -1011,6 +1097,9 @@ fn on_call(
         inputs.trust = mdkg_git::WorktreeTrust::current();
         inputs.main_ref = std::env::var(mdkg_git::MAIN_REF_ENV).ok();
         inputs.git_config_files = crate::coord::git_config_files();
+        if op.cli == ["handover"] {
+            inputs.git_commit_config = crate::coord::commit_config(&inputs.env);
+        }
         inputs.git_discovery_overridden = mdkg_git::process_discovery_overridden();
         inputs.config_unread = crate::graph_repair::config_unread().map(str::to_owned);
         inputs.no_actor_hint = NO_ACTOR_HINT.get().cloned();
@@ -1064,7 +1153,25 @@ pub(crate) struct Answer {
 /// [`call`], answered as MCP and serve answer, and as a host linking only
 /// mdkg-api answers: with the kernel's envelope ([`mdkg_api::envelope::answer`]).
 pub(crate) fn answer(op: &'static OpSpec, body: Value, on: On<'_>) -> Answer {
-    let report = call(op, body, on);
+    answer_report(op, call(op, body, on))
+}
+
+pub(crate) fn answer_peer(
+    op: &'static OpSpec,
+    body: Value,
+    on: On<'_>,
+    inputs: mdkg_api::CallInputs,
+    warning: Option<mdkg_format::Diagnostic>,
+) -> Answer {
+    let mut report: output::Report<Value> = match on_call_with_inputs(op, on, None, inputs) {
+        Ok((call, _lock)) => call.run(op.name, &Request { op: op.name, body }).into(),
+        Err(e) => output::Report::failed(e),
+    };
+    report.diagnostics.extend(warning);
+    answer_report(op, report)
+}
+
+fn answer_report(op: &'static OpSpec, report: output::Report<Value>) -> Answer {
     let diagnostics = report.diagnostics.clone();
     let failure = report.failure;
     let envelope = mdkg_api::envelope::answer(op, report.into());
@@ -1765,12 +1872,7 @@ pub(crate) mod tests {
         ));
         std::fs::create_dir_all(dir.join(".mdkg")).unwrap();
         std::fs::write(dir.join(".mdkg/config.json"), "{}\n").unwrap();
-        let git = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&dir)
-            .status()
-            .unwrap();
-        assert!(git.success());
+        crate::test_git::init(&dir, "main");
         std::fs::canonicalize(&dir).unwrap()
     }
 

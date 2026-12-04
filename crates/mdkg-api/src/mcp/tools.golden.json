@@ -803,6 +803,13 @@
         "supersede": {
           "type": "boolean",
           "default": false
+        },
+        "repoint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1467,6 +1474,18 @@
           "description": "Warnings only on the graph files changed since the code base\n(`mdkg.mainRef`); every error still counts.",
           "default": false
         },
+        "emit_baseline": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Preview a shrink-only EARS manifest for this starting commit."
+        },
+        "legacy": {
+          "type": "boolean",
+          "description": "Report unchanged task files in the repository's approved EARS baseline as warnings.",
+          "default": false
+        },
         "quiet": {
           "type": "boolean",
           "description": "How text output shows warnings (none); the report always carries\nevery one.",
@@ -2007,8 +2026,8 @@
             "string",
             "null"
           ],
-          "default": null,
-          "description": "The node's Markdown body, replacing its template's; the CLI's\n`--body-file` reads it from a file or stdin."
+          "description": "The node's Markdown body, replacing its template's; the CLI's\n`--body-file` reads it from a file or stdin.",
+          "default": null
         }
       },
       "required": [
@@ -2349,5 +2368,61 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema"
     },
     "outputSchema": "mdkg.skills.validate.v1"
+  },
+  {
+    "name": "store_snapshot",
+    "title": "Capture a coordinator snapshot",
+    "description": "Write a standalone coordinator snapshot to a new local file.",
+    "annotations": {
+      "title": "Capture a coordinator snapshot",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "destination": {
+          "type": "string",
+          "description": "New file outside the live store directory, relative to the caller or absolute."
+        }
+      },
+      "required": [
+        "destination"
+      ],
+      "title": "SnapshotRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.store.snapshot.v1"
+  },
+  {
+    "name": "store_verify",
+    "title": "Verify a coordinator snapshot",
+    "description": "Check the integrity and recorded log head of a closed local snapshot file.",
+    "annotations": {
+      "title": "Verify a coordinator snapshot",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshot": {
+          "type": "string",
+          "description": "A closed standalone coordinator snapshot file."
+        }
+      },
+      "required": [
+        "snapshot"
+      ],
+      "title": "VerifySnapshotRequest",
+      "$schema": "https://json-schema.org/draft/2020-12/schema"
+    },
+    "outputSchema": "mdkg.store.verify.v1"
   }
 ]

@@ -113,9 +113,8 @@ pub struct CliMail {
     pub root: PathBuf,
     /// The launcher's own actor, used for imports.
     pub launcher: String,
-    /// Who holds the turn lease: unique to this process
-    /// (`<launcher>@run-<uuid>`), so two launchers running as the same
-    /// actor can't both renew it.
+    /// Who holds the turn lease (`<launcher>@run-<uuid>`). A supervisor
+    /// uses its own ID and the watch ID so only its re-exec keeps the holder.
     pub holder: String,
     /// The git common dir the launcher trusts, passed to every mdkg it
     /// runs ($MDKG_TRUSTED_COMMON_DIR).

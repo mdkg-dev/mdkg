@@ -4,8 +4,6 @@
 //!
 //! - [`Apply`]: one served operation's `apply`, inside a transaction the
 //!   kernel opened.
-//! - [`Backend`]: where `apply` runs. The local store implements it here;
-//!   `mdkg-wire`'s client implements it as one HTTP request.
 //! - [`Signer`]: a key that signs requests. `mdkg-wire` implements it over
 //!   the machine key file; the turn signing proxy (S36) holds one.
 //! - [`Verified`]: who a request is from, what a remote [`Ctx`] is built
@@ -29,7 +27,6 @@ use mdkg_graph::ErrorKind;
 use serde_json::Value;
 
 use crate::ctx::Ctx;
-use crate::registry::OpSpec;
 
 /// An operation's canonical request: nothing local in it (repository-
 /// relative scopes, node UUIDs, message ids), so any coordinator can apply
@@ -94,37 +91,6 @@ pub type Transaction<'a> = rusqlite::Transaction<'a>;
 /// itself; a refusal it returns rolls the whole transaction back.
 pub trait Apply: Send + Sync {
     fn apply(&self, ctx: &Ctx, tx: &Transaction<'_>, request: &Request) -> Report;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackendKind {
-    /// This process opens the store.
-    Local,
-    /// A bound coordinator, over the network.
-    Remote,
-}
-
-/// Where `apply` runs. The local backend opens the store transaction and
-/// passes it through to the operation's [`Apply`]; the remote backend
-/// sends the request, and the coordinator's local backend does the same
-/// there. A remote write that may or may not have landed is reported in
-/// its result (`data.outcome: "unknown"`, S10), never retried under a new
-/// key.
-pub trait Backend: Send + Sync {
-    fn kind(&self) -> BackendKind;
-
-    fn apply(&self, ctx: &Ctx, op: &'static OpSpec, request: &Request) -> Report;
-
-    /// Opens a stream operation (`events`, turn output, `msg wait`) from
-    /// the request's cursor: locally by tailing the store's log, remotely
-    /// as SSE. A refusal before the stream starts is an ordinary report
-    /// (A12).
-    fn stream(
-        &self,
-        ctx: &Ctx,
-        op: &'static OpSpec,
-        request: &Request,
-    ) -> Result<Box<dyn EventStream>, Report>;
 }
 
 /// A signature's bytes: 64 for Ed25519; DER for ECDSA P-256; a WebAuthn

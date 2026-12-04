@@ -15,11 +15,11 @@ mod common;
 /// Another graph's id.
 const OTHER: &str = "01a1c000-0000-7000-8000-0000000000ab";
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -49,7 +49,7 @@ fn sh(dir: &Path, args: &[&str]) {
 fn graph(scratch: &Path, name: &str) -> (PathBuf, String) {
     let repo = scratch.join(name);
     fs::create_dir_all(&repo).expect("repo");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
     let out = isolated(&mut cmd)
         .current_dir(&repo)
@@ -68,8 +68,7 @@ fn graph(scratch: &Path, name: &str) -> (PathBuf, String) {
 }
 
 fn repo() -> (Scratch, PathBuf, String) {
-    let dir =
-        Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-msg-relay")).expect("canonical"));
+    let dir = Scratch(common::temp::dir("mdkg-cli-msg-relay").canonical());
     let (repo, id) = graph(&dir.0, "repo");
     (dir, repo, id)
 }

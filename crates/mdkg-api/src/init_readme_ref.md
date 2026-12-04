@@ -20,7 +20,7 @@ merges them (merge commit, squash or rebase). In another clone, fetch the
 graph ref, then adopt it with `mdkg install --setup personal` (or
 `--setup professional --graph-remote <remote>` for a graph kept in a
 repository of its own), not with `mdkg init`, which would start a second
-graph. Read this guide there with `git show refs/heads/mdkg-graph:.mdkg/README.md`
+graph. Read this guide there with `git show refs/heads/mdkg-sync:.mdkg/README.md`
 (or the ref `git config mdkg.graph.ref` names).
 
 `mdkg agents up` starts all configured agents. The default policy waits for

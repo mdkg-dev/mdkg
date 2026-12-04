@@ -1,6 +1,5 @@
-//! `store snapshots` and `store restore`: the copies a store upgrade takes
-//! of the coordinator store, and putting one back (orchestrator,
-//! 2026-10-21, upgrade safety).
+//! Coordinator snapshot and verification operations, alongside the upgrade
+//! copies managed by `store snapshots` and `store restore`.
 
 use std::path::Path;
 
@@ -71,6 +70,109 @@ pub struct RestoreRequest {
     /// The copy: a path relative to the caller's folder, or a file name
     /// beside the store.
     pub snapshot: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotRequest {
+    /// New file outside the live store directory, relative to the caller or absolute.
+    pub destination: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VerifySnapshotRequest {
+    /// A closed standalone coordinator snapshot file.
+    pub snapshot: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SnapshotData {
+    pub path: String,
+    pub store: String,
+    pub seq: u64,
+    pub hash: String,
+    /// The publication barrier used by capture. Verification attests the image only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barrier: Option<String>,
+}
+
+impl SnapshotData {
+    fn new(
+        path: &Path,
+        head: mdkg_coord_sqlite::snapshot::SnapshotHead,
+        barrier: Option<String>,
+    ) -> Self {
+        Self {
+            path: path.display().to_string(),
+            store: head.store,
+            seq: head.seq,
+            hash: head.hash,
+            barrier,
+        }
+    }
+}
+
+pub(crate) fn snapshot_op(
+    call: &crate::Call,
+    req: &SnapshotRequest,
+) -> crate::Report<SnapshotData> {
+    let run = || {
+        let capture =
+            mdkg_coord_sqlite::snapshot::CliCapture::for_host().map_err(snapshot_error)?;
+        let source = call.folder_store_path()?;
+        let destination = call.caller_path(&req.destination)?;
+        let captured = capture
+            .capture(&source, &destination)
+            .map_err(snapshot_error)?;
+        let barrier = if captured.weak_sync { "fsync" } else { "full" };
+        Ok(SnapshotData::new(
+            &captured.path,
+            captured.head,
+            Some(barrier.into()),
+        ))
+    };
+    run().map_or_else(crate::op::failed, crate::Report::ok)
+}
+
+pub(crate) fn verify_snapshot_op(
+    call: &crate::Call,
+    req: &VerifySnapshotRequest,
+) -> crate::Report<SnapshotData> {
+    let run = || {
+        let path = call.caller_path(&req.snapshot)?;
+        let head = mdkg_coord_sqlite::snapshot::verify(&path).map_err(snapshot_error)?;
+        Ok(SnapshotData::new(&path, head, None))
+    };
+    run().map_or_else(crate::op::failed, crate::Report::ok)
+}
+
+fn snapshot_error(error: mdkg_coord_sqlite::snapshot::SnapshotError) -> GraphError {
+    use mdkg_coord_sqlite::snapshot::Refusal;
+    let code = match error.kind {
+        Refusal::Host => Code::ApiUnsupported,
+        Refusal::Source => Code::StoreSnapshotSource,
+        Refusal::Busy => Code::StoreSnapshotBusy,
+        Refusal::Recovery => Code::StoreSnapshotRecovery,
+        Refusal::Changed => Code::StoreSnapshotChanged,
+        Refusal::Filesystem => Code::StoreSnapshotFilesystem,
+        Refusal::Destination => Code::StoreSnapshotDestination,
+        Refusal::InvalidImage => Code::StoreSnapshotInvalid,
+        Refusal::UnsupportedImage => Code::StoreSnapshotUnsupported,
+        Refusal::Length => Code::StoreSnapshotLength,
+        Refusal::Integrity => Code::StoreSnapshotIntegrity,
+        Refusal::Chain => Code::StoreSnapshotChain,
+        Refusal::State => Code::StoreSnapshotState,
+        Refusal::Deadline => Code::StoreSnapshotDeadline,
+        Refusal::Durability => Code::StoreSnapshotDurability,
+        Refusal::WritesForbidden => Code::StoreReadOnly,
+        Refusal::Io => Code::CoordStoreFailed,
+    };
+    if matches!(error.kind, Refusal::Busy | Refusal::Destination) {
+        GraphError::conflict(code, error.to_string())
+    } else {
+        GraphError::failure(code, error.to_string())
+    }
 }
 
 /// The `store.snapshots` operation: [`snapshots`] of the store of the

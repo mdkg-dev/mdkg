@@ -56,9 +56,9 @@ fn setup() -> (PathBuf, PathBuf) {
     let repo = dir.join("repo");
     fs::create_dir_all(&repo).expect("repo");
     fs::write(repo.join("README.md"), "one\n").expect("file");
+    test_git::init(&repo, "main");
     for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "."],
+        &["add", "."][..],
         &[
             "-c",
             "user.name=t",
@@ -179,3 +179,6 @@ fn a_ref_mode_probe_then_the_coordinator_open_check_the_worktree_once() {
         }
     }
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

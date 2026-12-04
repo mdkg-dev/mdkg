@@ -61,7 +61,15 @@ pub(crate) fn is_text_file(arg: Arg) -> bool {
 /// `data` does, and a body file, whose request carries the text itself as
 /// `body` ([`is_text_file`]).
 fn derive_args(words: &[&str]) -> Option<Vec<Arg>> {
-    request_args(words).map(|args| args.into_iter().map(|(_, arg)| arg).collect())
+    let mut args: Vec<_> = request_args(words)?
+        .into_iter()
+        .map(|(_, arg)| arg)
+        .collect();
+    // A forwarding HTTP reader can confirm delivery at its own output boundary.
+    if matches!(words, ["msg" | "events", "wait"]) {
+        args.push(Arg::Flag("defer_mark", "--defer-mark"));
+    }
+    Some(args)
 }
 
 /// The public arguments, each with its clap id. CLI and HTTP derive their

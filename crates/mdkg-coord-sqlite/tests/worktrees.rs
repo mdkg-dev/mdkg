@@ -114,7 +114,7 @@ fn two_worktrees_coordinate_and_settle_through_main() {
     let dir = scratch("worktrees");
     let repo = dir.0.join("repo");
     fs::create_dir_all(repo.join(".mdkg/work")).expect("graph dir");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     write(&repo, T1, &node("task-1", "v0"));
     write(&repo, T2, &node("task-2", "v0"));
     sh(&repo, &["add", "."]);
@@ -214,7 +214,7 @@ fn reading_another_branchs_version_leaves_history_alone() {
     let dir = scratch("checkout-file");
     let repo = dir.0.join("repo");
     fs::create_dir_all(repo.join(".mdkg/work")).expect("graph dir");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     write(&repo, T1, &node("task-1", "v0"));
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
@@ -240,7 +240,7 @@ fn losing_the_store_loses_only_in_flight_state() {
     let dir = scratch("lost-store");
     let repo = dir.0.join("repo");
     fs::create_dir_all(repo.join(".mdkg/work")).expect("graph dir");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     write(&repo, T1, &node("task-1", "v0"));
     sh(&repo, &["add", "."]);
     sh(&repo, &["commit", "-q", "-m", "init"]);
@@ -264,3 +264,6 @@ fn losing_the_store_loses_only_in_flight_state() {
     assert_eq!(state.leases().count(), 0, "in-flight leases are gone");
     lease(store.execute(&claim("b", T1, 1)).expect("claim again"));
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

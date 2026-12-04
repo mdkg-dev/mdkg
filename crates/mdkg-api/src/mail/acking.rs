@@ -56,6 +56,18 @@ pub struct AckRequest {
     /// one records none.
     #[serde(default)]
     pub outcome: Option<String>,
+    /// The attempt token a named watch's wait delivered the message under
+    /// (its `attempt`). With one id only: refused (`msg.watch_fenced`), with
+    /// nothing written, unless that attempt delivered the message.
+    #[serde(default)]
+    pub attempt: Option<String>,
+    /// `handled` (the default) acks; `failed` reports that handling the
+    /// message failed in that `attempt` instead, counted once per mailbox,
+    /// message and attempt. At `coordination.messages.park_after_failures`
+    /// failures (3 by default) the delivery is parked outside every later
+    /// wait, and one notice goes to the mailbox.
+    #[serde(default)]
+    pub disposition: Option<String>,
 }
 
 /// What `through` says when it isn't a number's text or a number.
@@ -129,6 +141,43 @@ fn acked(call: &Call, req: &AckRequest) -> Result<(AckData, Vec<Diagnostic>), Gr
             "`kind` goes only with `through`",
         ));
     }
+    let failed = match req.disposition.as_deref() {
+        None | Some("handled") => false,
+        Some("failed") => true,
+        Some(_) => {
+            return Err(usage(
+                Code::UsageInvalidArguments,
+                "`disposition` is `handled` or `failed`",
+            ));
+        }
+    };
+    let attempt = match req.attempt.as_deref() {
+        None if failed => {
+            return Err(usage(
+                Code::UsageInvalidArguments,
+                "a failure names the attempt it failed: give `attempt`",
+            )
+            .with_hint("pass the `attempt` the named watch's wait returned"));
+        }
+        None => None,
+        Some(token) => {
+            if req.ids.len() != 1 {
+                return Err(usage(
+                    Code::UsageInvalidArguments,
+                    "`attempt` goes with exactly one id",
+                ));
+            }
+            // One canonical spelling per attempt (its arm id in lowercase), counted once.
+            let canonical = mdkg_coord_sqlite::watch_cursor::parse_attempt(token)
+                .filter(|(name, _)| super::check_watch_name(name).is_ok())
+                .map(|(name, arm)| mdkg_coord_sqlite::watch_cursor::attempt_token(name, &arm))
+                .ok_or_else(|| {
+                    usage(Code::UsageInvalidArguments, "that isn't an attempt token")
+                        .with_hint("pass the `attempt` a named watch's wait returned, unchanged")
+                })?;
+            Some(canonical)
+        }
+    };
     // An empty outcome says nothing: recorded as none.
     let outcome = req.outcome.as_deref().filter(|o| !o.trim().is_empty());
     if let Some(outcome) = outcome {
@@ -200,6 +249,28 @@ fn acked(call: &Call, req: &AckRequest) -> Result<(AckData, Vec<Diagnostic>), Gr
     // nothing: the store checks the cancel under its write lock, before
     // the ack commits.
     store.set_cancel(call.inputs.cancel.clone());
+    if let Some(attempt) = attempt {
+        let fence = mdkg_coord_sqlite::mail::Fence { attempt: &attempt };
+        let id = super::message_handle(&store, &req.ids[0], false)?;
+        let data = if failed {
+            let park_after = super::park_after_failures(&committed_config(call)?)?;
+            let failed = store
+                .fail_delivery(&id, &mailboxes, &who, outcome, &fence, park_after, now)
+                .map_err(super::mail_error)?;
+            AckData {
+                acked: Vec::new(),
+                purged: Vec::new(),
+                skipped: Vec::new(),
+                failed: failed.into_iter().map(failed_record).collect(),
+            }
+        } else {
+            let acked = store
+                .ack_fenced(&id, &mailboxes, &who, via.as_deref(), outcome, &fence, now)
+                .map_err(super::mail_error)?;
+            super::ack_data(acked, Vec::new())
+        };
+        return Ok((data, notices));
+    }
     let data = super::ack(
         &mut store,
         &who,
@@ -225,4 +296,30 @@ fn store(call: &Call) -> Result<(Store, Vec<Diagnostic>), GraphError> {
     let notices = crate::store::upgrade_notices(&store);
     store.set_ack_grace_days(ack_grace_days(&committed_config(call)?)?);
     Ok((store, notices))
+}
+
+/// A failed handling attempt, as `msg ack --disposition failed` counted it.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedRecord {
+    pub message_id: String,
+    pub mailbox: String,
+    /// Distinct failed attempts counted for this delivery so far.
+    pub failures: u64,
+    /// Whether the delivery is parked: left out of every later wait.
+    pub parked: bool,
+    /// The one notice its parking sent to the mailbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
+/// A failure report's record of one delivery.
+fn failed_record(f: mdkg_coord_sqlite::mail::Failed) -> FailedRecord {
+    FailedRecord {
+        message_id: f.message_id,
+        mailbox: f.mailbox,
+        failures: f.failures,
+        parked: f.parked,
+        notice: f.notice,
+    }
 }

@@ -16,6 +16,26 @@ pub const TURN_MARK: &str = "MDKG_RUN_TURN";
 /// ([`Caller::actor`]).
 pub const ACTOR_ENV: &str = "MDKG_ACTOR";
 
+/// Who named an actor ([`named`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    /// `--as`.
+    Flag,
+    /// [`ACTOR_ENV`].
+    Env,
+}
+
+/// The actor a caller names, and who named it: `flag` (`--as`), then
+/// `env` ([`ACTOR_ENV`]'s value). A blank `--as` hides the variable, and a
+/// blank name names nobody. Every command takes its named actor by this
+/// one rule, `mdkg mcp` included.
+pub fn named(flag: Option<&str>, env: Option<&str>) -> Option<(String, Named)> {
+    flag.map(|a| (a, Named::Flag))
+        .or_else(|| env.map(|a| (a, Named::Env)))
+        .filter(|(a, _)| !a.trim().is_empty())
+        .map(|(a, by)| (a.to_owned(), by))
+}
+
 /// The variable naming the session a caller acts in (LEASESESSION).
 pub const SESSION_ENV: &str = "MDKG_SESSION";
 
@@ -81,5 +101,16 @@ mod tests {
             (plain.pid, plain.actor, plain.cwd),
             (42, other.actor.clone(), other.cwd.clone())
         );
+    }
+
+    #[test]
+    fn a_named_actor_is_the_flag_then_the_variable_and_never_blank() {
+        let alice = |by| Some(("alice".to_owned(), by));
+        assert_eq!(named(Some("alice"), Some("bob")), alice(Named::Flag));
+        assert_eq!(named(None, Some("alice")), alice(Named::Env));
+        // A blank --as hides the variable; a blank variable names nobody.
+        assert_eq!(named(Some(" "), Some("alice")), None);
+        assert_eq!(named(None, Some("")), None);
+        assert_eq!(named(None, None), None);
     }
 }

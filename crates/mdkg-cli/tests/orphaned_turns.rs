@@ -14,11 +14,11 @@ use serde_json::{Value, json};
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -80,7 +80,7 @@ fn ok(root: &Path, actor: &str, args: &[&str]) -> Value {
 /// A repository on `main` with the launcher's graph worktree, and a worker
 /// `writer` defined in its own file; returns the graph worktree.
 fn make_repo() -> (Scratch, PathBuf) {
-    let dir = fs::canonicalize(common::temp::dir("mdkg-cli-orphans")).expect("canonical");
+    let dir = common::temp::dir("mdkg-cli-orphans").canonical();
     let repo = dir.join("repo");
     let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
     let (base, case) = (
@@ -106,7 +106,7 @@ fn make_repo() -> (Scratch, PathBuf) {
                 serde_json::from_slice(&fs::read(&config).expect("config")).expect("json");
             cfg["agents"] = json!({});
             fs::write(&config, cfg.to_string()).expect("w");
-            sh(repo, &["init", "-q", "-b", "main"]);
+            common::test_git::init(repo, "main");
             sh(repo, &["add", "."]);
             sh(repo, &["commit", "-q", "-m", "init"]);
             let migration = ok(repo, "launcher", &["migrate", "--dry-run"]);

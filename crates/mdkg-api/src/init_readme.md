@@ -83,10 +83,10 @@ mdkg --root .worktrees/graph agents add worker --harness claude --role worker
 mdkg --root .worktrees/graph agents up worker
 ```
 
-This definition commit exists only on `mdkg-graph` until you
+This definition commit exists only on `mdkg-sync` until you
 [merge it into `main` through review](https://github.com/mdkg-dev/mdkg/blob/main/docs/agents.md).
 Workers created from `main` will inherit the definition after that merge.
-Merge `mdkg-graph` with a merge commit: the graph checkout follows `main`
+Merge `mdkg-sync` with a merge commit: the graph checkout follows `main`
 only by fast-forward, so after a squash or rebase merge `mdkg install`
 reports `graph not synced: diverged` and the graph checkout stops picking up
 `main`'s changes. Code branches merge however the project merges them. Ref

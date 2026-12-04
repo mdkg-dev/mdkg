@@ -1,7 +1,8 @@
-//! Session context (`context.show`, `context.pin`, `context.unpin`): the
-//! rulings and working practices in force, as an explicit, ordered list of
-//! pinned committed nodes in the project config's `context.session`, never
-//! a selection by status, person or tag, and never the local ledger
+//! Session context (`context.show`, `context.pin`, `context.unpin`,
+//! `context.render`): the rulings and working practices in force, as an
+//! explicit, ordered list of pinned committed nodes in the project config's
+//! `context.session`, never a selection by status, person or tag, and never
+//! the local ledger
 //! (dec-01a20f4f-ec3f-7417-9b29-3dfd6d5e4f3d).
 //!
 //! ```json
@@ -29,6 +30,8 @@
 //! - `pin` and `unpin` change the config through `config set`'s one writer
 //!   ([`crate::config::set`]), and rewrite AGENTS.md's session-context
 //!   block in the same operation, when the AGENTS.md projection is on.
+//! - `render` writes that block on demand, only between the markers
+//!   AGENTS.md already has, and `render --check` only compares.
 //!
 //! A config with no `context.session` renders nothing and leaves AGENTS.md
 //! alone. Pins resolve only against the graph's own committed nodes: the
@@ -319,6 +322,9 @@ struct Snapshot {
     /// The names committed agent definitions give as their `reports_to`:
     /// the agents that coordinate others.
     coordinators: BTreeSet<String>,
+    /// The graph's folder, as a path from its checkout's top (empty at
+    /// the top).
+    graph_root: String,
 }
 
 /// The nodes of the graph at `graph_root` in `top`'s repository, at
@@ -349,6 +355,7 @@ fn snapshot(call: &Call) -> Result<Option<Snapshot>, GraphError> {
             config,
             index: index_at(top, commit, "", dir)?,
             coordinators: BTreeSet::new(),
+            graph_root: String::new(),
         }));
     }
     let root = call.folder();
@@ -376,6 +383,7 @@ fn snapshot_at(folder: &Path) -> Result<Option<Snapshot>, GraphError> {
         config: found.authority.config,
         index,
         coordinators: found.authority.agents.reports_to,
+        graph_root: found.graph_root,
     }))
 }
 
@@ -1367,6 +1375,233 @@ fn project(call: &Call, target: Option<Target>) -> Result<(Render, Option<Agents
         reason: None,
     };
     Ok((render, Some(written)))
+}
+
+/// `context render`'s request.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenderRequest {
+    /// Compare only: fail when AGENTS.md's block isn't the render, and
+    /// write nothing.
+    #[serde(default, deserialize_with = "crate::op::flag")]
+    pub check: bool,
+}
+
+/// AGENTS.md's session-context block, rendered.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RenderData {
+    /// Whether the config has `context.session`; without it nothing is
+    /// rendered and AGENTS.md is left alone.
+    pub configured: bool,
+    /// The render, exactly as the block now holds it (or, with `check`,
+    /// would hold it); empty when unconfigured.
+    pub text: String,
+    /// Every configured pin, in order, as judged today: an expired one is
+    /// `expired`, and isn't rendered.
+    pub pins: Vec<Judged>,
+    /// AGENTS.md's block (`updated` or `unchanged`); null when
+    /// unconfigured.
+    pub agents_md: Option<AgentsMd>,
+}
+
+/// The text before AGENTS.md's start marker and after its end marker:
+/// `Ok(None)` with no block, `Err` for a broken or doubled one.
+fn outside(text: &str) -> Result<Option<(&str, &str)>, ()> {
+    Ok(block_span(text, BLOCK_START, BLOCK_END)?.map(|(s, _)| {
+        let e = text
+            .find(BLOCK_END)
+            .map_or(text.len(), |e| e + BLOCK_END.len());
+        (&text[..s], &text[e..])
+    }))
+}
+
+/// AGENTS.md's text with the block between its markers holding `inner`,
+/// for `context render`: refused when the file has no block (the render
+/// writes only between markers it already has), a broken or doubled one,
+/// or when the rewrite would change a byte outside the markers.
+fn rendered_agents(old: Option<&str>, inner: &str) -> Result<String, GraphError> {
+    let old = old.unwrap_or_default();
+    let Some(before) = outside(old).map_err(|()| bad_block(AGENTS_MD))? else {
+        return Err(GraphError::conflict(
+            Code::ContextNoBlock,
+            format!("{AGENTS_MD} has no mdkg:context block; nothing was written"),
+        )
+        .with_hint(format!(
+            "put `{BLOCK_START}` and `{BLOCK_END}`, each on its own line, where the session \
+             context goes, then render again"
+        )));
+    };
+    let new = with_block(Some(old), inner).map_err(|()| bad_block(AGENTS_MD))?;
+    if outside(&new).ok().flatten() != Some(before) {
+        return Err(GraphError::conflict(
+            Code::ContextBadBlock,
+            format!(
+                "rewriting {AGENTS_MD}'s mdkg:context block would change text outside its \
+                 markers; nothing was written"
+            ),
+        )
+        .with_hint("end the end marker's line with a line break, and keep other text off it"));
+    }
+    Ok(new)
+}
+
+/// The checkout `context render` writes in ([`agents_top`]): the AGENTS.md
+/// in its graph's folder. Refused in the shared graph checkout, where only
+/// graph files change.
+fn render_top(call: &Call) -> Result<PathBuf, GraphError> {
+    let top = agents_top(call)?;
+    let refuse = |why: String| {
+        GraphError::usage(
+            Code::UsageInvalidArguments,
+            format!("{why}; nothing was written"),
+        )
+        .with_hint(format!(
+            "render from your own checkout (with --root), or read `{BIN} context show`"
+        ))
+    };
+    match mdkg_session::install::worktree::is_graph_checkout(&top) {
+        Ok(false) => Ok(top),
+        Ok(true) => Err(refuse(format!(
+            "this is the graph checkout, so its {AGENTS_MD} is left alone"
+        ))),
+        Err(e) => Err(refuse(format!(
+            "can't tell whether this is the graph checkout, so its {AGENTS_MD} is left alone: {}",
+            e.message
+        ))),
+    }
+}
+
+/// What `context render` would write, every refusal decided.
+struct Planned {
+    /// The render; `None` when the config has no `context.session`.
+    render: Option<Render>,
+    /// The graph's own AGENTS.md: in its folder, as a path from the
+    /// checkout's top.
+    path: String,
+    /// Its text, and the text the render gives it (the same when
+    /// unconfigured).
+    old: String,
+    new: String,
+}
+
+/// [`Planned`], read from the committed graph and the graph's own
+/// AGENTS.md in the checkout `top`; writes nothing. A pin whose id no
+/// longer resolves is refused, and AGENTS.md's markers are checked even
+/// with no `context.session`.
+fn planned(call: &Call, top: &Path) -> Result<Planned, GraphError> {
+    let snapshot = committed_graph(call)?;
+    let render = render_of(&snapshot, call.clock().now_ms)?;
+    let missing: Vec<&str> = render
+        .iter()
+        .flat_map(|r| &r.pins)
+        .filter(|j| j.stale.as_deref() == Some("missing"))
+        .map(|j| j.pin.id.as_str())
+        .collect();
+    if !missing.is_empty() {
+        return Err(GraphError::not_found(
+            Code::ContextStalePin,
+            format!(
+                "pinned id(s) no longer resolve to a committed node of this graph: {}; nothing \
+                 was written",
+                missing.join(", ")
+            ),
+        )
+        .with_hint(format!("`{BIN} context unpin <id>` removes each")));
+    }
+    let folder = top.join(&snapshot.graph_root);
+    let old = agents_text(&folder)?;
+    let new = rendered_agents(old.as_deref(), render.as_ref().map_or("", |r| &r.text))?;
+    let old = old.unwrap_or_default();
+    let path = Path::new(&snapshot.graph_root).join(AGENTS_MD);
+    Ok(Planned {
+        new: if render.is_some() { new } else { old.clone() },
+        render,
+        path: path.to_string_lossy().into_owned(),
+        old,
+    })
+}
+
+/// `context.render`: writes the graph's own AGENTS.md session-context
+/// block (in the graph's folder), between the markers the file already
+/// has, from the committed graph's pins, in process. An expired pin is
+/// left out and reported; a pin whose id no longer resolves, a missing or
+/// broken block, or a rewrite that would change text outside the markers
+/// is refused, and nothing is written. With `check` it only compares, and
+/// fails when the block differs. The lock is taken only to write.
+pub(crate) fn render_op(call: &Call, req: &RenderRequest) -> Report<RenderData> {
+    let rendered = in_process(|| -> Result<_, GraphError> {
+        let top = render_top(call)?;
+        let plan = planned(call, &top)?;
+        if plan.render.is_none() || plan.old == plan.new {
+            return Ok((plan, "unchanged"));
+        }
+        if req.check {
+            return Err(GraphError::new(
+                mdkg_graph::ErrorKind::Validation,
+                Diagnostic::error(
+                    Code::ContextBlockDiffers,
+                    format!("{}'s mdkg:context block isn't the render", plan.path),
+                ),
+            )
+            .with_hint(format!("`{BIN} context render` rewrites it")));
+        }
+        // Read again under the lock a pin holds from reading the
+        // committed config to the write, so the block ends at the later
+        // change's config.
+        let _lock = block_lock(&top)?;
+        let plan = planned(call, &top)?;
+        if plan.render.is_none() || plan.old == plan.new {
+            return Ok((plan, "unchanged"));
+        }
+        crate::record::edits::atomic_write(&top.join(&plan.path), plan.new.as_bytes()).map_err(
+            |e| {
+                GraphError::failure(
+                    Code::IoWriteFailed,
+                    format!("can't write {}: {e}", plan.path),
+                )
+            },
+        )?;
+        Ok((plan, "updated"))
+    });
+    let (plan, action) = match rendered {
+        Ok(rendered) => rendered,
+        Err(e) => return crate::op::failed(e),
+    };
+    let Some(render) = plan.render else {
+        return Report::ok(RenderData {
+            configured: false,
+            text: String::new(),
+            pins: Vec::new(),
+            agents_md: None,
+        });
+    };
+    let mut diagnostics: Vec<Diagnostic> = render
+        .with(State::Expired)
+        .map(|j| {
+            Diagnostic::warning(
+                Code::ContextExpiredPin,
+                format!(
+                    "the pin of {} expired after {}, so it isn't rendered",
+                    j.pin.id,
+                    j.pin.until.as_deref().unwrap_or_default()
+                ),
+            )
+            .with_hint(format!("`{BIN} context unpin {}` removes it", j.pin.id))
+        })
+        .collect();
+    diagnostics.extend(warnings(&render));
+    let mut report = Report::ok(RenderData {
+        configured: true,
+        text: render.text,
+        pins: render.pins,
+        agents_md: Some(AgentsMd {
+            path: plan.path,
+            action: action.into(),
+            reason: None,
+        }),
+    });
+    report.diagnostics = diagnostics;
+    report
 }
 
 /// `doctor`'s `context` check, on the committed graph of the checkout

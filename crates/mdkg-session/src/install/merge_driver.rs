@@ -117,13 +117,7 @@ mod tests {
     fn repo() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mdkg-merge-driver-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&dir)
-            .args(["init", "-q"])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
+        crate::test_git::init(&dir, "main");
         std::fs::canonicalize(dir).unwrap()
     }
 

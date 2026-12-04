@@ -2,16 +2,16 @@
 //! same scope, from the graph root `claim` reads paths from, and never
 //! carries a name a shell would read as more than a word (Terra #17810).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 mod common;
 
-struct Dir(PathBuf);
+struct Dir(common::temp::Root);
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -51,11 +51,11 @@ fn mdkg(root: &Path, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn the_suggested_claim_takes_the_same_path_and_is_shell_safe() {
-    let tmp = Dir(std::env::temp_dir().join(format!("mdkg-holds-{}", uuid::Uuid::now_v7())));
+    let tmp = Dir(common::temp::dir("mdkg-holds"));
     let repo = tmp.0.join("repo");
     let graph = repo.join("sub");
     std::fs::create_dir_all(graph.join("src")).expect("folders");
-    git(&repo, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&repo, "main");
     let out = mdkg(&graph, &["init", "--in-checkout", "--json"]);
     assert!(out.status.success(), "init: {out:?}");
     std::fs::write(graph.join("src/lib.rs"), "").expect("file");

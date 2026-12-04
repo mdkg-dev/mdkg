@@ -12,19 +12,14 @@ use serde_json::Value;
 mod common;
 
 const GRAPH: &str = "refs/heads/mdkg-graph";
+const DEFAULT_GRAPH: &str = "refs/heads/mdkg-sync";
 
 /// A scratch folder and its checkout's folder name.
-struct Scratch(PathBuf, &'static str);
+struct Scratch(common::temp::Root, &'static str);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // The graph cache is read-only by design.
-        Command::new("chmod")
-            .args(["-R", "u+w"])
-            .arg(&self.0)
-            .status()
-            .ok();
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -37,7 +32,7 @@ impl Scratch {
     /// must quote.
     fn named(name: &'static str) -> Self {
         let dir = common::temp::dir("mdkg-graph-ref-writes");
-        let dir = fs::canonicalize(dir).expect("canonical");
+        let dir = dir.canonical();
         fs::create_dir_all(dir.join("home")).expect("home");
         fs::create_dir_all(dir.join(name)).expect("repo");
         Self(dir, name)
@@ -158,7 +153,7 @@ impl Scratch {
 
     /// A repository with its own identity for commits, in ref mode.
     fn ref_mode(&self, commit: bool) {
-        self.git(&["init", "-q", "-b", "trunk"]);
+        common::test_git::init(&self.repo(), "trunk");
         self.git(&["config", "user.name", "Graph Test"]);
         self.git(&["config", "user.email", "graph@example.invalid"]);
         if commit {
@@ -338,36 +333,65 @@ fn init_refuses_a_graph_ref_naming_another_clone_s_graph() {
 /// A ref-mode clone whose graph ref holds one task, published as another
 /// clone's sync would (plain git plumbing on the graph ref).
 fn with_task(s: &Scratch) -> String {
+    with_task_body(s, &common::work_template::retired_task_body())
+}
+
+fn with_task_body(s: &Scratch, requirements: &str) -> String {
     s.ref_mode(true);
     let (code, out) = s.mdkg(&["init", "--work", "shared", "--json"]);
     assert_eq!(code, 0, "{out}");
     let task = "task-01a18900-0000-7000-8000-0000000000aa";
     let body = format!(
         "---\nid: {task}\ntype: task\ntitle: Graph task\nstatus: todo\ncreated: \
-         2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n"
+         2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n{requirements}"
     );
     put_on_graph(s, &format!(".mdkg/work/{task}.md"), &body);
     task.to_owned()
 }
 
+#[test]
+fn ears_legacy_tracks_the_graph_ref() {
+    let s = Scratch::new();
+    let task = with_task_body(&s, "");
+    let path = format!(".mdkg/work/{task}.md");
+    let bytes = format!("{}\n", s.git(&["show", &format!("{GRAPH}:{path}")]));
+    let config: Value =
+        serde_json::from_str(&s.git(&["show", &format!("{GRAPH}:.mdkg/config.json")])).unwrap();
+    let manifest = serde_json::json!({
+        "graph_id": config["graph_id"], "commit": s.git(&["rev-parse", GRAPH]),
+        "files": {(&path): mdkg_format::Digest::of_bytes(bytes.as_bytes()).to_string()}
+    });
+    put_on_graph(&s, ".mdkg/ears-baseline.json", &manifest.to_string());
+    let validate = || s.mdkg(&["validate", "--legacy", "--json"]);
+    let (code, report) = validate();
+    assert_eq!(code, 0, "{report}");
+    put_on_graph(&s, &path, &format!("{bytes}\n{}", common::ACTIVE_TASK_BODY));
+    let (code, report) = validate();
+    assert_eq!(code, 0, "{report}");
+    put_on_graph(&s, &path, &bytes);
+    let (code, report) = validate();
+    assert_ne!(code, 0, "{report}");
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "req.missing" && d["severity"] == "error"),
+        "{report}"
+    );
+}
+
 /// Commits `body` at `rel` onto the graph ref, as a sync from another
 /// clone would.
 fn put_on_graph(s: &Scratch, rel: &str, body: &str) {
-    let blob = {
-        let out = s
-            .isolated(Command::new("git").arg("-C").arg(s.repo()))
-            .args(["hash-object", "-w", "--stdin"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut c| {
-                use std::io::Write as _;
-                c.stdin.take().expect("stdin").write_all(body.as_bytes())?;
-                c.wait_with_output()
-            })
-            .expect("hash-object");
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    };
+    put_on_graph_with_message(s, rel, body, "sync");
+}
+
+fn put_on_graph_with_message(s: &Scratch, rel: &str, body: &str, message: &str) {
+    let blob = common::git_blob(
+        s.isolated(Command::new("git").arg("-C").arg(s.repo())),
+        body.as_bytes(),
+    );
     let tip = s.git(&["rev-parse", GRAPH]);
     let index = s.0.join("graph-index");
     let with_index = |args: &[&str]| {
@@ -392,7 +416,7 @@ fn put_on_graph(s: &Scratch, rel: &str, body: &str) {
         &format!("100644,{blob},{rel}"),
     ]);
     let tree = with_index(&["write-tree"]);
-    let commit = s.git(&["commit-tree", &tree, "-p", &tip, "-m", "sync"]);
+    let commit = s.git(&["commit-tree", &tree, "-p", &tip, "-m", message]);
     s.git(&["update-ref", GRAPH, &commit, &tip]);
 }
 
@@ -458,6 +482,29 @@ fn sync_has_nothing_to_bring_in() {
         s.git(&["rev-parse", "HEAD"]),
         head,
         "no graph commit enters a code branch"
+    );
+}
+
+/// GATEGRAPH R1 and R2 (V1 F1), ref mode: the graph ref is the one place
+/// the gate looks, since a code checkout holds no graph to fall back to. A
+/// node on it is gated, and a miss names the ref.
+#[test]
+fn the_gate_reads_its_node_on_the_graph_ref_and_names_it_on_a_miss() {
+    const NOWHERE: &str = "task-01a21faf-9b42-7000-8000-0000000000fe";
+    let s = Scratch::new();
+    let task = with_task(&s);
+    let (code, out) = s.mdkg(&["--as", "human:tester", "entry", "gate", &task, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["node"], task.as_str(), "{out}");
+    assert_eq!(out["data"]["ok"], true, "{out}");
+    let (code, out) = s.mdkg(&["--as", "human:tester", "entry", "gate", NOWHERE, "--json"]);
+    assert_eq!(code, 3, "{out}");
+    let d = &out["diagnostics"][0];
+    assert_eq!(d["code"], "node.not_found", "{out}");
+    assert_eq!(
+        d["message"],
+        format!("no node matches {NOWHERE} on the room's graph ref {GRAPH}"),
+        "{out}"
     );
 }
 
@@ -1244,7 +1291,8 @@ fn a_lane_saves_a_node_newer_than_its_branch_point_through_the_graph_ref() {
         &format!(
             "---\nid: {task}\ntype: task\ntitle: Filed after the branch point\nstatus: todo\n\
              created: 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n\
-             # Overview\n"
+             # Overview\n{}",
+            common::ACTIVE_TASK_BODY
         ),
     );
     let in_lane = |args: &[&str]| {
@@ -1830,6 +1878,86 @@ fn a_used_request_id_never_hides_an_edit_under_another_folder() {
     );
 }
 
+/// S10: `node edit --dir` with a missing folder, read from the current
+/// folder as an existing one is: inside the checkout it's made and the
+/// save with the same `--dir` publishes the copy; outside it's refused
+/// (exit 3) with a `mkdir -p` hint, a `..` is refused, and nothing is made.
+#[test]
+fn node_edit_makes_a_missing_dir_inside_the_checkout_only() {
+    let s = Scratch::new();
+    let task = with_task(&s);
+    let (code, edit) = s.mdkg(&["node", "edit", &task, "--dir", "new/sub", "--json"]);
+    assert_eq!(code, 0, "{edit}");
+    let copy = PathBuf::from(edit["data"]["copy"].as_str().expect("copy"));
+    assert!(s.repo().join("new/sub").is_dir(), "{edit}");
+    let copy = s.repo().join(copy);
+    let body = fs::read_to_string(&copy).expect("copy");
+    fs::write(&copy, format!("{body}\nMade.\n")).expect("edit");
+    let (code, saved) = s.mdkg(&["node", "save", &task, "--dir", "new/sub", "--json"]);
+    assert_eq!(code, 0, "{saved}");
+    assert!(
+        s.git(&["show", &format!("{GRAPH}:.mdkg/work/{task}.md")])
+            .contains("Made.")
+    );
+    let tip = s.git(&["rev-parse", GRAPH]);
+    let outside = s.0.join("outside");
+    let dir = outside.display().to_string();
+    let (code, out) = s.mdkg(&["node", "edit", &task, "--dir", &dir, "--json"]);
+    assert_eq!(code, 3, "{out}");
+    let hint = out["diagnostics"][0]["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains(&format!("`mkdir -p {dir}`")), "{out}");
+    assert!(!outside.exists());
+    // `..` is refused outright (S10 review F5).
+    let (code, out) = s.mdkg(&["node", "edit", &task, "--dir", "../outside", "--json"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(!outside.exists());
+    assert_eq!(s.git(&["rev-parse", GRAPH]), tip);
+}
+
+/// S10 advisory A3: a relative `--dir` is recorded by its real path, so
+/// a save run from another folder with the same spelling never takes an
+/// older draft there for the edit's copy: it's refused, the draft and
+/// the graph stay, and the save from the edit's folder publishes.
+#[test]
+fn a_relative_dir_names_one_folder_wherever_save_runs() {
+    let s = Scratch::new();
+    let task = with_task(&s);
+    let (code, edit) = s.mdkg(&["node", "edit", &task, "--dir", "notes", "--json"]);
+    assert_eq!(code, 0, "{edit}");
+    let copy = PathBuf::from(edit["data"]["copy"].as_str().expect("copy"));
+    assert!(copy.is_absolute(), "{edit}");
+    let body = fs::read_to_string(&copy).expect("copy");
+    fs::write(&copy, format!("{body}\nMine.\n")).expect("edit");
+    let other = s.repo().join("other");
+    let draft = other.join(format!("notes/.mdkg/work/{task}.md"));
+    fs::create_dir_all(draft.parent().expect("parent")).expect("dir");
+    fs::write(&draft, format!("{body}\nOld draft.\n")).expect("draft");
+    let tip = s.git(&["rev-parse", GRAPH]);
+    let out = s
+        .isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .current_dir(&other)
+        .args(["node", "save", &task, "--dir", "notes", "--json"])
+        .output()
+        .expect("mdkg runs");
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("no copy"),
+        "{out:?}"
+    );
+    assert_eq!(s.git(&["rev-parse", GRAPH]), tip);
+    assert!(
+        fs::read_to_string(&draft)
+            .expect("draft")
+            .contains("Old draft.")
+    );
+    let (code, saved) = s.mdkg(&["node", "save", &task, "--dir", "notes", "--json"]);
+    assert_eq!(code, 0, "{saved}");
+    assert!(
+        s.git(&["show", &format!("{GRAPH}:.mdkg/work/{task}.md")])
+            .contains("Mine.")
+    );
+}
+
 /// The graph files the graph ref's tip holds under `.mdkg/work`.
 fn tip_work_files(s: &Scratch) -> Vec<String> {
     s.git(&["ls-tree", "-r", "--name-only", GRAPH, "--", ".mdkg/work"])
@@ -2002,6 +2130,100 @@ fn local_and_committed_creates_share_request_ids() {
     }
 }
 
+/// LEASEREQ-STORENODE R1-R3: in a graph-ref room with local work, a lease
+/// request for a store-backed task asks its holder (and releases nothing
+/// for them), and the holder's release lets the requester claim it; an
+/// unheld one, open or done, answers `coord.no_lease`. Only a role or a
+/// turn is refused as one.
+#[test]
+fn a_lease_request_for_a_store_task_reaches_its_holder() {
+    let s = Scratch::new();
+    s.ref_mode(true);
+    let (code, out) = s.mdkg(&["init", "--work", "local", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    common::claimable_work_template_on_ref(&s.repo(), GRAPH, "task");
+    let new_task = |title: &str| {
+        let (code, new) = s.mdkg(&["new", "task", title, "--status", "todo", "--json"]);
+        assert_eq!(code, 0, "{new}");
+        new["data"]["node"]["id"].as_str().expect("id").to_owned()
+    };
+    let no_lease = |task: &str, when: &str| {
+        let (code, out) = s.mdkg(&[
+            "--as", "b", "lease", "request", task, "--reason", "r", "--json",
+        ]);
+        assert_ne!(code, 0, "{when}: {out}");
+        assert_eq!(
+            out["diagnostics"][0]["code"], "coord.no_lease",
+            "{when}: {out}"
+        );
+    };
+    let task = new_task("Held");
+    let uuid = task.strip_prefix("task-").expect("a task id");
+    let scope = format!("node:{uuid}");
+
+    // R2, open: nobody holds it.
+    no_lease(&task, "open");
+
+    // R1: a's lease is asked about, and only asked: a still holds it.
+    let (code, claimed) = s.mdkg(&["--as", "a", "claim", &task, "--json"]);
+    assert_eq!(code, 0, "{claimed}");
+    let lease = claimed["data"]["lease"]["id"]
+        .as_str()
+        .expect("lease")
+        .to_owned();
+    let (code, out) = s.mdkg(&[
+        "--as",
+        "b",
+        "lease",
+        "request",
+        &task,
+        "--reason",
+        "wave close",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["scope"], scope.as_str(), "{out}");
+    let requests = out["data"]["requests"].as_array().expect("requests");
+    assert_eq!(requests.len(), 1, "{out}");
+    assert_eq!(requests[0]["lease"]["id"], lease.as_str(), "{out}");
+    assert_eq!(requests[0]["lease"]["owner"], "a", "{out}");
+    assert_eq!(requests[0]["released"], false, "{out}");
+    let message = &requests[0]["sent"]["message"];
+    assert_eq!(message["kind"], "question", "{out}");
+    assert_eq!(message["to"], serde_json::json!(["a"]), "{out}");
+    assert_eq!(message["contextId"], format!("lease:{lease}:b"), "{out}");
+    let (code, out) = s.mdkg(&["--as", "b", "claim", &task, "--json"]);
+    assert_ne!(code, 0, "a still holds it: {out}");
+    let (code, out) = s.mdkg(&["--as", "a", "release", &task, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = s.mdkg(&["--as", "b", "claim", &task, "--json"]);
+    assert_eq!(code, 0, "{out}");
+
+    // R2, done: closed and unheld.
+    let done = new_task("Closed");
+    let (code, out) = s.mdkg(&["--as", "a", "claim", &done, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = s.mdkg(&["--as", "a", "done", &done, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = s.mdkg(&["--as", "a", "release", &done, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    no_lease(&done, "done");
+
+    // R3: a role and a turn are still refused, with today's message.
+    for named in ["role:lead", "run:a"] {
+        let (code, out) = s.mdkg(&[
+            "--as", "b", "lease", "request", named, "--reason", "r", "--json",
+        ]);
+        assert_eq!(code, 1, "{named}: {out}");
+        let d = &out["diagnostics"][0];
+        assert_eq!(d["code"], "usage.invalid_arguments", "{named}: {out}");
+        assert_eq!(
+            d["message"], "a lease request takes a node or a path, not a role or a turn",
+            "{named}: {out}"
+        );
+    }
+}
+
 #[test]
 fn done_publishes_the_done_node_on_the_graph_ref() {
     let s = Scratch::new();
@@ -2040,7 +2262,8 @@ fn format_write_publishes_the_fix_on_the_graph_ref() {
         &format!(".mdkg/work/{task}.md"),
         &format!(
             "---\ntitle: Unformatted\nid: {task}\ntype: task\nstatus: todo\ncreated: \
-             2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n"
+             2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n{}",
+            common::ACTIVE_TASK_BODY
         ),
     );
     let (code, out) = s.mdkg(&["format", "--json"]);
@@ -2370,10 +2593,13 @@ fn hand_edit_reported_by_status() {
 /// A clone with code on its branch and no graph, not in ref mode yet:
 /// `init --setup` takes it there.
 fn plain_clone(s: &Scratch, identity: bool) {
-    s.git(&["init", "-q", "-b", "trunk"]);
+    common::test_git::init(&s.repo(), "trunk");
     if identity {
         s.git(&["config", "user.name", "Graph Test"]);
         s.git(&["config", "user.email", "graph@example.invalid"]);
+    } else {
+        s.git(&["config", "--local", "--unset", "user.name"]);
+        s.git(&["config", "--local", "--unset", "user.email"]);
     }
     fs::write(s.repo().join("code.rs"), "fn main() {}\n").expect("code");
     s.git(&["add", "code.rs"]);
@@ -2394,7 +2620,7 @@ fn mdkg_keys(s: &Scratch) -> String {
         .unwrap_or_default()
 }
 
-/// Omni #20236 item 3: `init --setup` starts the graph on the graph ref,
+/// `init --setup` starts the graph on the graph ref,
 /// in ref mode, with no commit on the checked-out branch and nothing
 /// written into the checkout; a dry run writes nothing at all.
 #[test]
@@ -2407,7 +2633,8 @@ fn init_setup_starts_the_graph_on_the_graph_ref_without_a_branch_commit() {
     assert_eq!(dry["data"]["dry_run"], true, "{dry}");
     assert_eq!(dry["data"]["setup"], "local", "{dry}");
     assert!(
-        s.try_git(&["rev-parse", "-q", "--verify", GRAPH]).is_none(),
+        s.try_git(&["rev-parse", "-q", "--verify", DEFAULT_GRAPH])
+            .is_none(),
         "{dry}"
     );
     assert_eq!(mdkg_keys(&s), "", "a dry run writes no key");
@@ -2419,7 +2646,7 @@ fn init_setup_starts_the_graph_on_the_graph_ref_without_a_branch_commit() {
     let (code, out) = s.mdkg(&["init", "--setup", "local", "--work", "shared", "--json"]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(out["data"]["setup"], "local", "{out}");
-    assert_eq!(out["data"]["graph_ref"], GRAPH, "{out}");
+    assert_eq!(out["data"]["graph_ref"], DEFAULT_GRAPH, "{out}");
     assert_eq!(
         s.git(&["rev-parse", "HEAD"]),
         head,
@@ -2431,12 +2658,12 @@ fn init_setup_starts_the_graph_on_the_graph_ref_without_a_branch_commit() {
         "the checkout is unchanged"
     );
     assert!(!s.repo().join(".mdkg").exists());
-    assert_eq!(s.git(&["config", "mdkg.graph.ref"]), GRAPH);
+    assert_eq!(s.git(&["config", "mdkg.graph.ref"]), DEFAULT_GRAPH);
     assert!(s.try_git(&["config", "mdkg.graph.remote"]).is_none());
     let graph_id = out["data"]["graph_id"].as_str().expect("id");
     assert_eq!(
         s.git(&["config", &format!("mdkg.graph.{graph_id}.ref")]),
-        GRAPH
+        DEFAULT_GRAPH
     );
     assert!(
         !out.to_string().contains("there's no graph yet"),
@@ -2444,7 +2671,7 @@ fn init_setup_starts_the_graph_on_the_graph_ref_without_a_branch_commit() {
     );
     let (code, status) = s.mdkg(&["status", "--json"]);
     assert_eq!(code, 0, "{status}");
-    let (code, new) = s.mdkg(&["new", "task", "First", "--status", "todo", "--json"]);
+    let (code, new) = s.mdkg(&["new", "task", "First", "--json"]);
     assert_eq!(code, 0, "{new}");
     assert_eq!(
         s.git(&["rev-parse", "HEAD"]),
@@ -2474,7 +2701,10 @@ fn init_setup_refuses_before_writing_and_rolls_back_a_failed_creation() {
     let (code, out) = s.mdkg(&["init", "--setup", "professional", "--json"]);
     assert_ne!(code, 0, "{out}");
     assert_eq!(mdkg_keys(&s), "", "{out}");
-    assert!(s.try_git(&["rev-parse", "-q", "--verify", GRAPH]).is_none());
+    assert!(
+        s.try_git(&["rev-parse", "-q", "--verify", DEFAULT_GRAPH])
+            .is_none()
+    );
     // --in-checkout says the opposite.
     let (code, out) = s.mdkg(&["init", "--setup", "local", "--in-checkout", "--json"]);
     assert_eq!(code, 1, "{out}");
@@ -2516,7 +2746,10 @@ fn init_setup_refuses_before_writing_and_rolls_back_a_failed_creation() {
         "{out}"
     );
     assert_eq!(mdkg_keys(&t), "", "keys put back: {out}");
-    assert!(t.try_git(&["rev-parse", "-q", "--verify", GRAPH]).is_none());
+    assert!(
+        t.try_git(&["rev-parse", "-q", "--verify", DEFAULT_GRAPH])
+            .is_none()
+    );
     // With an identity, the same command then succeeds.
     t.git(&["config", "user.name", "Graph Test"]);
     t.git(&["config", "user.email", "graph@example.invalid"]);
@@ -2716,7 +2949,7 @@ fn init_setup_refuses_a_graph_on_its_own_graph_remote_even_with_new_graph() {
     plain_clone(&s, true);
     let (code, out) = s.mdkg(&["init", "--setup", "local", "--json"]);
     assert_eq!(code, 0, "{out}");
-    // A clone of it has origin/mdkg-graph and no graph of its own.
+    // A clone of it has origin/mdkg-sync and no graph of its own.
     let t = Scratch::named("second");
     fs::remove_dir(t.repo()).expect("empty");
     s.git(&[
@@ -2732,7 +2965,7 @@ fn init_setup_refuses_a_graph_on_its_own_graph_remote_even_with_new_graph() {
             "rev-parse",
             "-q",
             "--verify",
-            "refs/remotes/origin/mdkg-graph"
+            "refs/remotes/origin/mdkg-sync"
         ])
         .is_some()
     );
@@ -2751,7 +2984,10 @@ fn init_setup_refuses_a_graph_on_its_own_graph_remote_even_with_new_graph() {
             "{extra:?}: {out}"
         );
         assert_eq!(mdkg_keys(&t), "", "{extra:?}: no key");
-        assert!(t.try_git(&["rev-parse", "-q", "--verify", GRAPH]).is_none());
+        assert!(
+            t.try_git(&["rev-parse", "-q", "--verify", DEFAULT_GRAPH])
+                .is_none()
+        );
     }
     let (_, out) = t.mdkg(&["init", "--setup", "personal", "--new-graph", "--json"]);
     assert!(
@@ -2788,7 +3024,10 @@ fn init_setup_refuses_a_nested_checkout_graph() {
         "{out}"
     );
     assert_eq!(mdkg_keys(&s), "", "{out}");
-    assert!(s.try_git(&["rev-parse", "-q", "--verify", GRAPH]).is_none());
+    assert!(
+        s.try_git(&["rev-parse", "-q", "--verify", DEFAULT_GRAPH])
+            .is_none()
+    );
     // Ignored, it's still found (Terra #20453).
     fs::write(s.repo().join(".gitignore"), "sub/.mdkg/\n").expect("ignore");
     let (code, out) = s.mdkg(&["init", "--setup", "local", "--json"]);
@@ -2839,7 +3078,10 @@ fn init_setup_refuses_a_root_graph_only_in_the_index() {
         "{out}"
     );
     assert_eq!(mdkg_keys(&s), "", "{out}");
-    assert!(s.try_git(&["rev-parse", "-q", "--verify", GRAPH]).is_none());
+    assert!(
+        s.try_git(&["rev-parse", "-q", "--verify", DEFAULT_GRAPH])
+            .is_none()
+    );
     // The hint's recovery works: restore, commit, install --setup moves
     // it (Terra #20666).
     let hint = out["diagnostics"][0]["hint"].as_str().expect("hint");
@@ -2958,7 +3200,10 @@ fn init_setup_refuses_a_fetched_branch_at_its_configured_remote_ref() {
             .is_some_and(|m| m.contains("refs/remotes/origin/team-graph")),
         "{out}"
     );
-    assert!(t.try_git(&["rev-parse", "-q", "--verify", GRAPH]).is_none());
+    assert!(
+        t.try_git(&["rev-parse", "-q", "--verify", DEFAULT_GRAPH])
+            .is_none()
+    );
     assert!(t.try_git(&["config", "mdkg.graph.ref"]).is_none(), "{out}");
     // The hint doesn't promise an adoption install wouldn't do.
     let hint = out["diagnostics"][0]["hint"].as_str().expect("hint");
@@ -3028,7 +3273,10 @@ fn init_setup_refuses_a_linked_worktree_with_a_graph() {
             "{out}"
         );
         assert_eq!(mdkg_keys(s), "", "{out}");
-        assert!(s.try_git(&["rev-parse", "-q", "--verify", GRAPH]).is_none());
+        assert!(
+            s.try_git(&["rev-parse", "-q", "--verify", DEFAULT_GRAPH])
+                .is_none()
+        );
     };
     refused(&s);
     // Committed on the lane branch, then removed from its disk: its HEAD
@@ -3083,7 +3331,10 @@ fn init_setup_scans_an_outside_linked_worktree_like_the_checkout() {
             "{out}"
         );
         assert_eq!(mdkg_keys(s), "", "{out}");
-        assert!(s.try_git(&["rev-parse", "-q", "--verify", GRAPH]).is_none());
+        assert!(
+            s.try_git(&["rev-parse", "-q", "--verify", DEFAULT_GRAPH])
+                .is_none()
+        );
     };
     // Nested, untracked.
     let api = wt.join("services/api");
@@ -3198,7 +3449,7 @@ fn goal_next_reads_a_reviewed_head_as_merged_only_on_the_graph_ref() {
     // A head on the code branch, which isn't where work settles.
     let base = s.git(&["rev-parse", "trunk"]);
     fs::write(s.repo().join("code.rs"), "fn main() { work() }\n").expect("code");
-    s.git(&["commit", "-qam", "work"]);
+    s.git(&["commit", "-qam", &format!("work\n\nTask: {task}")]);
     let head = s.git(&["rev-parse", "trunk"]);
     review(&s, &format!("{base}..{head}"), "rr-code");
     let data = next(&s);
@@ -3210,7 +3461,7 @@ fn goal_next_reads_a_reviewed_head_as_merged_only_on_the_graph_ref() {
     );
     // A later round whose head is on the graph ref.
     let base = s.git(&["rev-parse", GRAPH]);
-    put_on_graph(&s, "notes.txt", "note\n");
+    put_on_graph_with_message(&s, "notes.txt", "note\n", &format!("sync\n\nTask: {task}"));
     let head = s.git(&["rev-parse", GRAPH]);
     review(&s, &format!("{base}..{head}"), "rr-graph");
     let data = next(&s);
@@ -3414,13 +3665,14 @@ fn read_only_without_a_graph_cache_reads_the_tip_and_goal_next_refuses() {
     let s = Scratch::new();
     let (task, goal) = read_only_clone(&s);
     let graph = s.repo().join(".git/mdkg/graph");
-    Command::new("chmod")
-        .args(["-R", "u+w"])
-        .arg(&graph)
-        .status()
-        .expect("chmod");
-    fs::remove_dir_all(graph.join("cache")).ok();
-    fs::remove_file(graph.join("cache.json")).ok();
+    let cache = graph.join("cache");
+    if cache.try_exists().unwrap() {
+        s.0.cleanup_inside(&cache);
+    }
+    let manifest = graph.join("cache.json");
+    if manifest.try_exists().unwrap() {
+        fs::remove_file(manifest).expect("remove cache manifest");
+    }
     freeze_state(&s);
     let before = tree_state(&s.repo().join(".git"));
     let (code, show) = read_only(&s, &["show", &task]);
@@ -3501,10 +3753,10 @@ fn read_only_leaves_a_pending_intent_and_skips_a_quiescent_coordinator() {
     );
 }
 
-/// A graph made the way Omni's Add a room makes one (an existing
+/// A graph made through room setup (an existing
 /// repository with a commit, then `init --setup=local --work=shared`: the
 /// graph on its own ref, no `.mdkg` and no graph worktree), read and
-/// written through the linked kernel as Omni calls it (REFMODEREAD):
+/// written through the linked kernel as a host calls it (REFMODEREAD):
 /// opened at the checkout, a graph-files operation bound to the graph
 /// cache at the tip with no git process, every other operation unbound.
 /// The ledger read and a session's start both run, and neither starts git
@@ -3513,7 +3765,7 @@ fn read_only_leaves_a_pending_intent_and_skips_a_quiescent_coordinator() {
 fn the_linked_kernel_reads_the_ledger_and_starts_a_session_on_an_add_a_room_graph() {
     use mdkg_api::{Caller, Kernel, Mode, OpenOptions, Options, Request};
     let s = Scratch::new();
-    s.git(&["init", "-q", "-b", "main"]);
+    common::test_git::init(&s.repo(), "main");
     s.git(&["config", "user.name", "Graph Test"]);
     s.git(&["config", "user.email", "graph@example.invalid"]);
     fs::write(s.repo().join("code.rs"), "fn main() {}\n").expect("code");
@@ -3553,7 +3805,7 @@ fn the_linked_kernel_reads_the_ledger_and_starts_a_session_on_an_add_a_room_grap
         assert_eq!(graph.mode(), Mode::Ref);
         let op = mdkg_api::find(name).expect("op");
         let before = mdkg_git::git_runs();
-        // As Omni's kernel binds them: only a graph-files operation, and
+        // As a linked host binds them: only a graph-files operation, and
         // only on the cache at the graph ref's tip.
         let _files = op.graph_files.then(|| {
             graph
@@ -3568,7 +3820,7 @@ fn the_linked_kernel_reads_the_ledger_and_starts_a_session_on_an_add_a_room_grap
                     mark: None,
                     ..Caller::this_process()
                 },
-                Some("omni".into()),
+                Some("host".into()),
             )
             .expect("call");
         let report = call.run(op.name, &Request { op: op.name, body });
@@ -4047,7 +4299,7 @@ fn a_linked_host_reads_node_list_and_show_at_the_tip_past_a_stale_cache() {
     };
     let run = |name: &str, body: Value| {
         let op = mdkg_api::find(name).expect("op");
-        let call = graph.call_as(caller(), Some("omni".into())).expect("call");
+        let call = graph.call_as(caller(), Some("host".into())).expect("call");
         call.run(op.name, &Request { op: op.name, body })
     };
     let spawned = mdkg_git::git_runs();
@@ -4200,7 +4452,7 @@ fn tip_reads_keep_the_clones_local_work() {
                     mark: None,
                     ..Caller::this_process()
                 },
-                Some("omni".into()),
+                Some("host".into()),
             )
             .expect("call");
         let report = call.run(

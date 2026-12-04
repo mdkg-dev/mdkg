@@ -829,7 +829,7 @@ mod tests {
             )
             .unwrap();
             std::fs::write(dir.join(".gitignore"), ".mdkg/index/\n").unwrap();
-            git(&dir, &["init", "-q", "-b", "main"]);
+            crate::test_git::init(&dir, "main");
             git(&dir, &["config", "user.name", "Test"]);
             git(&dir, &["config", "user.email", "test@example.invalid"]);
             if commit {

@@ -1,10 +1,10 @@
-# `mdkg serve`: the local API (0.7.5)
+# `mdkg serve`: the local API (0.7.6)
 
 `mdkg serve` exposes mdkg operations and server-sent events over HTTP/1.1
 for programs on the same machine. It listens on a Unix socket and can
 also listen on loopback TCP when configured. Both use plain HTTP. The
 CLI has no TLS or remote listener. Each operation returns the same
-envelope as the CLI's `--json` output (API v1, A12, A14).
+envelope as the CLI's `--json` output (see [API v1](api.md)).
 
 ## Starting and stopping
 
@@ -18,7 +18,7 @@ envelope once it listens (the socket, the graph, its `capabilities`),
 then JSON log lines on stderr.
 
 - **Ref mode serves the checkout top's graph.** With `mdkg.graph.ref` set,
-  serve reads the checkout top's graph from the ref. In 0.7.5, `--root`
+  serve reads the checkout top's graph from the ref. In 0.7.6, `--root`
   naming a nested graph is refused with `api.unsupported`. Serve uses the
   checkout top when `--root` is omitted. If serve can't determine the
   checkout top, it refuses with `api.unsupported`, or `io.git_failed`
@@ -144,12 +144,12 @@ calls: a decision comes only from your human's channel, as for MCP.
 
 - `GET /` names the serve: `serve_id`, `graph_id`, `api` and
   `capabilities` (`mdkg.api.serve.v1`).
-- The CLI's operations, at their API v1 paths (A2), routed from the
+- The CLI's operations, at their API v1 paths, routed from the
   operation registry: `GET /v1/graphs/<graph_id>/nodes` is `mdkg list`,
   `POST /v1/leases` is `mdkg claim`, and so on. serve dispatches each
   operation in process and returns the same envelope as the CLI and
   MCP. A refusal is the CLI's own envelope (`ok: false`, its
-  diagnostics), with an HTTP status derived from the exit code (A12).
+  diagnostics), with an HTTP status derived from the exit code.
   - **Arguments:** the path's values, then for a `GET` its query
     (a repeated name gives a list), for a `POST` a JSON object body. A
     flag goes by its long name (`_` for `-`); a positional by its
@@ -171,7 +171,7 @@ calls: a decision comes only from your human's channel, as for MCP.
     ledger writes (`entry` operations, `done --residual`) and its mail
     (`msg send`) are refused too: make them over the socket or with the
     CLI.
-- **HTTP status** (A12), from the CLI's exit code; read `ok` and the
+- **HTTP status**, from the CLI's exit code; read `ok` and the
   diagnostic codes, not the status:
 
   | Answer | Status |
@@ -183,7 +183,7 @@ calls: a decision comes only from your human's channel, as for MCP.
   | conflict (exit 5) | 409 |
   | timeout (exit 6) | 408 |
   | failure (exit 4) | 500 |
-  | `api.unsupported`, and an unknown route or method (A12: clients re-read `capabilities` on it) | 501 |
+  | `api.unsupported`, and an unknown route or method (clients re-read `capabilities` on it) | 501 |
   | a `HEAD` request whose head parses, answered before routing, with no body (one over the head limits is 413 first) | 405 |
   | `api.draining`, a busy store | 503 |
   | `api.actor_not_allowed`, `api.origin_refused` | 403 |
@@ -235,11 +235,15 @@ The machine-local file can only tighten: `listen` from it is ignored, and
 a limit applies only where it's lower. `drain_grace_s` is 0 to 3600; 0
 still gives requests under way their 10 s.
 
-## Not yet shipped in 0.7.5
+## Not yet shipped in 0.7.6
 
 - TCP beyond loopback, TLS, signed requests, machine enrolment, person
   keys for signed requests, and the remote CLI (`mdkg remote`, `mdkg person`).
-  In 0.7.5, `mdkg machine show` reports harness sign-in status.
+  In 0.7.6, `mdkg machine show` reports harness sign-in status and
+  `mdkg machine join` routes a checkout to an owning store over a
+  configured command transport (checking hub attestation when `--peer`
+  names an already-enrolled peer), while machine enrolment commands
+  remain unbuilt and refuse with `api.unsupported`.
 - A request table for idempotency keys on every write.
 - HTTP turn output streams (`/v1/agents/{name}/turns/{turn_id}/output`).
-  In 0.7.5, the CLI command is `mdkg agents logs`.
+  In 0.7.6, the CLI command is `mdkg agents logs`.

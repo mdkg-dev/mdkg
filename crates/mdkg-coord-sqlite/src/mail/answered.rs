@@ -99,6 +99,7 @@ impl Store {
             limit: Some(limit),
             all: true,
             now_ms: 0,
+            ..InboxQuery::default()
         };
         self.inbox_from_resolved(&query, &[], Some((actor, mailbox)), true, clock)
     }

@@ -6,16 +6,46 @@
 pub mod children;
 pub mod temp;
 pub mod template;
-mod work_template;
+#[path = "../../../mdkg-git/tests/support/git.rs"]
+pub mod test_git;
+pub mod work_template;
 
 pub use work_template::claimable_work_template;
 
+pub const ACTIVE_TASK_FILE: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/active-task.md");
+pub const ACTIVE_TASK_BODY: &str = include_str!("active-task.md");
+
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mdkg_api::host;
 use serde_json::Value;
+
+/// Store fixture bytes without creating a file in the graph under test.
+pub fn git_blob(git: &mut Command, bytes: &[u8]) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = git
+        .args(["hash-object", "-w", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("hash-object");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(bytes)
+        .expect("write blob");
+    let out = child.wait_with_output().expect("hash-object");
+    assert!(out.status.success());
+    String::from_utf8(out.stdout)
+        .expect("blob ID")
+        .trim()
+        .to_owned()
+}
 
 // The names come from the kernel's one definition (`mdkg_api::host`), so
 // a renamed variable is still cleared.
@@ -32,7 +62,7 @@ const LAUNCHER_ENV: &[&str] = &[
     // A caller's W3C trace context, which every record a command writes
     // carries; a test sets it only on purpose.
     "TRACEPARENT",
-    // A host's refuse-upgrade switch (Omni sets it on every process it
+    // A host's refuse-upgrade switch (the host sets it on every process it
     // starts, a worker's shell included): a test upgrading its own scratch
     // store sets it only on purpose.
     host::REFUSE_UPGRADE_ENV,
@@ -345,4 +375,29 @@ pub fn hold_store(store: &Path) -> rusqlite::Connection {
     conn.query_row("PRAGMA schema_version", [], |_| Ok(()))
         .expect("a first read makes the side files");
     conn
+}
+
+/// Leave a coordinator store as a crashed writer would, with a hot rollback
+/// journal. Return the journal path and the original database and journal bytes.
+pub fn crash_store(path: &Path) -> (PathBuf, Vec<u8>, Vec<u8>) {
+    let writer = rusqlite::Connection::open(path).expect("writer");
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=DELETE; PRAGMA cache_size=1; BEGIN IMMEDIATE;
+             CREATE TABLE spill(x TEXT);",
+        )
+        .expect("rollback mode");
+    for _ in 0..200 {
+        writer
+            .execute("INSERT INTO spill(x) VALUES (?1)", ["x".repeat(4000)])
+            .expect("spill pages");
+    }
+    let journal = path.with_file_name("coord.sqlite-journal");
+    let database_bytes = fs::read(path).expect("hot database");
+    let journal_bytes = fs::read(&journal).expect("hot journal");
+    writer.execute_batch("ROLLBACK;").expect("rollback");
+    drop(writer);
+    fs::write(path, &database_bytes).expect("restore hot database");
+    fs::write(&journal, &journal_bytes).expect("restore hot journal");
+    (journal, database_bytes, journal_bytes)
 }

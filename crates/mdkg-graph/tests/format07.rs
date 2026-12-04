@@ -872,6 +872,126 @@ fn a_legacy_goals_required_skills_arent_checked() {
     assert!(errors.is_empty(), "{errors:?}");
 }
 
+#[test]
+fn ears_template_lines() {
+    let template = include_str!("../bundled/default/task.md");
+    let body = template.split_once("\n---\n").unwrap().1;
+    let file = ".mdkg/work/task-a.md";
+    let content = node(TASK, "task", "", body).replace('\n', "\r\n");
+    let expected = content
+        .lines()
+        .position(|l| l.starts_with("- R1:"))
+        .unwrap()
+        + 1;
+    let g = graph("ears-template", &[(file, content)]);
+    let config = config::load(&g.0).unwrap();
+    let report = validate::validate_tasks_at(&g.0, &g.0, &config, &Default::default()).unwrap();
+    assert!(
+        report.errors.iter().any(|d| d.line == Some(expected)
+            && d.message
+                .contains("The component shall perform the specified behavior.")),
+        "{report:?}"
+    );
+    assert!(report.errors.iter().any(|d| d.code == Code::ReqMissing));
+}
+
+#[test]
+fn ears_exemptions() {
+    let template = "# Requirements\n- R1: The component shall perform the specified behavior.\n";
+    for (kind, status, tags) in [
+        ("task", "done", "[]"),
+        ("task", "backlog", "[]"),
+        ("task", "archived", "[]"),
+        ("task", "todo", "[archived-2026-11-16]"),
+        ("task", "todo", "[archived-realign1117]"),
+        ("task", "todo", "[archive]"),
+        ("bug", "todo", "[]"),
+        ("feat", "todo", "[]"),
+        ("spike", "todo", "[]"),
+    ] {
+        let content = format!("---\ntype: {kind}\nstatus: {status}\ntags: {tags}\n---\n{template}");
+        validate::check_task_write(&content, "node.md").unwrap();
+    }
+}
+
+#[test]
+fn ears_requires_each_item_and_both_sections() {
+    let file = ".mdkg/work/task-a.md";
+    let good = "# Requirements\n- R1: The service shall retry.\n- R2: The service shall log.\n# Out of scope\n- Expired requests.\n# Done when\nThe retry is logged.\n";
+    validate::check_task_write(&node(TASK, "task", "", good), file).unwrap();
+    for bad in [
+        good.replace("shall log.", "marshals logs. (verify: shall)"),
+        good.replace("shall log.", "should log. <!-- shall -->"),
+        good.replace("R2:", "R2"),
+        good.replace("# Out of scope", "```md\n# Out of scope\n```"),
+        good.replace("# Done when", "Done when"),
+        good.replace("# Requirements", "# Example requirements"),
+        good.replace("# Requirements", "<!--\n# Requirements")
+            .replace("# Out of scope", "-->\n# Out of scope"),
+        good.replace("# Out of scope", "# Notes\n<!--\n# Out of scope") + "-->\n",
+    ] {
+        assert!(
+            validate::check_task_write(&node(TASK, "task", "", &bad), file).is_err(),
+            "{bad}"
+        );
+    }
+    let topic = "---\ntype: task\nstatus: todo\ntags: [archivedness]\n---\n";
+    assert!(validate::check_task_write(topic, file).is_err());
+}
+
+#[test]
+fn ears_rejects_empty_completion_sections() {
+    let file = ".mdkg/work/task-a.md";
+    let good = "# Requirements\n- R1: The service shall retry.\n# Out of scope\n- Expired requests.\n# Done when\nThe retry is logged.\n";
+    for (body, section, line) in [
+        (good.replace("- Expired requests.", " "), "Out of scope", 3),
+        (
+            good.replace("The retry is logged.", "<!-- Fill in later. -->"),
+            "Done when",
+            5,
+        ),
+        (
+            good.replace("The retry is logged.", "- <!--\n  Fill in later.\n  -->"),
+            "Done when",
+            5,
+        ),
+    ] {
+        let text = node(TASK, "task", "", &body);
+        let error = validate::check_task_write(&text, file).unwrap_err();
+        assert_eq!(error.diagnostic.code, Code::NodeHeadingMissing);
+        assert!(error.diagnostic.message.contains(section));
+        let offset = text.lines().count() - body.lines().count();
+        assert_eq!(error.diagnostic.line, Some(offset + line));
+    }
+}
+
+#[test]
+fn ears_legacy_exact_bytes() {
+    let path = ".mdkg/work/task-a.md";
+    let content = node(TASK, "task", "", "# Overview\nOld work.\n");
+    let baseline = [(
+        path.to_owned(),
+        mdkg_format::Digest::of_bytes(content.as_bytes()).to_string(),
+    )]
+    .into();
+    let g = graph("ears-legacy", &[(path, content.clone())]);
+    let config = config::load(&g.0).unwrap();
+    let run = || validate::validate_tasks_at(&g.0, &g.0, &config, &baseline).unwrap();
+    let original = run();
+    assert!(original.ok(), "{original:?}");
+    assert!(
+        original
+            .warnings
+            .iter()
+            .any(|d| d.message.starts_with("legacy task:"))
+    );
+    std::fs::write(g.0.join(path), content.replace("title:", "title: edited")).unwrap();
+    assert!(!run().ok());
+    std::fs::rename(g.0.join(path), g.0.join(".mdkg/work/task-new.md")).unwrap();
+    std::fs::write(g.0.join(".mdkg/work/task-new.md"), content).unwrap();
+    assert!(!run().ok());
+}
+
 /// Each requirement warning's code and its file line, sorted.
 fn requirement_warnings(root: &Path) -> Vec<(Code, String, Option<usize>)> {
     let config = config::load(root).expect("test setup");

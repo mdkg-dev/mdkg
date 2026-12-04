@@ -23,8 +23,8 @@ use serde_json::Value;
 use super::actor::{self, Outside};
 use super::health::{Access, HealthData, StatsData};
 use super::{
-    ChannelListData, DEFAULT_ACK_GRACE_DAYS, DecisionsData, DigestData, InboxData, ListData,
-    MessageRecord, PendingData, PendingRecord, ThreadData, ack_grace_days, check_kind, check_limit,
+    ChannelListData, DEFAULT_ACK_GRACE_DAYS, DecisionsData, DigestData, ListData, MessageRecord,
+    PendingData, PendingRecord, ThreadData, ack_grace_days, check_kind, check_limit,
     check_limit_named, check_message_id, check_read_mailbox, check_room, check_sender,
     foreign_address, mail_error, message_record, usage,
 };
@@ -38,6 +38,40 @@ pub(crate) use answered::answered;
 pub use answered::{Answer, AnsweredData, AnsweredRequest, Ask};
 pub use wait::WaitRequest;
 pub(crate) use wait::wait;
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxData {
+    /// Event-stream head from the same transaction; separate from mail cursor.
+    #[serde(rename = "event_cursor", skip_serializing_if = "Option::is_none")]
+    pub event_cursor: Option<String>,
+    /// The mailboxes read.
+    pub mailboxes: Vec<String>,
+    /// Oldest first.
+    pub messages: Vec<MessageRecord>,
+    /// Pass back as `--after` so the same mail doesn't come again. It covers
+    /// the mailboxes it was issued for: after taking a role, read once
+    /// without `--after` to see the role's backlog.
+    pub cursor: u64,
+    /// More matched than `--limit` allowed.
+    pub more: bool,
+    /// With `--lease-requests`: unanswered lease requests about leases the
+    /// reader still holds, one per asker and lease, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lease_requests: Vec<super::LeaseRequestRecord>,
+    /// From a named watch's wait: the attempt token of this delivery
+    /// (`<watch>/<generation>`), which `msg ack --attempt` names to
+    /// ack it under the watch's lease or report its handling failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
+    /// Effective duration of this named watch arm, in seconds.
+    #[serde(
+        default,
+        rename = "armed_for_secs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub armed_for_secs: Option<u64>,
+}
 
 /// The most messages one page of a mail read over MCP holds.
 pub const MAX_TOOL_PAGE: usize = 200;
@@ -166,6 +200,10 @@ fn with_grace(call: &Call, mut store: Store) -> Store {
     store
 }
 
+/// The absent-store diagnostic text that a routed read-only inbox also sees.
+pub(crate) const NO_STORE_READ_ONLY: &str =
+    "this repository has no coordinator store yet, and --read-only won't create one";
+
 /// The store for a read that marks nothing ([`marks_nothing`]): its reads
 /// purge nothing and append no record. On a read-only graph it's opened
 /// read-only, never created, upgraded or recovered; a store that doesn't
@@ -180,11 +218,9 @@ fn pure_store(call: &Call) -> Result<(Store, Option<Diagnostic>), GraphError> {
     }
     crate::store::unreachable_store(call.graph()?.store()?)?;
     let store = call.graph()?.open_store()?.ok_or_else(|| {
-        GraphError::usage(
-            Code::StoreReadOnly,
-            "this repository has no coordinator store yet, and --read-only won't create one",
+        GraphError::usage(Code::StoreReadOnly, NO_STORE_READ_ONLY).with_hint(
+            "any command run without --read-only creates it; until then there is no mail",
         )
-        .with_hint("any command run without --read-only creates it; until then there is no mail")
     })?;
     Ok((store, None))
 }
@@ -207,6 +243,22 @@ pub(super) fn committed_config(call: &Call) -> Result<Value, GraphError> {
         .map(|found| found.map_or(Value::Null, |authority| authority.config))
 }
 
+/// A full message carried by a wire reply, in the form checked by
+/// `msg.inbox` when the transport confirms that it wrote the reply.
+pub fn delivered_body(message: &serde_json::Value) -> Option<String> {
+    message["parts"].as_array()?;
+    listed_message(message)
+}
+
+pub(crate) fn listed_message(message: &serde_json::Value) -> Option<String> {
+    Some(format!(
+        "{}/{}/{}",
+        message["seq"].as_u64()?,
+        message["digest"].as_str()?,
+        message["messageId"].as_str()?
+    ))
+}
+
 /// A listed message as [`Store::mark_shown`] checks it.
 fn shown(m: &MessageRecord) -> Shown {
     Shown {
@@ -214,6 +266,24 @@ fn shown(m: &MessageRecord) -> Shown {
         message_id: m.message_id.clone(),
         digest: m.digest.clone(),
     }
+}
+
+/// Automatic shown marks are best effort except when the store runs out of space.
+fn mark_delivered(
+    store: &mut Store,
+    messages: &[MessageRecord],
+    mailboxes: &[String],
+    now: u64,
+) -> Result<(), GraphError> {
+    let listed: Vec<_> = messages.iter().map(shown).collect();
+    if let Err(e) = store
+        .mark_shown(&listed, mailboxes, now)
+        .map_err(super::mail_error)
+        && e.code() == Code::StoreDiskFull
+    {
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// `<seq>/<digest>/<id>` (neither digests nor ids hold a `/`).
@@ -370,6 +440,7 @@ fn inbox_data(call: &Call, req: &InboxRequest) -> Result<(InboxData, Vec<Diagnos
     // read-only graph.
     let checked = (req.lease_requests && !mdkg_coord_sqlite::store_writes_forbidden())
         .then(|| check_lease_requests(call, &mut store))
+        .transpose()?
         .flatten();
     let clock = || call.now_ms();
     let (data, marks) = super::inbox(
@@ -387,10 +458,7 @@ fn inbox_data(call: &Call, req: &InboxRequest) -> Result<(InboxData, Vec<Diagnos
         && !req.defer_mark
         && !data.messages.is_empty()
     {
-        // Best effort: a mark that fails leaves the mail unshown, so its
-        // ack is refused until it's listed again, never the other way.
-        let seqs: Vec<Shown> = data.messages.iter().map(shown).collect();
-        store.mark_shown(&seqs, &data.mailboxes, call.now_ms()).ok();
+        mark_delivered(&mut store, &data.messages, &data.mailboxes, call.now_ms())?;
     }
     Ok((data, warning.into_iter().chain(checked).collect()))
 }
@@ -400,7 +468,7 @@ fn inbox_data(call: &Call, req: &InboxRequest) -> Result<(InboxData, Vec<Diagnos
 /// (`orchestration.lease_requests.stale_after_minutes`), read only when a
 /// request waits, and a writable store opened only when a notice is due,
 /// never on a read-only graph. A failure is the read's warning.
-fn check_lease_requests(call: &Call, store: &mut Store) -> Option<Diagnostic> {
+fn check_lease_requests(call: &Call, store: &mut Store) -> Result<Option<Diagnostic>, GraphError> {
     use super::leasewait;
     let threshold = || {
         crate::config::layered(call.root(), call.env(), crate::config::ref_mode_root)
@@ -414,9 +482,10 @@ fn check_lease_requests(call: &Call, store: &mut Store) -> Option<Diagnostic> {
         }
         self::store(call).map(Some)
     };
-    leasewait::check(store, call.root(), call.now_ms(), &threshold, &mut writer)
-        .err()
-        .map(leasewait::check_warning)
+    match leasewait::check(store, call.root(), call.now_ms(), &threshold, &mut writer) {
+        Err(e) if e.code() == Code::StoreDiskFull => Err(e),
+        result => Ok(result.err().map(leasewait::check_warning)),
+    }
 }
 
 /// The query an inbox read makes, its names checked.
@@ -454,6 +523,7 @@ fn inbox_query(
         all,
         limit,
         now_ms: now,
+        ..InboxQuery::default()
     })
 }
 
@@ -729,8 +799,7 @@ fn thread_data(
             None => super::own_mailboxes(&store, actor::name(call), now),
         };
         if let Ok(mailboxes) = mailboxes {
-            let seqs: Vec<Shown> = data.messages.iter().map(shown).collect();
-            store.mark_shown(&seqs, &mailboxes, now).ok();
+            mark_delivered(&mut store, &data.messages, &mailboxes, now)?;
         }
     }
     Ok((data, warning))

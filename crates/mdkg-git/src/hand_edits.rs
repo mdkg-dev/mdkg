@@ -562,7 +562,7 @@ mod tests {
             let fx = fixture(format);
             let sub = fx.0.join("sub");
             std::fs::create_dir_all(sub.join(".mdkg/deep")).unwrap();
-            git(&sub, &["init", "-q", "-b", "main"]);
+            crate::test_git::init(&sub, "main");
             std::fs::write(sub.join(".mdkg/inner.md"), "inner\n").unwrap();
             std::fs::write(sub.join(".mdkg/deep/more.md"), "inner\n").unwrap();
             for paths in [vec!["sub/.mdkg"], vec![".mdkg", "sub/.mdkg/deep"]] {

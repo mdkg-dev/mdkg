@@ -1764,7 +1764,7 @@ fn with_body(messages: &[mdkg_coord_sqlite::mail::Message]) -> Vec<(String, bool
 /// Pure reads (a read-only open, or `set_pure_reads`) purge nothing and
 /// append no log record, yet show a body due for purging as purged, by
 /// the same rule the purge deletes by: past its TTL, past its ack grace,
-/// or once a human's hold is over (Omni's read audit; d-mailread L3, L10).
+/// or once a human's hold is over (the read audit).
 #[test]
 fn pure_reads_purge_nothing_and_show_due_bodies_as_purged() {
     let dir = Scratch::new("pure");
@@ -2501,13 +2501,13 @@ fn the_orchestrator_role_holder_reads_and_acks_its_mailbox_while_it_holds_the_ro
     };
     let not_held = |r: Result<_, MailError>| matches!(r, Err(MailError::MailboxNotHeld { .. }));
     // Without the role: no read, and no ack even with the mailbox passed.
-    assert!(not_held(read(&mut s, "omni", 10).map(|_| ())));
+    assert!(not_held(read(&mut s, "host", 10).map(|_| ())));
     show(&mut s, "orchestrator", 10);
     assert!(not_held(
         s.ack(
             &["q1".into()],
             &["orchestrator".into()],
-            "omni",
+            "host",
             None,
             None,
             11
@@ -2515,15 +2515,15 @@ fn the_orchestrator_role_holder_reads_and_acks_its_mailbox_while_it_holds_the_ro
         .map(|_| ())
     ));
     // The holder reads it by name, and acks as itself.
-    hold(&mut s, "omni", "role:orchestrator", 100);
-    let (inbox, mailboxes) = read(&mut s, "omni", 200).expect("read");
+    hold(&mut s, "host", "role:orchestrator", 100);
+    let (inbox, mailboxes) = read(&mut s, "host", 200).expect("read");
     assert_eq!(mailboxes, ["orchestrator"]);
     assert_eq!(inbox.messages.len(), 2);
     let acked = s
         .ack(
             &["q1".into()],
             &["orchestrator".into()],
-            "omni",
+            "host",
             None,
             None,
             300,
@@ -2535,17 +2535,17 @@ fn the_orchestrator_role_holder_reads_and_acks_its_mailbox_while_it_holds_the_ro
     );
     // Never among its own mailboxes: its default read is unchanged.
     let (_, own) = s
-        .inbox_from_for_actor(&q(300), &[], "omni", None, || 300)
+        .inbox_from_for_actor(&q(300), &[], "host", None, || 300)
         .expect("own");
-    assert_eq!(own, ["omni", "role:orchestrator"]);
+    assert_eq!(own, ["host", "role:orchestrator"]);
     // Past the lease's deadline (claimed at 100 for 1 s), in the same
     // store: refused, read and ack alike, with nothing acked.
-    assert!(not_held(read(&mut s, "omni", 1_200).map(|_| ())));
+    assert!(not_held(read(&mut s, "host", 1_200).map(|_| ())));
     assert!(not_held(
         s.ack(
             &["q2".into()],
             &["orchestrator".into()],
-            "omni",
+            "host",
             None,
             None,
             1_200
@@ -2553,7 +2553,7 @@ fn the_orchestrator_role_holder_reads_and_acks_its_mailbox_while_it_holds_the_ro
         .map(|_| ())
     ));
     assert!(not_held(
-        s.ack_through(10, &[], &["orchestrator".into()], "omni", None, None, 1_200)
+        s.ack_through(10, &[], &["orchestrator".into()], "host", None, None, 1_200)
             .map(|_| ())
     ));
     // The mailbox's own actor needs no role.
@@ -2572,15 +2572,15 @@ fn the_orchestrator_role_holder_reads_and_acks_its_mailbox_while_it_holds_the_ro
     // doesn't read mailbox `lane`.
     s.send(&post(
         "l1",
-        "omni",
+        "host",
         To::Mailboxes(vec!["lane".into()]),
         "l1",
         1_400,
     ))
     .expect("l1");
-    hold(&mut s, "omni", "role:lane", 1_400);
+    hold(&mut s, "host", "role:lane", 1_400);
     assert!(not_held(
-        s.inbox_from_for_actor(&q(1_500), &[], "omni", Some("lane"), || 1_500)
+        s.inbox_from_for_actor(&q(1_500), &[], "host", Some("lane"), || 1_500)
             .map(|_| ())
     ));
 }
@@ -2602,20 +2602,20 @@ fn a_role_ack_or_forward_is_checked_once_the_write_lock_is_held() {
     let mailbox = vec!["orchestrator".to_string()];
     let src = |m: &mdkg_coord_sqlite::mail::Message| (m.message_id.clone(), m.digest.clone());
     let fwd = |id: &str| {
-        let mut out = post(id, "omni", To::Mailboxes(vec!["lane".into()]), "fwd", 20);
-        out.sender_mailboxes = vec!["omni".into()];
+        let mut out = post(id, "host", To::Mailboxes(vec!["lane".into()]), "fwd", 20);
+        out.sender_mailboxes = vec!["host".into()];
         out
     };
     let not_held = |r: Result<(), MailError>| matches!(r, Err(MailError::MailboxNotHeld { .. }));
     // Without the role: no forward, so nothing sent and nothing acked.
     assert!(not_held(
-        s.forward(&fwd("f1"), &[src(&q1)], &mailbox, "omni", None, 20)
+        s.forward(&fwd("f1"), &[src(&q1)], &mailbox, "host", None, 20)
             .map(|_| ())
     ));
     // The holder forwards, and acks the source as itself.
-    hold(&mut s, "omni", "role:orchestrator", 100);
+    hold(&mut s, "host", "role:orchestrator", 100);
     let (_, acked) = s
-        .forward(&fwd("f2"), &[src(&q1)], &mailbox, "omni", None, 200)
+        .forward(&fwd("f2"), &[src(&q1)], &mailbox, "host", None, 200)
         .expect("forward");
     assert_eq!(
         acked.acked,
@@ -2625,15 +2625,15 @@ fn a_role_ack_or_forward_is_checked_once_the_write_lock_is_held() {
     // but the lock came at 1 200: refused, ack and forward alike.
     s.set_role_clock(|| 1_200);
     assert!(not_held(
-        s.ack(&["q2".into()], &mailbox, "omni", None, None, 300)
+        s.ack(&["q2".into()], &mailbox, "host", None, None, 300)
             .map(|_| ())
     ));
     assert!(not_held(
-        s.ack_through(10, &[], &mailbox, "omni", None, None, 300)
+        s.ack_through(10, &[], &mailbox, "host", None, None, 300)
             .map(|_| ())
     ));
     assert!(not_held(
-        s.forward(&fwd("f3"), &[src(&q2)], &mailbox, "omni", None, 300)
+        s.forward(&fwd("f3"), &[src(&q2)], &mailbox, "host", None, 300)
             .map(|_| ())
     ));
     assert_eq!(inbox(&mut s, "orchestrator", None), ["q2"], "q2 unacked");

@@ -5,16 +5,16 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -55,10 +55,10 @@ fn repo(case: &str) -> Scratch {
     copy_tree(&conformance.join("base"), &dir);
     copy_tree(&conformance.join("cases/g01-valid-basic"), &dir);
     fs::remove_file(dir.join("commands")).ok();
-    git(&dir, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&dir, "main");
     git(&dir, &["add", "."]);
     git(&dir, &["commit", "-q", "-m", "init"]);
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 /// Runs mdkg as `actor`: (exit code, envelope).

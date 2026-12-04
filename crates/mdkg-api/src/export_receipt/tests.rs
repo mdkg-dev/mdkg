@@ -92,12 +92,15 @@ fn v2_is_byte_order_of_full_paths() {
 fn the_visitor_sees_the_bytes_hashed_in_digest_order() {
     let tree = v1_tree();
     let mut seen = Vec::new();
-    let digested = open(tree.path(), &Limits::default(), None)
+    let digested = open(tree.path(), &Limits::default(), None, NEVER)
         .expect("open")
-        .digest_each(&mut |file| {
-            seen.push((file.path.to_vec(), file.executable, file.bytes.to_vec()));
-            Ok(())
-        })
+        .digest_each(
+            &mut |file| {
+                seen.push((file.path.to_vec(), file.executable, file.bytes.to_vec()));
+                Ok(())
+            },
+            NEVER,
+        )
         .expect("digest");
     assert_eq!(digested.hex, V1);
     assert_eq!(
@@ -115,7 +118,7 @@ fn the_pre_pass_lists_every_entry_in_digest_order() {
     let tree = Scratch::new();
     tree.file("a.txt", b"1\n", 0o644);
     tree.file("a/b", b"2\n", 0o644);
-    let opened = open(tree.path(), &Limits::default(), None).expect("open");
+    let opened = open(tree.path(), &Limits::default(), None, NEVER).expect("open");
     let paths: Vec<(Vec<u8>, Kind)> = opened.paths().map(|(p, k)| (p.to_vec(), k)).collect();
     assert_eq!(
         paths,
@@ -163,12 +166,15 @@ fn names_are_raw_bytes() {
     let name = OsStr::from_bytes(b"caf\xc3\xa9");
     std::fs::write(tree.path().join(name), b"x").expect("write");
     let mut seen = Vec::new();
-    open(tree.path(), &Limits::default(), None)
+    open(tree.path(), &Limits::default(), None, NEVER)
         .expect("open")
-        .digest_each(&mut |file| {
-            seen.push(file.path.to_vec());
-            Ok(())
-        })
+        .digest_each(
+            &mut |file| {
+                seen.push(file.path.to_vec());
+                Ok(())
+            },
+            NEVER,
+        )
         .expect("digest");
     // macOS may store a normalized name; the digest takes whatever the
     // directory gives, unchanged.
@@ -285,16 +291,17 @@ fn only_the_callers_own_git_is_left_out() {
     std::fs::create_dir(&git).expect("git");
     std::fs::write(git.join("HEAD"), b"ref: refs/heads/main\n").expect("head");
     let own = FileId::of(&rustix::fs::stat(&git).expect("stat"));
-    let digested = open(tree.path(), &Limits::default(), Some(own))
+    let digested = open(tree.path(), &Limits::default(), Some(own), NEVER)
         .expect("open")
-        .digest_each(&mut |_| Ok(()))
+        .digest_each(&mut |_| Ok(()), NEVER)
         .expect("digest");
     assert_eq!(digested.hex, V1);
 
     let other = Scratch::new();
     other.file("x", b"x", 0o644);
     let other_id = FileId::of(&rustix::fs::stat(other.path().join("x")).expect("stat"));
-    let refused = open(tree.path(), &Limits::default(), Some(other_id)).expect_err("not ours");
+    let refused =
+        open(tree.path(), &Limits::default(), Some(other_id), NEVER).expect_err("not ours");
     assert!(matches!(
         refused,
         Refusal::Special {
@@ -315,7 +322,7 @@ fn every_budget_refuses() {
         ..Limits::default()
     };
     assert!(matches!(
-        open(tree.path(), &entries, None),
+        open(tree.path(), &entries, None, NEVER),
         Err(Refusal::Budget(Budget::Entries))
     ));
     let bytes = Limits {
@@ -323,14 +330,14 @@ fn every_budget_refuses() {
         ..Limits::default()
     };
     assert!(matches!(
-        open(tree.path(), &bytes, None),
+        open(tree.path(), &bytes, None, NEVER),
         Err(Refusal::Budget(Budget::Bytes))
     ));
     let exact = Limits {
         max_entries: 5,
         max_bytes: 25,
     };
-    assert!(open(tree.path(), &exact, None).is_ok());
+    assert!(open(tree.path(), &exact, None, NEVER).is_ok());
 
     let deep = Scratch::new();
     let mut rel = String::new();
@@ -437,11 +444,13 @@ fn a_file_changed_during_its_read_is_refused() {
 #[test]
 fn a_file_replaced_after_the_pre_pass_is_refused() {
     let tree = v1_tree();
-    let opened = open(tree.path(), &Limits::default(), None).expect("open");
+    let opened = open(tree.path(), &Limits::default(), None, NEVER).expect("open");
     let readme = tree.path().join("README.md");
     std::fs::remove_file(&readme).expect("remove");
     std::os::unix::fs::symlink("src/a.rs", &readme).expect("link in its place");
-    let refused = opened.digest_each(&mut |_| Ok(())).expect_err("replaced");
+    let refused = opened
+        .digest_each(&mut |_| Ok(()), NEVER)
+        .expect_err("replaced");
     assert!(matches!(refused, Refusal::Changed { .. }), "{refused}");
 }
 
@@ -449,15 +458,274 @@ fn a_file_replaced_after_the_pre_pass_is_refused() {
 fn a_visitor_error_stops_the_walk() {
     let tree = v1_tree();
     let mut visits = 0;
-    let refused = open(tree.path(), &Limits::default(), None)
+    let refused = open(tree.path(), &Limits::default(), None, NEVER)
         .expect("open")
-        .digest_each(&mut |_| {
-            visits += 1;
-            Err(io::Error::other("the blob write failed"))
-        })
+        .digest_each(
+            &mut |_| {
+                visits += 1;
+                Err(io::Error::other("the blob write failed"))
+            },
+            NEVER,
+        )
         .expect_err("stopped");
     assert_eq!(visits, 1);
     assert!(matches!(refused, Refusal::Visit { path, .. } if path == b"README.md"));
+}
+
+// Cancelling (EXPORTCANCEL).
+
+/// A check that says stop from its `n`th consultation on, counting them.
+fn cancel_at(n: usize) -> (std::rc::Rc<std::cell::Cell<usize>>, impl Fn() -> bool) {
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = std::rc::Rc::clone(&asked);
+    (asked, move || {
+        seen.set(seen.get() + 1);
+        seen.get() >= n
+    })
+}
+
+/// The pre-pass asks before it opens the root for listing: nothing listed,
+/// nothing read.
+#[test]
+fn a_cancel_stops_the_pre_pass_before_its_first_listing() {
+    let tree = v1_tree();
+    let (asked, check) = cancel_at(1);
+    let refused = open(tree.path(), &Limits::default(), None, &check).expect_err("cancelled");
+    assert_eq!(asked.get(), 1);
+    assert!(matches!(
+        refused,
+        Refusal::Cancelled {
+            entries: 0,
+            bytes: 0
+        }
+    ));
+}
+
+/// Review 1 F1: a listing too large for one directory read is asked about
+/// between its steps, so a cancel flipped once the first batch is in stops
+/// the listing there, before the next batch is read.
+#[test]
+fn a_cancel_stops_a_listing_between_its_batches() {
+    const NAMES: u64 = 4000;
+    let tree = Scratch::new();
+    for n in 0..NAMES {
+        // About 48 bytes a directory entry: far more than one batch.
+        std::fs::write(tree.path().join(format!("{n:024}")), b"").expect("write");
+    }
+    // Ask 1 is before the root is opened for listing; from then on the
+    // listing is asked before each step.
+    let (asked, check) = cancel_at(100);
+    let refused = open(tree.path(), &Limits::default(), None, &check).expect_err("cancelled");
+    assert_eq!(asked.get(), 100, "asked once more, then stopped");
+    let Refusal::Cancelled { entries, bytes } = refused else {
+        panic!("{refused:?}");
+    };
+    // At most "." and ".." came before the names: the listing stopped near
+    // its 98th step, not after draining all of them.
+    assert!((96..=98).contains(&entries), "{entries} of {NAMES} listed");
+    assert_eq!(bytes, 0);
+}
+
+/// The digest walk asks before each entry in digest order (README.md, bin,
+/// bin/tool, src, src/a.rs), before each file's payload read and before its
+/// EOF read, stops at once, and returns no digest: the files visited before
+/// the stop are all a caller sees (N3).
+#[test]
+fn a_cancel_stops_the_digest_walk_between_entries() {
+    let tree = v1_tree();
+    // README.md: 1 entry, 2 payload, 3 EOF; bin: 4; bin/tool: 5, 6, 7;
+    // src: 8.
+    let (asked, check) = cancel_at(8);
+    let mut seen = Vec::new();
+    let refused = open(tree.path(), &Limits::default(), None, NEVER)
+        .expect("open")
+        .digest_each(
+            &mut |file| {
+                seen.push(file.path.to_vec());
+                Ok(())
+            },
+            &check,
+        )
+        .expect_err("cancelled");
+    assert_eq!(
+        asked.get(),
+        8,
+        "asked before each entry and read, then stopped"
+    );
+    assert_eq!(seen, vec![b"README.md".to_vec(), b"bin/tool".to_vec()]);
+    // Three entries reached, and README.md's 6 bytes and bin/tool's 5 read.
+    assert!(
+        matches!(
+            refused,
+            Refusal::Cancelled {
+                entries: 3,
+                bytes: 11
+            }
+        ),
+        "{refused:?}"
+    );
+    // Its own refusal, never a budget's.
+    assert_eq!(
+        refused.to_string(),
+        "the walk was cancelled after 3 entries and 11 bytes read"
+    );
+    // The last entry, cancelled before it is opened: still no digest.
+    let (_, check) = cancel_at(9);
+    let refused = open(tree.path(), &Limits::default(), None, NEVER)
+        .expect("open")
+        .digest_each(&mut |_| Ok(()), &check)
+        .expect_err("cancelled");
+    assert!(matches!(
+        refused,
+        Refusal::Cancelled {
+            entries: 4,
+            bytes: 11
+        }
+    ));
+}
+
+/// Review 1 F2: a cancel flipped after a file's first read stops the walk
+/// before its next read (the EOF read), with that file's bytes counted.
+#[test]
+fn a_cancel_stops_a_file_between_its_reads() {
+    let tree = Scratch::new();
+    tree.file("f", b"0123456789", 0o644);
+    // 1 before the entry, 2 before the payload read, 3 before the EOF read.
+    let (asked, check) = cancel_at(3);
+    let mut visits = 0;
+    let refused = open(tree.path(), &Limits::default(), None, NEVER)
+        .expect("open")
+        .digest_each(
+            &mut |_| {
+                visits += 1;
+                Ok(())
+            },
+            &check,
+        )
+        .expect_err("cancelled");
+    assert_eq!(asked.get(), 3);
+    assert_eq!(visits, 0, "the file was never handed on");
+    assert!(
+        matches!(
+            refused,
+            Refusal::Cancelled {
+                entries: 0,
+                bytes: 10
+            }
+        ),
+        "{refused:?}"
+    );
+}
+
+/// Review 1 F2: a check that says stop only once the last file is read and
+/// visited still gets no digest, from either pass.
+#[test]
+fn a_walk_that_saw_its_check_say_stop_returns_no_digest() {
+    let tree = v1_tree();
+    let stop = std::cell::Cell::new(false);
+    let check = || stop.get();
+    let refused = open(tree.path(), &Limits::default(), None, NEVER)
+        .expect("open")
+        .digest_each(
+            &mut |file| {
+                if file.path == b"src/a.rs" {
+                    stop.set(true);
+                }
+                Ok(())
+            },
+            &check,
+        )
+        .expect_err("cancelled after the last visit");
+    assert!(
+        matches!(
+            refused,
+            Refusal::Cancelled {
+                entries: 5,
+                bytes: 11
+            }
+        ),
+        "{refused:?}"
+    );
+    // The pre-pass's last ask comes after its last statat.
+    let (asked, counting) = cancel_at(usize::MAX);
+    open(tree.path(), &Limits::default(), None, &counting).expect("open");
+    let (_, last) = cancel_at(asked.get());
+    let refused = open(tree.path(), &Limits::default(), None, &last).expect_err("cancelled");
+    assert!(
+        matches!(
+            refused,
+            Refusal::Cancelled {
+                entries: 5,
+                bytes: 0
+            }
+        ),
+        "{refused:?}"
+    );
+}
+
+/// A check that never cancels leaves both passes as they were: V1, and the
+/// same digest `digest` gives (R3).
+#[test]
+fn a_check_that_never_cancels_changes_nothing() {
+    let tree = v1_tree();
+    let (asked, check) = cancel_at(usize::MAX);
+    let digested = open(tree.path(), &Limits::default(), None, &check)
+        .expect("open")
+        .digest_each(&mut |_| Ok(()), &check)
+        .expect("digest");
+    assert_eq!(digested, digest(tree.path(), &Limits::default()).unwrap());
+    assert_eq!(digested.hex, V1);
+    // At least once per entry in each pass.
+    assert!(asked.get() >= 10, "{}", asked.get());
+}
+
+/// A walk cancelled at its deepest point, in either pass, closes every
+/// descriptor it opened before it returns (R2): in the pre-pass while it
+/// lists d8 (the root, eight folders and the listing's own descriptor),
+/// in the walk while it reads f (the root, eight folders and f).
+#[test]
+fn a_cancelled_walk_holds_no_descriptor() {
+    use std::os::unix::fs::MetadataExt as _;
+    let tree = Scratch::new();
+    // By inode alone: macOS's /dev/fd reports its own device for a folder.
+    let id = |p: &Path| std::fs::metadata(p).unwrap().ino();
+    let mut chain = vec![id(tree.path())];
+    let mut deep = tree.path().to_path_buf();
+    for _ in 0..8 {
+        deep.push("d");
+        std::fs::create_dir(&deep).unwrap();
+        chain.push(id(&deep));
+    }
+    let file = tree.file("d/d/d/d/d/d/d/d/f", b"\n", 0o644);
+    chain.push(id(&file));
+    let held = || {
+        (0..4096)
+            .filter_map(|n| std::fs::metadata(format!("/dev/fd/{n}")).ok())
+            .filter(|m| chain.contains(&m.ino()))
+            .count()
+    };
+    for pass in ["pre-pass", "walk"] {
+        let most = std::cell::Cell::new(0usize);
+        let check = || {
+            let now = held();
+            most.set(most.get().max(now));
+            now >= 10
+        };
+        let refused = if pass == "pre-pass" {
+            open(tree.path(), &Limits::default(), None, &check).expect_err("cancelled")
+        } else {
+            open(tree.path(), &Limits::default(), None, NEVER)
+                .expect("open")
+                .digest_each(&mut |_| Ok(()), &check)
+                .expect_err("cancelled")
+        };
+        assert!(
+            matches!(refused, Refusal::Cancelled { .. }),
+            "{pass}: {refused:?}"
+        );
+        assert_eq!(most.get(), 10, "{pass}: cancelled at its deepest point");
+        assert_eq!(held(), 0, "{pass}: a descriptor stayed open");
+    }
 }
 
 // The receipt.
@@ -600,11 +868,11 @@ fn the_profile_raises_the_limits_both_sides_use() {
     }
     let low = Limits::from_profile(&profile(r#"{"ci_env_max_entries": 2}"#)).expect("low");
     assert!(matches!(
-        open(tree.path(), &low, None),
+        open(tree.path(), &low, None, NEVER),
         Err(Refusal::Budget(Budget::Entries))
     ));
     let high = Limits::from_profile(&profile(r#"{"ci_env_max_entries": 3}"#)).expect("high");
-    assert!(open(tree.path(), &high, None).is_ok());
+    assert!(open(tree.path(), &high, None, NEVER).is_ok());
 }
 
 // Review 1's findings (V1 at c5a60e0a0).
@@ -627,9 +895,9 @@ fn the_callers_own_git_takes_no_entry_from_the_budget() {
     let git = tree.path().join(".git");
     std::fs::create_dir(&git).expect("git");
     let own = FileId::of(&rustix::fs::stat(&git).expect("stat"));
-    let digested = open(tree.path(), &exact, Some(own))
+    let digested = open(tree.path(), &exact, Some(own), NEVER)
         .expect("the own .git is left out before counting")
-        .digest_each(&mut |_| Ok(()))
+        .digest_each(&mut |_| Ok(()), NEVER)
         .expect("digest");
     assert_eq!(digested, plain);
 }

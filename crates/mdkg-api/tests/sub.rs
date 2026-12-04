@@ -29,13 +29,7 @@ impl Fixture {
         ));
         std::fs::create_dir_all(dir.join(".mdkg")).unwrap();
         std::fs::write(dir.join(".mdkg/config.json"), "{}\n").unwrap();
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&dir)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "git init");
+        test_git::init(&dir, "main");
         let fx = Self(std::fs::canonicalize(dir).unwrap());
         std::fs::create_dir_all(fx.store().parent().unwrap()).unwrap();
         drop(mdkg_coord_sqlite::Store::open(&fx.store(), 1000).unwrap());
@@ -868,3 +862,6 @@ fn a_stream_refusal_carries_its_data_as_json() {
         Some(serde_json::json!({"earliest": "turn:3"}))
     );
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

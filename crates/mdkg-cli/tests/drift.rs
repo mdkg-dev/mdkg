@@ -47,6 +47,7 @@ fn guard_toml_enables_every_check() {
 #[test]
 fn interim_guard_rejects_unlisted_expired_and_stale_markers() {
     let dir = guarded();
+    let _cleanup = FixtureCleanup(&dir);
     let source = dir.join("crates/x/src/a.rs");
     let list = dir.join("guard/interim.toml");
     fs::write(
@@ -94,6 +95,7 @@ fn interim_guard_rejects_unlisted_expired_and_stale_markers() {
 #[test]
 fn guard_rejects_a_template_body_as_a_row_owner() {
     let dir = guarded();
+    let _cleanup = FixtureCleanup(&dir);
     let successor = "task-01a2119e-ad38-7183-8317-495d8012c8be";
     let template = include_str!("../../mdkg-graph/bundled/default/task.md");
     let body = template.splitn(3, "---").nth(2).unwrap();
@@ -127,6 +129,7 @@ fn guard_rejects_a_template_body_as_a_row_owner() {
 #[test]
 fn clippy_expect_guard_pairs_each_attribute_with_one_row() {
     let dir = guarded();
+    let _cleanup = FixtureCleanup(&dir);
     let source = dir.join("crates/x/src/a.rs");
     let list = dir.join("guard/clippy-expect.toml");
     fs::write(
@@ -873,11 +876,6 @@ const OTHER_PROGRAMS: &[(&str, &str, &str)] = &[
         "connect",
         "git",
     ),
-    (
-        "crates/mdkg-cli/src/serve_cli/git_serve.rs",
-        "kill_group",
-        "kill",
-    ),
 ];
 
 /// What's wrong with the process starts `found` in MCP and `serve`: a
@@ -1095,11 +1093,21 @@ fn the_kernel_guards_fail_on_planted_violations() {
     ));
 }
 
+struct FixtureCleanup<'a>(&'a common::temp::Root);
+
+impl Drop for FixtureCleanup<'_> {
+    fn drop(&mut self) {
+        self.0.cleanup();
+    }
+}
+
 /// A repository with guard.toml, the four baselines, and one product file:
 /// one allowed spawn site, an empty timer list and op-module list, and
 /// one git-spawn budget.
-fn guarded() -> PathBuf {
+fn guarded() -> common::temp::Root {
     let dir = common::temp::dir("mdkg-guard");
+    // Anchor guard's repository discovery even when TMPDIR is in a checkout.
+    common::test_git::init(&dir, "baseline");
     fs::create_dir_all(dir.join("guard")).expect("baselines");
     fs::create_dir_all(dir.join("crates/x/src")).expect("sources");
     fs::write(
@@ -1134,6 +1142,7 @@ fn guarded() -> PathBuf {
 #[test]
 fn a_planted_process_crawl_fails_mdkg_guard() {
     let dir = guarded();
+    let _cleanup = FixtureCleanup(&dir);
     fs::write(
         dir.join("guard.toml"),
         "baselines = \"guard\"\nchecks = [\"process-table\"]\n",
@@ -1259,6 +1268,7 @@ fn a_planted_tokio_timeout_fails_mdkg_guard_until_its_row() {
 #[test]
 fn a_raw_spawn_outside_the_spawner_fails_mdkg_guard() {
     let dir = guarded();
+    let _cleanup = FixtureCleanup(&dir);
     let config = "baselines = \"guard\"\nchecks = [\"one-spawner\"]\n";
     fs::write(dir.join("guard.toml"), config).expect("guard.toml");
     fs::write(dir.join("guard/one-spawner.toml"), "# empty\n").expect("list");
@@ -1696,7 +1706,7 @@ fn guard_rejects_expired_entries_even_without_measurements() {
 /// `guarded()` with the `not-moved` check enabled, its list (at
 /// [`guard::NOT_MOVED`]) holding `rows`, and one CLI module holding op
 /// logic, listed in cli-op-modules.txt with `module`'s lifetime.
-fn listed_rows(rows: &str, module: &str) -> PathBuf {
+fn listed_rows(rows: &str, module: &str) -> common::temp::Root {
     let dir = guarded();
     fs::write(
         dir.join("guard.toml"),
@@ -1986,9 +1996,437 @@ fn baseline_git(dir: &Path, args: &[&str]) {
 }
 
 fn init_baseline(dir: &Path) {
-    baseline_git(dir, &["init", "-b", "baseline"]);
+    common::test_git::init(dir, "baseline");
     baseline_git(dir, &["add", "."]);
     baseline_git(dir, &["commit", "-m", "Baseline"]);
+}
+
+const SCRIPT_CONFIG: &str = "baselines = \"guard\"\nchecks = [\"script-files\"]\n";
+const SCRIPT_BASELINE: &str = "guard/script-files.toml";
+
+fn script_repo(rows: &str) -> common::temp::Root {
+    let dir = common::temp::dir("mdkg-guard-scripts");
+    fs::create_dir(dir.join("guard")).expect("create fixture directory");
+    fs::write(dir.join("guard.toml"), SCRIPT_CONFIG).expect("write fixture file");
+    fs::write(dir.join(SCRIPT_BASELINE), rows).expect("write fixture file");
+    dir
+}
+
+fn script_row(path: &str) -> String {
+    format!(
+        "[[script]]\npath = \"{path}\"\nowner = \"task-01a1e576-4087-7187-aac0-ca880d61fc79\"\nexpires = 2099-01-01\n"
+    )
+}
+
+#[test]
+fn script_files_classifies_only_indexed_regular_files_and_reports_folder_totals() {
+    let dir = script_repo("");
+    fs::create_dir(dir.join("tools")).expect("create fixture directory");
+    fs::write(dir.join("tools/job.sh"), "no shebang needed\n").expect("write fixture file");
+    fs::write(dir.join("runner"), "#!/usr/bin/env sh\n").expect("write fixture file");
+    fs::write(dir.join("ordinary"), "#").expect("write fixture file");
+    fs::write(dir.join("other.txt"), "#!/usr/bin/env sh\n").expect("write fixture file");
+    init_baseline(&dir);
+    fs::write(dir.join("untracked.py"), "#!/usr/bin/env python3\n").expect("write fixture file");
+    std::os::unix::fs::symlink("runner", dir.join("link.sh")).expect("create fixture symlink");
+    std::os::unix::fs::symlink("runner", dir.join("link")).expect("create fixture symlink");
+    baseline_git(&dir, &["add", "link", "link.sh"]);
+
+    let (code, report) = guard_cmd(&dir, &[]);
+    assert_eq!(code, 2, "{report}");
+    let ds = report["diagnostics"].as_array().expect("diagnostics array");
+    assert_eq!(ds.len(), 2, "{report}");
+    for (d, path) in ds.iter().zip(["runner", "tools/job.sh"]) {
+        assert_eq!(d["code"], "guard.violation", "{report}");
+        assert_eq!(d["path"], path, "{report}");
+    }
+    assert_eq!(
+        report["data"]["checks"][0]["counts"],
+        serde_json::json!({".": 1, "tools": 1})
+    );
+    fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn script_files_classifies_the_indexed_shebang_in_loose_and_packed_blobs() {
+    let dir = script_repo("");
+    let staged = dir.join("staged-runner");
+    let working = dir.join("working-runner");
+    fs::write(&staged, "plain text\n").expect("write tracked file");
+    fs::write(&working, "plain text\n").expect("write tracked file");
+    init_baseline(&dir);
+    fs::write(&staged, "#!/bin/sh\n").expect("write script");
+    baseline_git(&dir, &["add", "staged-runner"]);
+    fs::write(&staged, "plain text\n").expect("hide the shebang in the worktree");
+    fs::write(&working, "#!/bin/sh\n").expect("add an unstaged shebang");
+    fs::write(dir.join("intent-to-add"), "#!/bin/sh\n").expect("write unstaged new script");
+    baseline_git(&dir, &["add", "-N", "intent-to-add"]);
+
+    let check = || {
+        let (code, report) = guard_cmd(&dir, &[]);
+        assert_eq!(code, 2, "{report}");
+        let diagnostics = report["diagnostics"].as_array().expect("diagnostics");
+        assert_eq!(diagnostics.len(), 1, "{report}");
+        assert_eq!(diagnostics[0]["code"], "guard.violation", "{report}");
+        assert_eq!(diagnostics[0]["path"], "staged-runner", "{report}");
+        assert_eq!(report["data"]["checks"][0]["counts"]["."], 1);
+    };
+    check();
+    baseline_git(&dir, &["commit", "-m", "Store the script blob in history"]);
+    baseline_git(&dir, &["gc", "--prune=now"]);
+    fs::remove_file(&staged).expect("remove the working copy");
+    check();
+    fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn script_files_library_guard_reads_linked_worktree_index_in_process() {
+    let dir = script_repo("");
+    init_baseline(&dir);
+    baseline_git(&dir, &["worktree", "add", "-b", "candidate", "linked"]);
+    let linked = dir.join("linked");
+    fs::write(linked.join("staged.sh"), "").expect("write staged script");
+    baseline_git(&linked, &["add", "staged.sh"]);
+
+    let report = mdkg_git::children::without_spawn(|| {
+        guard::check_repository(&linked, &guard::GuardRequest::default())
+    })
+    .expect("the guard starts no Git process");
+    let data = report.data.expect("script guard data");
+    assert_eq!(data.violations, 1, "{:?}", report.diagnostics);
+    assert_eq!(
+        data.checks[0].violations[0].path.as_deref(),
+        Some("staged.sh")
+    );
+    fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn script_files_refuses_equal_count_substitution_and_removed_or_stale_rows() {
+    let dir = script_repo(&script_row("old.sh"));
+    fs::write(dir.join("old.sh"), "").expect("write fixture file");
+    init_baseline(&dir);
+    assert_eq!(guard_cmd(&dir, &[]).0, 0);
+
+    fs::write(dir.join(SCRIPT_BASELINE), "").expect("write fixture file");
+    let (code, report) = guard_cmd(&dir, &[]);
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(report["diagnostics"][0]["path"], "old.sh", "{report}");
+
+    fs::write(dir.join(SCRIPT_BASELINE), script_row("old.sh")).expect("write fixture file");
+    baseline_git(&dir, &["rm", "--cached", "old.sh"]);
+    fs::write(dir.join("new.sh"), "").expect("write fixture file");
+    baseline_git(&dir, &["add", "new.sh"]);
+    let (code, report) = guard_cmd(&dir, &[]);
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(report["data"]["violations"], 2, "{report}");
+    let ds = report["diagnostics"].as_array().expect("diagnostics array");
+    assert_eq!(ds[0]["path"], "new.sh", "{report}");
+    assert!(
+        ds[1]["message"]
+            .as_str()
+            .expect("diagnostic message")
+            .contains("stale baseline row: old.sh"),
+        "{report}"
+    );
+    assert_eq!(report["data"]["checks"][0]["counts"]["."], 1);
+    fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn script_files_growth_requires_its_own_decision_and_shrinking_is_free() {
+    let dir = script_repo(&script_row("old.sh"));
+    fs::write(dir.join("old.sh"), "").expect("write fixture file");
+    init_baseline(&dir);
+    baseline_git(&dir, &["checkout", "-b", "candidate"]);
+    baseline_git(&dir, &["rm", "old.sh"]);
+    fs::write(dir.join(SCRIPT_BASELINE), "").expect("write fixture file");
+    assert_eq!(guard_cmd(&dir, &["--base", "baseline"]).0, 0);
+
+    fs::write(dir.join("new.sh"), "").expect("write fixture file");
+    fs::write(dir.join(SCRIPT_BASELINE), script_row("new.sh")).expect("write fixture file");
+    baseline_git(&dir, &["add", "."]);
+    baseline_git(
+        &dir,
+        &[
+            "commit",
+            "-m",
+            "Replace a script",
+            "-m",
+            "DECISION: [count] unrelated growth",
+        ],
+    );
+    assert_eq!(guard_cmd(&dir, &[]).0, 0);
+    for legacy in [None, Some("DECISION: unrelated legacy approval")] {
+        if let Some(message) = legacy {
+            baseline_git(&dir, &["commit", "--allow-empty", "-m", message]);
+        }
+        let (code, report) = guard_cmd(&dir, &["--base", "baseline"]);
+        assert_eq!(code, 2, "{report}");
+        let error = &report["diagnostics"][0];
+        assert_eq!(error["code"], "guard.violation", "{report}");
+        let message = error["message"].as_str().expect("diagnostic message");
+        assert!(
+            message.contains("new.sh") && message.contains("DECISION: [script-files]"),
+            "{report}"
+        );
+    }
+    baseline_git(
+        &dir,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "DECISION: script-files allow new.sh",
+        ],
+    );
+    let (code, report) = guard_cmd(&dir, &["--base", "baseline"]);
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(
+        report["data"]["base"]["approved"],
+        serde_json::json!(["owner", "split", "count", "expiry", "script-files"])
+    );
+    fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn script_files_initial_inventory_requires_decision() {
+    let dir = script_repo("");
+    fs::remove_file(dir.join("guard.toml")).expect("no previous guard configuration");
+    fs::remove_file(dir.join(SCRIPT_BASELINE)).expect("remove script baseline");
+    fs::write(dir.join("legacy.sh"), "").expect("write fixture file");
+    init_baseline(&dir);
+    baseline_git(&dir, &["checkout", "-b", "candidate"]);
+    fs::write(dir.join("guard.toml"), SCRIPT_CONFIG).expect("write fixture file");
+    fs::write(dir.join(SCRIPT_BASELINE), script_row("legacy.sh")).expect("write fixture file");
+    let (code, report) = guard_cmd(&dir, &["--base", "baseline"]);
+    assert_eq!(code, 2, "{report}");
+    let message = report["diagnostics"][0]["message"]
+        .as_str()
+        .expect("diagnostic message");
+    assert!(
+        message.contains("legacy.sh") && message.contains("DECISION: [script-files]"),
+        "{report}"
+    );
+    baseline_git(
+        &dir,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "DECISION: [script-files] initial inventory",
+        ],
+    );
+    assert_eq!(guard_cmd(&dir, &["--base", "baseline"]).0, 0);
+    fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn script_files_removal_requires_its_own_decision() {
+    let dir = script_repo("");
+    init_baseline(&dir);
+    baseline_git(&dir, &["checkout", "-b", "candidate"]);
+    fs::write(
+        dir.join("guard.toml"),
+        "baselines = \"guard\"\nchecks = []\n",
+    )
+    .expect("disable script-files");
+    baseline_git(&dir, &["rm", SCRIPT_BASELINE]);
+    fs::write(dir.join("new.sh"), "").expect("add shell script");
+    fs::write(dir.join("more.py"), "").expect("add Python script");
+    baseline_git(&dir, &["add", "."]);
+    baseline_git(
+        &dir,
+        &[
+            "commit",
+            "-m",
+            "Remove the script guard and add scripts",
+            "-m",
+            "DECISION: raise an unrelated spawn budget",
+        ],
+    );
+
+    let base = ["--base", "baseline"];
+    let requires_script_decision = |change: &str| {
+        let (code, report) = guard_cmd(&dir, &base);
+        assert_eq!(code, 1, "{report}");
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "guard.config_invalid", "{report}");
+        let message = diagnostic["message"].as_str().expect("diagnostic message");
+        assert!(
+            message.contains(change) && message.contains("DECISION: [script-files]"),
+            "{report}"
+        );
+    };
+    requires_script_decision("disabled script-files");
+    fs::write(dir.join("guard.toml"), SCRIPT_CONFIG).expect("restore the check only");
+    requires_script_decision("removed guard/script-files.toml");
+    baseline_git(&dir, &["restore", "guard.toml"]);
+    baseline_git(
+        &dir,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "DECISION: [script-files] retire the script guard",
+        ],
+    );
+    let (code, report) = guard_cmd(&dir, &base);
+    assert_eq!(code, 0, "{report}");
+    fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn script_files_without_a_repository_does_not_require_an_index() {
+    let dir = common::temp::dir("guard-without-repository");
+    fs::write(
+        dir.join("guard.toml"),
+        "baselines = \"guard\"\nchecks = []\n",
+    )
+    .expect("configure the guard without script-files");
+    let report = guard::check_repository(&dir, &guard::GuardRequest::default());
+    assert!(report.failure.is_none(), "{report:?}");
+
+    fs::create_dir(dir.join(".git")).expect("mark the top without creating a repository");
+    let sub = dir.join("sub");
+    fs::create_dir(&sub).expect("create a nested folder");
+    let (code, report) = guard_cmd(&sub, &[]);
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(report["data"]["violations"], 0, "{report}");
+
+    init_baseline(&dir);
+    fs::write(dir.join(".git/index"), "invalid index").expect("corrupt a real index");
+    let (code, report) = guard_cmd(&sub, &[]);
+    assert_eq!(code, 4, "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["code"], "io.read_failed",
+        "{report}"
+    );
+    fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn script_files_refuses_a_disabled_check_and_missing_baseline() {
+    let dir = script_repo("");
+    init_baseline(&dir);
+    fs::write(
+        dir.join("guard.toml"),
+        "baselines = \"guard\"\nchecks = []\n",
+    )
+    .expect("write guard config");
+    let (code, report) = guard_cmd(&dir, &[]);
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["code"], "guard.violation",
+        "{report}"
+    );
+    assert_eq!(report["diagnostics"][0]["path"], "guard.toml", "{report}");
+
+    fs::write(dir.join("guard.toml"), SCRIPT_CONFIG).expect("write fixture file");
+    fs::remove_file(dir.join(SCRIPT_BASELINE)).expect("remove script baseline");
+    let (code, report) = guard_cmd(&dir, &[]);
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["code"], "guard.config_invalid",
+        "{report}"
+    );
+    fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn script_files_refuses_to_hide_an_indexed_baseline_by_switching_folders() {
+    let dir = script_repo("");
+    fs::rename(dir.join("guard"), dir.join("policy")).expect("move fixture baseline");
+    fs::write(
+        dir.join("guard.toml"),
+        SCRIPT_CONFIG.replace("guard", "policy"),
+    )
+    .expect("select fixture baseline");
+    init_baseline(&dir);
+    fs::write(dir.join("added.sh"), "").expect("add script");
+    baseline_git(&dir, &["add", "added.sh"]);
+    fs::remove_file(dir.join("policy/script-files.toml")).expect("leave old baseline staged");
+    fs::create_dir(dir.join("other")).expect("create alternate baseline folder");
+
+    for enabled in [false, true] {
+        let checks = if enabled {
+            fs::write(dir.join("other/script-files.toml"), script_row("added.sh"))
+                .expect("write alternate baseline");
+            "[\"script-files\"]"
+        } else {
+            "[]"
+        };
+        fs::write(
+            dir.join("guard.toml"),
+            format!("baselines = \"other\"\nchecks = {checks}\n"),
+        )
+        .expect("switch configured baseline");
+        let (code, report) = guard_cmd(&dir, &[]);
+        assert_eq!(code, 2, "{report}");
+        assert_eq!(
+            report["diagnostics"][0]["code"], "guard.violation",
+            "{report}"
+        );
+        let message = report["diagnostics"][0]["message"]
+            .as_str()
+            .expect("diagnostic message");
+        assert!(message.contains("policy/script-files.toml"), "{report}");
+    }
+    baseline_git(&dir, &["rm", "--cached", "policy/script-files.toml"]);
+    fs::rename(
+        dir.join("other/script-files.toml"),
+        dir.join("script-files.toml"),
+    )
+    .expect("move the baseline to the repository root");
+    fs::write(dir.join("guard.toml"), SCRIPT_CONFIG.replace("guard", "."))
+        .expect("select the moved baseline");
+    baseline_git(&dir, &["add", "script-files.toml", "guard.toml"]);
+    let (code, report) = guard_cmd(&dir, &[]);
+    assert_eq!(code, 0, "{report}");
+    fs::remove_dir_all(dir).expect("remove fixture");
+}
+
+#[test]
+fn script_files_baseline_requires_sorted_unique_paths_and_lifetimes() {
+    let dir = script_repo("");
+    fs::write(dir.join("one.sh"), "").expect("write fixture file");
+    init_baseline(&dir);
+    for rows in [
+        script_row("two.sh") + &script_row("one.sh"),
+        script_row("one.sh") + &script_row("one.sh"),
+        script_row("../one.sh"),
+        "[[script]]\npath = \"one.sh\"\n".to_owned(),
+        "[[script]]\npath = \"one.sh\"\nreason = \" \"\n".to_owned(),
+    ] {
+        fs::write(dir.join(SCRIPT_BASELINE), rows).expect("write fixture file");
+        let (code, report) = guard_cmd(&dir, &[]);
+        assert_eq!(code, 1, "{report}");
+        assert_eq!(
+            report["diagnostics"][0]["code"], "guard.config_invalid",
+            "{report}"
+        );
+    }
+    fs::write(
+        dir.join(SCRIPT_BASELINE),
+        script_row("one.sh").replace("2099-01-01", "2000-01-01"),
+    )
+    .expect("write script baseline");
+    let (code, report) = guard_cmd(&dir, &[]);
+    assert_eq!(code, 2, "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .expect("diagnostic message")
+            .contains("expired")
+    );
+
+    fs::write(
+        dir.join(SCRIPT_BASELINE),
+        "[[script]]\npath = \"one.sh\"\nreason = \"A parser fixture\"\n",
+    )
+    .expect("write script baseline");
+    assert_eq!(guard_cmd(&dir, &[]).0, 0);
+    fs::remove_dir_all(dir).expect("remove fixture");
 }
 
 #[test]
@@ -3124,7 +3562,7 @@ fn guard_base_ref_compares_every_list_and_requires_a_decision_since_the_base() {
     fs::write(&config, &base_config).expect("enable layers");
     const OLD_LAYERS: &str = "[rank]\nformat = 0\nfront = 1\n[allow]\nfront = [\"format\"]\n";
     fs::write(&layers, OLD_LAYERS).expect("pre-G0B layer format");
-    baseline_git(&dir, &["init", "-b", "baseline"]);
+    common::test_git::init(&dir, "baseline");
     baseline_git(&dir, &["add", "."]);
     baseline_git(&dir, &["commit", "-m", "Baseline"]);
 
@@ -3712,8 +4150,9 @@ fn write_layer_member(dir: &Path, name: &str, dependencies: &str) {
     .expect("member manifest");
 }
 
-fn layer_workspace() -> PathBuf {
+fn layer_workspace() -> common::temp::Root {
     let dir = common::temp::dir("mdkg-guard-layers");
+    common::test_git::init(&dir, "baseline");
     fs::create_dir_all(dir.join("guard")).expect("policy directory");
     fs::write(
         dir.join("guard.toml"),
@@ -3796,6 +4235,7 @@ fn a_planted_layer_violation_fails_mdkg_guard() {
 #[test]
 fn a_layer_exception_requires_an_owner_a_date_and_a_live_edge() {
     let dir = layer_workspace();
+    let dev_exception = LAYER_EXCEPTION.replace("[[exception]]", "[[exception]]\nkind = \"dev\"");
     let policy = dir.join("guard/layers.toml");
     write_layer_member(
         &dir,
@@ -3803,11 +4243,21 @@ fn a_layer_exception_requires_an_owner_a_date_and_a_live_edge() {
         "[dev-dependencies]\nui = { package = \"front\", path = \"../front\" }",
     );
     assert_eq!(guard_with_metadata(&dir).0, 2);
-    fs::write(&policy, format!("{LAYER_POLICY}{LAYER_EXCEPTION}")).expect("layer policy");
+    fs::write(&policy, format!("{LAYER_POLICY}{dev_exception}")).expect("layer policy");
     assert_eq!(guard_with_metadata(&dir).0, 0);
 
+    // A live exception for the dev edge cannot authorize promotion.
+    write_layer_member(
+        &dir,
+        "format",
+        "[dependencies]\nui = { package = \"front\", path = \"../front\" }",
+    );
+    let (code, report) = guard_with_metadata(&dir);
+    assert_eq!(code, 2, "{report}");
+    assert!(report.to_string().contains("goes upward"), "{report}");
+
     for missing in ["owner", "expires"] {
-        let text = LAYER_EXCEPTION
+        let text = dev_exception
             .lines()
             .filter(|line| !line.starts_with(missing))
             .collect::<Vec<_>>()
@@ -3824,7 +4274,7 @@ fn a_layer_exception_requires_an_owner_a_date_and_a_live_edge() {
         );
     }
 
-    fs::write(&policy, format!("{LAYER_POLICY}{LAYER_EXCEPTION}")).expect("layer policy");
+    fs::write(&policy, format!("{LAYER_POLICY}{dev_exception}")).expect("layer policy");
     write_layer_member(&dir, "format", "");
     let (code, report) = guard_with_metadata(&dir);
     assert_eq!(code, 2, "{report}");
@@ -4211,7 +4661,7 @@ fn a_planted_violation_fails_the_check_and_mdkg_guard() {
     assert_eq!(v["diagnostics"][0]["code"], "guard.config_missing", "{v}");
     let message = v["diagnostics"][0]["message"].as_str().expect("a message");
     assert!(message.contains("guard.toml"), "{v}");
-    fs::remove_dir_all(&dir).ok();
+    dir.cleanup();
 }
 
 /// The timer rule through the guard and `mdkg guard`: a new timer site
@@ -4221,6 +4671,7 @@ fn a_planted_violation_fails_the_check_and_mdkg_guard() {
 #[test]
 fn the_timer_rule_holds_one_reconcile_pass_per_service_and_skips_test_paths() {
     let dir = guarded();
+    let _cleanup = FixtureCleanup(&dir);
     let timers = |dir: &Path| guard::check(dir, Check::TimerAllowlist, None).expect("a check");
     let list = |dir: &Path, text: &str| {
         fs::write(dir.join("guard/timer-allowlist.toml"), text).expect("timer list")
@@ -4400,7 +4851,7 @@ fn oversized(file: &str, lines: usize) -> String {
 }
 
 /// A guarded repository with only the file-size check, at `limit`.
-fn sized(limit: usize, rows: &str) -> PathBuf {
+fn sized(limit: usize, rows: &str) -> common::temp::Root {
     let dir = guarded();
     fs::write(
         dir.join("guard.toml"),

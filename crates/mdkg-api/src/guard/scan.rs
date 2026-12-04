@@ -35,6 +35,7 @@ use mdkg_format::glob::Glob;
 use super::{CargoMetadata, repository_file, repository_path};
 
 mod exec;
+mod roots;
 
 /// What one ratchet looks for.
 #[derive(Debug)]
@@ -43,8 +44,8 @@ pub struct Kind {
     /// side), anywhere in code.
     pub paths: &'static [&'static str],
     /// Items a `use` can bring in under a name of their own: the module
-    /// word its path must contain, the item, and what follows the name at
-    /// a site (`::new` for a type's constructor, nothing for a function).
+    /// (a word or a two-segment path), the item, and what follows the
+    /// name at a site (`::new` for a constructor, nothing for a function).
     pub imports: &'static [(&'static str, &'static str, &'static str)],
     /// Methods whose definition is itself a site, counted under its own
     /// name, unless its body is just `None`: a subscription source's
@@ -58,9 +59,8 @@ pub struct Kind {
     /// A string literal that is itself a site, by its contents (a program
     /// to run, a path to read). None for a kind found in code alone.
     pub literal: Option<fn(&str) -> bool>,
-    /// Whether an exec is a site: a call of [`EXEC_CALLS`], or std's
-    /// `CommandExt::exec` in a file with the trait in scope ([`exec`]).
-    /// Each replaces this process with another program.
+    /// Whether POSIX spawn and exec calls are sites. Exec includes
+    /// [`EXEC_CALLS`] and std's `CommandExt::exec` ([`exec`]).
     pub exec: bool,
 }
 
@@ -77,9 +77,24 @@ pub const EXEC_CALLS: &[&str] = &[
     "exect", "fexecve", "execveat",
 ];
 
-/// A process start: std's and tokio's `Command::new`, an exec
-/// ([`Kind::exec`]), and a call through a shared runner that starts
-/// one: the git runner's constructors (under
+// Module rows also generate the canonical qualified paths when no
+// import renames the module, so both spawn classes use this table alone.
+const POSIX_SPAWN_IMPORTS: &[(&str, &str, &str)] = &[
+    ("libc", "posix_spawn", ""),
+    ("libc", "posix_spawnp", ""),
+    ("libc", "libc", "::posix_spawn"),
+    ("libc", "libc", "::posix_spawnp"),
+    ("nix", "nix", "::spawn::posix_spawn"),
+    ("nix", "nix", "::spawn::posix_spawnp"),
+    ("nix::spawn", "posix_spawn", ""),
+    ("nix::spawn", "posix_spawnp", ""),
+    ("nix::spawn", "nix::spawn", "::posix_spawn"),
+    ("nix::spawn", "nix::spawn", "::posix_spawnp"),
+];
+
+/// A process start: std's and tokio's `Command::new`, libc's and nix's
+/// `posix_spawn` and `posix_spawnp`, an exec ([`Kind::exec`]), and a call
+/// through a shared runner that starts one: the git runner's constructors (under
 /// the module name `git` or `mdkg_git`, or a `use` rename of it), the
 /// launcher git's `git_plain` and the mail client's `call_bounded`. A runner's own
 /// helpers that call it count inside the runner's crate only where they
@@ -129,9 +144,9 @@ pub const SPAWN: Kind = Kind {
     exec: true,
 };
 
-/// A raw process start: std's and tokio's `Command::new`, or a `use`
-/// rename of it, or an exec ([`Kind::exec`]), and not a call through a
-/// shared runner. The one-spawner rule allows these only in the spawner
+/// A raw process start: std's and tokio's `Command::new`, libc's and nix's
+/// `posix_spawn` and `posix_spawnp` (including `use` renames), or an exec
+/// ([`Kind::exec`]). The one-spawner rule allows these only in the spawner
 /// files guard.toml names.
 pub const RAW_SPAWN: Kind = Kind {
     paths: &["Command::new"],
@@ -270,6 +285,11 @@ pub fn process_literal(text: &str) -> bool {
 
 fn ident(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// Keep the UTF-8 bytes of a path identifier together in masked Rust source.
+pub(super) fn path_ident(c: u8) -> bool {
+    ident(c) || !c.is_ascii()
 }
 
 /// `text` with every comment and string or char literal's contents
@@ -443,7 +463,7 @@ pub fn strip_tests(masked: &[u8]) -> (Vec<u8>, Vec<String>) {
 }
 
 fn strip_tests_with(masked: &[u8], mut test: impl FnMut(Range<usize>)) -> (Vec<u8>, Vec<String>) {
-    let attr = b"#[cfg(";
+    let attr = b"#[";
     let mut out = masked.to_vec();
     let mut mods = Vec::new();
     let mut from = 0;
@@ -452,21 +472,21 @@ fn strip_tests_with(masked: &[u8], mut test: impl FnMut(Range<usize>)) -> (Vec<u
         .position(|w| w == attr)
         .map(|p| from + p)
     {
-        let mut i = matching(masked, p + 1, b'[', b']');
-        if !test_only(&masked[p + 2..i.saturating_sub(1)]) {
+        let mut attribute = p;
+        let mut only_tests = false;
+        let i = loop {
+            let end = matching(masked, attribute + 1, b'[', b']');
+            only_tests |=
+                test_only(&masked[attribute + 2..end.saturating_sub(1).max(attribute + 2)]);
+            let next = space(masked, end);
+            if !masked[next..].starts_with(attr) {
+                break next;
+            }
+            attribute = next;
+        };
+        if !only_tests {
             from = i;
             continue;
-        }
-        // Further attributes on the same item.
-        loop {
-            while i < masked.len() && masked[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if masked[i..].starts_with(b"#[") {
-                i = matching(masked, i + 1, b'[', b']');
-            } else {
-                break;
-            }
         }
         let end = item_end(masked, i);
         test(p..end);
@@ -531,34 +551,10 @@ fn word_before(s: &[u8], end: usize) -> &[u8] {
 /// names `Instant` goes by in the file ([`deadlines`]). For a kind that
 /// finds execs, what its `use` items bring in for them ([`exec::imports`]).
 fn strip_uses(text: &[u8], kind: &Kind) -> Stripped {
-    let mut out = text.to_vec();
-    let mut uses: Vec<Use> = Vec::new();
-    let mut i = 0;
-    while let Some(p) = text[i..]
-        .windows(3)
-        .position(|w| w == b"use")
-        .map(|p| i + p)
-    {
-        let bounded =
-            (p == 0 || !ident(text[p - 1])) && text.get(p + 3).is_some_and(|c| !ident(*c));
-        if !bounded {
-            i = p + 3;
-            continue;
-        }
-        let end = text[p..]
-            .iter()
-            .position(|&c| c == b';')
-            .map_or(text.len(), |q| p + q + 1);
-        uses.extend(use_tree(&text[p + 3..end]));
-        for c in out.iter_mut().take(end).skip(p) {
-            if *c != b'\n' {
-                *c = b' ';
-            }
-        }
-        i = end;
-    }
+    let (out, uses) = code_and_imports(text);
     let mut names = Vec::new();
-    for (module, leaf, suffix) in kind.imports {
+    let posix_spawn = if kind.exec { POSIX_SPAWN_IMPORTS } else { &[] };
+    for (module, leaf, suffix) in kind.imports.iter().chain(posix_spawn) {
         let (modules, leaves) = bound(&uses, module, leaf);
         if leaf == module {
             // A module imported as itself (`git` for `git::command`)
@@ -586,6 +582,82 @@ fn strip_uses(text: &[u8], kind: &Kind) -> Stripped {
     }
 }
 
+/// Mask imports without moving offsets. An `extern crate` item binds its
+/// crate name or alias just like a single-path `use`.
+pub(super) fn code_and_imports(text: &[u8]) -> (Vec<u8>, Vec<Use>) {
+    let mut out = text.to_vec();
+    let mut uses = Vec::new();
+    let mut scopes = Vec::new();
+    let mut line = 1;
+    let mut i = 0;
+    while i < text.len() {
+        if !path_ident(text[i]) {
+            match text[i] {
+                b'{' => scopes.push(i),
+                b'}' => {
+                    scopes.pop();
+                }
+                b'\n' => line += 1,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < text.len() && path_ident(text[i]) {
+            i += 1;
+        }
+        if text[..start].ends_with(b"r#") {
+            continue;
+        }
+        let body = match &text[start..i] {
+            b"use" => i,
+            b"extern" => {
+                let at = space(text, i);
+                let Some(rest) = text[at..].strip_prefix(b"crate") else {
+                    continue;
+                };
+                if rest.first().is_some_and(|&c| path_ident(c)) {
+                    continue;
+                }
+                at + b"crate".len()
+            }
+            _ => continue,
+        };
+        let end = text[body..]
+            .iter()
+            .position(|&c| c == b';')
+            .map_or(text.len(), |offset| body + offset + 1);
+        uses.extend(use_tree(
+            &text[body..end],
+            line,
+            has_pub_visibility(text, start),
+            scopes.last().copied(),
+        ));
+        for c in &mut out[start..end] {
+            if *c == b'\n' {
+                line += 1;
+            } else {
+                *c = b' ';
+            }
+        }
+        i = end;
+    }
+    (out, uses)
+}
+
+/// Visibility immediately preceding the import keyword, including `pub(in path)`.
+fn has_pub_visibility(text: &[u8], start: usize) -> bool {
+    let mut end = space_back(text, start);
+    if text[..end].ends_with(b")") {
+        let Some(open) = text[..end].iter().rposition(|&c| c == b'(') else {
+            return false;
+        };
+        end = space_back(text, open);
+    }
+    word_before(text, end) == b"pub"
+}
+
 /// One file's code with its `use` items blanked, and what they bring in
 /// ([`strip_uses`]).
 struct Stripped {
@@ -605,22 +677,29 @@ struct Stripped {
 /// `self` dropped, `a::{self}` read as `a`), and the name it binds, or
 /// none for a glob (`a::*`).
 #[derive(Debug)]
-struct Use {
-    path: Vec<String>,
-    name: Option<String>,
+pub(super) struct Use {
+    pub(super) path: Vec<String>,
+    pub(super) name: Option<String>,
+    pub(super) line: usize,
+    pub(super) reexport: bool,
+    /// Offset of the enclosing brace, shared by imports in the same scope.
+    pub(super) scope: Option<usize>,
 }
 
 /// The names one `use` item (`item`, the text from after `use` to its
 /// `;`) brings in, by walking its tree: `a::b`, `a::b as c`, `a::{..}`
 /// with groups at any depth, `self`, `*`, and a leading `::`.
-fn use_tree(item: &[u8]) -> Vec<Use> {
+fn use_tree(item: &[u8], line: usize, reexport: bool, scope: Option<usize>) -> Vec<Use> {
     let mut toks: Vec<String> = Vec::new();
     let mut k = 0;
     while k < item.len() {
         let c = item[k];
-        if ident(c) {
+        if path_ident(c) {
             let a = k;
-            while k < item.len() && ident(item[k]) {
+            if item[k..].starts_with(b"r#") {
+                k += 2;
+            }
+            while k < item.len() && path_ident(item[k]) {
                 k += 1;
             }
             toks.push(String::from_utf8_lossy(&item[a..k]).into_owned());
@@ -638,12 +717,38 @@ fn use_tree(item: &[u8]) -> Vec<Use> {
     }
     let mut out = Vec::new();
     let mut at = 0;
-    walk_tree(&toks, &mut at, Vec::new(), &mut out);
+    walk_tree(&toks, &mut at, Vec::new(), &mut |path, name| {
+        out.push(Use {
+            path,
+            name,
+            line,
+            reexport,
+            scope,
+        });
+    });
     out
 }
 
+/// A raw keyword must keep its prefix at every reference. Other identifiers
+/// can be written either way and share a binding.
+fn import_name(token: &str) -> String {
+    const KEYWORDS: &str = "as break const continue crate else enum extern false fn for if impl in
+        let loop match mod move mut pub ref return self Self static struct super trait true type
+        unsafe use where while async await dyn abstract become box do final gen macro override
+        priv try typeof unsized virtual yield";
+    match token.strip_prefix("r#") {
+        Some(name) if !KEYWORDS.split_ascii_whitespace().any(|k| k == name) => name.to_owned(),
+        _ => token.to_owned(),
+    }
+}
+
 /// One tree of a `use` item from `toks[*at]`, under the path `prefix`.
-fn walk_tree(toks: &[String], at: &mut usize, prefix: Vec<String>, out: &mut Vec<Use>) {
+fn walk_tree(
+    toks: &[String],
+    at: &mut usize,
+    prefix: Vec<String>,
+    emit: &mut impl FnMut(Vec<String>, Option<String>),
+) {
     let mut path = prefix;
     let tok = |at: usize| toks.get(at).map(String::as_str);
     loop {
@@ -661,7 +766,7 @@ fn walk_tree(toks: &[String], at: &mut usize, prefix: Vec<String>, out: &mut Vec
                         Some(",") => *at += 1,
                         Some(_) => {
                             let before = *at;
-                            walk_tree(toks, at, path.clone(), out);
+                            walk_tree(toks, at, path.clone(), emit);
                             if *at == before {
                                 // Not a tree: skip the token.
                                 *at += 1;
@@ -672,21 +777,18 @@ fn walk_tree(toks: &[String], at: &mut usize, prefix: Vec<String>, out: &mut Vec
             }
             Some("*") => {
                 *at += 1;
-                out.push(Use {
-                    path: strip_self(path),
-                    name: None,
-                });
+                emit(strip_self(path), None);
                 return;
             }
             Some(w) if w != "}" && w != "," && w != "as" => {
-                path.push(w.to_string());
+                path.push(import_name(w));
                 *at += 1;
                 if tok(*at) == Some("::") {
                     continue;
                 }
                 let mut name = None;
                 if tok(*at) == Some("as") {
-                    name = tok(*at + 1).map(str::to_string);
+                    name = tok(*at + 1).map(import_name);
                     *at += 2;
                 }
                 if path.last().is_some_and(|w| w == "self") {
@@ -695,10 +797,7 @@ fn walk_tree(toks: &[String], at: &mut usize, prefix: Vec<String>, out: &mut Vec
                 let path = strip_self(path);
                 let Some(last) = path.last() else { return };
                 let name = name.unwrap_or_else(|| last.clone());
-                out.push(Use {
-                    path,
-                    name: Some(name),
-                });
+                emit(path, Some(name));
                 return;
             }
             _ => return,
@@ -722,21 +821,41 @@ fn strip_self(mut path: Vec<String>) -> Vec<String> {
 /// module, or when it is one word already bound to the leaf. A name a
 /// `use` binds is in the file's scope, so it counts only at a path's head:
 /// `crate::proc` is another module than a file's `proc`. A glob of the
-/// module brings `leaf` in bare.
+/// module brings `leaf` in bare. A two-segment module such as `nix::spawn`
+/// requires both segments (or an alias); a glob of `nix` alone does not
+/// import the members of `nix::spawn`.
 fn bound(uses: &[Use], module: &str, leaf: &str) -> (Vec<String>, Vec<String>) {
-    let mut modules = vec![module.to_string()];
+    let parent = module
+        .split_once("::")
+        .map(|(root, child)| (bound(uses, root, root).0, child));
+    let mut modules = if parent.is_some() {
+        Vec::new()
+    } else {
+        vec![module.to_string()]
+    };
+    let names_module = |path: &[String]| match &parent {
+        Some((roots, child)) => {
+            matches!(path, [root, name] if roots.contains(root) && name == *child)
+        }
+        None => path.last().is_some_and(|word| word == module),
+    };
     let mut leaves: Vec<String> = Vec::new();
     loop {
         let mut grew = false;
         for u in uses {
             let Some(head) = u.path.first() else { continue };
             let head_module = modules.contains(head);
-            let in_module = head_module || u.path[..u.path.len() - 1].iter().any(|w| w == module);
+            let prefix = &u.path[..u.path.len() - 1];
+            let in_module = if parent.is_some() {
+                (head_module && prefix.len() == 1) || names_module(prefix)
+            } else {
+                head_module || prefix.iter().any(|w| w == module)
+            };
             let last = &u.path[u.path.len() - 1];
             let (is_module, is_leaf) = if u.path.len() == 1 {
                 (head_module, leaves.contains(head))
             } else {
-                (last == module, in_module && last == leaf)
+                (names_module(&u.path), in_module && last == leaf)
             };
             let name = match &u.name {
                 Some(n) if n == "_" => continue,
@@ -1038,114 +1157,16 @@ pub(super) fn outside_roots(
     Ok(outside)
 }
 
-/// Each `#[path = ".."]` in `sources`' product code (alone or inside a
-/// `cfg_attr`) whose file, taken from the declaring file's folder, is
-/// outside `roots`: the declaring file, the line and the path it names.
-/// Only one at the file's top level (outside every brace) is resolved,
-/// lexically from the file's own folder, as rustc resolves it there. One
-/// inside braces (an inline module, a macro body, a function), and a value
-/// that isn't a plain string literal, count as outside. Not seen: an
-/// attribute a macro assembles from tokens (`stringify!`, `concat!`), and
-/// a file `include!` pulls in.
+/// Each `#[path = ".."]` in `sources`' product code whose resolved file
+/// leaves its declaring package's `roots` (see [`roots::path_modules_outside`]).
 pub(super) fn path_modules_outside(
     top: &Path,
     roots: &[String],
+    metadata: &CargoMetadata,
     sources: &Sources,
 ) -> io::Result<Vec<(String, usize, String)>> {
     let dirs = root_dirs(top, roots)?;
-    let mut out = Vec::new();
-    for (rel, code) in &sources.code {
-        let raw = sources.raw.get(rel).map_or(&code[..], |r| r.as_bytes());
-        let folder = top.join(rel);
-        let folder = folder.parent().unwrap_or(top);
-        for (at, named) in path_attributes(code, raw) {
-            // Inside braces (an inline module, however it's written or a
-            // macro builds it, a function, an impl), rustc may take it from
-            // another folder than the file's: counted outside, never read.
-            let nested = brace_depth(&code[..at]) > 0;
-            let inside = named
-                .as_deref()
-                .filter(|_| !nested)
-                .and_then(|named| lexical(&folder.join(named)));
-            if !inside.is_some_and(|file| dirs.iter().any(|dir| file.starts_with(dir))) {
-                let line = code[..at].iter().filter(|&&c| c == b'\n').count() + 1;
-                out.push((rel.clone(), line, named.unwrap_or_else(|| "?".to_owned())));
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// How many braces `code` (masked: comments and literals blanked) leaves
-/// open.
-fn brace_depth(code: &[u8]) -> usize {
-    code.iter().fold(0usize, |depth, c| match c {
-        b'{' => depth + 1,
-        b'}' => depth.saturating_sub(1),
-        _ => depth,
-    })
-}
-
-/// Each attribute naming `path = ..` in `code` (masked): its offset, and
-/// the string it gives, read from `raw`, when it's a plain literal.
-fn path_attributes(code: &[u8], raw: &[u8]) -> Vec<(usize, Option<String>)> {
-    let skip = |mut at: usize| {
-        while code.get(at).is_some_and(u8::is_ascii_whitespace) {
-            at += 1;
-        }
-        at
-    };
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < code.len() {
-        if code[i] != b'#' {
-            i += 1;
-            continue;
-        }
-        let mut open = skip(i + 1);
-        if code.get(open) == Some(&b'!') {
-            open = skip(open + 1);
-        }
-        if code.get(open) != Some(&b'[') {
-            i += 1;
-            continue;
-        }
-        let end = matching(code, open, b'[', b']');
-        let attr = &code[open..end];
-        for k in find(attr, "path", true) {
-            let eq = skip(open + k + "path".len());
-            if code.get(eq) != Some(&b'=') || code.get(eq + 1) == Some(&b'=') {
-                continue;
-            }
-            let quote = skip(eq + 1);
-            let named = (code.get(quote) == Some(&b'"'))
-                .then(|| code[quote + 1..end].iter().position(|&c| c == b'"'))
-                .flatten()
-                .and_then(|len| raw.get(quote + 1..quote + 1 + len))
-                .map(|text| String::from_utf8_lossy(text).into_owned());
-            out.push((i, named));
-        }
-        i = end;
-    }
-    out
-}
-
-/// `path` with `.` and `..` resolved by name; None when `..` climbs past
-/// its root.
-fn lexical(path: &Path) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if !out.pop() {
-                    return None;
-                }
-            }
-            part => out.push(part),
-        }
-    }
-    Some(out)
+    roots::path_modules_outside(top, &dirs, metadata, sources)
 }
 
 fn slashed(rel: &Path) -> String {
@@ -1331,7 +1352,7 @@ pub fn file_sites_in(code: &[u8], raw: &[u8], kind: &Kind) -> Vec<Site> {
             continue;
         }
         if name.contains("::") {
-            at.extend(find(&text, name, false));
+            at.extend(find_site_path(&text, name));
         } else {
             at.extend(imported(&text, name, &fns));
         }
@@ -1360,6 +1381,36 @@ pub fn file_sites_in(code: &[u8], raw: &[u8], kind: &Kind) -> Vec<Site> {
         }
     }
     found
+}
+
+/// Match qualified POSIX spawn paths across whitespace and masked
+/// comments. Other site patterns keep their existing matching rules.
+fn find_site_path(text: &[u8], path: &str) -> Vec<usize> {
+    let Some((first, tail)) = path.split_once("::") else {
+        return find(text, path, false);
+    };
+    if !matches!(
+        tail.rsplit("::").next(),
+        Some("posix_spawn" | "posix_spawnp")
+    ) {
+        return find(text, path, false);
+    }
+    find(text, first, false)
+        .into_iter()
+        .filter(|&at| {
+            let mut end = at + first.len();
+            tail.split("::").all(|word| {
+                let sep = space(text, end);
+                if !text[sep..].starts_with(b"::") {
+                    return false;
+                }
+                let start = space(text, sep + 2);
+                end = start + word.len();
+                text[start..].starts_with(word.as_bytes())
+                    && text.get(end).is_none_or(|c| !ident(*c))
+            })
+        })
+        .collect()
 }
 
 /// The offsets of a name a `use` brought in bare (`name`, in `text`
@@ -1772,4 +1823,250 @@ fn walk(dir: &Path, out: &mut Paths) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RAW_SPAWN, SPAWN, Site, file_sites_in, mask};
+
+    fn assert_spawn_sites(src: &str, expected: &[Site]) {
+        let code = mask(src);
+        for kind in [&SPAWN, &RAW_SPAWN] {
+            assert_eq!(
+                file_sites_in(&code, src.as_bytes(), kind),
+                expected,
+                "{src}"
+            );
+        }
+    }
+
+    fn assert_posix_spawn_calls(src: &str, lines: [usize; 2]) {
+        let expected = lines.map(|line| (line, "start".to_string()));
+        assert_spawn_sites(src, &expected);
+    }
+
+    #[test]
+    fn posix_spawn_qualified_calls() {
+        for module in ["libc", "nix::spawn"] {
+            let src = format!(
+                "fn start() {{\n    {module}::posix_spawn();\n    {module}::posix_spawnp();\n}}"
+            );
+            assert_posix_spawn_calls(&src, [2, 3]);
+        }
+    }
+
+    #[test]
+    fn posix_spawn_bare_imports() {
+        for module in ["libc", "nix::spawn"] {
+            let src = format!(
+                "use {module}::{{posix_spawn, posix_spawnp}};\n\
+                 fn start() {{\n    posix_spawn();\n    posix_spawnp();\n}}"
+            );
+            assert_posix_spawn_calls(&src, [3, 4]);
+        }
+    }
+
+    #[test]
+    fn posix_spawn_renamed_imports() {
+        for module in ["libc", "nix::spawn"] {
+            let src = format!(
+                "use {module}::{{posix_spawn as launch, posix_spawnp as launch_path}};\n\
+                 fn start() {{\n    launch();\n    launch_path();\n}}"
+            );
+            assert_posix_spawn_calls(&src, [3, 4]);
+        }
+    }
+
+    #[test]
+    fn posix_spawn_module_aliases() {
+        let src = "use libc as c;\n\
+                   use nix as n;\n\
+                   use n::spawn as ns;\n\
+                   fn start() {\n\
+                       c::posix_spawn();\n\
+                       c::posix_spawnp();\n\
+                       n::spawn::posix_spawn();\n\
+                       n::spawn::posix_spawnp();\n\
+                       ns::posix_spawn();\n\
+                       ns::posix_spawnp();\n\
+                   }";
+        let expected = [5, 6, 7, 8, 9, 10].map(|line| (line, "start".to_string()));
+        assert_spawn_sites(src, &expected);
+    }
+
+    #[test]
+    fn posix_spawn_glob_imports() {
+        for imports in [
+            "use libc::*;",
+            "use nix::spawn::*;",
+            "use nix::spawn as ns; use ns::*;",
+        ] {
+            let src =
+                format!("{imports}\nfn start() {{\n    posix_spawn();\n    posix_spawnp();\n}}");
+            assert_posix_spawn_calls(&src, [3, 4]);
+        }
+    }
+
+    #[test]
+    fn posix_spawn_qualified_calls_with_trivia() {
+        let src = "fn start() {\n\
+                       libc /* gap */ :: posix_spawn();\n\
+                       libc:: /* gap */ posix_spawnp();\n\
+                       nix\n\
+                           :: spawn /* gap */ :: posix_spawn();\n\
+                       ::nix :: spawn ::\n\
+                           posix_spawnp();\n\
+                   }";
+        let expected = [2, 3, 4, 6].map(|line| (line, "start".to_string()));
+        assert_spawn_sites(src, &expected);
+    }
+
+    #[test]
+    fn posix_spawn_unrelated_modules_are_not_sites() {
+        let src = "use other::spawn as os;\n\
+                   use other::spawn::*;\n\
+                   fn start() {\n\
+                       spawn::posix_spawn();\n\
+                       os::posix_spawnp();\n\
+                       posix_spawn();\n\
+                       posix_spawnp();\n\
+                   }";
+        assert_spawn_sites(src, &[]);
+    }
+
+    #[test]
+    fn posix_spawn_substrings_and_doc_comments_are_not_sites() {
+        let src = r"
+/// libc::posix_spawn() and nix::spawn::posix_spawnp()
+fn retry_posix_spawn() {}
+fn start() {
+    retry_posix_spawn();
+    other::retry_posix_spawnp();
+}
+";
+        assert_spawn_sites(src, &[]);
+    }
+
+    #[test]
+    fn posix_spawn_helpers_are_not_sites() {
+        let src = r"
+use libc::{posix_spawn_file_actions_init, posix_spawnattr_init as init_attr};
+fn setup() {
+    posix_spawn_file_actions_init();
+    libc::posix_spawn_file_actions_destroy();
+    init_attr();
+    libc::posix_spawnattr_destroy();
+}
+";
+        assert_spawn_sites(src, &[]);
+    }
+
+    #[test]
+    fn posix_spawn_in_literals_and_comments_are_not_sites() {
+        let src = r#"
+use libc::posix_spawn as launch;
+fn start() {
+    let _ = "libc::posix_spawn()";
+    let _ = r"nix::spawn::posix_spawnp()";
+    // libc::posix_spawn();
+    /* nix::spawn::posix_spawnp(); launch(); */
+}
+"#;
+        assert_spawn_sites(src, &[]);
+    }
+
+    #[test]
+    fn path_modules_must_stay_within_declaring_package_roots() {
+        use super::{CargoMetadata, Layout, path_modules_outside, sources_in};
+        use serde_json::json;
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("mdkg-scan-roots-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("crates/a/src")).unwrap();
+        fs::create_dir_all(dir.join("crates/a/b/src")).unwrap();
+        fs::write(dir.join("crates/a/Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+        fs::write(
+            dir.join("crates/a/b/Cargo.toml"),
+            "[package]\nname = \"b\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("crates/a/src/inner.rs"), "pub fn ok() {}\n").unwrap();
+        fs::write(dir.join("crates/a/b/src/x.rs"), "pub fn secret() {}\n").unwrap();
+        fs::write(dir.join("crates/a/b/src/lib.rs"), "pub mod x;\n").unwrap();
+        // Same-package #[path] and test-only cross-package #[cfg(test)] #[path] both pass;
+        // production cross-package #[path] fails.
+        fs::write(
+            dir.join("crates/a/src/lib.rs"),
+            concat!(
+                "#[path = \"inner.rs\"]\n",
+                "mod inner;\n",
+                "#[cfg(test)]\n",
+                "#[path = \"../b/src/x.rs\"]\n",
+                "mod test_fixture;\n",
+                "#[path = \"../b/src/x.rs\"]\n",
+                "mod prod_cross;\n",
+                "#[path = \"../b/src/x.rs\"]\n#[cfg(test)] mod reversed;\n",
+                r#"#[path = "\x2e\u{2e}/b/src/x.rs"] mod escaped_cross;"#,
+                "\n",
+                r#"#[path = "inn\x65r.rs"] mod escaped_local;"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        // The outer package declares a second target inside the nested member.
+        fs::write(
+            dir.join("crates/a/b/src/outer.rs"),
+            r#"#[path = "x.rs"] mod nested;"#,
+        )
+        .unwrap();
+        let top = dir.canonicalize().unwrap();
+        let metadata: CargoMetadata = serde_json::from_value(json!({
+            "version": 1,
+            "workspace_root": top,
+            "workspace_members": ["path+file://a", "path+file://b"],
+            "packages": [
+                {
+                    "id": "path+file://a",
+                    "name": "a",
+                    "manifest_path": top.join("crates/a/Cargo.toml"),
+                    "dependencies": [],
+                    "targets": [{"kind": ["lib"], "src_path": top.join("crates/a/src/lib.rs")},
+                        {"kind": ["bin"], "src_path": top.join("crates/a/b/src/outer.rs")}]
+                },
+                {
+                    "id": "path+file://b",
+                    "name": "b",
+                    "manifest_path": top.join("crates/a/b/Cargo.toml"),
+                    "dependencies": [],
+                    "targets": [{"kind": ["lib"], "src_path": top.join("crates/a/b/src/lib.rs")}]
+                }
+            ]
+        }))
+        .unwrap();
+        let roots = vec!["crates/*/src".to_owned(), "crates/a/b/src".to_owned()];
+        let layout = Layout {
+            packages: None,
+            roots: Some(&roots),
+        };
+        let sources = sources_in(&top, &[], &layout, Some(&metadata)).unwrap();
+        let outside = path_modules_outside(&top, &roots, &metadata, &sources).unwrap();
+        assert_eq!(
+            outside,
+            vec![
+                ("crates/a/b/src/outer.rs".to_owned(), 1, "x.rs".to_owned()),
+                (
+                    "crates/a/src/lib.rs".to_owned(),
+                    6,
+                    "../b/src/x.rs".to_owned()
+                ),
+                (
+                    "crates/a/src/lib.rs".to_owned(),
+                    10,
+                    "../b/src/x.rs".to_owned()
+                ),
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

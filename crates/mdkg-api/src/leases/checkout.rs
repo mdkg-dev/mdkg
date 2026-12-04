@@ -3,7 +3,7 @@
 //! the lease audit over them, read in process only. No process starts, a
 //! layout the in-process reads don't answer is a typed refusal and never
 //! handed to git, and a budget refusal is never a partial answer. Every
-//! host's stop audit (the CLI's, Omni's) calls [`audit`]; nothing reads the
+//! host's stop audit, including the CLI's, calls [`audit`]; nothing reads the
 //! process's environment here: [`changes`] places its checkout with no
 //! trust pins and in-process discovery only, and [`audit`] with the room's
 //! own inputs, checking the checkout afresh (never a check another room
@@ -366,7 +366,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".mdkg")).expect("graph folder");
         let fx = Fixture(std::fs::canonicalize(root).expect("fixture path"));
         std::fs::write(fx.0.join(".mdkg/config.json"), "{}").expect("graph config");
-        git(&fx.0, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&fx.0, "main");
         git(&fx.0, &["add", "-A"]);
         git(
             &fx.0,

@@ -1,4 +1,7 @@
 //! Offline receiver integration: the fake Codex records argv, never a model.
+#[path = "common/temp.rs"]
+mod temp;
+
 use mdkg_api::hook::mail as hook_mail;
 use mdkg_api::hook::native::{HarnessEvent, HookEvent, StartProvenance};
 use mdkg_run::{
@@ -116,13 +119,13 @@ fn clean_child(test: &str) -> bool {
 }
 
 struct Fixture {
-    root: PathBuf,
+    root: temp::Root,
     cwd: PathBuf,
     program: PathBuf,
 }
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("mdkg-receiver-cli-{}", uuid::Uuid::now_v7()));
+        let root = temp::dir("mdkg-receiver-cli");
         for d in [
             ".git/objects",
             ".git/refs",
@@ -132,7 +135,7 @@ impl Fixture {
         ] {
             fs::create_dir_all(root.join(d)).expect("receiver fixture succeeds");
         }
-        let root = fs::canonicalize(root).expect("receiver fixture succeeds");
+        let root = root.canonical();
         let cwd = root.join(".worktrees/alice");
         fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n")
             .expect("receiver fixture succeeds");
@@ -400,7 +403,7 @@ fn fixture_executable_ready(program: &std::path::Path) {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        self.root.cleanup();
     }
 }
 

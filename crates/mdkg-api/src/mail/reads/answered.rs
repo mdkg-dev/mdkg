@@ -271,7 +271,7 @@ mod tests {
         let scratch = Scratch(std::fs::canonicalize(&dir).expect("canonical"));
         let root = scratch.0.clone();
         std::fs::write(root.join(".mdkg/config.json"), "{}\n").expect("config");
-        git(&root, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&root, "main");
         git(&root, &["add", "."]);
         git(&root, &["commit", "-q", "-m", "init"]);
         let path = root.join(".git/mdkg/coord.sqlite");

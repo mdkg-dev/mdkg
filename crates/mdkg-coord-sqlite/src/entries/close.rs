@@ -1,14 +1,11 @@
-//! The close gate's parameter (P2PARAMS, DKERNELFIRST item 4): which
-//! findings block a close. A29's four conditions stay the kernel's: open
-//! blocking findings, unverified or uncovered fixes, open blocking
-//! questions and unsettled requirements refuse `done` whatever a host
-//! sets. Only the severity from which a finding blocks is the graph's, its
-//! committed `coordination.close.blocking_severity` ([`Env::blocking_severity`]),
-//! `major` when it sets none. The setting can only add severities: a
-//! `blocker` or `major` finding (or one with none, or with a word outside
-//! the four) always blocks, open or fixed and unverified, so no setting
-//! weakens a fix's verification (review 1 F2). It may add `minor`, or
-//! `minor` and `info`.
+//! The close gate's severity threshold for rejected findings and fix
+//! checks (P2PARAMS). Any open, reopened or disputed finding blocks a
+//! close, whatever its severity. The graph's committed
+//! `coordination.close.blocking_severity` ([`Env::blocking_severity`])
+//! defaults to `major` and can also include `minor`, or `minor` and
+//! `info`. Findings with `blocker`, `major`, unset severity, or a word
+//! outside the four (which ranks as `major`, RC3) always meet the
+//! threshold.
 //!
 //! [`Env::blocking_severity`]: super::Env::blocking_severity
 
@@ -30,8 +27,9 @@ pub(super) fn rank(severity: Option<&str>) -> u8 {
     }
 }
 
-/// Whether a finding of `severity` blocks a close when findings from
-/// `blocking` (one of [`BLOCKING_SEVERITIES`]) up do.
+/// Whether `severity` meets the graph's `blocking` threshold (one of
+/// [`BLOCKING_SEVERITIES`]). No word ranks below `info`: an unknown one
+/// meets every threshold, as `major` does.
 pub(super) fn blocks(severity: Option<&str>, blocking: &str) -> bool {
     rank(severity) >= rank(Some(blocking))
 }
@@ -50,9 +48,8 @@ pub fn blocking_severity_named(value: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
-    /// The default blocks what the gate's `serious` blocked before
-    /// P2PARAMS: blocker, major and no severity, never minor or info; and
-    /// any other word, which fails closed as major (RC3 R5).
+    /// Blocker, major, unset severity and any other word (ranked as
+    /// major, RC3 R5) meet the default threshold; minor and info don't.
     #[test]
     fn the_default_blocks_blocker_major_unset_and_unknown_words() {
         for (severity, blocked) in [

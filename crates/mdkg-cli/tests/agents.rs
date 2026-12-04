@@ -10,11 +10,11 @@ use serde_json::{Value, json};
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -80,8 +80,8 @@ fn make_short_repo(agents: Value) -> (Scratch, PathBuf) {
     make_repo_in(agents, common::temp::short("mdkg-ev"))
 }
 
-fn make_repo_in(agents: Value, dir: PathBuf) -> (Scratch, PathBuf) {
-    let dir = fs::canonicalize(dir).expect("canonical");
+fn make_repo_in(agents: Value, dir: common::temp::Root) -> (Scratch, PathBuf) {
+    let dir = dir.canonical();
     let repo = dir.join("repo");
     let conformance = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
     let (base, case) = (
@@ -116,7 +116,7 @@ fn make_repo_in(agents: Value, dir: PathBuf) -> (Scratch, PathBuf) {
                 serde_json::from_slice(&fs::read(&config).expect("config")).expect("json");
             cfg["agents"] = agents;
             fs::write(&config, cfg.to_string()).expect("w");
-            sh(repo, &["init", "-q", "-b", "main"]);
+            common::test_git::init(repo, "main");
             sh(repo, &["add", "."]);
             sh(repo, &["commit", "-q", "-m", "init"]);
             // The conformance input is legacy; preserve its handles while
@@ -6226,7 +6226,7 @@ fn use_key_marks_one_key_turn_only_where_the_policy_allows_it() {
 /// the reason is the repository, not a missing actor (P2CLI-AGENTS F1).
 #[test]
 fn resume_outside_git_names_the_repository_whether_or_not_an_actor_is_named() {
-    let scratch = std::env::temp_dir().join(format!("mdkg-resume-nogit-{}", uuid::Uuid::now_v7()));
+    let scratch = common::temp::dir("mdkg-resume-nogit");
     let root = scratch.join("g");
     fs::create_dir_all(root.join(".mdkg")).expect("graph");
     fs::write(
@@ -6268,7 +6268,7 @@ fn resume_outside_git_names_the_repository_whether_or_not_an_actor_is_named() {
         "{unnamed}"
     );
     assert_eq!(refusal(true)["diagnostics"], unnamed["diagnostics"]);
-    fs::remove_dir_all(&scratch).ok();
+    scratch.cleanup();
 }
 
 /// Not a test of its own: `use_key_marks_one_key_turn...` runs this binary
@@ -6777,6 +6777,305 @@ fn a_replaced_binary_drains_and_re_execs_the_new_one() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(turns(&events, "rev").len(), 1, "{out}");
+}
+
+mod supervisor_reexec {
+    use super::{Scratch, common, fixture, sh};
+    use mdkg_run::state;
+    use mdkg_run::supervise::events::{self, Event, Kind};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const AGENT: &str = "rev";
+
+    struct Supervisor {
+        child: Child,
+        log: PathBuf,
+    }
+
+    impl Supervisor {
+        fn start(repo: &Path, binary: &Path, log: &str) -> Self {
+            let log = repo.join(".git").join(log);
+            let child = command(repo, binary, &repo.join(".worktrees/graph"))
+                .args(["--as", "launcher", "agents", "up", AGENT])
+                .env("MDKG_RELOAD_LOOK_MS", "250")
+                .env("MDKG_WAKE_SAFETY_MS", "250")
+                .stdout(Stdio::null())
+                .stderr(fs::File::create(&log).expect("create the supervisor log"))
+                .spawn()
+                .expect("start the fixture supervisor");
+            Self { child, log }
+        }
+
+        fn until<T>(&mut self, what: &str, mut read: impl FnMut() -> Option<T>) -> T {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let exited = self.child.try_wait().expect("inspect the fixture child");
+                assert!(
+                    exited.is_none() && Instant::now() < deadline,
+                    "waiting for {what}, exit {exited:?}: {}",
+                    fs::read_to_string(&self.log).unwrap_or_default()
+                );
+                if let Some(value) = read() {
+                    return value;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+
+    impl Drop for Supervisor {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn isolated(program: &Path) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env_clear()
+            .env(
+                "PATH",
+                std::env::var_os("PATH").expect("PATH for fixture commands"),
+            )
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        cmd
+    }
+
+    fn command(repo: &Path, binary: &Path, root: &Path) -> Command {
+        let mut cmd = isolated(binary);
+        cmd.env("HOME", repo.join(".git/home"))
+            .env("MDKG_RUN_SECURITY", "/usr/bin/false")
+            .env("MDKG_RUN_CLAUDE", fixture("fake-claude.sh"))
+            .current_dir(root)
+            .arg("--root")
+            .arg(root);
+        cmd
+    }
+
+    fn run(repo: &Path, binary: &Path, root: &Path, args: &[&str]) {
+        let out = command(repo, binary, root)
+            .args(args)
+            .output()
+            .expect("run the fixture CLI command");
+        assert!(
+            out.status.success(),
+            "{args:?}: {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn event(run_dir: &Path, pred: impl Fn(&Event) -> bool) -> Option<Event> {
+        events::read(run_dir, None, events::MAX_PAGE)
+            .ok()?
+            .events
+            .into_iter()
+            .find(pred)
+    }
+
+    fn active_turn(repo: &Path) -> (String, String) {
+        let store = mdkg_api::store::Store::open_read_only(&repo.join(".git/mdkg/coord.sqlite"))
+            .expect("read the fixture coordinator store")
+            .expect("the fixture coordinator store exists");
+        let state = store.coordinator().expect("read the fixture coordinator");
+        let scope = mdkg_run::turn::lease_scope(AGENT).into();
+        let mut holders = state.holders(&scope);
+        let lease = holders.next().expect("an active turn lease");
+        assert!(holders.next().is_none(), "one exclusive holder");
+        (lease.id.to_string(), lease.owner.clone())
+    }
+
+    fn assert_released_by(store: &rusqlite::Connection, lease: &str, owner: &str) {
+        let released = store
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM journal
+                 WHERE json_extract(command, '$.op') = 'release'
+                   AND json_extract(command, '$.lease') = ?1
+                   AND json_extract(command, '$.owner') = ?2)",
+                [lease, owner],
+                |row| row.get::<_, bool>(0),
+            )
+            .expect("read the recorded lease release");
+        assert!(
+            released,
+            "the coordinator recorded {owner} releasing {lease}"
+        );
+    }
+
+    #[test]
+    fn binary_reexec_recovers_an_outstanding_turn_lease_as_the_same_holder() {
+        let source = Path::new(env!("CARGO_BIN_EXE_mdkg"));
+        let scratch = Scratch(common::temp::dir("mdkg-cli-lease-reexec"));
+        let repo = &fs::canonicalize(&scratch.0).unwrap();
+        fs::create_dir_all(repo.join(".mdkg")).unwrap();
+        fs::write(
+            repo.join(".mdkg/config.json"),
+            serde_json::json!({
+                "schema_version": 3,
+                "format_version": "0.7",
+                "graph_id": uuid::Uuid::now_v7().to_string(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        common::test_git::init(repo, "main");
+        sh(repo, &["add", ".mdkg"]);
+        common::test_git::commit(repo, &["-qm", "graph"]);
+        let out = isolated(Path::new("git"))
+            .current_dir(repo)
+            .args([
+                "worktree",
+                "add",
+                "-qb",
+                "mdkg-graph",
+                ".worktrees/graph",
+                "main",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "add graph worktree: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let graph_id = mdkg_api::agents::graph_id(repo, repo).unwrap();
+        fs::create_dir_all(repo.join(".git/home")).unwrap();
+        run(repo, source, repo, &["--as", "launcher", "install"]);
+        let graph = repo.join(".worktrees/graph");
+        let binary = repo.join(".git/mdkg-test-bin");
+        fs::copy(source, &binary).unwrap();
+        run(
+            repo,
+            source,
+            &graph,
+            &[
+                "--as",
+                "launcher",
+                "agents",
+                "add",
+                AGENT,
+                "--harness",
+                "claude",
+                "--role",
+                "reviewer",
+            ],
+        );
+        let run_dir = mdkg_session::state::run_dir(repo).unwrap();
+        let holder_file = state::lease_record_path(&run_dir, AGENT);
+        let observe_watch = || {
+            mdkg_session::progress::inspect(&run_dir, graph_id, AGENT)
+                .unwrap()
+                .unwrap()
+                .watch_id
+        };
+        let send = |body| {
+            run(
+                repo,
+                source,
+                &graph,
+                &[
+                    "--as", "sender", "msg", "send", "--to", AGENT, "--kind", "handoff", "--text",
+                    body,
+                ],
+            )
+        };
+
+        let mut supervisor = Supervisor::start(repo, &binary, "supervisor.log");
+        let first = supervisor.until("startup", || event(&run_dir, |e| e.event == Kind::Started));
+        let watch = observe_watch();
+        let fault = rusqlite::Connection::open(repo.join(".git/mdkg/coord.sqlite")).unwrap();
+        // In this disposable coordinator, refuse the commit of turn releases
+        // until explicitly allowed. Mail, claims and lifecycle writes still work.
+        fault
+            .execute_batch(
+                "CREATE TABLE allowed_turn_release (lease TEXT NOT NULL);
+             CREATE TRIGGER fail_turn_release BEFORE INSERT ON journal
+             WHEN json_extract(NEW.command, '$.op') = 'release'
+               AND json_extract(NEW.command, '$.owner') GLOB 'launcher@run-*'
+               AND NOT EXISTS (SELECT 1 FROM allowed_turn_release
+                               WHERE lease = json_extract(NEW.command, '$.lease'))
+             BEGIN SELECT RAISE(ABORT, 'fixture refuses turn release'); END;",
+            )
+            .unwrap();
+        send("Leave the first turn lease outstanding.");
+        let outstanding = |after| {
+            event(&run_dir, |e| {
+                e.seq > after && e.event == Kind::TurnEnded && e.agent.as_deref() == Some(AGENT)
+            })?;
+            let record = state::read_lease_record(&holder_file)?;
+            let failure = state::read_release_failure(&run_dir, AGENT)?;
+            (failure.holder == record.holder).then_some(record)
+        };
+        let before = supervisor.until("the first turn and failed lease release", || {
+            outstanding(first.seq)
+        });
+        let (old_lease, old_owner) = active_turn(repo);
+        assert_eq!(before.holder, old_owner);
+        assert_eq!(before.pid, supervisor.child.id());
+
+        let replacement = binary.with_extension("new");
+        fs::copy(source, &replacement).unwrap();
+        fs::rename(replacement, &binary).unwrap();
+        let reexec = supervisor.until("the new process image", || {
+            event(&run_dir, |e| {
+                e.event == Kind::Started
+                    && e.seq > first.seq
+                    && e.reason.as_deref() == Some("re_exec")
+            })
+        });
+        assert_eq!(reexec.pid, before.pid);
+        assert_eq!(reexec.supervisor_id, first.supervisor_id);
+        assert_ne!(reexec.incarnation, first.incarnation);
+        assert_eq!(observe_watch(), watch);
+        assert_eq!(active_turn(repo), (old_lease.clone(), old_owner.clone()));
+
+        // Let the same holder give back only its old lease. Keep the next
+        // turn's lease outstanding so a fresh supervisor faces the same case.
+        fault
+            .execute(
+                "INSERT INTO allowed_turn_release (lease) VALUES (?1)",
+                [&old_lease],
+            )
+            .unwrap();
+        send("Recover the first lease and run a turn after exec.");
+        let after = supervisor.until("a new turn in the same process", || outstanding(reexec.seq));
+        let (second_lease, second_owner) = active_turn(repo);
+        assert_ne!(second_lease, old_lease);
+        assert_eq!(second_owner, old_owner);
+        assert_eq!(after.holder, old_owner);
+        assert_eq!(after.pid, before.pid);
+        assert_released_by(&fault, &old_lease, &old_owner);
+
+        // Kill between turns so the watch remains unfinished. The new
+        // supervisor resumes that watch and must take a different holder.
+        drop(supervisor);
+        let mut fresh = Supervisor::start(repo, &binary, "supervisor-fresh.log");
+        let restarted = fresh.until("a fresh supervisor on the same watch", || {
+            event(&run_dir, |e| e.event == Kind::Started && e.seq > reexec.seq)
+        });
+        assert_ne!(restarted.supervisor_id, reexec.supervisor_id);
+        assert_eq!(restarted.reason, None);
+        assert_eq!(observe_watch(), watch);
+        assert_eq!(active_turn(repo), (second_lease.clone(), old_owner.clone()));
+        fault
+            .execute(
+                "INSERT INTO allowed_turn_release (lease) VALUES (?1)",
+                [&second_lease],
+            )
+            .unwrap();
+        send("Take a turn under the fresh supervisor.");
+        let fresh_record =
+            fresh.until("the fresh supervisor's turn", || outstanding(restarted.seq));
+        let (fresh_lease, fresh_owner) = active_turn(repo);
+        assert_ne!(fresh_lease, second_lease);
+        assert_ne!(fresh_owner, old_owner);
+        assert_eq!(fresh_record.holder, fresh_owner);
+        assert_eq!(fresh_record.pid, fresh.child.id());
+    }
 }
 
 /// An install re-execs the watch, and an agent that holds its task resumes

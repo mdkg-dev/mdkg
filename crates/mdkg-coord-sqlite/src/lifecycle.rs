@@ -81,6 +81,7 @@ pub fn append(
     subject: Vec<String>,
     body: impl FnOnce() -> Map<String, Value>,
 ) -> Result<u64, StoreError> {
+    crate::managed::fence(store)?;
     crate::store::may_write()?;
     if !crate::store::store_file_present(store)? {
         crate::Store::open(store, crate::DEFAULT_TTL_MS)?;

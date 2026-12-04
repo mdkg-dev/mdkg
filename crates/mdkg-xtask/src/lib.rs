@@ -6,16 +6,23 @@
 //!   receipted export ([`ci_env`]), with its own exit codes for each
 //!   refusal (10-19).
 //! - `check [--affected <base> [--main <ref>]]`: every gate (the
-//!   guard, the credential scan, the runner's and this crate's own tests,
+//!   guard, the credential scan, the private checkout's public export of HEAD,
+//!   the runner's and this crate's own tests,
 //!   fmt, clippy, unused dependencies, the tests and doctests, the pins and
 //!   the notices), in a fixed order, with these exit codes: 0 passed, 1 a
 //!   gate failed, 2 usage, 3 the local checks passed but a selected
 //!   suite needs another runner.
+//! - `fast-check [--base <sha>] [--mutate]`: check local and committed
+//!   changes, run affected tests under the machine lock, and optionally
+//!   require diff-scoped mutation testing of touched pure packages.
 //! - `test <nextest args>`: a lane's focused run, built first, then run
 //!   under the machine test lock.
 //! - `machine`: each limit, its value and where it came from.
 //! - `credentials`, `pins`, `notices`, `bench-calls`: the helpers ported
 //!   from Python ([`credentials`], [`pins`], [`notices`], [`bench`]).
+//! - `export-paths --rev <commit>` and `export-project --rev <commit>
+//!   <out>`: the public export's path rules, and the files it rewrites
+//!   in the tree export-public.sh wrote ([`export`]).
 
 pub mod affected;
 pub mod bench;
@@ -23,10 +30,15 @@ pub mod check;
 pub mod ci_env;
 pub mod credentials;
 pub mod env;
+pub mod export;
+pub mod fast_check;
 pub mod machine;
 pub mod notices;
 pub mod pins;
 pub mod template;
+#[cfg(test)]
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;
 
 /// The checkout xtask runs in: the git worktree holding the current
 /// folder, which `cargo run -p mdkg-xtask` requires to be in this

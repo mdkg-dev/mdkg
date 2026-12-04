@@ -96,6 +96,8 @@ pub struct DiagnosticOut {
 /// fixed shape; a kind is added in a minor release and never reshaped.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct FactsOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub armed_for_secs: Option<u64>,
     /// Turns that may still run (`run.harness_orphaned`), each as
     /// `agents status --json` lists it in `harness_turns`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -121,6 +123,7 @@ pub struct TurnFactOut {
 impl From<&mdkg_format::Facts> for FactsOut {
     fn from(f: &mdkg_format::Facts) -> Self {
         Self {
+            armed_for_secs: f.armed_for_secs,
             turns: f
                 .turns
                 .iter()

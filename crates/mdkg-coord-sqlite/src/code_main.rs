@@ -590,7 +590,7 @@ mod tests {
             let repo = dir.join("repo");
             std::fs::create_dir_all(&repo).expect("repo dir");
             let dir = Scratch(dir);
-            git(&repo, &["init", "-q", "-b", "main"]);
+            crate::test_git::init(&repo, "main");
             let path = dir.0.join("coord.sqlite");
             let store = Store::open(&path, 60_000).expect("store");
             let f = Self {

@@ -15,6 +15,17 @@ mod git_hook;
 mod git_serve;
 mod machine;
 mod serve;
+/// Startup errors on stdio use the same typed response as request refusals.
+pub(crate) fn startup_failure(
+    command: &crate::Command,
+    error: mdkg_api::GraphError,
+) -> std::process::ExitCode {
+    if matches!(command, crate::Command::Serve(ServeCommand::Serve(args)) if args.stdio) {
+        return serve::refuse_startup(error).into();
+    }
+    let exit = error.exit_code();
+    crate::early_failure(command.name(), command.json(), *error.diagnostic, exit)
+}
 
 pub(crate) use machine::MachineShowData;
 
@@ -149,7 +160,7 @@ impl ServeCommand {
 
 /// Runs a command that needs no graph, before main.rs looks for one:
 /// `Some(exit)` when it ran, `None` to go on to [`run`] with the graph.
-pub fn early(root: Option<&Path>, c: &ServeCommand) -> Option<u8> {
+pub fn early(root: Option<&Path>, actor: Option<String>, c: &ServeCommand) -> Option<u8> {
     match c {
         ServeCommand::GitServe(a) => Some(match this_mdkg() {
             Ok(exe) => git_serve::serve(
@@ -185,7 +196,7 @@ pub fn early(root: Option<&Path>, c: &ServeCommand) -> Option<u8> {
         }
         // serve needs the graph and its store.
         ServeCommand::Serve(_) => None,
-        ServeCommand::Machine(a) if a.built() => Some(machine::show(root, a.json())),
+        ServeCommand::Machine(a) => a.run(root, actor).or_else(|| Some(not_built(c))),
         _ => Some(not_built(c)),
     }
 }
@@ -202,6 +213,7 @@ pub fn run(root: &Path, _actor: Option<String>, gate: Option<&Authority>, c: &Se
     match c {
         ServeCommand::Serve(a) => {
             if let Some(gate) = gate
+                && !a.stdio
                 && a.action.is_none()
                 && let Err(e) = mdkg_api::serve::ref_mode_root(root, &gate.graph_id)
             {
@@ -292,8 +304,8 @@ mod tests {
     #[test]
     fn every_stub_refuses_before_the_graph() {
         // serve is built: it needs the graph and its store.
-        assert_eq!(super::early(None, &parse(&["serve"])), None);
-        assert_eq!(super::early(None, &parse(&["serve", "status"])), None);
+        assert_eq!(super::early(None, None, &parse(&["serve"])), None);
+        assert_eq!(super::early(None, None, &parse(&["serve", "status"])), None);
         for args in [
             &["machine"][..],
             &["machine", "approve", "m1"],
@@ -301,7 +313,7 @@ mod tests {
             &["remote"],
         ] {
             let c = parse(args);
-            assert_eq!(super::early(None, &c), Some(1), "{args:?}");
+            assert_eq!(super::early(None, None, &c), Some(1), "{args:?}");
         }
     }
 }

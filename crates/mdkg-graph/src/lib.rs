@@ -32,3 +32,7 @@ pub mod validate;
 pub use config::Config;
 pub use error::{ErrorKind, GraphError};
 pub use index::{Index, IndexNode};
+
+#[cfg(test)]
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

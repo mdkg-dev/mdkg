@@ -220,6 +220,8 @@ pub struct OpRequest {
     #[serde(default, deserialize_with = "crate::op::switch")]
     pub supersede: bool,
     #[serde(default)]
+    pub repoint: Option<String>,
+    #[serde(default)]
     pub at: Option<String>,
     #[serde(default)]
     pub of: Option<String>,
@@ -487,7 +489,11 @@ fn gate_in(call: &Call, a: &GateRequest) -> Result<Report<GateData>, GraphError>
     let repo = Repo::of_call(call)?;
     let open = || store(call);
     let inputs = inputs(call, &open);
-    let (node, notes) = resolve_node(&repo, &a.node)?;
+    // On the room's graph, then this checkout (GATEGRAPH): a node filed
+    // on the graph is gated before the checkout syncs. It reads committed
+    // objects (or files, as the checkout lookup always has), so it takes
+    // no graph lock: the gate's own is its one.
+    let (node, notes) = RepoEnv::git_only(&repo, &inputs)?.resolve_graph_first(&a.node)?;
     // `at` a head a merge brought into HEAD's history is judged where
     // `done --at` judges it: at that merge, which `at` names, with the
     // head in `head`.
@@ -842,6 +848,7 @@ pub fn object_of(op: &str, a: &OpRequest) -> Map<String, Value> {
     put("asked_of", &a.asked_of);
     put("slot", &a.slot);
     put("sha", &a.sha);
+    put("repoint", &a.repoint);
     put("at", &a.at);
     put("of", &a.of);
     put("to", &a.to);

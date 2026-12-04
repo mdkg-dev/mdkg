@@ -333,14 +333,7 @@ fn a_telemetry_file_in_config_local_json_is_ignored() {
     let dir = scratch("layers");
     let repo = dir.join("repo");
     fs::create_dir(&repo).unwrap();
-    let status = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&repo)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .status()
-        .unwrap();
-    assert!(status.success());
+    crate::test_git::init(&repo, "main");
     fs::create_dir_all(repo.join(".git/mdkg")).unwrap();
     let target = dir.join("victim.txt");
     fs::write(

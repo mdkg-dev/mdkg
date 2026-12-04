@@ -51,6 +51,19 @@ Any other combination is a config error.
 (section 10.1), so every branch of a repository migrates to the same
 `graph_id`, or keeps an identity v2 graph's own (section 10.2).
 
+**Where a graph lives in git.** A graph can be committed on a checkout's
+branch (checkout mode) or on a dedicated graph ref configured by
+`mdkg.graph.ref` in the clone's common git config (ref mode). New graphs
+default to `refs/heads/mdkg-sync`; existing `refs/heads/mdkg-graph`
+repositories and explicit `mdkg.graph.ref` configurations remain
+supported indefinitely. In a fresh clone, `mdkg install --setup
+local|personal|professional` (with `--graph-remote <name>` for
+`professional`) adopts either graph branch when it is the only one found
+(local branches, plus branches fetched from the graph remote for
+`personal` and `professional`), and stops to ask for an explicit
+`mdkg.graph.ref` when both exist; a plain `mdkg install` keeps checkout
+mode. See [Git and the graph ref](git-graph.md#installing-a-setup).
+
 ### 2.1 Other config keys
 
 The rest of the config (workspaces, templates, statuses, priorities, index

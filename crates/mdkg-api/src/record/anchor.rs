@@ -227,13 +227,7 @@ mod tests {
             .join(format!("mdkg-anchor-op-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(dir.join(".mdkg")).unwrap();
         std::fs::write(dir.join(".mdkg/config.json"), "{}\n").unwrap();
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&dir)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok, "git init");
+        crate::test_git::init(&dir, "main");
         std::fs::create_dir_all(dir.join(".git/mdkg")).unwrap();
         let mut store = Store::open(&dir.join(".git/mdkg/coord.sqlite"), 1000).unwrap();
         store

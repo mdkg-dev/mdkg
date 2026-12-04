@@ -34,6 +34,19 @@ pub(super) static OPS: &[OpSpec] = &{
 };
 
 const CORE: &[OpSpec] = &[
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::handover::handover)),
+        ..write("session.handover", &["handover"], None, "mdkg.handover.v1")
+            .not_idempotent()
+            .class(Class::Host)
+            .store_opening(mdkg_ops::registry::StoreOpening::Handler)
+    },
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::handover::orient)),
+        ..read("session.orient", &["orient"], None, "mdkg.orient.v1")
+            .class(Class::Host)
+            .store_opening(mdkg_ops::registry::StoreOpening::Handler)
+    },
     // Nodes and the graph (A4).
     OpSpec {
         handler: Some(crate::op::kernel_op!(crate::records::list)),
@@ -1203,6 +1216,7 @@ const CORE: &[OpSpec] = &[
         )
         .tools(&[tools::INBOX_WAIT])
         .coordinator()
+        .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
     // The A30 digest as a computed read of the caller's own unacked mail
     // (edd-01a1878e). Its HTTP route remains a 0.7.3 residual.
@@ -1293,7 +1307,7 @@ const CORE: &[OpSpec] = &[
         // As `msg watch`: its graph's id from its files, and a store
         // opened read-only.
         .graph_files()
-        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
+        .store_opening(mdkg_ops::registry::StoreOpening::Handler)
     },
     // A read-only sender's output, recorded by the launcher; its nodes
     // resolve in the graph's files.

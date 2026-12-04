@@ -12,11 +12,11 @@ mod common;
 
 const TASK: &str = "task-01920000-0000-7000-8000-0000000000aa";
 
-struct Fixture(PathBuf);
+struct Fixture(common::temp::Root);
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -36,18 +36,14 @@ fn isolated(c: &mut Command) -> &mut Command {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_work("local")
+    }
+
+    fn with_work(work: &str) -> Self {
         let dir = common::temp::dir("mdkg-session");
-        let f = Self(fs::canonicalize(&dir).expect("fixture path"));
-        let git = isolated(
-            Command::new("git")
-                .arg("-C")
-                .arg(&f.0)
-                .args(["init", "-q", "-b", "main"]),
-        )
-        .output()
-        .expect("git runs");
-        assert!(git.status.success());
-        let (init, _) = f.run(&["init", "--graph-only", "--work", "local", "--no-gitignore"]);
+        let f = Self(dir.canonical());
+        common::test_git::init(&f.0, "main");
+        let (init, _) = f.run(&["init", "--graph-only", "--work", work, "--no-gitignore"]);
         assert_eq!(init["ok"], true, "{init}");
         f
     }
@@ -78,11 +74,18 @@ impl Fixture {
 
     /// Runs `mdkg <args>` without `--json`: its stdout and exit code.
     fn text(&self, args: &[&str]) -> (String, i32) {
+        self.text_as("svc", None, args)
+    }
+
+    fn text_as(&self, actor: &str, session: Option<&str>, args: &[&str]) -> (String, i32) {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
         isolated(&mut cmd);
+        if let Some(s) = session {
+            cmd.env("MDKG_SESSION", s);
+        }
         let out = cmd
             .current_dir(&self.0)
-            .args(["--as", "svc"])
+            .args(["--as", actor])
             .args(args)
             .output()
             .expect("mdkg runs");
@@ -169,6 +172,181 @@ impl Fixture {
             &inc,
         ])
     }
+}
+
+#[test]
+fn session_lease_text_has_no_term_and_json_keeps_the_deadline() {
+    let f = Fixture::new();
+    for name in ["session.txt", "timed.txt"] {
+        fs::write(f.0.join(name), "fixture\n").expect("path");
+    }
+    f.git(&["add", "-A"]);
+    f.git(&["commit", "-q", "-m", "start"]);
+    f.boot("boot-a");
+    let id = f.open(1, "w1", Some(TASK));
+    f.start(1, &id, "l1");
+    f.running(1, &id, 1);
+
+    let (claimed, exit) = f.text_as("w", Some(&id), &["claim", "session.txt"]);
+    assert_eq!(exit, 0, "{claimed}");
+    let (timed, exit) = f.run_as("w", None, &["claim", "timed.txt"]);
+    assert_eq!(exit, 0, "{timed}");
+    let timed_until = timed["data"]["lease"]["until"].as_str().expect("until");
+    let session = active_lease(&f, "session.txt").expect("session lease in status JSON");
+    assert_eq!(session["session"], id);
+    assert_eq!(session["deadline_ms"], 9_007_199_254_740_991_u64);
+    let session_until = session["until"].as_str().expect("until");
+
+    let (status, exit) = f.text(&["status"]);
+    assert_eq!(exit, 0, "{status}");
+    let timed_row = status.lines().find(|line| line.contains("timed.txt"));
+    assert!(
+        timed_row.is_some_and(|line| line.contains(&format!("until {timed_until}"))),
+        "{status}"
+    );
+    let (held, exit) = f.text_as("w", Some(&id), &["holds", "session.txt"]);
+    assert_eq!(exit, 0, "{held}");
+    let (renew, exit) = f.text_as("w", Some(&id), &["renew"]);
+    assert_eq!(exit, 0, "{renew}");
+    for output in [claimed, status, held, renew] {
+        assert!(output.contains("session.txt"), "{output}");
+        assert!(output.contains("no term (session-held)"), "{output}");
+        assert!(!output.contains(session_until), "{output}");
+    }
+}
+
+#[test]
+fn a_competing_claim_reports_a_session_lease_has_no_term() {
+    let f = Fixture::new();
+    running_with_a_claim(&f);
+    for path in ["src/b.rs", "src/c.rs"] {
+        fs::write(f.0.join(path), "fixture\n").expect("path");
+    }
+    let holder = active_lease(&f, "src/a.rs").expect("session lease");
+    let holder_id = holder["id"].as_str().expect("lease id");
+    let sentinel = holder["until"].as_str().expect("until");
+    let label = format!("held by another lease with no term (session-held) ({holder_id})");
+    for args in [
+        &["claim", "src/a.rs"][..],
+        &["claim", "src/b.rs", "src/a.rs"],
+    ] {
+        let (out, exit) = f.run_as("o", None, args);
+        assert_eq!(exit, 5, "{out}");
+        assert_eq!(code(&out), "coord.lease_held", "{out}");
+        let d = &out["diagnostics"][0];
+        let message = d["message"].as_str().expect("message");
+        assert!(message.contains(&label), "{out}");
+        assert!(!message.contains(sentinel), "{out}");
+        assert_eq!(d["holders"], serde_json::json!(["w"]), "{out}");
+    }
+    assert!(
+        active_lease(&f, "src/b.rs").is_none(),
+        "batch was refused atomically"
+    );
+    assert_eq!(active_lease(&f, "src/a.rs").unwrap()["id"], holder_id);
+
+    let timed = f.ok(&["claim", "src/c.rs"]);
+    let until = timed["lease"]["until"].as_str().expect("until");
+    let (out, exit) = f.run_as("o", None, &["claim", "src/c.rs"]);
+    assert_eq!(exit, 5, "{out}");
+    assert_eq!(code(&out), "coord.lease_held", "{out}");
+    assert!(
+        out["diagnostics"][0]["message"]
+            .as_str()
+            .expect("message")
+            .contains(&format!("held by another lease until {until}")),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_lease_request_names_the_term_in_the_holders_inbox() {
+    let f = Fixture::new();
+    running_with_a_claim(&f);
+    fs::write(f.0.join("src/a.rs"), "uncommitted\n").expect("dirty leased path");
+    fs::write(f.0.join("src/b.rs"), "uncommitted\n").expect("timed path");
+    let (timed, exit) = f.run_as("w", None, &["claim", "src/b.rs"]);
+    assert_eq!(exit, 0, "{timed}");
+    let until = timed["data"]["lease"]["until"].as_str().expect("until");
+    let timed_term = format!("holds until {until}.");
+    let sentinel = mdkg_format::time::rfc3339(mdkg_coord::lease::HELD_BY_SESSION);
+
+    for (path, term) in [
+        ("src/a.rs", "holds with no term (session-held)."),
+        ("src/b.rs", timed_term.as_str()),
+    ] {
+        let request = f.ok(&["lease", "request", path, "--reason", "fixture"]);
+        let sent = &request["requests"][0];
+        assert_eq!(sent["released"], false, "{request}");
+        let id = &sent["sent"]["message"]["messageId"];
+        let (inbox, exit) = f.run_as("w", None, &["msg", "inbox", "--no-mark"]);
+        assert_eq!(exit, 0, "{inbox}");
+        let message = inbox["data"]["messages"]
+            .as_array()
+            .expect("inbox messages")
+            .iter()
+            .find(|m| m["messageId"] == *id)
+            .expect("lease request in the holder's inbox");
+        let text = message["parts"][0]["text"].as_str().expect("request text");
+        assert!(text.contains(term), "{text}");
+        assert!(!text.contains(&sentinel), "{text}");
+    }
+}
+
+#[test]
+fn new_conflicts_describe_session_leases_in_both_graph_formats() {
+    for (legacy, target) in [
+        (true, ".mdkg/work/task-1-blocked.md"),
+        (false, ".mdkg/work/task-blocked.md"),
+    ] {
+        let f = Fixture::with_work("shared");
+        if legacy {
+            let config = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../conformance/base/.mdkg/config.json");
+            fs::copy(config, f.0.join(".mdkg/config.json")).expect("legacy graph config");
+        }
+        let session = running_with_a_claim(&f);
+        let (claimed, exit) = f.run_as("w", Some(&session), &["claim", "--new", target]);
+        assert_eq!(exit, 0, "{claimed}");
+        let (out, exit) = f.run(&["new", "task", "Blocked"]);
+        assert_eq!(exit, 5, "{target}: {out}");
+        assert_eq!(code(&out), "coord.lease_held", "{out}");
+        let d = &out["diagnostics"][0];
+        assert_eq!(d["path"], target, "{out}");
+        assert!(
+            d["message"].as_str().expect("message").starts_with(
+                "the new node's file is held by another lease with no term (session-held)"
+            ),
+            "{out}"
+        );
+        assert!(
+            !f.0.join(target).exists(),
+            "the blocked node wasn't created"
+        );
+    }
+}
+
+#[test]
+fn completing_a_node_held_by_a_session_reports_no_term() {
+    let f = Fixture::with_work("shared");
+    common::claimable_work_template(&f.0, "task");
+    let node = f.ok(&["new", "task", "Held node", "--status", "todo"]);
+    let id = node["node"]["id"].as_str().expect("node id");
+    let session = running_with_a_claim(&f);
+    let (claimed, exit) = f.run_as("w", Some(&session), &["claim", id]);
+    assert_eq!(exit, 0, "{claimed}");
+    let (out, exit) = f.run(&["done", id]);
+    assert_eq!(exit, 5, "{out}");
+    assert_eq!(code(&out), "coord.lease_held", "{out}");
+    let d = &out["diagnostics"][0];
+    let lease = claimed["data"]["lease"]["id"].as_str().expect("lease id");
+    assert!(
+        d["message"].as_str().expect("message").ends_with(&format!(
+            "is held by another lease with no term (session-held) ({lease})"
+        )),
+        "{out}"
+    );
+    assert_eq!(d["holders"], serde_json::json!(["w"]), "{out}");
 }
 
 fn code(v: &Value) -> &str {
@@ -386,6 +564,89 @@ fn the_transition_table_and_keys_hold_through_the_cli() {
     assert_eq!(code(&v), "usage.invalid_arguments", "{v}");
 }
 
+/// SESSIONTIPCLEAR through the CLI: an end with `--clear-harness-session`
+/// and its reason leaves no harness session; one that omits it keeps the
+/// old; a clear with no reason, or naming a harness session, is refused.
+#[test]
+fn an_end_clears_the_harness_session_with_clear_harness_session() {
+    let f = Fixture::new();
+    f.boot("boot-a");
+    let id = f.open(1, "a", None);
+    f.ok(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "starting",
+        "--key",
+        "l1",
+        "--harness-session",
+        "h1",
+        "--incarnation",
+        "1",
+    ]);
+    f.running(1, &id, 1);
+    let end = |extra: &[&str]| {
+        let mut args = vec![
+            "session",
+            "transition",
+            id.as_str(),
+            "--to",
+            "interrupted",
+            "--reason",
+            "resume_conflict",
+            "--incarnation",
+            "1",
+        ];
+        args.extend(extra);
+        f.run(&args)
+    };
+    for extra in [
+        &["--clear-harness-session"][..],
+        &[
+            "--clear-harness-session",
+            "--harness-session",
+            "h2",
+            "--harness-session-reason",
+            "resume_conflict",
+        ][..],
+    ] {
+        let (v, exit) = end(extra);
+        assert_eq!(code(&v), "usage.invalid_arguments", "{extra:?}: {v}");
+        assert_eq!(exit, 1, "{v}");
+    }
+    let show = |f: &Fixture| f.ok(&["session", "show", &id])["session"].clone();
+    assert_eq!(show(&f)["harness_session"], "h1");
+    let (v, _) = end(&[
+        "--clear-harness-session",
+        "--harness-session-reason",
+        "resume_conflict",
+    ]);
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["data"]["session"].get("harness_session").is_none(), "{v}");
+    let shown = show(&f);
+    assert!(shown.get("harness_session").is_none(), "{shown}");
+    assert_eq!(shown["harness_session_reason"], "resume_conflict");
+    // An end that omits it keeps the harness session it has.
+    f.ok(&[
+        "session",
+        "transition",
+        &id,
+        "--to",
+        "starting",
+        "--key",
+        "l2",
+        "--harness-session",
+        "h3",
+        "--incarnation",
+        "1",
+    ]);
+    f.running(1, &id, 2);
+    let (v, _) = end(&[]);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(show(&f)["harness_session"], "h3");
+}
+
 /// The lease with this scope among `status`'s, if active.
 fn active_lease(f: &Fixture, scope: &str) -> Option<Value> {
     let d = f.ok(&["status"]);
@@ -578,13 +839,9 @@ fn a_branch_lease_is_parked_only_when_its_own_worktree_is_committed_and_clean() 
     f.git(&["add", "-A"]);
     f.git(&["commit", "-q", "-m", "start"]);
     f.git(&["config", "mdkg.leaseScope", "branch"]);
-    let other = f.0.with_file_name(format!(
-        "{}-b",
-        f.0.file_name().expect("name").to_string_lossy()
-    ));
-    let other_path = other.to_string_lossy().to_string();
+    let other = Fixture(common::temp::dir("mdkg-session-b"));
+    let other_path = other.0.to_string_lossy().to_string();
     f.git(&["worktree", "add", "-q", "-b", "b", &other_path, "main"]);
-    let _cleanup = Fixture(other.clone());
     f.boot("boot-a");
     let id = f.open(1, "w1", Some(TASK));
     f.start(1, &id, "l1");
@@ -598,7 +855,7 @@ fn a_branch_lease_is_parked_only_when_its_own_worktree_is_committed_and_clean() 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mdkg"));
     isolated(&mut cmd);
     let out = cmd
-        .current_dir(&other)
+        .current_dir(&other.0)
         .env("MDKG_SESSION", &id)
         .args(["--as", "w", "claim", "src/a.rs", "--json"])
         .output()
@@ -610,7 +867,7 @@ fn a_branch_lease_is_parked_only_when_its_own_worktree_is_committed_and_clean() 
     // Committed on main, dirty on b.
     fs::write(f.0.join("src/a.rs"), "a2\n").expect("a2");
     f.git(&["commit", "-q", "-am", "a on main"]);
-    fs::write(other.join("src/a.rs"), "a on b, not committed\n").expect("dirty");
+    fs::write(other.0.join("src/a.rs"), "a on b, not committed\n").expect("dirty");
 
     let cwd = f.0.to_string_lossy().to_string();
     let waiting = f.ok(&[
@@ -671,14 +928,6 @@ fn wait_for_review_from(f: &Fixture, id: &str, cwd: &std::path::Path) -> usize {
     waiting["released"].as_array().map_or(0, Vec::len)
 }
 
-/// A folder beside `f`'s repository, removed with it.
-fn beside(f: &Fixture, suffix: &str) -> Fixture {
-    Fixture(f.0.with_file_name(format!(
-        "{}-{suffix}",
-        f.0.file_name().expect("name").to_string_lossy()
-    )))
-}
-
 /// Review 2 F4: a `--cwd` in another repository never frees a lease,
 /// though that repository committed and left clean a path of the same
 /// name after the claim; the lease's own path is still dirty.
@@ -687,9 +936,9 @@ fn a_wait_from_another_repository_parks_nothing() {
     let f = Fixture::new();
     let id = running_with_a_claim(&f);
     fs::write(f.0.join("src/a.rs"), "a, not committed\n").expect("dirty");
-    let other = beside(&f, "x");
+    let other = Fixture(common::temp::dir("mdkg-session-x"));
     fs::create_dir_all(other.0.join("src")).expect("x");
-    other.git(&["init", "-q", "-b", "main"]);
+    common::test_git::init(&other.0, "main");
     fs::write(other.0.join("src/a.rs"), "x\n").expect("x a.rs");
     other.git(&["add", "-A"]);
     other.git(&["commit", "-q", "-m", "x's own a.rs"]);
@@ -720,7 +969,7 @@ fn a_branch_checked_out_twice_is_judged_in_both_worktrees() {
     let f = Fixture::new();
     f.git(&["config", "mdkg.leaseScope", "branch"]);
     let id = running_with_a_claim(&f);
-    let dup = beside(&f, "dup");
+    let dup = Fixture(common::temp::dir("mdkg-session-dup"));
     let dup_path = dup.0.to_string_lossy().to_string();
     f.git(&["worktree", "add", "-q", "-f", &dup_path, "main"]);
     assert_eq!(

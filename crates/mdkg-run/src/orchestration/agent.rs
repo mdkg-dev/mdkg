@@ -516,8 +516,11 @@ mod tests {
                 std::env::temp_dir().join(format!("mdkg-agent-layers-{}", uuid::Uuid::now_v7()));
             fs::create_dir_all(&root).unwrap();
             let fixture = Self(fs::canonicalize(root).unwrap());
-            fs::create_dir_all(fixture.0.join("project")).unwrap();
-            fixture.git(&["init", "-q", "-b", "main"]);
+            crate::test_git::init_without_identity(
+                &fixture.0.join("project"),
+                "main",
+                &["--template="],
+            );
             fixture
         }
         fn git(&self, args: &[&str]) -> Vec<u8> {

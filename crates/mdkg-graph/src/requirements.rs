@@ -46,6 +46,8 @@ pub struct ParsedRequirements {
     /// The one-based body line of each top-level item that did not parse.
     pub bad_lines: Vec<usize>,
     pub section_found: bool,
+    pub(crate) out_of_scope: TaskSection,
+    pub(crate) done_when: TaskSection,
     /// Items count even when malformed, so an invalid item is not a missing
     /// section as well.
     pub items: usize,
@@ -57,6 +59,35 @@ impl ParsedRequirements {
     pub fn uncertain(&self) -> bool {
         !self.issues.is_empty() || !self.bad_lines.is_empty()
     }
+
+    fn task_section(&mut self, title: &str) -> Option<&mut TaskSection> {
+        if title.eq_ignore_ascii_case("Out of scope") {
+            Some(&mut self.out_of_scope)
+        } else if title.eq_ignore_ascii_case("Done when") {
+            Some(&mut self.done_when)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskSection {
+    #[default]
+    Missing,
+    Empty(usize),
+    Filled,
+}
+
+/// Visible pieces of an authored line or statement with HTML comments removed.
+pub(crate) fn visible_text(text: &str) -> impl Iterator<Item = &str> {
+    text.split("<!--").enumerate().map(|(index, part)| {
+        if index == 0 {
+            part
+        } else {
+            part.split_once("-->").map_or("", |(_, tail)| tail)
+        }
+    })
 }
 
 fn positive_id(s: &str) -> bool {
@@ -590,9 +621,21 @@ fn report_unclosed(open: Fence, parsed: &mut ParsedRequirements) {
 /// Parse headings, list markers and fences. All other recognized constructs
 /// only warn; their text is read using those same structural rules.
 pub fn parse(body: &str) -> ParsedRequirements {
+    parse_body(body, false)
+}
+
+/// The authoring check counts visible sections and items. The advisory
+/// parser keeps its historical extraction from ambiguous HTML and warns.
+pub(crate) fn parse_task(body: &str) -> ParsedRequirements {
+    parse_body(body, true)
+}
+
+fn parse_body(body: &str, authored: bool) -> ParsedRequirements {
     let mut parsed = ParsedRequirements::default();
     let mut level: Option<usize> = None;
     let mut fence: Option<Fence> = None;
+    let mut hidden: Option<MarkupEnd> = None;
+    let mut task_section: Option<(usize, &str)> = None;
     let mut pending: Option<Pending> = None;
     let mut list_indents: Vec<usize> = Vec::new();
     // Outside the section, only explicit markers establish containers.
@@ -628,13 +671,38 @@ pub fn parse(body: &str) -> ParsedRequirements {
                     && bytes[run..].iter().all(|b| matches!(b, b' ' | b'\t'))
                 {
                     fence = None;
-                } else if open.possible_heading.is_none()
-                    && indent <= 3
-                    && heading(trimmed)
-                        .is_some_and(|(depth, title)| depth <= 2 && title == "Requirements")
-                {
-                    open.possible_heading = Some(line_number);
+                } else {
+                    if open.possible_heading.is_none()
+                        && indent <= 3
+                        && heading(trimmed)
+                            .is_some_and(|(depth, title)| depth <= 2 && title == "Requirements")
+                    {
+                        open.possible_heading = Some(line_number);
+                    }
+                    if !trimmed.trim().is_empty()
+                        && let Some((_, title)) = task_section
+                        && let Some(section) = parsed.task_section(title)
+                    {
+                        *section = TaskSection::Filled;
+                    }
                 }
+                continue;
+            }
+        }
+        if authored {
+            if let Some(end) = hidden {
+                if end.matches(line) {
+                    hidden = None;
+                }
+                continue;
+            }
+            if indent <= 3 && (trimmed.starts_with("<!--") || html_start(trimmed)) {
+                let end = if trimmed.starts_with("<!--") {
+                    MarkupEnd::Closer("-->")
+                } else {
+                    markup_end(trimmed)
+                };
+                hidden = (!end.matches(line)).then_some(end);
                 continue;
             }
         }
@@ -717,6 +785,13 @@ pub fn parse(body: &str) -> ParsedRequirements {
             && fence_open(content).is_some()
             && column >= scan_base
             && column - scan_base <= 3;
+        // A comment can begin after a list marker or on a list
+        // continuation. Its later lines still belong to the comment.
+        if authored && !fence_line && !indented_code && content.starts_with("<!--") {
+            let end = MarkupEnd::Closer("-->");
+            hidden = (!end.matches(content)).then_some(end);
+            continue;
+        }
         let section_heading = top_block
             && heading(trimmed).is_some_and(|(depth, title)| depth <= 2 && title == "Requirements");
         let leaves_section = top_block
@@ -724,6 +799,31 @@ pub fn parse(body: &str) -> ParsedRequirements {
                 level.is_some_and(|current| depth <= current) && title != "Requirements"
             });
         let in_section = section_heading || (level.is_some() && !leaves_section);
+        if authored {
+            if top_block
+                && (level.is_some() || base == 0)
+                && let Some((depth, title)) = heading(trimmed)
+            {
+                if task_section.is_some_and(|(current, _)| depth <= current) {
+                    task_section = None;
+                }
+                if depth <= 2
+                    && let Some(section) = parsed.task_section(title)
+                {
+                    if *section == TaskSection::Missing {
+                        *section = TaskSection::Empty(line_number);
+                    }
+                    task_section = Some((depth, title));
+                }
+            } else if !fence_line
+                && !thematic_break(trimmed)
+                && visible_text(content).any(|text| !text.trim().is_empty())
+                && let Some((_, title)) = task_section
+                && let Some(section) = parsed.task_section(title)
+            {
+                *section = TaskSection::Filled;
+            }
+        }
         if level.is_none() && !fence_line {
             if outside_comment
                 .as_ref()

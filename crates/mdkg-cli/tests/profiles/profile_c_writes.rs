@@ -10,14 +10,14 @@ use std::process::Command;
 
 use serde_json::Value;
 
-mod common;
+use crate::common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
         if std::env::var_os("MDKG_KEEP_SCRATCH").is_none() {
-            fs::remove_dir_all(&self.0).ok();
+            self.0.cleanup();
         }
     }
 }
@@ -98,15 +98,9 @@ fn c_repo(name: &str) -> (Scratch, String) {
 }
 
 fn repo_with_work(name: &str, work: &str) -> (Scratch, String) {
-    let dir = std::env::temp_dir().join(format!(
-        "mdkg-cli-c-writes-{name}-{}-{}",
-        std::process::id(),
-        mdkg_format::Uuid7::now()
-    ));
-    fs::create_dir_all(&dir).expect("scratch");
-    let dir = fs::canonicalize(dir).expect("canonical");
+    let dir = common::temp::dir(&format!("mdkg-cli-c-writes-{name}")).canonical();
     fs::write(dir.join("README.md"), "scratch\n").expect("readme");
-    sh(&dir, &["init", "-q", "-b", "main"]);
+    common::test_git::init(&dir, "main");
     sh(&dir, &["add", "."]);
     sh(&dir, &["commit", "-q", "-m", "start"]);
     ok(&dir, &["init", "--work", work]);
@@ -242,6 +236,35 @@ fn a_claimed_store_node_is_in_progress_and_next_skips_it() {
         id.as_str(),
         "its holder is: {out}"
     );
+}
+
+/// LEASEREQ-STORENODE R1 in a checkout: a lease request for a store node
+/// asks its holder, not refused as a role or a turn, and the holder's
+/// release lets the requester claim it.
+#[test]
+fn a_lease_request_for_a_store_node_asks_its_holder() {
+    let (repo, id) = c_repo("request");
+    let lease = ok(&repo.0, &["claim", &id])["data"]["lease"]["id"]
+        .as_str()
+        .expect("lease")
+        .to_string();
+    let request = ["lease", "request", id.as_str(), "--reason", "need it"];
+    let (code, out) = run_env(&repo.0, "lane-b", &request, &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["scope"], scope_of(&id).as_str(), "{out}");
+    let requests = out["data"]["requests"].as_array().expect("requests");
+    assert_eq!(requests.len(), 1, "{out}");
+    assert_eq!(requests[0]["lease"]["id"], lease.as_str(), "{out}");
+    assert_eq!(requests[0]["released"], false, "{out}");
+    assert_eq!(
+        requests[0]["sent"]["message"]["to"],
+        serde_json::json!(["lane-a"])
+    );
+    ok(&repo.0, &["release", &id]);
+    let (code, out) = run_env(&repo.0, "lane-b", &["claim", &id], &[]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = run(&repo.0, &request);
+    assert_eq!(code, 0, "lane-a asks lane-b now: {out}");
 }
 
 #[test]
@@ -782,10 +805,8 @@ fn a_shared_task_waits_for_a_prerequisite_on_another_branch() {
     // `graph ready` don't offer T: its prerequisite isn't done anywhere
     // this worktree can see.
     let (repo, task) = c_repo("cross-branch");
-    let linked = repo.0.with_file_name(format!(
-        "{}-a",
-        repo.0.file_name().expect("name").to_string_lossy()
-    ));
+    let worktree = Scratch(common::temp::dir("mdkg-profile-a"));
+    let linked = worktree.0.join("checkout");
     sh(
         &repo.0,
         &[
@@ -825,13 +846,12 @@ fn a_shared_task_waits_for_a_prerequisite_on_another_branch() {
         .filter_map(|n| n["id"].as_str())
         .collect();
     assert!(!ready.contains(&task.as_str()), "{out}");
-    fs::remove_dir_all(&linked).ok();
 }
 
 /// Writes a local task template: the bundled one with `extra` lines added
 /// to its frontmatter.
 fn task_template(root: &Path, extra: &str) {
-    let bundled = include_str!("../../mdkg-graph/bundled/default/task.md");
+    let bundled = include_str!("../../../mdkg-graph/bundled/default/task.md");
     let dir = root.join(".mdkg/templates/default");
     fs::create_dir_all(&dir).expect("templates");
     let text = bundled.replacen("---\n", &format!("---\n{extra}"), 1);
@@ -1071,16 +1091,13 @@ fn fresh_clone_reads(qualified: bool) {
         "{out}"
     );
 
-    let clone = repo.0.with_file_name(format!(
-        "{}-clone",
-        repo.0.file_name().expect("name").to_string_lossy()
-    ));
+    let clone = Scratch(common::temp::dir("mdkg-profile-clone"));
     let out = isolated(
         Command::new("git")
             .arg("clone")
             .arg("-q")
             .arg(&repo.0)
-            .arg(&clone),
+            .arg(&clone.0),
     )
     .output()
     .expect("git clone");
@@ -1089,7 +1106,7 @@ fn fresh_clone_reads(qualified: bool) {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let clone = Scratch(clone);
+    common::test_git::set_identity(&clone.0);
     let out = ok(&clone.0, &["validate"]);
     let warned = codes(&out)
         .iter()
@@ -1226,7 +1243,7 @@ fn receipt_lists_native_done_once_when_git_normalizes_its_revision() {
         .unwrap()
         .completions;
     let pin = mdkg_session::state::Pinned {
-        top: root.clone(),
+        top: root.to_path_buf(),
         git_dir: root.join(".git"),
     };
     let graph = CompletionGraph {

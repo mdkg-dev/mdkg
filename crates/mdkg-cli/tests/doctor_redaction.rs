@@ -2,18 +2,18 @@
 //! a server command that looks like one is `<redacted>` in text and JSON.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -38,15 +38,11 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn a_secret_like_mcp_command_is_redacted_in_text_and_json() {
-    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-doctor-redact")).expect("dir"));
+    let dir = Scratch(common::temp::dir("mdkg-cli-doctor-redact").canonical());
     fs::create_dir_all(dir.0.join("repo")).expect("repo");
     fs::create_dir_all(dir.0.join("home")).expect("home");
     let mdkg = env!("CARGO_BIN_EXE_mdkg");
-    assert!(
-        run(&dir.0, "git", &["init", "-q", "-b", "main"])
-            .status
-            .success()
-    );
+    common::test_git::init(&dir.0.join("repo"), "main");
     let init = run(&dir.0, mdkg, &["--as", "launcher", "init", "--json"]);
     assert!(
         init.status.success(),

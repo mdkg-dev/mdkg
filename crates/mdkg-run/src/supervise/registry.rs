@@ -22,6 +22,10 @@ use serde::{Deserialize, Serialize};
 
 use mdkg_session::RunError;
 use mdkg_session::builds::Build;
+use mdkg_session::seam::{
+    classify::Starts as StartComparison,
+    procs::{ProcessStart, StartToken},
+};
 
 const SCHEMA: &str = "mdkg.run.supervisor.v1";
 /// A record's size limit: room for thousands of long agent names, so a
@@ -55,6 +59,9 @@ pub struct Record {
     /// a reused pid never passes for this supervisor. Older records lack it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid_started_at: Option<String>,
+    /// Boot and native process start, when available at registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid_start_token: Option<StartToken>,
     /// When the supervisor started, in ms since the epoch; a re-exec keeps it.
     pub started_ms: u64,
     /// The build compiled into this process image, never a re-read of the
@@ -379,6 +386,20 @@ pub fn handoff(supervisor_id: &str, stopped: &[String]) -> String {
     .unwrap_or_default()
 }
 
+/// One coordinator holder per supervisor and watch. The supervisor ID
+/// survives exec but changes on a fresh start, even if the watch resumes.
+/// A delayed `release` from the old supervisor can only match its own lease.
+pub(crate) fn turn_holder(launcher: &str, supervisor_id: &str, watch_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let key = format!("mdkg.run.turn-holder.v1\n{supervisor_id}\n{watch_id}");
+    let digest = Sha256::digest(key.as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    let id = uuid::Builder::from_custom_bytes(bytes).into_uuid();
+    format!("{launcher}@run-{}", id.simple())
+}
+
 /// What a supervisor's room-lease holder name carries before its id.
 const LEASE_HOLDER: &str = "mdkg-supervisor-";
 
@@ -427,13 +448,14 @@ pub fn holder_gone(run_dir: &Path, holder: &str) -> bool {
 /// start time can't be read, proves nothing unless `kill(pid, 0)` finds no
 /// such process.
 fn process_absent(record: &Record) -> bool {
-    use mdkg_session::seam::classify::{Starts, compare_starts};
-    match mdkg_session::host::started(record.pid) {
+    match ProcessStart::read(record.pid) {
         Ok(None) => true,
-        Ok(Some(now)) => record
-            .pid_started_at
-            .as_deref()
-            .is_some_and(|then| compare_starts(&now, then) == Starts::Other),
+        Ok(Some(now)) => {
+            now.compare(
+                record.pid_started_at.as_deref(),
+                record.pid_start_token.as_ref(),
+            ) == Some(StartComparison::Other)
+        }
         Err(_) => mdkg_session::host::pid_absent(record.pid),
     }
 }
@@ -482,7 +504,7 @@ impl Registered {
             .map(str::to_string)
             .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
         let earlier = read_record(&dir.join(format!("{id}.json"))).ok();
-        let vanished = prune(&dir, &id);
+        let vanished = prune(&dir, &id, ProcessStart::read);
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -505,13 +527,14 @@ impl Registered {
         let earlier = earlier.filter(|r| r.supervisor_id == id);
         let re_exec = earlier.is_some();
         let started_ms = earlier.map_or_else(mdkg_format::time::now_ms, |r| r.started_ms);
+        let pid = std::process::id();
+        let start = ProcessStart::read(pid).ok().flatten();
         let record = Record {
             schema: SCHEMA.into(),
             supervisor_id: id,
-            pid: std::process::id(),
-            pid_started_at: mdkg_session::host::started(std::process::id())
-                .ok()
-                .flatten(),
+            pid,
+            pid_started_at: start.as_ref().map(|s| s.text.clone()),
+            pid_start_token: start.map(|s| s.token),
             started_ms,
             build,
             build_since_ms: Some(mdkg_format::time::now_ms()),
@@ -937,7 +960,11 @@ pub fn current_exit(
 /// `keep`'s, which this process is about to take over, and returns the
 /// records it removed: supervisors that ended without dropping theirs
 /// (killed, or crashed).
-fn prune(dir: &Path, keep: &str) -> Vec<Record> {
+fn prune(
+    dir: &Path,
+    keep: &str,
+    started: impl Fn(u32) -> std::io::Result<Option<ProcessStart>>,
+) -> Vec<Record> {
     let mut gone = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
         return gone;
@@ -956,7 +983,10 @@ fn prune(dir: &Path, keep: &str) -> Vec<Record> {
         }
         if live_lock(&dir.join(format!("{id}.lock"))) == Some(false) {
             let record = read_record(&path).ok();
-            if record.as_ref().map_or(Some(false), re_execing) == Some(false) {
+            if record
+                .as_ref()
+                .is_none_or(|r| re_execing(r, &started) == Some(false))
+            {
                 fs::remove_file(&path).ok();
                 fs::remove_file(dir.join(format!("{id}.lock"))).ok();
                 gone.extend(record.filter(|r| r.supervisor_id == id));
@@ -968,13 +998,23 @@ fn prune(dir: &Path, keep: &str) -> Vec<Record> {
 
 /// Whether a record whose lock is free belongs to a supervisor in the
 /// middle of a re-exec: its process alive, with the start time it
-/// recorded. `None` when `ps` can't tell.
-fn re_execing(record: &Record) -> Option<bool> {
-    let Some(recorded) = &record.pid_started_at else {
+/// recorded. Linux clock shifts can make the starts near. An unreadable
+/// identity leaves this unknown and prevents pruning.
+fn re_execing(
+    record: &Record,
+    started: impl FnOnce(u32) -> std::io::Result<Option<ProcessStart>>,
+) -> Option<bool> {
+    if record.pid_started_at.is_none() && record.pid_start_token.is_none() {
         return Some(false);
-    };
-    match mdkg_session::host::started(record.pid) {
-        Ok(now) => Some(now.as_ref() == Some(recorded)),
+    }
+    match started(record.pid) {
+        Ok(Some(now)) => now
+            .compare(
+                record.pid_started_at.as_deref(),
+                record.pid_start_token.as_ref(),
+            )
+            .map(|s| s != StartComparison::Other),
+        Ok(None) => Some(false),
         Err(_) => None,
     }
 }
@@ -1052,6 +1092,13 @@ pub struct Found {
 /// records are left for the next supervisor to remove. Unreadable records
 /// are returned as problems.
 pub fn list(run_dir: &Path) -> Result<(Vec<Found>, Vec<String>), RunError> {
+    list_with(run_dir, ProcessStart::read)
+}
+
+pub(crate) fn list_with(
+    run_dir: &Path,
+    started: impl Fn(u32) -> std::io::Result<Option<ProcessStart>>,
+) -> Result<(Vec<Found>, Vec<String>), RunError> {
     let Some(dir) = super::files::folder(run_dir, "supervisors", false)? else {
         return Ok((Vec::new(), Vec::new()));
     };
@@ -1084,7 +1131,7 @@ pub fn list(run_dir: &Path) -> Result<(Vec<Found>, Vec<String>), RunError> {
         match read_record(&dir.join(format!("{id}.json"))) {
             Ok(record) if record.supervisor_id == id => found.push(Found {
                 live: live == Some(true)
-                    || (live == Some(false) && re_execing(&record) == Some(true)),
+                    || (live == Some(false) && re_execing(&record, &started) == Some(true)),
                 record,
             }),
             Ok(_) => problems.push(format!("supervisor record {id} names another id")),
@@ -1365,8 +1412,14 @@ mod tests {
         // This process runs, with its recorded start time: alive.
         leave(&record);
         assert!(!holder_gone(&run, &holder), "its process runs");
+        // PID and displayed time match, but the kernel start differs.
+        let mut reused = record.clone();
+        reused.pid_start_token.as_mut().unwrap().native += 1;
+        leave(&reused);
+        assert!(holder_gone(&run, &holder), "a different native start");
         // No start time recorded, and the pid runs: alive (F6).
         let started = record.pid_started_at.take();
+        let token = record.pid_start_token.take();
         leave(&record);
         assert!(!holder_gone(&run, &holder), "no start time, pid running");
         // The pid runs with another start time: reused, so gone.
@@ -1379,13 +1432,14 @@ mod tests {
         child.wait().unwrap();
         record.pid = dead;
         record.pid_started_at = started;
+        record.pid_start_token = token;
         leave(&record);
         assert!(holder_gone(&run, &holder), "an absent pid");
         // A record that doesn't name this holder is no evidence (F5).
         record.room_holder = None;
         leave(&record);
         assert!(!holder_gone(&run, &holder), "the record names no holder");
-        for other in ["root", "omni", "mdkg-supervisor-", "peer@supervisor-x"] {
+        for other in ["root", "host", "mdkg-supervisor-", "peer@supervisor-x"] {
             assert!(!holder_gone(&run, other), "{other}");
         }
         assert!(lease_holder("not-a-uuid").is_none());
@@ -1532,6 +1586,7 @@ mod tests {
     fn crash(reg: Registered) {
         let mut record = reg.record.lock().unwrap().clone();
         record.pid_started_at = Some("Thu Jan  1 00:00:00 1970".into());
+        record.pid_start_token = None;
         reg.write(&mut record).unwrap();
         reg.lock.unlock().unwrap();
         std::mem::forget(reg);
@@ -1559,6 +1614,155 @@ mod tests {
     }
 
     #[test]
+    fn re_execing_matches_a_collapsed_record_to_a_padded_start() {
+        let collapsed = "Tue Dec 1 00:00:00 2026";
+        let padded = "Tue Dec  1 00:00:00 2026";
+        assert_ne!(collapsed, padded);
+        let record: Record = serde_json::from_value(serde_json::json!({
+            "schema": SCHEMA,
+            "supervisor_id": "0190f9c6-0000-7000-8000-000000000000",
+            "pid": 42,
+            "pid_started_at": collapsed,
+            "started_ms": 0,
+            "agents": {}
+        }))
+        .unwrap();
+        let live = re_execing(&record, |pid| {
+            assert_eq!(pid, 42);
+            Ok(Some(ProcessStart {
+                text: padded.into(),
+                token: StartToken {
+                    native: 123,
+                    boot_id: None,
+                },
+            }))
+        });
+        assert_eq!(live, Some(true));
+    }
+
+    #[test]
+    fn near_supervisor_start_prevents_pruning() {
+        use crate::turn::index;
+        let one_second = cfg!(target_os = "linux");
+        for (observed, recorded_token, expected) in [
+            (Some("Tue Dec 1 00:00:00 2026"), None, true),
+            (Some("Tue Dec 1 00:00:01 2026"), None, one_second),
+            (Some("Tue Dec 1 00:00:02 2026"), None, false),
+            (Some("Tue Dec 1 00:00:01 2026"), Some(123), true),
+            (Some("Tue Dec 1 00:00:01 2026"), Some(122), false),
+            (None, None, false),
+        ] {
+            let (_scratch, run) = run_dir();
+            let reg = Registered::register(&run, &[], None, None)
+                .unwrap()
+                .unwrap();
+            let mut record = reg.record.lock().unwrap().clone();
+            record.pid = 42;
+            record.pid_started_at = Some("Tue Dec  1 00:00:00 2026".into());
+            record.pid_start_token = recorded_token.map(|native| StartToken {
+                native,
+                boot_id: Some("boot".into()),
+            });
+            record.agents.insert("a".into(), AgentState::Running);
+            reg.write(&mut record).unwrap();
+            reg.lock.unlock().unwrap();
+            let started = |pid| {
+                assert_eq!(pid, record.pid);
+                Ok(observed.map(|text| ProcessStart {
+                    text: text.into(),
+                    token: StartToken {
+                        native: 123,
+                        boot_id: Some("boot".into()),
+                    },
+                }))
+            };
+            let (found, problems) = list_with(&run, started).unwrap();
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(found[0].live, expected, "{observed:?}");
+
+            // An unlocked supervisor can still own a running turn.
+            let index::Line::Start(mut start) = index::tests::start("t1", 1) else {
+                unreachable!()
+            };
+            start.supervisor_id = Some(record.supervisor_id.clone());
+            start.pid = record.pid;
+            start.pid_started_at.clone_from(&record.pid_started_at);
+            start.pid_start_token.clone_from(&record.pid_start_token);
+            index::append(&run, "a", &index::Line::Start(start)).unwrap();
+            index::finalize_orphans_with(&run, "a", started).unwrap();
+            let index = index::read(&run, "a").unwrap();
+            assert_eq!(
+                index.find("t1").unwrap().end.is_none(),
+                expected,
+                "{observed:?}"
+            );
+
+            let gone = prune(&reg.dir, "", started);
+            assert_eq!(gone.is_empty(), expected, "{observed:?}");
+            for suffix in ["json", "lock"] {
+                assert_eq!(
+                    reg.dir
+                        .join(format!("{}.{suffix}", record.supervisor_id))
+                        .exists(),
+                    expected,
+                    "{observed:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn supervisor_probe_errors_end_orphans_without_pruning() {
+        use crate::turn::index;
+
+        for unreadable_lock in [false, true] {
+            let (_scratch, run) = run_dir();
+            let reg = Registered::register(&run, &["a".into()], None, None)
+                .unwrap()
+                .unwrap();
+            reg.set("a", AgentState::Running).unwrap();
+            let record = reg.record.lock().unwrap().clone();
+            reg.lock.unlock().unwrap();
+            let lock_path = reg.dir.join(format!("{}.lock", reg.id()));
+            if unreadable_lock {
+                fs::remove_file(&lock_path).unwrap();
+                // The lock probe refuses to follow a symlink.
+                std::os::unix::fs::symlink("unreadable", &lock_path).unwrap();
+                assert_eq!(live_lock(&lock_path), None);
+            }
+
+            let index::Line::Start(mut start) = index::tests::start("t1", 1) else {
+                unreachable!()
+            };
+            start.supervisor_id = Some(reg.id());
+            start.pid = record.pid;
+            start.pid_started_at = Some(record.pid_started_at.unwrap());
+            // Exercise reconciliation for another launcher despite using our PID.
+            start.host = format!("{}-previous", mdkg_session::host::this_host().unwrap());
+            assert!(index::launcher_alive(&start));
+            index::append(&run, "a", &index::Line::Start(start)).unwrap();
+
+            let started = |pid| {
+                assert!(
+                    !unreadable_lock,
+                    "the unreadable lock must skip the process probe"
+                );
+                assert_eq!(pid, record.pid);
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            };
+            index::finalize_orphans_with(&run, "a", started).unwrap();
+            let turns = index::read(&run, "a").unwrap();
+            assert!(
+                turns.find("t1").unwrap().end.is_some(),
+                "unreadable_lock={unreadable_lock}"
+            );
+            assert!(prune(&reg.dir, "", started).is_empty());
+            assert!(reg.dir.join(format!("{}.json", reg.id())).is_file());
+            assert!(lock_path.symlink_metadata().is_ok());
+        }
+    }
+
+    #[test]
     fn a_supervisor_in_the_middle_of_a_re_exec_stays_live_and_is_never_pruned() {
         let (_scratch, run) = run_dir();
         let reg = Registered::register(&run, &["alice".into()], None, None)
@@ -1566,6 +1770,7 @@ mod tests {
             .unwrap();
         let id = reg.id();
         assert!(reg.record.lock().unwrap().pid_started_at.is_some());
+        assert!(reg.record.lock().unwrap().pid_start_token.is_some());
         // As an exec leaves it: files kept, lock closed, the same process.
         reg.lock.unlock().unwrap();
         std::mem::forget(reg);
@@ -1584,6 +1789,7 @@ mod tests {
         let path = run.join("supervisors").join(format!("{id}.json"));
         let mut record = read_record(&path).unwrap();
         record.pid_started_at = None;
+        record.pid_start_token = None;
         super::super::files::replace(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
         assert!(!list(&run).unwrap().0[0].live);
     }

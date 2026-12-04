@@ -1315,7 +1315,7 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         };
-        git(&["init", "-q"]);
+        crate::test_git::init_with(&root, "main", &["--template="]);
         git(&["add", "--", ".mdkg/config.json"]);
         git(&["commit", "-q", "-m", "fixture authority"]);
         // The linked worktree below checks out this branch.

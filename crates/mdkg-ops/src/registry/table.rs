@@ -57,8 +57,8 @@ pub(super) static NOT_OPS: &[NotOp] = &[
     ),
     NotOp::new(&["room"], "the deprecated spelling of `channel` (A21)"),
     NotOp::new(
-        &["machine"],
-        "networked serve, parked unwired until the later design (dec-01a18dd9)",
+        &["machine", "show"],
+        "this machine's harnesses, asked locally: no graph and no store",
     ),
     NotOp::new(
         &["person"],

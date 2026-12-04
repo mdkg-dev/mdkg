@@ -382,7 +382,7 @@ mod tests {
             assert!(out.status.success(), "git {args:?}: {out:?}");
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
-        git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+        crate::test_git::init(&dir, "main");
         git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
         let one = git(&dir, &["rev-parse", "HEAD"]);
         git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "two"]);

@@ -1,4 +1,4 @@
-//! SIGTERM and SIGINT reach the git mdkg started (o-omni item 1).
+//! SIGTERM and SIGINT reach the git mdkg started.
 //!
 //! Each git runs in its own process group, so a signal sent to mdkg alone
 //! would leave it running, and a write could land after the caller that

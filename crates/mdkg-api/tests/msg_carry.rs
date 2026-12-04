@@ -1,5 +1,5 @@
 //! `msg.forward`, `msg.import` and `msg.relay_in` in process (KERNELFIRST
-//! P2MSG): a linked host such as Omni carries mail on, in or across
+//! P2MSG): a linked host carries mail on, in or across
 //! graphs through the registry's handlers, the same functions the CLI and
 //! serve run, with no mdkg process.
 
@@ -42,7 +42,7 @@ impl Fixture {
                 .to_string(),
             );
         }
-        git(&root, &["init", "-q", "-b", "main"]);
+        test_git::init(&root, "main");
         git(&root, &["add", "."]);
         git(&root, &["commit", "-qm", "fixture"]);
         Self { root }
@@ -369,3 +369,6 @@ fn a_read_only_call_writes_nothing_through_the_handlers() {
     assert_eq!(f.inbox("w2").len(), 1, "nothing was acked");
     assert!(f.inbox("w3").is_empty(), "nothing reached w3");
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

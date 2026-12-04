@@ -170,3 +170,7 @@ mod tests {
         assert_eq!(Role::parse("Worker"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

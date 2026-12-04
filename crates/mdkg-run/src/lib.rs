@@ -45,3 +45,7 @@ pub use mail::CliMail;
 pub use profile::AgentCommand;
 pub use state::AgentState;
 pub use turn::{Outcome, TurnOptions, TurnReport};
+
+#[cfg(test)]
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

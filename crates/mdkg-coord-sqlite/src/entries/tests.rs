@@ -10,7 +10,7 @@ use super::rounds::{
     PROMOTED, Round, RoundCount, RoundKind, Starts, WALK_WORK, acting_person, final_round,
     open_round_in, rounds_in, stated_verdict, walks_to, walks_within,
 };
-use super::rows::load;
+use super::rows::{load, load_all};
 use super::section::{
     LEDGER_LINE_MAX, LEDGER_SECTION_MAX, node_revision_text, render_ledger_section,
     with_ledger_section, without_ledger_section,
@@ -323,6 +323,9 @@ struct Fake {
     /// object store makes them.
     missing: Vec<&'static str>,
     unread_verification: Option<(String, String)>,
+    /// Commit -> its tree id, where two commits share one; any other
+    /// commit's tree is its own.
+    tree_ids: BTreeMap<&'static str, &'static str>,
 }
 
 /// Where the caller's checkout is.
@@ -358,7 +361,7 @@ impl Fake {
             checkout: Checkout::Follows,
             resolved: Default::default(),
             graph_heads: Vec::new(),
-            routing: vec!["omni"],
+            routing: vec!["host"],
             sides: BTreeMap::new(),
             octopus: BTreeMap::new(),
             dirty: Vec::new(),
@@ -367,6 +370,7 @@ impl Fake {
             main_moves: None,
             missing: Vec::new(),
             unread_verification: None,
+            tree_ids: BTreeMap::new(),
         }
     }
 
@@ -605,6 +609,15 @@ impl Env for Fake {
             .iter()
             .find(|((c, p), _)| sha(c) == at && *p == path)
             .map(|(_, e)| e.to_string()))
+    }
+    fn commit_tree(&self, c: &str) -> Result<String, EntryError> {
+        let k = self
+            .key(c)
+            .ok_or_else(|| EntryError::Git("no such commit".into()))?;
+        Ok(sha(&format!(
+            "f{}",
+            self.tree_ids.get(k).copied().unwrap_or(k)
+        )))
     }
     fn node_folder(&self, _node: &NodeLink) -> Result<NodeFolder, EntryError> {
         Ok(self.folder.clone())
@@ -1236,6 +1249,158 @@ fn a_fixer_supersedes_its_declared_commits_on_a_reopened_finding() {
         json!({"op": "verify", "entry": "F1", "at": "e1"}),
     )
     .expect("verify");
+}
+
+/// ENTRYREBIND R1 and R3, DOCSRESPIN-MCP's shape: F2 and F3 verified at
+/// c3, on a branch a rewrite dropped, and F1 verified at the rebuilt head
+/// e2 while still declaring the dropped c2. The reviewer the latest round
+/// names, who never fixed them, reopens each at that round's head e2 with
+/// a reason; a fixer supersedes the fix with e1, and a non-fixer verifies
+/// it there, with the old head c3 pruned; the gate then passes.
+#[test]
+fn a_verified_finding_whose_fix_a_rewrite_dropped_reopens_and_reverifies() {
+    let dir = Scratch::new("rewrite-reopen");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("e2", Some("e1"));
+    let go = |s: &mut Store, actor: &str, class: Class, json: Value| {
+        run_env(s, &env, actor, class, json)
+    };
+    let complete = |s: &mut Store, round: &str, range: &str| {
+        go(
+            s,
+            "rev",
+            Reviewer,
+            json!({"op": "review.complete", "round": round, "range": range, "verdict": "clean"}),
+        )
+        .expect("complete");
+    };
+    let verify = |id: &str, at: &str| json!({"op": "verify", "entry": id, "at": at});
+    let reopen = |id: &str, at: &str, text: Option<&str>| {
+        let mut op = json!({"op": "reopen", "entry": id, "at": at});
+        if let Some(text) = text {
+            op["text"] = text.into();
+        }
+        op
+    };
+    let why = Some("c2 dropped by the rewrite");
+    let supersede = |id: &str| json!({"op": "fix", "entry": id, "sha": "e1", "supersede": true});
+    for t in ["one", "two", "three"] {
+        go(&mut s, "rev", Reviewer, finding(t)).expect("add");
+    }
+    for (id, at) in [("F1", "c2"), ("F2", "c2"), ("F3", "c3")] {
+        go(
+            &mut s,
+            "w",
+            Worker,
+            json!({"op": "fix", "entry": id, "sha": at}),
+        )
+        .expect("fix");
+    }
+    round(&mut s, "c1", "c3", "m1");
+    go(&mut s, "rev", Reviewer, reopen("F1", "c3", None)).expect("reopen F1");
+    for id in ["F2", "F3"] {
+        go(&mut s, "rev", Reviewer, verify(id, "c3")).expect("verify");
+    }
+    complete(&mut s, "V1", "c1..c3");
+    // The rebuilt branch: F1 fixed again at e1 by another worker; V2
+    // reads e1, and V3, the latest, its head e2, where F1 is verified
+    // though it still declares c2.
+    go(
+        &mut s,
+        "g",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "e1"}),
+    )
+    .expect("fix F1");
+    round(&mut s, "c1", "e1", "m2");
+    complete(&mut s, "V2", "c1..e1");
+    allow_rounds(&mut s, 1);
+    round(&mut s, "c1", "e2", "m3");
+    go(&mut s, "rev", Reviewer, verify("F1", "e2")).expect("verify F1");
+    complete(&mut s, "V3", "c1..e2");
+    let gate = |s: &Store, env: &Fake| {
+        s.entry_gate(&node(NODE_A).uuid, &[], &sha("e2"), env)
+            .expect("gate")
+    };
+    let g = gate(&s, &env);
+    let off = g
+        .failures
+        .iter()
+        .find(|f| f.reason == "not_contained")
+        .expect("not_contained");
+    assert_eq!(off.items, vec!["F2".to_string(), "F3".to_string()]);
+    for path in ["entry verify", "entry reopen", "--supersede"] {
+        assert!(off.hint.contains(path), "{path}: {}", off.hint);
+    }
+    // Refused: by a fixer, a coordinator, a person, or a reviewer the
+    // latest round doesn't name; with no reason; at an older round's
+    // head that lacks the fix too (e1); at a head holding every fix
+    // commit.
+    for (who, class) in [
+        ("w", Worker),
+        ("orchestrator", Coordinator),
+        ("human:peer", Person),
+        ("rev2", Reviewer),
+    ] {
+        assert_eq!(
+            code(go(&mut s, who, class, reopen("F2", "e2", why))),
+            "entry.not_allowed",
+            "{who}"
+        );
+    }
+    assert_eq!(
+        code(go(&mut s, "rev", Reviewer, reopen("F2", "e2", None))),
+        "entry.bad_op"
+    );
+    assert_eq!(
+        code(go(&mut s, "rev", Reviewer, reopen("F2", "e1", why))),
+        "entry.bad_op"
+    );
+    assert_eq!(
+        code(go(&mut s, "rev", Reviewer, reopen("F2", "c3", why))),
+        "entry.bad_transition"
+    );
+    for id in ["F1", "F2", "F3"] {
+        go(&mut s, "rev", Reviewer, reopen(id, "e2", why)).expect("reopen");
+        let f = s.entry(&node(NODE_A).uuid, id).expect("r").expect("entry");
+        assert_eq!(f.state, "reopened", "{id}");
+        assert!(f.data.get("verified").is_none(), "{id}");
+    }
+    // F1's fixers are w and g; only one of them supersedes.
+    assert_eq!(
+        code(go(&mut s, "rev2", Reviewer, supersede("F2"))),
+        "entry.not_allowed"
+    );
+    go(&mut s, "w", Worker, supersede("F2")).expect("supersede F2");
+    go(&mut s, "w", Worker, supersede("F3")).expect("supersede F3");
+    go(&mut s, "g", Worker, supersede("F1")).expect("supersede F1");
+    let f2 = s.entry(&node(NODE_A).uuid, "F2").expect("r").expect("F2");
+    assert_eq!(f2.data["superseded_commits"], json!([sha("c2")]));
+    // The old head c3 pruned (review 1's F3): V1 covers nothing, and
+    // never refuses the verify V2 and V3 cover.
+    let mut pruned = Fake::new();
+    pruned.parents.insert("e2", Some("e1"));
+    pruned.parents.remove("c3");
+    pruned.missing.push("c3");
+    // The fixer never verifies, whatever its class; another reviewer does.
+    assert_eq!(
+        code(run_env(&mut s, &pruned, "w", Person, verify("F2", "e2"))),
+        "entry.not_allowed"
+    );
+    for id in ["F1", "F2", "F3"] {
+        run_env(&mut s, &pruned, "rev2", Reviewer, verify(id, "e2")).expect("verify at e2");
+        assert_eq!(state(&s, id), "verified");
+    }
+    // No finding fails the gate any more, with c3 still pruned (review
+    // 2's F5): the fixture has no main ref, so the landing check alone
+    // stands, naming no entry.
+    let g = gate(&s, &pruned);
+    assert!(
+        g.failures.iter().all(|f| f.items.is_empty()),
+        "{:?}",
+        g.failures
+    );
 }
 
 /// Terra's code review #6548: a finding fixed before `fixers` and
@@ -2965,6 +3130,53 @@ fn uncovered_of(g: &Gate) -> Value {
     g.failures[0].data["uncovered"].clone()
 }
 
+/// Main fast-forwarded over A's reviewed c2 and then merged e1. B's
+/// clean a1..b1 includes e1 through b1's side parent. Either end of
+/// that foreign round may have disappeared since it closed.
+fn merge_with_pruned_foreign_round(s: &mut Store, missing: &'static str) -> Fake {
+    let mut env = Fake::new();
+    env.parents.insert("a1", Some("c1"));
+    env.parents.insert("b1", Some("a1"));
+    env.sides.insert("b1", "e1");
+    env.parents.insert("d1", Some("c2"));
+    env.sides.insert("d1", "e1");
+    env.paths.insert("c2", vec!["src/a.rs"]);
+    env.paths.insert("e1", vec!["src/b.rs"]);
+    env.main_line = vec!["d1", "c2", "c1"];
+    env.main_log = Some(vec!["d1", "c2", "c1"]);
+    env.main = Some(vec!["d1"]);
+    clean_round(s, &env, "V1", ("c1", "c2"), Some("main"));
+    clean_round_on(s, &env, NODE_B, "V1", ("a1", "b1"), None);
+    env.parents.remove(missing);
+    env.missing.push(missing);
+    env
+}
+
+#[test]
+fn absent_foreign_head_doesnt_block_a_readable_witness() {
+    let dir = Scratch::new("pruned-foreign-head");
+    let mut s = dir.store();
+    let env = merge_with_pruned_foreign_round(&mut s, "b1");
+    clean_round_on(&mut s, &env, NODE_B, "V2", ("c1", "e1"), Some("main"));
+    let gate = gate_at(&mut s, &env, "d1");
+    assert!(gate.ok(), "{:?}", gate.failures);
+    assert!(evidence_names(&gate, NODE_B, "V2"));
+    assert!(!evidence_names(&gate, NODE_B, "V1"));
+}
+
+#[test]
+fn absent_foreign_base_leaves_the_merge_side_not_covered() {
+    let dir = Scratch::new("pruned-foreign-base");
+    let mut s = dir.store();
+    let env = merge_with_pruned_foreign_round(&mut s, "a1");
+    let gate = gate_at(&mut s, &env, "d1");
+    assert_eq!(
+        uncovered_of(&gate),
+        json!([{"commit": sha("e1"), "why": "residue", "paths": ["src/b.rs"]}])
+    );
+    assert!(!evidence_names(&gate, NODE_B, "V1"));
+}
+
 /// GATELINEAR D1 (2026-11-23): a fast-forward landing of a walk
 /// whose first round is anchored on main is judged from that round's
 /// base, the main tip the head arrived on (c1, in the reflog) holding it.
@@ -4479,11 +4691,41 @@ fn an_open_graph_round_refuses_a_verify_round() {
         .expect("a round");
 }
 
+/// A typed override recorded by an agent before COORDOVERRIDE remains in
+/// the ledger and still grants no extra round.
+#[test]
+fn a_legacy_agent_override_is_read_without_counting_or_rewriting_it() {
+    let dir = Scratch::new("legacy-agent-override");
+    let s = dir.store();
+    let env = Fake::new();
+    let a = node(NODE_A);
+    let before = s.entry_round_count(&a, &env).expect("count before");
+    let data = json!({
+        "node": NODE_A,
+        "opened": {"by": "orchestrator", "at": 1, "message": null, "turn": null},
+        "override": "round_cap",
+    });
+    s.conn
+        .execute(
+            "INSERT INTO entries (node_uuid, entry_id, kind, state, title, data, opened_ms, updated_ms)
+             VALUES (?1, 'D1', 'decision', 'accepted', 'One more pass', ?2, 1, 1)",
+            params![a.uuid, data.to_string()],
+        )
+        .expect("legacy decision");
+    let original = s
+        .entry(&a.uuid, "D1")
+        .expect("read before")
+        .expect("legacy D1");
+    drop(s);
+    let s = dir.store();
+    assert_eq!(s.entry_round_count(&a, &env).expect("count after"), before);
+    assert_eq!(s.entry(&a.uuid, "D1").expect("read after"), Some(original));
+}
+
 /// P2CAP: the graph's cap (`coordination.reviews.round_cap`) sets the
 /// code rounds a node takes, and a person's decision with the typed
-/// `override: round_cap` lifts it by one, whatever its title; an
-/// agent's typed override, an unknown override and an override on an
-/// issue count for nothing.
+/// `override: round_cap` lifts it by one, whatever its title. Unknown
+/// overrides and overrides on ops that do not take them are refused.
 #[test]
 fn the_graph_cap_and_a_typed_override_set_the_code_rounds_a_node_takes() {
     let dir = Scratch::new("round-cap-typed");
@@ -4510,15 +4752,6 @@ fn the_graph_cap_and_a_typed_override_set_the_code_rounds_a_node_takes() {
         refused(&mut s, &env, "m4"),
         json!({"node": NODE_A, "rounds": 3, "overrides": 0, "cap": 3, "allowed": 3})
     );
-    // A coordinator's own typed override isn't a person's.
-    run(
-        &mut s,
-        "orchestrator",
-        Coordinator,
-        json!({"op": "decide", "title": "one more", "override": "round_cap"}),
-    )
-    .expect("coordinator decision");
-    refused(&mut s, &env, "m4");
     // Only a decision takes it, and only a policy it names.
     for refused in [
         json!({"op": "decide", "title": "one more", "override": "gate"}),
@@ -5593,6 +5826,14 @@ fn a_fix_no_one_recorded_is_attested_by_recording_its_finding() {
         )),
         "entry.bad_transition"
     );
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "outdated", "entry": "F2"}),
+    )
+    .expect("settle the separate reviewer finding");
     // Confirmed and landed, its fix covers itself, as a
     // reviewer-opened finding's attested fix does.
     let g = gate(&s, &env, "md1");
@@ -6057,6 +6298,74 @@ fn the_gate_fails_each_condition_alone_and_residuals_settle_what_they_may() {
     assert_eq!(state(&s, "Q1"), "open");
     assert!(gate(&s, "m1").ok());
     assert_eq!(gate(&s, "m1").upto, s.ledger_upto(&uuid).expect("upto"));
+}
+
+#[test]
+fn the_gate_keeps_rejected_findings_severity_dependent() {
+    let dir = Scratch::new("gate-rejected");
+    let mut s = dir.store();
+    for (entry, severity) in [("F1", "minor"), ("F2", "major")] {
+        run(
+            &mut s,
+            "rev",
+            Reviewer,
+            json!({"op": "add", "kind": "finding", "title": entry, "severity": severity}),
+        )
+        .expect("add");
+        run(
+            &mut s,
+            "w",
+            Worker,
+            json!({"op": "reject", "entry": entry, "text": "intended"}),
+        )
+        .expect("reject");
+        assert_eq!(state(&s, entry), "rejected");
+    }
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("c1"), &Fake::new())
+        .expect("gate");
+    assert_eq!(reasons_of(&g), ["findings_open"]);
+    assert_eq!(g.failures[0].items, ["F2"]);
+    assert!(g.warnings.is_empty());
+}
+
+#[test]
+fn the_gate_accepts_outdated_duplicate_and_residual_findings() {
+    let dir = Scratch::new("gate-settled-findings");
+    let mut s = dir.store();
+    let uuid = node(NODE_A).uuid;
+    for (entry, expected, actor, class, op) in [
+        (
+            "F1",
+            "outdated",
+            "rev",
+            Reviewer,
+            json!({"op": "outdated", "entry": "F1"}),
+        ),
+        (
+            "F2",
+            "duplicate",
+            "rev",
+            Reviewer,
+            json!({"op": "duplicate", "entry": "F2", "of": "F1"}),
+        ),
+        (
+            "F3",
+            "residual",
+            "orchestrator",
+            Coordinator,
+            json!({"op": "residual", "entry": "F3", "text": "accepted"}),
+        ),
+    ] {
+        run(&mut s, "rev", Reviewer, finding(entry)).expect("add");
+        run(&mut s, actor, class, op).expect(expected);
+        assert_eq!(state(&s, entry), expected);
+        let g = s
+            .entry_gate(&uuid, &[], &sha("c1"), &Fake::new())
+            .expect("gate");
+        assert!(g.ok(), "{expected}: {g:?}");
+        assert!(g.warnings.is_empty(), "{expected}: {g:?}");
+    }
 }
 
 #[test]
@@ -6574,12 +6883,12 @@ fn only_a_sole_designated_routing_recipient_marks_a_round() {
     let dir = Scratch::new("routing-mark");
     let mut s = dir.store();
     let env = Fake::new();
-    let marked = open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
-    assert_eq!(marked.data["routing"], "omni");
+    let marked = open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
+    assert_eq!(marked.data["routing"], "host");
     for (sender, to, id) in [
         ("wrk", vec!["rev"], "rr-2"),
-        ("wrk", vec!["omni", "rev"], "rr-3"),
-        ("omni", vec!["omni"], "rr-4"),
+        ("wrk", vec!["host", "rev"], "rr-3"),
+        ("host", vec!["host"], "rr-4"),
         ("wrk", vec!["router"], "rr-5"),
     ] {
         let mut s = Scratch::new("routing-null").store();
@@ -6595,7 +6904,7 @@ fn only_a_sole_designated_routing_recipient_marks_a_round() {
         .entry_history(&node(NODE_A).uuid, &marked.id)
         .expect("history");
     let record = log_record(&s, events[0].log_seq.expect("logged"));
-    assert_eq!(record["body"]["snapshot"]["routing"], "omni", "{record:#}");
+    assert_eq!(record["body"]["snapshot"]["routing"], "host", "{record:#}");
 }
 
 /// R1 and R3: the routing mailbox withdraws its untaken round as the
@@ -6613,11 +6922,11 @@ fn a_routing_round_is_withdrawn_as_its_successor_opens_and_a_repeat_changes_noth
     let dir = Scratch::new("withdraw");
     let mut s = dir.store();
     let env = Fake::new();
-    let before = open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
+    let before = open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
     let done = replace(
         &mut s,
         &env,
-        "omni",
+        "host",
         "V1",
         "rr-1",
         &["rev"],
@@ -6644,7 +6953,7 @@ fn a_routing_round_is_withdrawn_as_its_successor_opens_and_a_repeat_changes_noth
     let source = entry_of(&s, "V1");
     assert_eq!(source.state, "closed");
     assert!(source.is_withdrawn());
-    assert_eq!(source.data["withdrawn"]["by"], "omni");
+    assert_eq!(source.data["withdrawn"]["by"], "host");
     assert_eq!(source.data["withdrawn"]["successor"], "rr-2");
     assert_eq!(source.data["withdrawn"]["successor_round"], "V2");
     assert_eq!(source.data["withdrawn"]["repair"], false);
@@ -6671,7 +6980,7 @@ fn a_routing_round_is_withdrawn_as_its_successor_opens_and_a_repeat_changes_noth
         (last.op.as_str(), last.from.as_deref(), last.to.as_str()),
         ("review.withdraw", Some("requested"), "closed")
     );
-    assert_eq!(last.by, "omni");
+    assert_eq!(last.by, "host");
     assert_eq!(last.at_ms, 2);
     assert_eq!(last.message.as_deref(), Some("rr-2"));
     assert_eq!(last.note.as_deref(), Some("routed to its reviewer"));
@@ -6697,7 +7006,7 @@ fn a_routing_round_is_withdrawn_as_its_successor_opens_and_a_repeat_changes_noth
     let again = replace(
         &mut s,
         &env,
-        "omni",
+        "host",
         "V1",
         "rr-1",
         &["rev"],
@@ -6718,7 +7027,7 @@ fn a_routing_round_is_withdrawn_as_its_successor_opens_and_a_repeat_changes_noth
     let other = replace(
         &mut s,
         &env,
-        "omni",
+        "host",
         "V1",
         "rr-1",
         &["rev"],
@@ -6748,7 +7057,7 @@ fn only_the_routing_mailbox_or_the_nodes_coordinator_withdraws() {
             &mut s,
             &classed(Vec::new()),
             "wrk",
-            &["omni"],
+            &["host"],
             "rr-1",
             ("c1", "c2"),
         );
@@ -6760,7 +7069,7 @@ fn only_the_routing_mailbox_or_the_nodes_coordinator_withdraws() {
         ("rev", vec![], "a reviewer"),
         ("human:peer", vec![], "a person"),
         ("orch", vec!["orch"], "the coordinator inside a turn"),
-        ("omni", vec!["omni"], "the routing mailbox inside a turn"),
+        ("host", vec!["host"], "the routing mailbox inside a turn"),
     ] {
         let (_dir, mut s) = setup("withdraw-who");
         let refused = replace(
@@ -6780,19 +7089,19 @@ fn only_the_routing_mailbox_or_the_nodes_coordinator_withdraws() {
     // A routing mailbox holding the node's work withdraws nothing.
     let dir = Scratch::new("withdraw-own");
     let mut s = dir.store();
-    lease_node(&mut s, "omni", NODE_A, "src/a.rs");
+    lease_node(&mut s, "host", NODE_A, "src/a.rs");
     open_from(
         &mut s,
         &classed(Vec::new()),
         "wrk",
-        &["omni"],
+        &["host"],
         "rr-1",
         ("c1", "c2"),
     );
     let refused = replace(
         &mut s,
         &classed(Vec::new()),
-        "omni",
+        "host",
         "V1",
         "rr-1",
         &["rev2"],
@@ -6800,7 +7109,7 @@ fn only_the_routing_mailbox_or_the_nodes_coordinator_withdraws() {
         ("c1", "c2"),
     );
     assert_eq!(the_code(refused), "entry.not_allowed");
-    for actor in ["omni", "orch"] {
+    for actor in ["host", "orch"] {
         let (_dir, mut s) = setup("withdraw-ok");
         let done = replace(
             &mut s,
@@ -6825,7 +7134,7 @@ fn only_the_routing_mailbox_or_the_nodes_coordinator_withdraws() {
         let refused = replace(
             &mut s,
             &classed(Vec::new()),
-            "omni",
+            "host",
             "V1",
             "rr-1",
             &[to],
@@ -6840,7 +7149,7 @@ fn only_the_routing_mailbox_or_the_nodes_coordinator_withdraws() {
     replace(
         &mut s,
         &classed(Vec::new()),
-        "omni",
+        "host",
         "V1",
         "rr-1",
         &["human:peer"],
@@ -6861,7 +7170,7 @@ fn only_the_routing_mailbox_or_the_nodes_coordinator_withdraws() {
 fn a_round_someone_took_or_of_another_shape_is_not_withdrawn() {
     let env = Fake::new();
     let not = |s: &mut Store, source: &str, request: &str, to: &[&str], id, range| {
-        let refused = replace(s, &env, "omni", source, request, to, id, range);
+        let refused = replace(s, &env, "host", source, request, to, id, range);
         let code = the_code(refused);
         assert_eq!(
             review_count(s, &node(NODE_A)),
@@ -6872,8 +7181,8 @@ fn a_round_someone_took_or_of_another_shape_is_not_withdrawn() {
     // Shapes.
     for (sender, to) in [
         ("wrk", vec!["rev"]),
-        ("wrk", vec!["omni", "rev"]),
-        ("omni", vec!["omni"]),
+        ("wrk", vec!["host", "rev"]),
+        ("host", vec!["host"]),
     ] {
         let mut s = Scratch::new("withdraw-shape").store();
         open_from(&mut s, &env, sender, &to, "rr-1", ("c1", "c2"));
@@ -6884,14 +7193,14 @@ fn a_round_someone_took_or_of_another_shape_is_not_withdrawn() {
         );
     }
     let mut s = Scratch::new("withdraw-args").store();
-    open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
+    open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
     for (request, to, id, range) in [
         ("rr-x", vec!["rev2"], "rr-2", ("c1", "c2")),
         ("rr-1", vec!["rev2"], "rr-2", ("c1", "c3")),
         ("rr-1", vec!["rev2"], "rr-1", ("c1", "c2")),
-        ("rr-1", vec!["omni"], "rr-2", ("c1", "c2")),
+        ("rr-1", vec!["host"], "rr-2", ("c1", "c2")),
         ("rr-1", vec!["wrk"], "rr-2", ("c1", "c2")),
-        ("rr-1", vec!["rev2", "omni"], "rr-2", ("c1", "c2")),
+        ("rr-1", vec!["rev2", "host"], "rr-2", ("c1", "c2")),
         ("rr-1", vec![], "rr-2", ("c1", "c2")),
     ] {
         assert_eq!(
@@ -6901,14 +7210,14 @@ fn a_round_someone_took_or_of_another_shape_is_not_withdrawn() {
         );
     }
     let routing2 = Fake {
-        routing: vec!["omni", "router"],
+        routing: vec!["host", "router"],
         ..Fake::new()
     };
     assert_eq!(
         the_code(replace(
             &mut s,
             &routing2,
-            "omni",
+            "host",
             "V1",
             "rr-1",
             &["router"],
@@ -6920,17 +7229,17 @@ fn a_round_someone_took_or_of_another_shape_is_not_withdrawn() {
     // Activity on the round refuses it: its recipient's finding on
     // the node since it opened, or a completion.
     let mut s = Scratch::new("withdraw-finding").store();
-    open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
-    run(&mut s, "omni", Reviewer, finding("seen")).expect("finding");
+    open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
+    run(&mut s, "host", Reviewer, finding("seen")).expect("finding");
     assert_eq!(
         not(&mut s, "V1", "rr-1", &["rev2"], "rr-2", ("c1", "c2")),
         "entry.not_withdrawable"
     );
     let mut s = Scratch::new("withdraw-verdict").store();
-    open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
+    open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
     run(
         &mut s,
-        "omni",
+        "host",
         Reviewer,
         json!({"op": "req", "req": "R1", "state": "met", "at": sha("c2")}),
     )
@@ -6941,12 +7250,12 @@ fn a_round_someone_took_or_of_another_shape_is_not_withdrawn() {
     );
     // Another actor's finding isn't the round's: it still withdraws.
     let mut s = Scratch::new("withdraw-other").store();
-    open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
+    open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
     run(&mut s, "rev", Reviewer, finding("unrelated")).expect("finding");
     replace(
         &mut s,
         &env,
-        "omni",
+        "host",
         "V1",
         "rr-1",
         &["rev2"],
@@ -6968,7 +7277,7 @@ fn completion_and_abandon_race_a_withdrawal_and_one_disposition_survives() {
     let complete = |s: &mut Store| {
         run(
             s,
-            "omni",
+            "host",
             Reviewer,
             json!({"op": "review.complete", "round": "V1",
                    "range": format!("{}..{}", sha("c1"), sha("c2")), "verdict": "clean"}),
@@ -6976,12 +7285,12 @@ fn completion_and_abandon_race_a_withdrawal_and_one_disposition_survives() {
     };
     // The completion wins.
     let mut s = Scratch::new("race-complete").store();
-    open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
+    open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
     complete(&mut s).expect("completed");
     let refused = replace(
         &mut s,
         &env,
-        "omni",
+        "host",
         "V1",
         "rr-1",
         &["rev"],
@@ -6993,14 +7302,14 @@ fn completion_and_abandon_race_a_withdrawal_and_one_disposition_survives() {
     assert!(!entry_of(&s, "V1").is_withdrawn());
     // The abandon wins.
     let mut s = Scratch::new("race-abandon").store();
-    open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
+    open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
     let heads = s.round_heads().expect("heads");
     s.abandon_rounds(&heads, "work", "dropped", "orch", 3)
         .expect("abandoned");
     let refused = replace(
         &mut s,
         &env,
-        "omni",
+        "host",
         "V1",
         "rr-1",
         &["rev"],
@@ -7011,11 +7320,11 @@ fn completion_and_abandon_race_a_withdrawal_and_one_disposition_survives() {
     assert_eq!(review_count(&s, &a), 1, "no successor");
     // The withdrawal wins.
     let mut s = Scratch::new("race-withdraw").store();
-    open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
+    open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
     replace(
         &mut s,
         &env,
-        "omni",
+        "host",
         "V1",
         "rr-1",
         &["rev"],
@@ -7029,7 +7338,7 @@ fn completion_and_abandon_race_a_withdrawal_and_one_disposition_survives() {
         &env,
         "orch",
         Coordinator,
-        json!({"op": "review.receipt", "round": "V1", "reviewer": "omni",
+        json!({"op": "review.receipt", "round": "V1", "reviewer": "host",
                "message": "m-1", "at": sha("c2"), "req": "R1", "state": "met"}),
     );
     assert_eq!(code(relay), "entry.round_withdrawn");
@@ -7091,7 +7400,7 @@ fn a_placeholders_replacement_fits_the_cap_and_a_third_real_round_does_not() {
     )
     .expect("review 1");
     // The worker's request for review 2, to the routing mailbox.
-    open_from(&mut s, &env, "wrk", &["omni"], "rr-2", ("c2", "c3"));
+    open_from(&mut s, &env, "wrk", &["host"], "rr-2", ("c2", "c3"));
     let tx = s.conn.transaction().expect("tx");
     let plain = open_round_in(
         &tx,
@@ -7099,7 +7408,7 @@ fn a_placeholders_replacement_fits_the_cap_and_a_third_real_round_does_not() {
         "review",
         (&sha("c2"), &sha("c3")),
         &["rev2".into()],
-        "omni",
+        "host",
         "rr-x",
         2,
         RoundKind::Code,
@@ -7113,7 +7422,7 @@ fn a_placeholders_replacement_fits_the_cap_and_a_third_real_round_does_not() {
     let done = replace(
         &mut s,
         &env,
-        "omni",
+        "host",
         "V2",
         "rr-2",
         &["rev2"],
@@ -7162,9 +7471,9 @@ fn a_placeholders_replacement_fits_the_cap_and_a_third_real_round_does_not() {
     assert_eq!(ids(false), ["V1", "V3", "V4"]);
     assert_eq!(ids(true), ["V1"]);
     let tx = s.conn.transaction().expect("tx");
-    let (_, clean) = clean_closed_rounds(&tx, &a.uuid).expect("clean");
+    let clean = clean_closed_rounds(&tx, &a.uuid).expect("clean");
     assert_eq!(
-        clean.iter().map(|(id, ..)| id.as_str()).collect::<Vec<_>>(),
+        clean.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
         ["V1"]
     );
 }
@@ -7179,11 +7488,11 @@ fn a_withdrawn_round_is_no_reviewed_head_and_keeps_the_first_base() {
     let dir = Scratch::new("withdraw-evidence");
     let mut s = dir.store();
     let env = Fake::new();
-    open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
+    open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
     replace(
         &mut s,
         &env,
-        "omni",
+        "host",
         "V1",
         "rr-1",
         &["rev"],
@@ -7238,7 +7547,7 @@ fn a_coordinator_repairs_one_pre_upgrade_placeholder_named_in_full() {
         let mut s = dir.store();
         let env = Classed::new();
         lease_node(&mut s, "wrk", NODE_A, "src/a.rs");
-        open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
+        open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
         // As a schema 6 build opened it: no routing mark.
         s.conn
             .execute(
@@ -7282,18 +7591,18 @@ fn a_coordinator_repairs_one_pre_upgrade_placeholder_named_in_full() {
     drop(tx);
     for (actor, json, want) in [
         (
-            "omni",
-            repair("V1", "rr-1", "omni", &range, "V2"),
+            "host",
+            repair("V1", "rr-1", "host", &range, "V2"),
             "entry.not_allowed",
         ),
         (
             "wrk",
-            repair("V1", "rr-1", "omni", &range, "V2"),
+            repair("V1", "rr-1", "host", &range, "V2"),
             "entry.not_allowed",
         ),
         (
             "orch",
-            repair("V1", "rr-x", "omni", &range, "V2"),
+            repair("V1", "rr-x", "host", &range, "V2"),
             "entry.not_withdrawable",
         ),
         (
@@ -7306,7 +7615,7 @@ fn a_coordinator_repairs_one_pre_upgrade_placeholder_named_in_full() {
             repair(
                 "V1",
                 "rr-1",
-                "omni",
+                "host",
                 &format!("{}..{}", sha("c1"), sha("c3")),
                 "V2",
             ),
@@ -7329,7 +7638,7 @@ fn a_coordinator_repairs_one_pre_upgrade_placeholder_named_in_full() {
         NODE_A,
         "orch",
         Some("turn-1"),
-        repair("V1", "rr-1", "omni", &range, "V2"),
+        repair("V1", "rr-1", "host", &range, "V2"),
     );
     assert_eq!(code(r), "entry.not_allowed");
     // Not designated now: refused.
@@ -7341,7 +7650,7 @@ fn a_coordinator_repairs_one_pre_upgrade_placeholder_named_in_full() {
         NODE_A,
         "orch",
         None,
-        repair("V1", "rr-1", "omni", &range, "V2"),
+        repair("V1", "rr-1", "host", &range, "V2"),
     );
     assert_eq!(code(r), "entry.not_withdrawable");
     // The repair.
@@ -7351,7 +7660,7 @@ fn a_coordinator_repairs_one_pre_upgrade_placeholder_named_in_full() {
         NODE_A,
         "orch",
         None,
-        repair("V1", "rr-1", "omni", &range, "V2"),
+        repair("V1", "rr-1", "host", &range, "V2"),
     )
     .expect("repaired");
     assert_eq!(
@@ -7376,7 +7685,7 @@ fn a_coordinator_repairs_one_pre_upgrade_placeholder_named_in_full() {
         NODE_A,
         "orch",
         None,
-        repair("V1", "rr-1", "omni", &range, "V2"),
+        repair("V1", "rr-1", "host", &range, "V2"),
     )
     .expect("a repeat");
     assert!(again.changed.is_empty());
@@ -7402,7 +7711,7 @@ fn a_coordinator_repairs_one_pre_upgrade_placeholder_named_in_full() {
     let dir = Scratch::new("repair-marked");
     let mut s = dir.store();
     lease_node(&mut s, "wrk", NODE_A, "src/a.rs");
-    open_from(&mut s, &env, "wrk", &["omni"], "rr-1", ("c1", "c2"));
+    open_from(&mut s, &env, "wrk", &["host"], "rr-1", ("c1", "c2"));
     open_from(&mut s, &env, "orch", &["rev"], "rr-2", ("c1", "c2"));
     let r = run_classed(
         &mut s,
@@ -7410,7 +7719,7 @@ fn a_coordinator_repairs_one_pre_upgrade_placeholder_named_in_full() {
         NODE_A,
         "orch",
         None,
-        repair("V1", "rr-1", "omni", &range, "V2"),
+        repair("V1", "rr-1", "host", &range, "V2"),
     );
     assert_eq!(code(r), "entry.not_withdrawable");
     assert!(!entry_of(&s, "V1").is_withdrawn());
@@ -9043,11 +9352,312 @@ fn reverify_union_extending_a_residual() {
     check_reverify_union(ReverifyLanding::StoredWithResidual);
 }
 
+/// ENTRYREPOINT's fixture, credleft's F3: F1's fix c2 is amended to a2,
+/// changing only its identity (the same parent and tree). a2's `Fixes:`
+/// trailer declares it beside c2, and the clean round over c1..a2
+/// verifies F1 there with both. c2 lies outside every reviewed walk, so
+/// the gate at m1, main's merge of the lane at a2, asks for a re-verify,
+/// and its hint names the re-point to a2 (R2).
+fn amended_fix(s: &mut Store) -> Fake {
+    let mut env = Fake::new();
+    env.parents.insert("a2", Some("c1"));
+    env.parents.insert("m1", Some("c1"));
+    env.sides.insert("m1", "a2");
+    for c in ["c2", "a2", "m1"] {
+        env.paths.insert(c, vec!["src/a.rs"]);
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob bbb\tsrc/a.rs");
+        env.tree_ids.insert(c, "e2");
+    }
+    run_env(s, &env, "rev", Reviewer, finding("Leaks")).expect("finding");
+    run_env(
+        s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2"}),
+    )
+    .expect("fix");
+    round(s, "c1", "a2", "m1");
+    assert_eq!(trailer_fix(s, &env, "F1", "a2").len(), 1);
+    run_env(
+        s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..a2", "verdict": "clean"}),
+    )
+    .expect("complete");
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.state, "verified");
+    assert_eq!(
+        f1.data["verified"]["fix_commits"],
+        json!([sha("c2"), sha("a2")])
+    );
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate");
+    assert_eq!(reasons_of(&g), ["needs_reverify"], "{:?}", g.failures);
+    let failure = &g.failures[0];
+    assert_eq!(failure.data["outside"], json!([sha("c2")]));
+    let tree = env.commit_tree(&sha("c2")).expect("tree");
+    assert_eq!(
+        failure.data["repoint"],
+        json!([{"from": sha("c2"), "to": sha("a2"), "tree": tree}])
+    );
+    assert!(
+        failure.hint.contains(&format!(
+            "`entry fix {NODE_A} F1 --sha {} --repoint {}`",
+            sha("a2"),
+            sha("c2")
+        )),
+        "{}",
+        failure.hint
+    );
+    env
+}
+
+fn rounds_on_a(s: &Store) -> usize {
+    load_all(&s.conn, &node(NODE_A).uuid)
+        .expect("entries")
+        .iter()
+        .filter(|e| e.kind == Kind::Review)
+        .count()
+}
+
+/// ENTRYREPOINT R1 and R2: the fixer re-points F1's fix from c2 to a2,
+/// whose trees are the same. Both commits and the tree are recorded, F1
+/// stays verified with no reopen and no new round, c2 drops out of its
+/// fix commits, and the gate reads the fix at a2 and passes.
+#[test]
+fn an_identity_only_amend_re_points_the_fix_and_the_gate_passes() {
+    let dir = Scratch::new("repoint");
+    let mut s = dir.store();
+    let env = amended_fix(&mut s);
+    let rounds = rounds_on_a(&s);
+    let fixers = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1")
+        .data["fixers"]
+        .clone();
+    let applied = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "a2", "repoint": "c2"}),
+    )
+    .expect("repoint");
+    assert_eq!(applied.changed.len(), 1);
+    assert_eq!(applied.changed[0].op, "repoint");
+    assert_eq!(applied.changed[0].from.as_deref(), Some("verified"));
+    assert_eq!(applied.changed[0].to, "verified");
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.state, "verified");
+    assert_eq!(f1.fix_sha(), Some(sha("a2").as_str()));
+    assert_eq!(f1.data["fix"]["commits"], json!([sha("a2")]));
+    assert_eq!(f1.data["fix_commits"], json!([sha("a2")]));
+    assert_eq!(f1.data["verified"]["fix_commits"], json!([sha("a2")]));
+    assert_eq!(f1.data["verified"]["sha"], json!(sha("a2")));
+    assert_eq!(f1.data["superseded_commits"], json!([sha("c2")]));
+    let tree = env.commit_tree(&sha("c2")).expect("tree");
+    assert_eq!(
+        f1.data["repoints"],
+        json!([{"from": sha("c2"), "to": sha("a2"), "tree": tree, "by": "wrk", "at": 5}])
+    );
+    assert_eq!(f1.snapshot()["repoints"], f1.data["repoints"]);
+    // A re-point makes no one a fixer.
+    assert_eq!(f1.data["fixers"], fixers);
+    let history = s.entry_history(&node(NODE_A).uuid, "F1").expect("history");
+    let last = history.last().expect("an event");
+    assert_eq!(last.op, "repoint");
+    assert_eq!(last.sha.as_deref(), Some(sha("a2").as_str()));
+    assert_eq!(rounds_on_a(&s), rounds, "a re-point opens no round");
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate");
+    assert!(g.ok(), "{:?}", g.failures);
+}
+
+/// ENTRYREPOINT N (R1's "if the trees differ"): a re-point to a commit
+/// whose tree differs is refused, as is one from a commit that was never
+/// a fix commit, one to the fix itself, one by a worker who didn't fix
+/// it, one with other commits, and one on an open finding. Each writes
+/// nothing; a coordinator may then re-point it.
+#[test]
+fn a_re_point_across_different_trees_is_refused() {
+    let dir = Scratch::new("repoint-refused");
+    let mut s = dir.store();
+    let env = amended_fix(&mut s);
+    let before = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    let repoint = |s: &mut Store, actor: &str, class: Class, from: &str, to: &str| {
+        run_env(
+            s,
+            &env,
+            actor,
+            class,
+            json!({"op": "fix", "entry": "F1", "sha": to, "repoint": from}),
+        )
+    };
+    // c3's tree isn't c2's.
+    let err = repoint(&mut s, "wrk", Worker, "c2", "c3").expect_err("other tree");
+    assert_eq!(err.code(), Some("entry.bad_transition"));
+    let data = err.data();
+    assert_eq!(data["why"], "tree_differs");
+    assert_eq!(data["from"], json!(sha("c2")));
+    assert_eq!(data["to"], json!(sha("c3")));
+    assert_eq!(
+        data["from_tree"],
+        json!(env.commit_tree(&sha("c2")).expect("tree"))
+    );
+    assert_eq!(
+        data["to_tree"],
+        json!(env.commit_tree(&sha("c3")).expect("tree"))
+    );
+    for (from, to, why) in [
+        ("c1", "a2", "not_a_fix_commit"),
+        ("a2", "a2", "same_commit"),
+    ] {
+        let err = repoint(&mut s, "wrk", Worker, from, to).expect_err(why);
+        assert_eq!(err.code(), Some("entry.bad_transition"));
+        assert_eq!(err.data()["why"], why);
+    }
+    assert_eq!(
+        code(repoint(&mut s, "w2", Worker, "c2", "a2")),
+        "entry.not_allowed"
+    );
+    assert_eq!(
+        code(run_env(
+            &mut s,
+            &env,
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "a2", "repoint": "c2", "commits": ["c3"]}),
+        )),
+        "entry.bad_op"
+    );
+    let after = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(after, before, "a refused re-point writes nothing");
+    run_env(&mut s, &env, "rev", Reviewer, finding("Races")).expect("F2");
+    let err = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F2", "sha": "a2", "repoint": "c2"}),
+    )
+    .expect_err("open");
+    assert_eq!(err.code(), Some("entry.bad_transition"));
+    assert_eq!(err.data()["state"], "open");
+    // `boss` fixed nothing (the trailer's recorder, `orchestrator`, is a
+    // fixer): a coordinator re-points it all the same.
+    repoint(&mut s, "boss", Coordinator, "c2", "a2").expect("a coordinator re-points");
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate");
+    assert_eq!(reasons_of(&g), ["findings_open"], "{:?}", g.failures);
+    assert_eq!(g.failures[0].items, ["F2"]);
+}
+
+/// Review 1's F2 on ENTRYREPOINT: the hint searches the walk carrying the
+/// verification, not the final one. two_landed_slices' shape, with F1
+/// fixed first at a2 and then, by c2's trailer, at c2 (the same tree):
+/// the earlier landed walk c1..c3 carries its verification at c3 and
+/// holds c2, while a2 lies outside it and the final walk b2..d1 holds
+/// neither. The gate names the re-point to c2, and once it's made, the
+/// carried verification settles F1.
+#[test]
+fn the_re_point_hint_searches_the_walk_that_carries_the_verification() {
+    let dir = Scratch::new("repoint-carried");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.extend([
+        ("a2", Some("c1")),
+        ("b1", Some("c1")),
+        ("b2", Some("b1")),
+        ("d1", Some("b2")),
+        ("b3", Some("b2")),
+    ]);
+    env.sides.extend([("b1", "c3"), ("b3", "d1")]);
+    for c in ["c2", "a2"] {
+        env.paths.insert(c, vec!["src/a.rs"]);
+        env.tree_ids.insert(c, "e2");
+    }
+    env.paths.insert("b2", vec![".mdkg/work/receipt.md"]);
+    env.paths.insert("d1", vec!["src/b.rs"]);
+    for at in ["c2", "a2", "c3", "b1", "b2", "d1", "b3"] {
+        env.trees
+            .insert((at, "src/a.rs"), "100644 blob aaa\tsrc/a.rs");
+    }
+    env.main = Some(vec!["b3"]);
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        finding("first slice finding"),
+    )
+    .expect("add");
+    run_env(
+        &mut s,
+        &env,
+        "w",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "a2"}),
+    )
+    .expect("fix");
+    close_slice_round(&mut s, &env, "c1", "c2", "V1", Some("main"));
+    assert_eq!(trailer_fix(&mut s, &env, "F1", "c2").len(), 1);
+    close_slice_round(&mut s, &env, "c2", "c3", "V2", None);
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c3"}),
+    )
+    .expect("verify first slice");
+    allow_rounds(&mut s, 1);
+    close_slice_round(&mut s, &env, "b2", "d1", "V3", Some("main"));
+    let gate = |s: &Store| {
+        s.entry_gate(&node(NODE_A).uuid, &[], &sha("b3"), &env)
+            .expect("gate")
+    };
+    let g = gate(&s);
+    assert_eq!(reasons_of(&g), ["needs_reverify"], "{:?}", g.failures);
+    assert_eq!(g.failures[0].data["outside"], json!([sha("a2")]));
+    let tree = env.commit_tree(&sha("a2")).expect("tree");
+    assert_eq!(
+        g.failures[0].data["repoint"],
+        json!([{"from": sha("a2"), "to": sha("c2"), "tree": tree}]),
+        "{:?}",
+        g.failures
+    );
+    run_env(
+        &mut s,
+        &env,
+        "w",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "repoint": "a2"}),
+    )
+    .expect("repoint");
+    let g = gate(&s);
+    assert!(g.ok(), "{:?}", g.failures);
+}
+
 /// RC3 R7 and N3: an existing ledger holding a finding stored `high` (a
 /// word the write path has always taken) is read by this gate, which fails
-/// `findings_open` on it as on a major one and passes over the stored
-/// `info` one; and the read leaves every file of the store byte-identical,
-/// so nothing is migrated or rewritten.
+/// `findings_open` on it; the open `info` one fails it too, as every open
+/// finding does (CHECKGATEOPEN). The read leaves every file of the store
+/// byte-identical, so nothing is migrated or rewritten.
 #[test]
 fn a_stored_unknown_severity_fails_the_gate_and_the_ledger_is_never_rewritten() {
     let dir = Scratch::new("rc3-ledger");
@@ -9081,7 +9691,7 @@ fn a_stored_unknown_severity_fails_the_gate_and_the_ledger_is_never_rewritten() 
         let mut s = dir.store();
         let gate = gate_at(&mut s, &env, "c3");
         assert_eq!(reasons_of(&gate), ["findings_open"], "{:?}", gate.failures);
-        assert_eq!(gate.failures[0].items, ["F1"]);
+        assert_eq!(gate.failures[0].items, ["F1", "F2"]);
         let stored: String = s
             .conn
             .query_row(
@@ -9096,4 +9706,48 @@ fn a_stored_unknown_severity_fails_the_gate_and_the_ledger_is_never_rewritten() 
         files() == before,
         "the gate's read changed the store's files"
     );
+}
+
+/// RC3 with CHECKGATEOPEN: where the threshold applies (rejected findings
+/// and fix checks), an unknown severity word ranks as major. At the
+/// default threshold a rejected `high` finding fails `findings_open` and a
+/// fixed, unverified `high` one fails `fixes_unverified`, while the
+/// `minor` ones beside them don't fail either condition.
+#[test]
+fn a_rejected_or_unverified_high_finding_blocks_at_the_default_threshold() {
+    let dir = Scratch::new("gate-unknown-threshold");
+    let mut s = dir.store();
+    for (entry, severity, op) in [
+        ("F1", "high", "reject"),
+        ("F2", "minor", "reject"),
+        ("F3", "high", "fix"),
+        ("F4", "minor", "fix"),
+    ] {
+        run(
+            &mut s,
+            "rev",
+            Reviewer,
+            json!({"op": "add", "kind": "finding", "title": entry, "severity": severity}),
+        )
+        .expect("add");
+        let change = match op {
+            "reject" => json!({"op": "reject", "entry": entry, "text": "intended"}),
+            _ => json!({"op": "fix", "entry": entry, "sha": "c2"}),
+        };
+        run(&mut s, "w", Worker, change).expect(op);
+    }
+    assert_eq!(state(&s, "F1"), "rejected");
+    assert_eq!(state(&s, "F3"), "fixed");
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("c3"), &Fake::new())
+        .expect("gate");
+    let items = |reason: &str| -> Vec<String> {
+        g.failures
+            .iter()
+            .filter(|f| f.reason == reason)
+            .flat_map(|f| f.items.clone())
+            .collect()
+    };
+    assert_eq!(items("findings_open"), ["F1"], "{:?}", g.failures);
+    assert_eq!(items("fixes_unverified"), ["F3"], "{:?}", g.failures);
 }

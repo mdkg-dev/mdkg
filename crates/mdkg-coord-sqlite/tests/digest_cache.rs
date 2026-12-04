@@ -60,7 +60,7 @@ fn repo(dir: &Scratch) -> (PathBuf, PathBuf) {
     let repo = dir.0.join("repo");
     fs::create_dir_all(repo.join(".mdkg/work")).expect("graph dir");
     fs::create_dir_all(repo.join(".mdkg/bundles")).expect("bundle dir");
-    sh(&repo, &["init", "-q", "-b", "main"]);
+    test_git::init(&repo, "main");
     fs::write(repo.join(T1), "---\nid: task-1\n---\n\none\n").expect("write");
     fs::write(repo.join(T2), "---\nid: task-2\n---\n\ntwo\n").expect("write");
     fs::write(
@@ -344,3 +344,6 @@ fn observing_main_keeps_the_cache_beside_the_store() {
         .expect("observe again");
     assert_eq!(store.coordinator().expect("state").leaves(), fresh);
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

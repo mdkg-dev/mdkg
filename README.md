@@ -3,8 +3,9 @@
 Shared memory and traffic control for coding agents.
 
 mdkg keeps your project's goals and decisions as Markdown in Git, and
-lets Claude Code, Codex, OpenCode and the people beside them see who is
-working on what, so two of them don't take the same work.
+lets Claude Code, Codex, OpenCode, Antigravity (`agy`) and the people
+beside them see who is working on what, so two of them don't take the
+same work.
 
 Pre-1.0 · macOS and Linux · MIT
 
@@ -51,9 +52,10 @@ needs Git 2.41 or later. Windows isn't supported yet; use WSL.
 
 ## Quick start
 
-In a Git repository on `main` with at least one commit and no `.mdkg/`
-yet (on another branch, first run `git config mdkg.mainRef <branch>`),
-start the graph once:
+Start on the branch where completed work should land. If that branch is
+named something other than `main`, set `git config mdkg.mainRef <branch-name>`.
+In a Git repository with at least one commit and no `.mdkg/` yet, start
+the graph once:
 
 ```sh
 mdkg init --work local
@@ -66,7 +68,7 @@ run again: `--request-id` makes a rerun find the same task.
 
 ```sh
 printf '# Overview\n\nRun git --version.\n' |
-  mdkg new task "Check the Git version" --status todo --body-file - --request-id check-git
+  mdkg new task "Check the Git version" --status backlog --body-file - --request-id check-git
 mdkg claim "Check the Git version"
 git --version
 mdkg done "Check the Git version"
@@ -82,20 +84,43 @@ lives](docs/concepts.md#where-work-lives-local-or-shared)). Commands take
 an id, a unique prefix of one, or words from the title. The last command
 shows the task `done`.
 
+Prefer keeping the graph off your code branch? Start straight in ref
+mode with `mdkg init --setup personal|professional|local` (with
+`--graph-remote <name>` for `professional`), or move an existing
+checkout-mode graph with `mdkg install --setup personal|professional|local`
+(a plain `mdkg install` keeps checkout mode). New graphs default to
+`refs/heads/mdkg-sync`; existing `refs/heads/mdkg-graph` repositories
+and explicit `mdkg.graph.ref` configurations remain supported
+indefinitely. In a fresh clone, `mdkg install --setup
+local|personal|professional` adopts either graph branch when it is the
+only one present (local branches, plus branches fetched from the graph
+remote for `personal` and `professional`; see
+[Git and the graph ref](docs/git-graph.md#installing-a-setup)).
+
 `--json` on a command with a schema prints one envelope with stable
 diagnostic codes (`mdkg schema` lists those commands); one that keeps
 following, such as `agents events --follow`, prints one per page.
 
 ## Connect an agent
 
-Claude Code, Codex and OpenCode are equals. Enable the files your
-harness reads, one line per harness:
+Claude Code, Codex and OpenCode are equals, with built-in MCP, hook and
+skill projections; Antigravity (`agy`) connects through `AGENTS.md`, the
+shared `.agents/skills` mirror, and the CLI or a hand-registered
+`mdkg mcp` server. Enable the files your harness reads, one line per
+harness:
 
 ```sh
 mdkg install --enable agents-md,mcp:claude,skills:.claude/skills
 mdkg install --enable agents-md,mcp:codex,skills:.agents/skills
 mdkg install --enable agents-md,mcp:opencode,skills:.agents/skills
+mdkg install --enable agents-md,skills:.agents/skills   # Antigravity (agy)
 ```
+
+To set an explicit MCP actor identity, pass `--mcp-actor <name>` to
+`mdkg install` to write `MDKG_ACTOR` into generated `mcp:claude`,
+`mcp:codex` and `mcp:opencode` entries. For a hand-registered `mdkg mcp`
+server (such as Antigravity `agy`), set `MDKG_ACTOR` in the server
+environment or run `mdkg --as <name> mcp`.
 
 `mdkg mcp` serves the graph, leases and mail. Its core tools include
 `show`, `search`, `next`, `lease_claim`, `lease_release`, `inbox` and
@@ -109,11 +134,12 @@ them on mail ([running agents](docs/agents.md)).
 
 | Area | Commands |
 |---|---|
-| Setup | `init`, `doctor`, `install`, `migrate`, `config show` |
-| Read | `show`, `list`, `search`, `next`, `pack`, `validate` |
-| Write | `new`, `update`, `done`, `goal` |
+| Setup | `init`, `doctor`, `install` (`--setup`, `--mcp-actor`), `migrate`, `config show` |
+| Read | `show`, `list`, `search`, `next`, `pack`, `orient`, `validate` (`--emit-baseline`) |
+| Write | `new`, `update`, `done`, `goal`, `handover` |
 | Coordinate | `claim`, `release`, `renew`, `holds`, `status` |
 | Talk | `msg send`, `msg inbox`, `msg ack`, `channel` |
+| Store & Peers | `store snapshot`, `store verify`, `store restore`, `machine join` |
 | Agents | `mcp`, `agents add`, `agents up`, `agents status` |
 
 `mdkg <command> --help` describes each one, and the
@@ -131,6 +157,7 @@ them on mail ([running agents](docs/agents.md)).
   to report a vulnerability.
 - [The file format](docs/format-0.7.md), frozen for 0.7.
 - [Command reference](docs/commands.md), generated from `--help`.
+- [Rust library](crates/mdkg-api/README.md) for calling the kernel in process.
 - [Migrating from 0.6](docs/migrating-from-0.6.md): 0.7 replaces the
   TypeScript mdkg 0.6.x, and `mdkg migrate` moves a 0.6 graph to 0.7
   (the guide says which graphs can).

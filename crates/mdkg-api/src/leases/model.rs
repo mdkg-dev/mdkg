@@ -17,6 +17,18 @@ use serde::{Deserialize, Serialize};
 /// How long `status` keeps showing a lease that expired.
 const EXPIRED_SHOWN_MS: u64 = 24 * 60 * 60 * 1000;
 
+/// Text used for a session-held lease wherever a term would appear.
+pub const NO_LEASE_TERM: &str = "no term (session-held)";
+
+/// The term to include in a diagnostic about a blocking lease.
+pub(crate) fn blocking_lease_term(lease: &Lease) -> String {
+    if lease.session.is_some() {
+        format!("with {NO_LEASE_TERM}")
+    } else {
+        format!("until {}", rfc3339(lease.deadline))
+    }
+}
+
 /// A coordinator refusal as an error with its exit class.
 pub fn refusal(e: &CoordError) -> GraphError {
     let (kind, code) = match e {
@@ -800,6 +812,14 @@ pub fn window_ms(since: &str) -> Option<u64> {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct StatusData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<crate::reach::peer::PeerStatus>,
     /// Who this worktree acts as.
     pub actor: String,
     /// The branch work settles on: in ref mode, the graph ref (as

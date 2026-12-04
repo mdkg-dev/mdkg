@@ -1,5 +1,5 @@
-//! R7 (CREDTREE, xcheck.md §4.1): a consumer shaped like Omni's export
-//! scan calls only mdkg-api's public tree read on an export folder that
+//! R7 (CREDTREE, xcheck.md §4.1): a consumer modeled on the public export
+//! scanner calls only mdkg-api's public tree read on an export folder that
 //! is no git checkout: the export's own exception list excuses its
 //! detector file, a `.gitignore` hides nothing, a link is read as its own
 //! text, and the limits are the consumer's own, sized to its exports.

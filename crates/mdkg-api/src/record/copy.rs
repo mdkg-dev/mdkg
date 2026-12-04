@@ -7,6 +7,14 @@
 //!
 //! - **Where.** `dir`, else `<worktree>/.mdkg-edit/<graph path>`; never
 //!   the launcher's turn scratch, which is under `.git` (Opus #6237).
+//!   A `dir` with `..` is refused. One inside the worktree (by spelling,
+//!   or an outside one by its real path) is reached from it without
+//!   following a link, never under `.git` or `.mdkg`, and `node edit`
+//!   makes it when missing; a missing one anywhere else is refused with a
+//!   `mkdir -p` hint (S10); `node save` never makes one. The repository's
+//!   git folders and another worktree's `.git`, `.mdkg` or top are refused
+//!   too. A copy folder that is the node's own folder in any worktree is
+//!   refused, `dir` or the default. The copy is recorded by real path.
 //! - **Held folders** (Terra #6377, #6455). The copy's folder is reached
 //!   by opening each folder relative to the one before, without following
 //!   a link, and every read, write, rename and removal of the copy is made
@@ -106,14 +114,23 @@ struct Saved {
 }
 
 fn unsafe_path(at: &Path) -> GraphError {
+    // What's in the way, as far as a look without following says.
+    let what = match fs::symlink_metadata(at) {
+        Ok(m) if m.file_type().is_symlink() => "is a link",
+        Ok(m) if !m.is_dir() => "is a file, not a folder",
+        _ => "is a link or not a folder",
+    };
     graph_error(
         "graph.edit_path_unsafe",
         format!(
-            "{} is a link or not a folder, so the node's copy can't go there",
+            "{} {what}, so the node's copy can't go there",
             at.display()
         ),
     )
-    .with_hint("remove the link, or pass `--dir <folder>`")
+    .with_hint(format!(
+        "move {} aside, or pass another `--dir <folder>` (without `--dir` the copy goes under `{EDIT_DIR}/`)",
+        at.display()
+    ))
 }
 
 fn io(e: io::Error) -> GraphError {
@@ -136,11 +153,17 @@ const DIR_FLAGS: OFlags = OFlags::DIRECTORY
 impl Dir {
     /// Opens `path` itself as a folder, refusing a link there.
     fn open(path: &Path) -> Result<Self, GraphError> {
+        Self::open_if_there(path)?.ok_or_else(|| io(rustix::io::Errno::NOENT.into()))
+    }
+
+    /// [`Dir::open`], `None` when nothing is at `path`.
+    fn open_if_there(path: &Path) -> Result<Option<Self>, GraphError> {
         match rustix::fs::open(path, DIR_FLAGS, rustix::fs::Mode::empty()) {
-            Ok(fd) => Ok(Self {
+            Ok(fd) => Ok(Some(Self {
                 fd,
                 shown: path.to_path_buf(),
-            }),
+            })),
+            Err(rustix::io::Errno::NOENT) => Ok(None),
             Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => Err(unsafe_path(path)),
             Err(e) => Err(io(e.into())),
         }
@@ -300,22 +323,207 @@ fn node_dir(repo: &Repo, graph_path: &str) -> Result<(Dir, String), GraphError> 
     Ok((at, parts[parts.len() - 1].to_owned()))
 }
 
-/// The copy's held folder and file name: under `--dir`, else under the
-/// worktree's `.mdkg-edit/`, each folder opened relative to the last.
+/// The copy's held folder and file name: under `--dir` (see
+/// [`given_dir`]), else under the worktree's `.mdkg-edit/`, each folder
+/// opened relative to the last. With `create` (`node edit`), a missing
+/// `--dir` inside the checkout is made; `node save` never makes one. A
+/// copy folder that is the node's own folder, under `--dir` or the
+/// default, is refused (S10 F3: a save removes its copy).
 fn copy_dir(
     repo: &Repo,
-    dir: Option<&Path>,
+    (dir, create): (Option<&Path>, bool),
     graph_path: &str,
 ) -> Result<(Dir, String), GraphError> {
     let parts = plain_parts(graph_path)?;
     let mut at = match dir {
-        Some(d) => Dir::open(d)?,
+        Some(d) => given_dir(repo, d, create)?,
         None => Dir::open(&repo.top)?.child(EDIT_DIR)?,
     };
     for part in &parts[..parts.len() - 1] {
         at = at.child(part)?;
     }
+    not_the_node_s_folder(repo, dir, &at, graph_path)?;
     Ok((at, parts[parts.len() - 1].to_owned()))
+}
+
+/// The refusal of a `--dir` under `.git` or `.mdkg`, or the checkout
+/// itself.
+fn protected(dir: &Path) -> GraphError {
+    GraphError::usage(
+        Code::UsageInvalidArguments,
+        format!(
+            "{} is the checkout itself or inside its `.git` or `.mdkg`, so the node's copy can't go there",
+            dir.display()
+        ),
+    )
+    .with_hint(format!(
+        "leave out `--dir` (the copy goes under `{EDIT_DIR}/`), or pass another folder in the checkout or an existing one outside it"
+    ))
+}
+
+/// `rel`'s names, each plain and none `.git` or `.mdkg` (any case);
+/// `None` when it names the checkout itself or anything else.
+fn checkout_parts(rel: &Path) -> Option<Vec<&str>> {
+    rel.components()
+        .map(|c| match c {
+            Component::Normal(p) => p
+                .to_str()
+                .filter(|p| !p.eq_ignore_ascii_case(".git") && !p.eq_ignore_ascii_case(".mdkg")),
+            _ => None,
+        })
+        .collect::<Option<Vec<&str>>>()
+        .filter(|p| !p.is_empty())
+}
+
+/// The `--dir` folder held open (S10). A `..` anywhere in it is refused,
+/// so the path walked is the path reported. Inside the checkout's
+/// worktree, existing or not, it's reached from the worktree by plain
+/// names, each folder opened (or, with `create`, made) relative to the
+/// last and never through a link, so a link or a file on the way is
+/// refused (`graph.edit_path_unsafe`), and no folder named `.git` or
+/// `.mdkg` (any case) may be on the way, nor the worktree itself (the
+/// copy would be under its `.mdkg/`). Outside the worktree an existing
+/// folder is still accepted, but by its real path: one whose links lead
+/// back into the checkout is walked as a checkout folder, so it can't
+/// land under `.git` or `.mdkg`; a missing one is refused (exit 3),
+/// nothing made. Every git folder of the repository, and another
+/// worktree's `.git`, `.mdkg` or top, is refused wherever it is. The held
+/// folder shows the real path, so the record names one folder whichever
+/// folder a save runs from.
+fn given_dir(repo: &Repo, dir: &Path, create: bool) -> Result<Dir, GraphError> {
+    let word = mdkg_format::shell::hint_word;
+    if dir.components().any(|c| c == Component::ParentDir) {
+        return Err(GraphError::usage(
+            Code::UsageInvalidArguments,
+            format!("{} has a `..` in it", dir.display()),
+        )
+        .with_hint("pass the folder's path without `..`"));
+    }
+    let full = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir().map_err(io)?.join(dir)
+    };
+    let full: PathBuf = full
+        .components()
+        .filter(|c| *c != Component::CurDir)
+        .collect();
+    let walk = |parts: Vec<&str>, create: bool| -> Result<Dir, GraphError> {
+        let mut at = Dir::open(&repo.top)?;
+        for part in parts {
+            at = if create {
+                at.child(part)?
+            } else {
+                at.existing(part)?
+            };
+        }
+        Ok(at)
+    };
+    let top = fs::canonicalize(&repo.top).map_err(io)?;
+    let (mut at, real) = if let Ok(rel) = full.strip_prefix(&repo.top) {
+        let parts = checkout_parts(rel).ok_or_else(|| protected(dir))?;
+        let real = parts.iter().fold(top.clone(), |p, n| p.join(n));
+        (walk(parts, create)?, real)
+    } else {
+        // Outside by its spelling: it must be there (a link at its end
+        // refused), and is then taken by its real path.
+        if Dir::open_if_there(&full)?.is_none() {
+            return Err(GraphError::not_found(
+                Code::UsageInvalidArguments,
+                format!(
+                    "the folder {} for the copy doesn't exist, and mdkg makes one only inside the checkout {}",
+                    dir.display(),
+                    repo.top.display()
+                ),
+            )
+            .with_hint(format!(
+                "make it with `mkdir -p {}`, pass a folder inside the checkout, or leave out `--dir` (the copy goes under `{EDIT_DIR}/`)",
+                word(&dir.to_string_lossy())
+            )));
+        }
+        let real = fs::canonicalize(&full).map_err(io)?;
+        match real.strip_prefix(&top) {
+            Ok(rel) => (
+                walk(checkout_parts(rel).ok_or_else(|| protected(dir))?, false)?,
+                real,
+            ),
+            Err(_) => {
+                not_another_checkout_s(repo, dir, &real)?;
+                (Dir::open(&real)?, real)
+            }
+        }
+    };
+    // The real path, so the record names one folder wherever a save
+    // runs from (S10 advisory A3).
+    at.shown = real;
+    Ok(at)
+}
+
+/// Refuses an outside folder that is in the repository's git common
+/// folder (every worktree's git folder is under it), or in another
+/// worktree's `.git` or `.mdkg` or that worktree itself (S10 advisory A1,
+/// A2). `real` is a real path.
+fn not_another_checkout_s(repo: &Repo, dir: &Path, real: &Path) -> Result<(), GraphError> {
+    let common = git::common_dir(&repo.top).map_err(git_error)?;
+    let common = fs::canonicalize(&common).map_err(io)?;
+    if real.starts_with(&common) {
+        return Err(protected(dir));
+    }
+    for top in mdkg_git::worktrees(&repo.top).map_err(io)? {
+        let top = fs::canonicalize(&top).unwrap_or(top);
+        if let Ok(rel) = real.strip_prefix(&top)
+            && checkout_parts(rel).is_none()
+        {
+            return Err(protected(dir));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a copy folder that is the node's own folder (one file system
+/// entry, however it was reached): the copy would be the node's file.
+fn not_the_node_s_folder(
+    repo: &Repo,
+    dir: Option<&Path>,
+    at: &Dir,
+    graph_path: &str,
+) -> Result<(), GraphError> {
+    let folder = Path::new(graph_path).parent().unwrap_or(Path::new(""));
+    // This graph's node folder, and the same folder in every worktree of
+    // the repository (S10 advisory A1): a sibling's live node is never a
+    // copy either.
+    let below = repo.root.strip_prefix(&repo.top).unwrap_or(Path::new(""));
+    let mut folders = vec![repo.root.join(folder)];
+    folders.extend(
+        mdkg_git::worktrees(&repo.top)
+            .map_err(io)?
+            .into_iter()
+            .map(|top| top.join(below).join(folder)),
+    );
+    let copy = rustix::fs::fstat(&at.fd).map_err(|e| io(e.into()))?;
+    let same = folders.iter().any(|f| {
+        rustix::fs::stat(f).is_ok_and(|n| (n.st_dev, n.st_ino) == (copy.st_dev, copy.st_ino))
+    });
+    if !same {
+        return Ok(());
+    }
+    let (with, hint) = match dir {
+        Some(d) => (
+            format!("with `--dir {}`", d.display()),
+            format!(
+                "leave out `--dir` (the copy goes under `{EDIT_DIR}/`), or pass a folder that isn't the graph's root"
+            ),
+        ),
+        None => (
+            format!("under `{EDIT_DIR}/`"),
+            "pass `--dir <folder>` outside the graph's root".to_owned(),
+        ),
+    };
+    Err(GraphError::usage(
+        Code::UsageInvalidArguments,
+        format!("{with} the copy would be the node's own file {graph_path}"),
+    )
+    .with_hint(hint))
 }
 
 /// The blob id of `bytes`, as git would store it: computed in-process
@@ -693,7 +901,7 @@ fn edit_node(
     let place = place(repo)?;
     not_local_work(node)?;
     let path = node.path.clone();
-    let (held, name) = copy_dir(repo, dir, &path)?;
+    let (held, name) = copy_dir(repo, (dir, true), &path)?;
     // Ref mode reads the cache mdkg owns; a checkout's node file is read
     // through its held folder, a link there refused.
     let bytes = match place.mode {
@@ -844,7 +1052,7 @@ fn save_node(
     }
     let path = node.path.clone();
     let record = load_record(&place, &node.id, actor).filter(|r| r.path == path);
-    let (held, name) = copy_dir(repo, dir, &path)?;
+    let (held, name) = copy_dir(repo, (dir, false), &path)?;
     let shown = held.shown.join(&name).display().to_string();
     // `discard`: the whole `node edit --discard` for this copy (its root,
     // actor, node and `--dir`), for a stale refusal's hint.
@@ -957,7 +1165,27 @@ fn save_node(
         let state = open_store(repo, fx)?.coordinator().map_err(store_error)?;
         crate::leases::turn::refuse_in_turn(&state, actor, &repo.leaf(&path)?, (fx.clock)())?;
     }
+    let check_task = || {
+        if parsed
+            .frontmatter
+            .get("type")
+            .and_then(mdkg_format::Value::as_str)
+            == Some("task")
+            && (place.mode.is_some()
+                || mdkg_graph::config::load(&repo.root)?.format
+                    == mdkg_format::node::FormatVersion::V07)
+        {
+            mdkg_graph::validate::check_task_fields(
+                &parsed.frontmatter,
+                &parsed.body,
+                text,
+                &path,
+            )?;
+        }
+        Ok(())
+    };
     let Some(mode) = place.mode else {
+        let lint = check_task();
         return save_checkout(
             repo,
             &place,
@@ -965,7 +1193,7 @@ fn save_node(
             node,
             (held, name, shown),
             record,
-            (bytes, preimage),
+            (bytes, preimage, lint),
             discard,
             env,
             fx,
@@ -1002,6 +1230,9 @@ fn save_node(
                 // Judged at the session's base, under the lock.
                 if graph_blob(mode, &path)?.as_deref() != Some(preimage.as_str()) {
                     return Err(stale(node, discard.as_deref(), &shown));
+                }
+                if mdkg_git::blob_id(&bytes, &preimage).as_deref() != Some(&preimage) {
+                    check_task()?;
                 }
                 w.write(&path, &bytes)?;
                 Ok((
@@ -1158,7 +1389,7 @@ fn save_checkout(
     node: &IndexNode,
     (held, name, shown): (Dir, String, String),
     record: Option<Record>,
-    (bytes, preimage): (Vec<u8>, String),
+    (bytes, preimage, lint): (Vec<u8>, String, Result<(), GraphError>),
     discard: Option<String>,
     env: &CallerEnv,
     fx: &mut Effects<'_>,
@@ -1195,6 +1426,7 @@ fn save_checkout(
         let written = current != new;
         let mut commit = None;
         if written {
+            lint?;
             // The write path's temporary name, which `new` sweeps once a
             // crash leaves one behind.
             let tmp = || format!(".mdkg-write-{file}-{}.tmp", mdkg_format::Uuid7::now());
@@ -1717,7 +1949,7 @@ mod tests {
     impl Checkout {
         fn new() -> Self {
             let c = Self(tmp());
-            c.git(&["init", "-q", "-b", "trunk"]);
+            crate::test_git::init(&c.0, "trunk");
             c.git(&["config", "user.name", "Graph Test"]);
             c.git(&["config", "user.email", "graph@example.invalid"]);
             c.git(&["config", "mdkg.mainRef", "trunk"]);
@@ -1746,7 +1978,9 @@ mod tests {
         fn body(&self) -> String {
             format!(
                 "---\nid: {TASK}\ntype: task\ntitle: A\nstatus: todo\ncreated: \
-                 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n# Overview\n"
+                 2026-10-24T00:00:00.000Z\nupdated: 2026-10-24T00:00:00.000Z\n---\n\
+                 # Requirements\n- R1: The editor shall save the requested revision.\n\
+                 # Out of scope\nOther nodes.\n# Done when\nThe saved revision matches the copy.\n"
             )
         }
 
@@ -2163,5 +2397,419 @@ mod tests {
         fs::write(&edited.copy, format!("{}\nThird.\n", c.body())).expect("copy");
         save(&repo, "tester", &task, "s-3", None).expect("saved");
         assert_eq!(c.active_leases(&repo, "tester"), 1, "the claim stays");
+    }
+
+    /// `node save` under `dir`, as [`save`] runs without one.
+    fn save_in(
+        repo: &Repo,
+        node: &IndexNode,
+        request_id: &str,
+        dir: &Path,
+    ) -> Result<Saved, GraphError> {
+        with_fx(None, |fx| {
+            save_node(
+                repo,
+                "tester",
+                node,
+                (request_id, Some(dir)),
+                None,
+                &CallerEnv::default(),
+                fx,
+            )
+        })
+    }
+
+    /// S10 R1: a missing `--dir` inside the checkout is made, folder by
+    /// folder, and the copy goes there; a save with the same `--dir`
+    /// finds it and writes the node.
+    #[test]
+    fn a_missing_dir_inside_the_checkout_is_made() {
+        let c = Checkout::new();
+        let repo = Repo::open(&c.0, None, None).expect("repo");
+        let task = node_for(&repo, TASK).expect("node");
+        let dir = c.0.join("notes/edits");
+        assert!(!c.0.join("notes").exists());
+        let edited = edit(&repo, "tester", &task, Some(&dir), false).expect("edit");
+        assert!(edited.copy.starts_with(&dir), "{:?}", edited.copy);
+        assert_eq!(fs::read_to_string(&edited.copy).expect("copy"), c.body());
+        let new = format!("{}\nMade.\n", c.body());
+        fs::write(&edited.copy, &new).expect("edited");
+        let saved = save_in(&repo, &task, "d-1", &dir).expect("save");
+        assert!(saved.written);
+        assert_eq!(fs::read_to_string(c.node()).expect("node"), new);
+        assert_eq!(c.active_leases(&repo, "tester"), 0);
+    }
+
+    /// S10 R1 and N1: a missing `--dir` outside the checkout, or one
+    /// that `..` takes out of it, is refused (exit 3) with a hint naming
+    /// the command that makes it, before any lease: nothing is made.
+    #[test]
+    fn a_missing_dir_outside_the_checkout_is_refused_with_a_hint() {
+        let c = Checkout::new();
+        let repo = Repo::open(&c.0, None, None).expect("repo");
+        let task = node_for(&repo, TASK).expect("node");
+        let outside = tmp();
+        let dir = outside.join("edits");
+        let e = edit(&repo, "tester", &task, Some(&dir), false).expect_err("refused");
+        assert_eq!(e.exit_code(), 3, "{dir:?}: {e:?}");
+        assert!(e.diagnostic.message.contains("doesn't exist"), "{e:?}");
+        let hint = e.diagnostic.hint.as_deref().expect("hint");
+        assert!(
+            hint.contains(&format!("`mkdir -p {}`", dir.display())),
+            "{hint}"
+        );
+        assert!(hint.contains("leave out `--dir`"), "{hint}");
+        assert!(fs::read_dir(&outside).expect("dir").next().is_none());
+        assert_eq!(c.active_leases(&repo, "tester"), 0);
+        fs::remove_dir_all(&outside).ok();
+    }
+
+    /// S10 review F2 and F4: a `--dir` under `.git` or `.mdkg` (any case),
+    /// existing or not, or the checkout itself, is refused for edit and
+    /// save before any lease, with a hint naming a permitted folder;
+    /// nothing is made or written there.
+    #[test]
+    fn a_dir_under_git_or_mdkg_is_refused_existing_or_not() {
+        let c = Checkout::new();
+        let repo = Repo::open(&c.0, None, None).expect("repo");
+        let task = node_for(&repo, TASK).expect("node");
+        fs::create_dir_all(c.0.join(".git/x")).expect("git x");
+        fs::create_dir_all(c.0.join(".mdkg/x")).expect("mdkg x");
+        fs::create_dir_all(c.0.join("ok/.git")).expect("nested");
+        let cases = [
+            c.0.join(".git/x"),
+            c.0.join(".mdkg/x"),
+            c.0.join(".git/edits"),
+            c.0.join(".GIT/edits"),
+            c.0.join(".mdkg/edits"),
+            c.0.join("ok/.git"),
+            c.0.clone(),
+        ];
+        for dir in &cases {
+            let e = edit(&repo, "tester", &task, Some(dir), false).expect_err("refused");
+            assert_eq!(
+                e.diagnostic.code,
+                Code::UsageInvalidArguments,
+                "{dir:?}: {e:?}"
+            );
+            let hint = e.diagnostic.hint.as_deref().expect("hint");
+            assert!(hint.contains("leave out `--dir`"), "{hint}");
+            assert!(!hint.contains("mkdir"), "{hint}");
+            save_in(&repo, &task, "p-1", dir).expect_err("save refused");
+        }
+        for made in [
+            ".git/x/.mdkg",
+            ".mdkg/x/.mdkg",
+            ".git/edits",
+            ".mdkg/edits",
+            "sub",
+        ] {
+            assert!(!c.0.join(made).exists(), "{made}");
+        }
+        assert_eq!(fs::read_to_string(c.node()).expect("node"), c.body());
+        assert_eq!(c.active_leases(&repo, "tester"), 0);
+    }
+
+    /// S10 review F3: a `--dir` whose copy would be the live node's file
+    /// (the graph root, reached however) is refused, so `--discard` then
+    /// save can never record the node as its copy and unlink it.
+    #[test]
+    fn a_dir_that_makes_the_copy_the_node_itself_is_refused() {
+        let c = Checkout::new();
+        let repo = Repo::open(&c.0, None, None).expect("repo");
+        let task = node_for(&repo, TASK).expect("node");
+        let outside = tmp();
+        let up = outside.join("up");
+        std::os::unix::fs::symlink(c.0.parent().expect("parent"), &up).expect("up");
+        // Through an outside link to the checkout's parent: by its real
+        // path, the checkout itself.
+        let alias = up.join(c.0.file_name().expect("name"));
+        for dir in [c.0.clone(), alias] {
+            let e = edit(&repo, "tester", &task, Some(&dir), true).expect_err("refused");
+            assert_eq!(
+                e.diagnostic.code,
+                Code::UsageInvalidArguments,
+                "{dir:?}: {e:?}"
+            );
+            let hint = e.diagnostic.hint.as_deref().expect("hint");
+            assert!(hint.contains("leave out `--dir`"), "{hint}");
+            save_in(&repo, &task, "f3", &dir).expect_err("save refused");
+            assert_eq!(
+                fs::read_to_string(c.node()).expect("node"),
+                c.body(),
+                "{dir:?}"
+            );
+        }
+        assert_eq!(c.active_leases(&repo, "tester"), 0);
+        fs::remove_dir_all(&outside).ok();
+    }
+
+    /// S10 review F2: an existing `--dir` reached through a linked folder
+    /// in the checkout is refused, never opened through the link, and a
+    /// missing one behind a link or a file is refused naming what's in
+    /// the way; nothing is made through the link.
+    #[test]
+    fn a_missing_dir_behind_a_link_or_a_file_is_refused() {
+        let c = Checkout::new();
+        let repo = Repo::open(&c.0, None, None).expect("repo");
+        let task = node_for(&repo, TASK).expect("node");
+        let outside = tmp();
+        fs::create_dir_all(outside.join("there")).expect("there");
+        std::os::unix::fs::symlink(&outside, c.0.join("link")).expect("link");
+        fs::write(c.0.join("file"), b"plain").expect("file");
+        for (dir, what) in [
+            (c.0.join("link/edits"), "is a link"),
+            (c.0.join("link/there"), "is a link"),
+            (c.0.join("file/edits"), "is a file"),
+        ] {
+            let e = edit(&repo, "tester", &task, Some(&dir), false).expect_err("refused");
+            assert!(has_code(&e, "graph.edit_path_unsafe"), "{dir:?}: {e:?}");
+            assert!(e.diagnostic.message.contains(what), "{e:?}");
+            let hint = e.diagnostic.hint.as_deref().expect("hint");
+            assert!(hint.contains("aside"), "{hint}");
+        }
+        assert!(!outside.join("edits").exists());
+        assert!(
+            fs::read_dir(outside.join("there"))
+                .expect("dir")
+                .next()
+                .is_none()
+        );
+        assert_eq!(fs::read(c.0.join("file")).expect("file"), b"plain");
+        assert_eq!(c.active_leases(&repo, "tester"), 0);
+        fs::remove_dir_all(&outside).ok();
+    }
+
+    /// S10 F1's ruling: an existing folder outside the checkout keeps
+    /// working for edit and save, as before.
+    #[test]
+    fn an_existing_dir_outside_the_checkout_still_works() {
+        let c = Checkout::new();
+        let repo = Repo::open(&c.0, None, None).expect("repo");
+        let task = node_for(&repo, TASK).expect("node");
+        let outside = tmp();
+        let edited = edit(&repo, "tester", &task, Some(&outside), false).expect("edit");
+        assert!(edited.copy.starts_with(&outside), "{:?}", edited.copy);
+        let new = format!("{}\nOutside.\n", c.body());
+        fs::write(&edited.copy, &new).expect("edited");
+        save_in(&repo, &task, "o-1", &outside).expect("save");
+        assert_eq!(fs::read_to_string(c.node()).expect("node"), new);
+        fs::remove_dir_all(&outside).ok();
+    }
+
+    /// S10 review F5: a `--dir` with `..` is refused outright, for edit
+    /// and save, so the path walked is the path reported; nothing is made.
+    #[test]
+    fn a_dir_with_dot_dot_is_refused() {
+        let c = Checkout::new();
+        let repo = Repo::open(&c.0, None, None).expect("repo");
+        let task = node_for(&repo, TASK).expect("node");
+        fs::create_dir_all(c.0.join("notes")).expect("notes");
+        for dir in [c.0.join("missing/../notes"), c.0.join("notes/../notes")] {
+            let e = edit(&repo, "tester", &task, Some(&dir), false).expect_err("refused");
+            assert_eq!(e.diagnostic.code, Code::UsageInvalidArguments, "{e:?}");
+            assert!(e.diagnostic.message.contains("`..`"), "{e:?}");
+            let hint = e.diagnostic.hint.as_deref().expect("hint");
+            assert!(hint.contains("without `..`"), "{hint}");
+            save_in(&repo, &task, "dd", &dir).expect_err("save refused");
+        }
+        assert!(!c.0.join("missing").exists());
+        assert!(
+            fs::read_dir(c.0.join("notes"))
+                .expect("dir")
+                .next()
+                .is_none()
+        );
+        assert_eq!(c.active_leases(&repo, "tester"), 0);
+    }
+
+    /// S10 review F2: an existing outside folder whose link leads back
+    /// into the checkout's `.git` or `.mdkg` is refused by its real path,
+    /// never written there; one leading to a plain checkout folder is
+    /// walked there and works.
+    #[test]
+    fn an_outside_link_into_git_or_mdkg_is_refused() {
+        let c = Checkout::new();
+        let repo = Repo::open(&c.0, None, None).expect("repo");
+        let task = node_for(&repo, TASK).expect("node");
+        let outside = tmp();
+        fs::create_dir_all(c.0.join(".git/x")).expect("git x");
+        fs::create_dir_all(c.0.join(".mdkg/x")).expect("mdkg x");
+        fs::create_dir_all(c.0.join("plain/x")).expect("plain x");
+        std::os::unix::fs::symlink(c.0.join(".git"), outside.join("g")).expect("g");
+        std::os::unix::fs::symlink(c.0.join(".mdkg"), outside.join("m")).expect("m");
+        std::os::unix::fs::symlink(c.0.join("plain"), outside.join("p")).expect("p");
+        for dir in [outside.join("g/x"), outside.join("m/x")] {
+            let e = edit(&repo, "tester", &task, Some(&dir), false).expect_err("refused");
+            assert_eq!(
+                e.diagnostic.code,
+                Code::UsageInvalidArguments,
+                "{dir:?}: {e:?}"
+            );
+            save_in(&repo, &task, "g", &dir).expect_err("save refused");
+        }
+        assert!(!c.0.join(".git/x/.mdkg").exists());
+        assert!(!c.0.join(".mdkg/x/.mdkg").exists());
+        assert_eq!(c.active_leases(&repo, "tester"), 0);
+        let dir = outside.join("p/x");
+        let edited = edit(&repo, "tester", &task, Some(&dir), false).expect("edit");
+        assert!(c.0.join("plain/x").join(&task.path).is_file());
+        // Recorded and reported by its real path (S10 advisory A3).
+        assert!(
+            edited.copy.starts_with(c.0.join("plain/x")),
+            "{:?}",
+            edited.copy
+        );
+        fs::remove_dir_all(&outside).ok();
+    }
+
+    /// S10 review F3: the default `.mdkg-edit/` is checked too: a graph
+    /// kept as files rooted there would have its copy be its live node,
+    /// so edit (with `--discard`) and save are refused and the node stays.
+    #[test]
+    fn a_default_copy_that_is_the_node_itself_is_refused() {
+        let c = Checkout::new();
+        let nested = c.0.join(EDIT_DIR);
+        fs::create_dir_all(&nested).expect("nested");
+        let copy = |from: &Path, to: &Path| {
+            fs::create_dir_all(to.parent().expect("parent")).expect("dir");
+            fs::copy(from, to).expect("copy");
+        };
+        copy(
+            &c.0.join(".mdkg/config.json"),
+            &nested.join(".mdkg/config.json"),
+        );
+        copy(&c.node(), &nested.join(format!(".mdkg/work/{TASK}.md")));
+        c.git(&["add", "-f", EDIT_DIR]);
+        c.git(&["commit", "-q", "-m", "nested"]);
+        let repo = Repo::open(&nested, None, None).expect("repo");
+        assert_eq!(repo.root, nested);
+        let task = node_for(&repo, TASK).expect("node");
+        let live = nested.join(&task.path);
+        let e = edit(&repo, "tester", &task, None, true).expect_err("refused");
+        assert_eq!(e.diagnostic.code, Code::UsageInvalidArguments, "{e:?}");
+        assert!(e.diagnostic.message.contains("node's own file"), "{e:?}");
+        save(&repo, "tester", &task, "n-1", None).expect_err("save refused");
+        // The same folder named by `--dir` is refused the same way.
+        let e = edit(&repo, "tester", &task, Some(&nested), true).expect_err("refused");
+        assert!(e.diagnostic.message.contains("node's own file"), "{e:?}");
+        save_in(&repo, &task, "n-2", &nested).expect_err("save refused");
+        assert_eq!(fs::read_to_string(&live).expect("live"), c.body());
+        assert_eq!(c.active_leases(&repo, "tester"), 0);
+    }
+
+    /// S10 advisory A1 and A2: from a linked worktree, the main
+    /// worktree's top, its `.git` (the common git folder, outside this
+    /// worktree) and a git folder under it are refused for edit
+    /// (`--discard` too) and save before any lease; the sibling's live node
+    /// keeps its bytes and no copy folder appears.
+    #[test]
+    fn a_sibling_worktree_and_the_common_git_folder_are_refused() {
+        let c = Checkout::new();
+        let linked = tmp().join("linked");
+        c.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            &linked.to_string_lossy(),
+        ]);
+        let repo = Repo::open(&linked, None, None).expect("repo");
+        let task = node_for(&repo, TASK).expect("node");
+        let mine = format!("{}\nUncommitted.\n", c.body());
+        fs::write(c.node(), &mine).expect("sibling edit");
+        let admin = fs::read_dir(c.0.join(".git/worktrees"))
+            .expect("worktrees")
+            .next()
+            .expect("one")
+            .expect("entry")
+            .path();
+        fs::create_dir_all(c.0.join(".git/x")).expect("git x");
+        fs::create_dir_all(c.0.join(".mdkg/x")).expect("mdkg x");
+        let before = fs::read_dir(c.0.join(".git")).expect("git").count();
+        for dir in [
+            c.0.clone(),
+            c.0.join(".git"),
+            c.0.join(".git/x"),
+            admin.clone(),
+            c.0.join(".mdkg/x"),
+        ] {
+            for discard in [false, true] {
+                let e = edit(&repo, "tester", &task, Some(&dir), discard).expect_err("refused");
+                assert_eq!(
+                    e.diagnostic.code,
+                    Code::UsageInvalidArguments,
+                    "{dir:?}: {e:?}"
+                );
+                let hint = e.diagnostic.hint.as_deref().expect("hint");
+                assert!(hint.contains("leave out `--dir`"), "{hint}");
+            }
+            save_in(&repo, &task, "w-1", &dir).expect_err("save refused");
+        }
+        assert_eq!(fs::read_to_string(c.node()).expect("sibling"), mine);
+        assert_eq!(fs::read_dir(c.0.join(".git")).expect("git").count(), before);
+        for made in [".git/x/.mdkg", ".mdkg/x/.mdkg", ".git/.mdkg"] {
+            assert!(!c.0.join(made).exists(), "{made}");
+        }
+        assert!(!admin.join(".mdkg").exists());
+        assert_eq!(c.active_leases(&repo, "tester"), 0);
+        // This worktree's own default copy still works.
+        edit(&repo, "tester", &task, None, false).expect("default edit");
+        fs::remove_dir_all(linked.parent().expect("parent")).ok();
+    }
+
+    /// S10 advisory A1: with the graph rooted in a subfolder, `--dir`
+    /// naming a sibling worktree's graph root would make the copy the
+    /// sibling's live node; it's refused by device and inode, for edit
+    /// with `--discard` and for save, and the sibling's bytes survive.
+    #[test]
+    fn a_sibling_worktree_s_node_folder_is_never_the_copy() {
+        let c = Checkout::new();
+        let sub = c.0.join("sub");
+        let copy = |from: &Path, to: &Path| {
+            fs::create_dir_all(to.parent().expect("parent")).expect("dir");
+            fs::copy(from, to).expect("copy");
+        };
+        copy(
+            &c.0.join(".mdkg/config.json"),
+            &sub.join(".mdkg/config.json"),
+        );
+        copy(&c.node(), &sub.join(format!(".mdkg/work/{TASK}.md")));
+        c.git(&["add", "-A"]);
+        c.git(&["commit", "-q", "-m", "sub graph"]);
+        let linked = tmp().join("linked");
+        c.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            &linked.to_string_lossy(),
+        ]);
+        let repo = Repo::open(&linked.join("sub"), None, None).expect("repo");
+        assert_eq!(repo.root, linked.join("sub"));
+        let task = node_for(&repo, TASK).expect("node");
+        let live = sub.join(&task.path);
+        let mine = format!("{}\nUncommitted.\n", c.body());
+        fs::write(&live, &mine).expect("sibling edit");
+        let e = edit(&repo, "tester", &task, Some(&sub), true).expect_err("refused");
+        assert_eq!(e.diagnostic.code, Code::UsageInvalidArguments, "{e:?}");
+        assert!(e.diagnostic.message.contains("node's own file"), "{e:?}");
+        save_in(&repo, &task, "s-1", &sub).expect_err("save refused");
+        assert_eq!(fs::read_to_string(&live).expect("sibling"), mine);
+        assert_eq!(c.active_leases(&repo, "tester"), 0);
+        fs::remove_dir_all(linked.parent().expect("parent")).ok();
+    }
+
+    /// S10: `node save` never makes a missing `--dir`.
+    #[test]
+    fn save_never_makes_a_missing_dir() {
+        let c = Checkout::new();
+        let repo = Repo::open(&c.0, None, None).expect("repo");
+        let task = node_for(&repo, TASK).expect("node");
+        let dir = c.0.join("never");
+        save_in(&repo, &task, "d-2", &dir).expect_err("no copy");
+        assert!(!dir.exists());
     }
 }

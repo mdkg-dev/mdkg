@@ -138,9 +138,13 @@ pub enum SessionCommand {
         exit: Option<String>,
         #[arg(long, value_name = "ID")]
         harness_session: Option<String>,
-        /// Why the harness session was replaced.
+        /// Why the harness session was replaced or cleared.
         #[arg(long, value_name = "REASON")]
         harness_session_reason: Option<String>,
+        /// Clear the harness session, with --harness-session-reason;
+        /// leaving --harness-session out keeps the old one.
+        #[arg(long)]
+        clear_harness_session: bool,
         #[arg(long, value_name = "PATH")]
         cwd: Option<String>,
         #[arg(long)]

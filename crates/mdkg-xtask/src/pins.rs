@@ -321,15 +321,16 @@ pub fn resolve(root: &Path) -> Result<(), String> {
             continue;
         };
         let repo = action.split('/').take(2).collect::<Vec<_>>().join("/");
-        let out = crate::check::command("git")
-            .args(["-c", "credential.helper=", "ls-remote"])
-            .arg(format!("https://github.com/{repo}"))
-            .arg(format!("refs/tags/{tag}"))
-            .arg(format!("refs/tags/{tag}^{{}}"))
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| format!("git ls-remote {repo}: {e}"))?;
+        let out = crate::check::output(
+            crate::check::command("git")
+                .args(["-c", "credential.helper=", "ls-remote"])
+                .arg(format!("https://github.com/{repo}"))
+                .arg(format!("refs/tags/{tag}"))
+                .arg(format!("refs/tags/{tag}^{{}}"))
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(std::process::Stdio::null()),
+        )
+        .map_err(|e| format!("git ls-remote {repo}: {e}"))?;
         if !out.status.success() {
             return Err(format!(
                 "git ls-remote {repo} failed ({}): {}",

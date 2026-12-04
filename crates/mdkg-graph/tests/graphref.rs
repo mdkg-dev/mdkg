@@ -29,7 +29,7 @@ impl Repo {
                 .canonicalize_or_self(),
         );
         std::fs::create_dir_all(&repo.0).expect("fixture directory");
-        repo.git(&["init", "-q", "-b", "trunk"]);
+        test_git::init(&repo.0, "trunk");
         repo.git(&["config", "user.name", "Graphref Test"]);
         repo.git(&["config", "user.email", "graphref@example.invalid"]);
         repo.git(&["config", "commit.gpgsign", "false"]);
@@ -631,6 +631,53 @@ fn global_identity_child() {
         trailers: vec![],
     };
     writer.write(&request).expect("global identity");
+}
+
+#[test]
+fn graph_identity_honours_the_system_config_opt_out() {
+    let repo = Repo::new();
+    repo.git(&["config", "--unset", "user.name"]);
+    repo.git(&["config", "--unset", "user.email"]);
+    repo.write(
+        "check.gitconfig",
+        "[user]\n\tname = Check\n\temail = check@example.invalid\n",
+    );
+    let trace = repo.0.join("git.trace");
+    let out = Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "global_identity_child", "--test-threads=1"])
+        .env("MDKG_GRAPHREF_IDENTITY", &repo.0)
+        .env("GIT_CONFIG_GLOBAL", repo.0.join("check.gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TRACE2_EVENT", &trace)
+        .env("GIT_TRACE2_ENV_VARS", "GIT_CONFIG_NOSYSTEM")
+        .env_remove("GIT_TRACE2_CONFIG_PARAMS")
+        .output()
+        .expect("child");
+    assert!(out.status.success(), "{out:?}");
+    let trace = std::fs::read_to_string(trace).expect("git trace");
+    let events: Vec<serde_json::Value> = trace
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("trace event"))
+        .collect();
+    let identity = events
+        .iter()
+        .find(|e| {
+            e["event"] == "start"
+                && e["argv"]
+                    .as_array()
+                    .is_some_and(|args| args.iter().any(|arg| arg == "GIT_COMMITTER_IDENT"))
+        })
+        .expect("git var GIT_COMMITTER_IDENT");
+    assert!(
+        events.iter().any(|e| {
+            e["sid"] == identity["sid"] && e["param"] == "GIT_CONFIG_NOSYSTEM" && e["value"] == "1"
+        }),
+        "git var must skip system config"
+    );
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%an <%ae>", GRAPH]),
+        "Check <check@example.invalid>"
+    );
 }
 
 /// `GIT_CONFIG_GLOBAL` naming a file is the user's global config (Nix,
@@ -1336,7 +1383,7 @@ fn only_an_unregistered_checkout_with_no_graph_is_authority_absent() {
         .join(format!("mdkg-graphref-unborn-{}", Uuid7::now()))
         .canonicalize_or_self();
     let unborn = Repo(dir);
-    unborn.git(&["init", "-q", "-b", "trunk"]);
+    test_git::init(&unborn.0, "trunk");
     assert_eq!(
         graphref::lookup_in(&unborn.0, "").expect("lookup"),
         Lookup::Absent(Absent::Unborn)
@@ -2619,11 +2666,7 @@ fn lookup_never_reads_a_broken_checkout_as_absent() {
     // A committed link where a folder belongs is an error.
     let code = repo.0.join("code");
     std::fs::create_dir(&code).expect("code");
-    let out = git_command(&code)
-        .args(["init", "-q"])
-        .output()
-        .expect("init");
-    assert!(out.status.success());
+    test_git::init(&code, "main");
     std::os::unix::fs::symlink("elsewhere", code.join(".mdkg")).expect("link");
     let out = git_command(&code).args(["add", "."]).output().expect("add");
     assert!(out.status.success());
@@ -3376,3 +3419,6 @@ fn a_kept_graph_tip_never_outlives_a_ref_change() {
         "graph.ref_invalid"
     );
 }
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

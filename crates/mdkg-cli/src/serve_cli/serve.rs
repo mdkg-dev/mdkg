@@ -32,6 +32,8 @@ mod ops;
 mod run;
 mod socket;
 mod start;
+mod stdio;
+pub(crate) use stdio::refuse_startup;
 #[cfg(test)]
 mod tests;
 mod token;
@@ -62,6 +64,14 @@ pub struct ServeArgs {
     /// Print the start as one JSON envelope.
     #[arg(long)]
     pub json: bool,
+    /// The far side of a reach transport (REACH1): one JSON request line
+    /// on stdin, one answer line on stdout, until stdin closes. A
+    /// checkout's `machine join` names it; nobody runs it by hand.
+    #[arg(long, hide = true, conflicts_with_all = ["listen", "json"])]
+    pub stdio: bool,
+    /// Restrict stdio to this enrolled peer.
+    #[arg(long, value_name = "NAME", requires = "stdio")]
+    pub peer: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -151,6 +161,7 @@ impl From<ServeState> for StateOut {
 pub fn run(root: &Path, gate: Option<&Authority>, args: &ServeArgs) -> u8 {
     match &args.action {
         Some(ServeAction::Status { json }) => status(root, *json),
+        None if args.stdio => stdio::serve(root, gate, args.peer.as_deref()),
         None => serve(root, gate, args),
     }
 }

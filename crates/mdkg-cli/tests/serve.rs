@@ -52,7 +52,7 @@ fn copy_tree(src: &Path, dest: &Path) {
 }
 
 struct Fixture {
-    dir: PathBuf,
+    dir: common::temp::Root,
     repo: PathBuf,
     home: PathBuf,
     /// The `--root` every command gets: the repository, or a linked
@@ -64,12 +64,8 @@ impl Fixture {
     /// A committed format 0.7 repository whose store is served.
     fn new() -> Self {
         // Short, so the socket path fits: macOS's temp folder is long.
-        let dir = PathBuf::from("/tmp").join(format!(
-            "mdkg-srvt-{}",
-            &uuid::Uuid::now_v7().simple().to_string()[20..]
-        ));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let dir = std::fs::canonicalize(dir).expect("canonical");
+        let dir = common::temp::short("mdkg-srvt");
+        let dir = dir.canonical();
         let (repo, home) = (dir.join("repo"), dir.join("home"));
         std::fs::create_dir_all(&repo).expect("repo");
         std::fs::create_dir_all(&home).expect("home");
@@ -86,11 +82,8 @@ impl Fixture {
         config["workspaces"] = json!({"root": {"path": ".", "enabled": true, "mdkg_dir": ".mdkg"}});
         std::fs::write(&path, config.to_string()).expect("write config");
         let f = Self::bare(dir, repo, home);
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["add", "."],
-            &["commit", "-q", "-m", "init"],
-        ] {
+        common::test_git::init(&f.repo, "main");
+        for args in [&["add", "."][..], &["commit", "-q", "-m", "init"]] {
             let out = isolated(
                 Command::new("git").arg("-C").arg(&f.repo).args(args),
                 &f.home,
@@ -102,7 +95,7 @@ impl Fixture {
         f
     }
 
-    fn bare(dir: PathBuf, repo: PathBuf, home: PathBuf) -> Self {
+    fn bare(dir: common::temp::Root, repo: PathBuf, home: PathBuf) -> Self {
         let root = repo.clone();
         Self {
             dir,
@@ -115,20 +108,16 @@ impl Fixture {
     /// A repository in graph-ref mode: the graph is committed on
     /// `refs/heads/mdkg-graph`, and the checkout has no `.mdkg`.
     fn ref_mode() -> Self {
-        let dir = PathBuf::from("/tmp").join(format!(
-            "mdkg-srvr-{}",
-            &uuid::Uuid::now_v7().simple().to_string()[20..]
-        ));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let dir = std::fs::canonicalize(dir).expect("canonical");
+        let dir = common::temp::short("mdkg-srvr");
+        let dir = dir.canonical();
         let (repo, home) = (dir.join("repo"), dir.join("home"));
         std::fs::create_dir_all(&repo).expect("repo");
         std::fs::create_dir_all(&home).expect("home");
         std::fs::write(repo.join("a.txt"), "a\n").expect("file");
         let f = Self::bare(dir, repo, home);
+        common::test_git::init(&f.repo, "main");
         for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["add", "."],
+            &["add", "."][..],
             &["commit", "-q", "-m", "init"],
             &["config", "mdkg.graph.ref", "refs/heads/mdkg-graph"],
             // Graph commits read git's config for their identity.
@@ -266,7 +255,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        self.dir.cleanup();
     }
 }
 
@@ -2813,12 +2802,12 @@ fn serve_cancels_wait_and_watch_on_a_loopback_client_s_disconnect() {
 /// state, and OpenCode, which keeps its own config, has none either.
 #[test]
 fn machine_show_reports_each_harness_sign_in_and_login_command() {
-    let dir = std::env::temp_dir().join(format!("mdkg-machine-show-{}", uuid::Uuid::now_v7()));
+    let dir = common::temp::dir("mdkg-machine-show");
     let home = dir.join("home");
     let bin = dir.join("bin");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
-    let dir = std::fs::canonicalize(dir).unwrap();
+    let dir = dir.canonical();
     let bin = dir.join("bin");
     let script = |name: &str, body: &str| {
         let path = bin.join(name);
@@ -2953,7 +2942,7 @@ fn machine_show_reports_each_harness_sign_in_and_login_command() {
     assert!(human.contains("opencode: sign-in unknown"), "{human}");
     assert!(!marker.exists(), "the Keychain was asked");
     assert!(!dir.join(".git").exists());
-    std::fs::remove_dir_all(&dir).ok();
+    dir.cleanup();
 }
 
 #[test]
@@ -3335,6 +3324,52 @@ fn a_served_request_never_acts_in_the_daemons_session() {
         released["data"]["lease"]["status"], "released",
         "{released}"
     );
+}
+
+/// SESSIONTIPCLEAR over serve: a session's end posted with
+/// `clear_harness_session` and its reason leaves no harness session, as
+/// the CLI then reads it; with no reason it's refused, as the CLI's is.
+#[test]
+fn a_session_end_clears_its_harness_session_over_the_socket() {
+    let f = Fixture::new();
+    let (exit, v) = cli_as(
+        &f,
+        "lane-http",
+        &[
+            "session",
+            "open",
+            "--owner",
+            "external",
+            "--key",
+            "a",
+            "--type",
+            "worker",
+            "--harness-session",
+            "h1",
+        ],
+    );
+    assert_eq!(exit, 0, "{v}");
+    let id = v["data"]["session"]["session"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let s = f.serve(&[]);
+    let path = format!("/v1/sessions/{id}:transition");
+    let end = |body: Value| ask(&s.socket(), "POST", &path, Some("lane-http"), Some(&body));
+    let (status, refused) = end(json!({"to": "done", "reason": "abandoned",
+                                       "clear_harness_session": true}));
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(code(&refused), "usage.invalid_arguments", "{refused}");
+    let (status, cleared) = end(json!({"to": "done", "reason": "abandoned",
+                                       "clear_harness_session": true,
+                                       "harness_session_reason": "resume_conflict"}));
+    assert_eq!(status, 200, "{cleared}");
+    let (_, shown) = cli_as(&f, "lane-http", &["session", "show", &id]);
+    let row = &shown["data"]["session"];
+    assert!(row.get("harness_session").is_none(), "{shown}");
+    assert_eq!(row["harness_session_reason"], "resume_conflict", "{shown}");
+    s.signal("-TERM");
+    assert_eq!(s.wait(Duration::from_secs(30)), Some(0));
 }
 
 /// The id of the fixture's task `n`.

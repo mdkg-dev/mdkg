@@ -102,6 +102,7 @@ pub use mdkg_git::WorktreeTrust;
 /// The host's switch that holds the coordinator store's upgrades for the
 /// host's own activation.
 pub use mdkg_coord_sqlite::REFUSE_UPGRADE_ENV;
+pub use mdkg_coord_sqlite::snapshot::allow_single_op_cli_capture;
 
 /// The trace a launcher's own record and mdkg calls carry (its
 /// `--traceparent`, else a valid `$TRACEPARENT`).

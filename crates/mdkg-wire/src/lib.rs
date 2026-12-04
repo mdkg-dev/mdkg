@@ -33,3 +33,7 @@ pub mod tls;
 
 #[cfg(test)]
 mod testutil;
+
+#[cfg(test)]
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

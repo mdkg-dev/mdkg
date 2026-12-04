@@ -52,9 +52,9 @@ pub struct Proc {
     /// Its process group; 0 for another user's process on macOS, whose
     /// group is asked of the kernel only when a check names a group.
     pub group: u32,
-    /// Its start time as `ps -o lstart=` prints it in UTC, with its spaces
-    /// collapsed; empty for another user's process on macOS, which so
-    /// never verifies.
+    /// Its UTC start time in `ps -o lstart=` format. [`Table::read`] keeps
+    /// the padding on single-digit days. [`Table::parse`] collapses spaces.
+    /// Compare with [`compare_starts`]. Empty for another user's process on macOS.
     pub started: String,
     pub zombie: bool,
 }
@@ -74,7 +74,7 @@ impl Table {
     /// no process is started. An error when it can't be read: that never
     /// proves a process gone.
     pub fn read() -> Result<Self, String> {
-        let read = super::procs::table()?;
+        let read = super::procs::table().map_err(|err| err.to_string())?;
         Ok(Self {
             rows: read.rows,
             foreign: read.foreign,
@@ -190,7 +190,10 @@ pub enum Starts {
     /// the ticks since, and the boot time moves with clock steps and
     /// `ps` versions, so a record `ps` wrote and a read in place can
     /// differ by a second. It can also be a pid reused a second later, so
-    /// it neither verifies a process nor proves one gone.
+    /// it neither verifies a process nor proves one gone. The launcher's
+    /// `mdkg_run::turn::holder_gone_for` accepts Near for re-exec recovery
+    /// when the claimant also matches the recorded holder and PID on the
+    /// same boot (or host when a boot ID is missing).
     Near,
     /// Different starts: another process.
     Other,
@@ -648,6 +651,16 @@ mod tests {
         assert_eq!(classify(&r, false, &here(), None), TurnState::Uncertain);
     }
 
+    #[test]
+    fn a_single_digit_start_day_matches_its_collapsed_form() {
+        let padded = super::super::procs::lstart(1_796_083_200);
+        assert_eq!(padded, "Tue Dec  1 00:00:00 2026");
+        assert_eq!(
+            compare_starts(&padded, "Tue Dec 1 00:00:00 2026"),
+            Starts::Same
+        );
+    }
+
     /// A start time a second off is the same start only on the record's
     /// word: on Linux it's near, which neither verifies the harness nor
     /// proves it gone; elsewhere it's another process.
@@ -766,16 +779,17 @@ mod tests {
 
     #[test]
     fn the_real_table_names_this_process() {
-        let table = Table::read().expect("ps runs here");
+        let table = Table::read().expect("readable process table");
         let me = std::process::id();
         let row = table.get(me).expect("this process");
         assert!(!row.zombie);
-        assert_eq!(
-            Some(row.started.clone()),
-            crate::host::started(me)
-                .ok()
-                .flatten()
-                .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        let host_started = crate::host::started(me)
+            .expect("readable start time")
+            .expect("this process");
+        assert!(
+            compare_starts(&row.started, &host_started) != Starts::Other,
+            "table start {:?}, identity start {host_started:?}",
+            row.started
         );
         assert_eq!(table.descends(me, row.parent), Ok(true));
     }

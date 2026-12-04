@@ -44,13 +44,6 @@ owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
 expires = 2027-01-31
 
 [[oversized]]
-file = "crates/mdkg-coord-sqlite/src/events.rs"
-lines = 1512
-reason = "over the limit when the check landed. Tracked by the oversized-file split task."
-owner = "task-01a1fce8-ec4f-7516-89e0-10240b35001f"
-expires = 2027-01-31
-
-[[oversized]]
 file = "crates/mdkg-coord-sqlite/src/mail.rs"
 lines = 2196
 reason = "over the limit when the check landed. Tracked by the oversized-file split task."

@@ -37,6 +37,9 @@ pub enum EventsCommand {
         /// review rounds it reviews or requested, and its mail.
         #[arg(long, value_name = "NAME")]
         agent: Option<String>,
+        /// Select only changes to this graph's work queue.
+        #[arg(long)]
+        queue: bool,
         /// Give up after this many seconds and answer no event (600 by
         /// default, and at most).
         #[arg(long, value_name = "SECONDS")]
@@ -78,13 +81,24 @@ pub(crate) fn run_moved(
     global: crate::dispatch::Global<'_>,
     command: &EventsCommand,
 ) -> u8 {
-    use crate::dispatch::run_as;
-    match command {
-        EventsCommand::Wait { .. } => run_as::<
-            mdkg_api::events::wait::WaitRequest,
-            mdkg_api::events::wait::WaitData,
-        >(op, matches, global, print_wait),
+    let body = crate::dispatch::checked_request::<mdkg_api::events::WaitRequest>(op, matches).map(
+        |mut body| {
+            body["defer_mark"] = true.into();
+            body
+        },
+    );
+    let report = crate::dispatch::body_report(op, body, global.clone());
+    let report = crate::dispatch::typed::<WaitData>(op, report);
+    let delivery = report.data.as_ref().and_then(|data| data.delivery.clone());
+    let code = output::emit(command.name(), global.json, report, print_wait);
+    if global.json
+        && code == 0
+        && let Some(mark) = delivery
+    {
+        return crate::msg::moved::mark(op, &global, Some(mark.mailbox), vec![mark.listed])
+            .unwrap_or(code);
     }
+    code
 }
 
 /// The moved command reached its old arm: main dispatches it first, so

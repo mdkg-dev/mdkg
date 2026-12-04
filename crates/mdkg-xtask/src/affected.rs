@@ -424,17 +424,7 @@ impl Selection {
         let mut nextest = self.with_packages(vec!["nextest".into(), "run".into()]);
         let all: BTreeSet<String> = self.packages.iter().cloned().collect();
         if self.whole_packages != all {
-            let expression: Vec<String> = self
-                .scopes
-                .iter()
-                .map(|(package, kind, name)| match kind.as_str() {
-                    "package" => format!("package(={package})"),
-                    "lib" => format!("(package(={package}) & kind(lib))"),
-                    "bin" => format!("binary_id(={package}::bin/{name})"),
-                    _ => format!("binary_id(={package}::{name})"),
-                })
-                .collect();
-            nextest.extend(["-E".to_owned(), expression.join(" or ")]);
+            nextest.extend(["-E".to_owned(), nextest_filter(&self.scopes)]);
         }
         if let Some(threads) = threads {
             nextest.push(format!("--test-threads={threads}"));
@@ -446,6 +436,20 @@ impl Selection {
         }
         commands
     }
+}
+
+/// Qualify each target by package so same-named binaries stay distinct.
+pub(crate) fn nextest_filter(scopes: &BTreeSet<(String, String, String)>) -> String {
+    let expression: Vec<String> = scopes
+        .iter()
+        .map(|(package, kind, name)| match kind.as_str() {
+            "package" => format!("package(={package})"),
+            "lib" => format!("(package(={package}) & kind(lib))"),
+            "bin" => format!("binary_id(={package}::bin/{name})"),
+            _ => format!("binary_id(={package}::{name})"),
+        })
+        .collect();
+    expression.join(" or ")
 }
 
 #[cfg(test)]

@@ -280,6 +280,8 @@ pub enum EntryError {
         op: String,
         context: Box<ClassRefusal>,
     },
+    /// A typed round cap override without a person's decision.
+    RoundCapNeedsPerson,
     /// A requirement's attestation naming commit `commit` that the head
     /// `at` where a review last judged it unmet already holds, or, with
     /// `at` none, after an unmet verdict that names no head (K6c): only a
@@ -385,7 +387,29 @@ pub enum EntryError {
         /// The request of the round it went to.
         successor: Option<String>,
     },
+    /// A re-point of a finding's fix (`fix` with `repoint`,
+    /// ENTRYREPOINT) that would change what was fixed.
+    RepointRefused(Box<RepointRefusal>),
 }
+
+/// [`EntryError::RepointRefused`]'s facts: finding `entry`'s fix commit
+/// `from` and the commit `to` it was to move to. `why` is
+/// [`REPOINT_NOT_FIX`], [`REPOINT_SAME`] or [`REPOINT_TREE`], with
+/// `trees` (`from`'s, then `to`'s) for the last.
+#[derive(Debug)]
+pub struct RepointRefusal {
+    pub entry: String,
+    pub from: String,
+    pub to: String,
+    pub why: &'static str,
+    pub trees: Option<(String, String)>,
+}
+
+/// [`EntryError::RepointRefused`]'s reasons: `from` isn't one of the
+/// finding's fix commits, `to` is `from`, or their trees differ.
+pub const REPOINT_NOT_FIX: &str = "not_a_fix_commit";
+pub const REPOINT_SAME: &str = "same_commit";
+pub const REPOINT_TREE: &str = "tree_differs";
 
 impl EntryError {
     /// The diagnostic code (A27); `None` for a store failure, which the
@@ -400,10 +424,12 @@ impl EntryError {
             Self::NodeNotFound(_) => "node.not_found",
             Self::BadTransition { .. }
             | Self::FixBeforeVerdict { .. }
-            | Self::FixBeforeReview { .. } => "entry.bad_transition",
-            Self::NotAllowed { .. } | Self::NotAllowedOnNode { .. } | Self::Unclassed(_) => {
-                "entry.not_allowed"
-            }
+            | Self::FixBeforeReview { .. }
+            | Self::RepointRefused(_) => "entry.bad_transition",
+            Self::NotAllowed { .. }
+            | Self::NotAllowedOnNode { .. }
+            | Self::RoundCapNeedsPerson
+            | Self::Unclassed(_) => "entry.not_allowed",
             Self::FixAfterRange { .. } => "entry.fix_after_range",
             Self::NotCovered { .. } | Self::WalkLimit(_) => "entry.not_covered",
             Self::FixAbsent { .. } => "entry.fix_absent",
@@ -477,7 +503,16 @@ impl EntryError {
             Self::RoundWithdrawn { entry, successor } => {
                 json!({"entry": entry, "successor_request": successor})
             }
-            Self::Store(_) | Self::NoNode | Self::Git(_) | Self::Unclassed(_) => json!({}),
+            Self::RepointRefused(r) => json!({
+                "entry": r.entry, "from": r.from, "to": r.to, "why": r.why,
+                "from_tree": r.trees.as_ref().map(|t| &t.0),
+                "to_tree": r.trees.as_ref().map(|t| &t.1),
+            }),
+            Self::Store(_)
+            | Self::NoNode
+            | Self::Git(_)
+            | Self::Unclassed(_)
+            | Self::RoundCapNeedsPerson => json!({}),
         }
     }
 
@@ -542,6 +577,9 @@ impl std::fmt::Display for EntryError {
             }
             Self::NotAllowed { class, op } | Self::NotAllowedOnNode { class, op, .. } => {
                 write!(f, "a {class} may not `{op}`")
+            }
+            Self::RoundCapNeedsPerson => {
+                f.write_str("`--override round_cap` requires a person's decision")
             }
             Self::FixAfterRange { entry, fix, at } => write!(
                 f,
@@ -656,6 +694,20 @@ impl std::fmt::Display for EntryError {
                 f,
                 "{entry} was withdrawn: it takes no reply, completion, relay or other withdrawal"
             ),
+            Self::RepointRefused(r) => {
+                let RepointRefusal {
+                    entry, from, to, ..
+                } = &**r;
+                match (r.why, &r.trees) {
+                    (REPOINT_TREE, Some((had, has))) => write!(
+                        f,
+                        "{to}'s tree {has} isn't {from}'s tree {had}: a re-point of {entry}'s \
+                         fix keeps its tree"
+                    ),
+                    (REPOINT_SAME, _) => write!(f, "{entry}'s fix is already {to}"),
+                    _ => write!(f, "{from} isn't one of {entry}'s fix commits"),
+                }
+            }
         }
     }
 }
@@ -752,8 +804,8 @@ pub trait Env {
     fn round_cap(&self) -> Result<usize, EntryError> {
         Ok(DEFAULT_ROUND_CAP)
     }
-    /// The severity from which a finding blocks a close, from trusted graph
-    /// state, never a message: the gate's one parameter ([`close`]).
+    /// The close gate's severity threshold for rejected findings and fix
+    /// checks, read from trusted graph state ([`close`]).
     fn blocking_severity(&self) -> Result<&'static str, EntryError> {
         Ok(close::DEFAULT_BLOCKING_SEVERITY)
     }
@@ -896,6 +948,11 @@ pub trait Env {
     /// --literal-pathspecs` gives it (mode, type, object id and name), or
     /// `None` when it's absent there.
     fn tree_entry(&self, _at: &str, _path: &str) -> Result<Option<String>, EntryError> {
+        Err(EntryError::Git("this env doesn't read trees".into()))
+    }
+    /// The id of commit `c`'s tree (`rev-parse <c>^{tree}`), read
+    /// in-process: what a re-point compares (ENTRYREPOINT).
+    fn commit_tree(&self, _c: &str) -> Result<String, EntryError> {
         Err(EntryError::Git("this env doesn't read trees".into()))
     }
     /// A blob's bytes by object id, for the node file's own comparison
@@ -1226,6 +1283,7 @@ impl Entry {
             "fix_commits": list("fix_commits"),
             "fixers": list("fixers"),
             "superseded_commits": list("superseded_commits"),
+            "repoints": list("repoints"),
             "anchored": field("anchored"),
             "verified": field("verified"),
             "attested": field("attested"),

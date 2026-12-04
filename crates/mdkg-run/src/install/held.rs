@@ -42,6 +42,39 @@ pub(crate) fn held_for_install(
     hold_turns(host, &repo, actor).map(Some)
 }
 
+/// The operator has chosen a ref but its graph cannot be bound yet. Take
+/// the usual install marker before checking the common store. A launcher
+/// checks the marker after taking its lease, so it either appears in this
+/// check or waits for install. Without the graph, refuse any live turn.
+pub(crate) fn hold_unbound_install(
+    host: &Host,
+    top: &Path,
+    actor: Option<String>,
+) -> Result<Option<HeldTurns>, GraphError> {
+    let path = mdkg_api::store::store_path(top)
+        .map_err(|e| GraphError::failure(Code::IoGitFailed, e.to_string()))?;
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(GraphError::failure(Code::IoReadFailed, e.to_string())),
+        Ok(_) => {}
+    }
+    let repo = (host.open)(top)?;
+    let (held, _) = mark_install(host, &repo, actor)?;
+    let store = mdkg_api::store::open_for(&repo.top, (host.ttl_ms)())?;
+    host.notify_upgrades(mdkg_api::store::upgrade_notices(&store));
+    let coord = store.coordinator().map_err(mdkg_api::store::store_error)?;
+    if let Some(name) =
+        mdkg_api::leases::turn::live_turns(&coord, mdkg_format::time::now_ms()).next()
+    {
+        return Err(GraphError::conflict(
+            Code::CoordLeaseHeld,
+            format!("the turn lease `run:{name}` is held while the chosen graph ref is unbound"),
+        )
+        .with_hint("wait until the turn ends, then run install again"));
+    }
+    Ok(Some(held))
+}
+
 /// Recorded turn leases held by installation or preparation, and an optional
 /// install marker, released when dropped.
 #[derive(Debug)]
@@ -90,38 +123,50 @@ pub(crate) fn hold_turns(
     repo: &Repo,
     actor: Option<String>,
 ) -> Result<HeldTurns, GraphError> {
-    let dir = mdkg_session::state::run_dir(&repo.top).map_err(graph_error)?;
-    let mut held = HeldTurns {
-        host: *host,
-        root: repo.root.clone(),
-        dir: dir.clone(),
-        holder: format!(
-            "{}{}{}",
-            (host.actor)(repo, actor),
-            turn::INSTALL_HOLDER,
-            std::process::id()
-        ),
-        names: Vec::new(),
-        marker: None,
-    };
-    let top = std::fs::canonicalize(&repo.top).unwrap_or_else(|_| repo.top.clone());
-    let marker = state::InstallMarker {
-        record: turn::lease_record(held.holder.clone()),
-        top: top.clone(),
-        until_ms: mdkg_format::time::now_ms() + state::MARKER_TTL_MS,
-    };
-    // Locked for as long as this process runs (sweeping dead ones first).
-    held.marker = Some(state::mark_installing(&dir, &marker).map_err(|e| {
-        graph_error(RunError::failure(
-            "io.write_failed",
-            format!("can't mark this worktree as installing: {e}"),
-        ))
-    })?);
-    let here = install_turn_names(host, repo, &dir, &top)?;
+    let (mut held, top) = mark_install(host, repo, actor)?;
+    let here = install_turn_names(host, repo, &held.dir, &top)?;
     for name in here {
         hold_named_turn(&mut held, &name)?;
     }
     Ok(held)
+}
+
+fn mark_install(
+    host: &Host,
+    repo: &Repo,
+    actor: Option<String>,
+) -> Result<(HeldTurns, PathBuf), GraphError> {
+    let dir = mdkg_session::state::run_dir(&repo.top).map_err(graph_error)?;
+    let top = std::fs::canonicalize(&repo.top).unwrap_or_else(|_| repo.top.clone());
+    let holder = format!(
+        "{}{}{}",
+        (host.actor)(repo, actor),
+        turn::INSTALL_HOLDER,
+        std::process::id()
+    );
+    let marker = state::InstallMarker {
+        record: turn::lease_record(holder.clone()),
+        top: top.clone(),
+        until_ms: mdkg_format::time::now_ms() + state::MARKER_TTL_MS,
+    };
+    // Locked for as long as this process runs (sweeping dead ones first).
+    let marker = state::mark_installing(&dir, &marker).map_err(|e| {
+        graph_error(RunError::failure(
+            "io.write_failed",
+            format!("can't mark this worktree as installing: {e}"),
+        ))
+    })?;
+    Ok((
+        HeldTurns {
+            host: *host,
+            root: repo.root.clone(),
+            dir,
+            holder,
+            names: Vec::new(),
+            marker: Some(marker),
+        },
+        top,
+    ))
 }
 
 /// Shares the launcher's recorded run lease between installation and
@@ -376,7 +421,7 @@ mod tests {
                 .expect("git");
             assert!(out.status.success(), "{args:?}");
         };
-        git(&["init", "-q", "-b", "main"]);
+        crate::test_git::init(&root, "main");
         git(&["commit", "-q", "--allow-empty", "-m", "fixture"]);
         root
     }
@@ -404,5 +449,56 @@ mod tests {
         claim(&host, &root, theirs, &scope).expect("free again");
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(elsewhere);
+    }
+
+    #[test]
+    fn install_leaves_a_same_process_launchers_turn_held() {
+        let host = host();
+        let root = graph();
+        let dir = mdkg_session::state::run_dir(&root).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let scope = turn::lease_scope("a");
+        let launcher = turn::lease_record("launcher@run-active".into());
+        claim(&host, &root, &launcher.holder, &scope).unwrap();
+        let path = state::lease_record_path(&dir, "a");
+        state::write_lease_record(&path, &launcher).unwrap();
+        let mut install = HeldTurns {
+            host,
+            root: root.clone(),
+            dir,
+            holder: format!("launcher@install-{}", std::process::id()),
+            names: vec![],
+            marker: None,
+        };
+        let error = hold_named_turn(&mut install, "a").unwrap_err();
+        assert_eq!(error.diagnostic.code, Code::CoordLeaseHeld);
+        assert!(install.names.is_empty());
+        assert_eq!(holds(&host, &root, &launcher.holder, &scope), Some(true));
+        assert_eq!(state::read_lease_record(&path), Some(launcher));
+        drop(install);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_late_release_cannot_drop_a_replacement_supervisors_turn_lease() {
+        use crate::supervise::registry::turn_holder;
+
+        let host = host();
+        let root = graph();
+        let scope = turn::lease_scope("a");
+        let watch = uuid::Uuid::now_v7().to_string();
+        let first = uuid::Uuid::now_v7().to_string();
+        let replacement = uuid::Uuid::now_v7().to_string();
+        let old = turn_holder("launcher", &first, &watch);
+        let new = turn_holder("launcher", &replacement, &watch);
+
+        claim(&host, &root, &old, &scope).unwrap();
+        // The replacement recovers the old lease before claiming its own.
+        release(&host, &root, &old, &scope);
+        claim(&host, &root, &new, &scope).unwrap();
+        // The old supervisor's release child reaches the store after that claim.
+        release(&host, &root, &old, &scope);
+        assert_eq!(holds(&host, &root, &new, &scope), Some(true));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

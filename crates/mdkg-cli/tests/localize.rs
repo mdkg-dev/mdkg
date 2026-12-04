@@ -10,14 +10,14 @@ use serde_json::Value;
 mod common;
 
 struct Fixture {
-    root: PathBuf,
+    root: common::temp::Root,
     id: String,
     path: String,
     goal: String,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).ok();
+        self.root.cleanup();
     }
 }
 
@@ -72,11 +72,10 @@ fn ok(root: &Path, args: &[&str]) -> Value {
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("mdkg-localize-cli-{}", uuid::Uuid::now_v7()));
-        fs::create_dir_all(&root).expect("valid localize fixture");
-        let root = fs::canonicalize(root).expect("valid localize fixture");
+        let root = common::temp::dir("mdkg-localize-cli");
+        let root = root.canonical();
         fs::write(root.join("README.md"), "fixture\n").expect("valid localize fixture");
-        git(&root, &["init", "-q", "-b", "main"]);
+        common::test_git::init(&root, "main");
         git(&root, &["add", "README.md"]);
         git(&root, &["commit", "-qm", "start"]);
         ok(&root, &["init", "--work", "shared", "--no-gitignore"]);

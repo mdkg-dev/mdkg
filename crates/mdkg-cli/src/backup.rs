@@ -1,14 +1,25 @@
-//! `store snapshots` and `store restore`: the copies a store upgrade takes
-//! of the coordinator store, and putting one back (orchestrator,
-//! 2026-10-21, upgrade safety). The operations are
-//! `mdkg_api::backup::snapshots_op` and `restore_op`, folder operations
-//! run through the registry's dispatcher; this is their text.
+//! Coordinator snapshot commands. Their folder operations run through
+//! the kernel registry's dispatcher.
 
 use clap::Subcommand;
-use mdkg_api::backup::{RestoreData, SnapshotsData};
+use mdkg_api::backup::{
+    RestoreData, SnapshotData, SnapshotRequest, SnapshotsData, VerifySnapshotRequest,
+};
 
 #[derive(Debug, Subcommand)]
 pub enum StoreCommand {
+    /// Capture a standalone coordinator snapshot into a new local file.
+    Snapshot {
+        destination: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify the integrity and recorded log head of a closed snapshot.
+    Verify {
+        snapshot: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// List the copies of the coordinator store taken before upgrades and
     /// restores.
     #[command(after_help = examples!("store snapshots", "store snapshots --json"))]
@@ -34,20 +45,24 @@ pub enum StoreCommand {
 impl StoreCommand {
     pub fn json(&self) -> bool {
         match self {
-            StoreCommand::Snapshots { json } | StoreCommand::Restore { json, .. } => *json,
+            StoreCommand::Snapshot { json, .. }
+            | StoreCommand::Verify { json, .. }
+            | StoreCommand::Snapshots { json }
+            | StoreCommand::Restore { json, .. } => *json,
         }
     }
 
     pub fn name(&self) -> &'static str {
         match self {
+            StoreCommand::Snapshot { .. } => "store.snapshot",
+            StoreCommand::Verify { .. } => "store.verify",
             StoreCommand::Snapshots { .. } => "store.snapshots",
             StoreCommand::Restore { .. } => "store.restore",
         }
     }
 }
 
-/// `store snapshots` or `store restore`, through the registry's
-/// dispatcher, printing its text.
+/// Prints the store operation's reply through the registry dispatcher.
 pub(crate) fn run_moved(
     op: &'static mdkg_api::OpSpec,
     matches: &clap::ArgMatches,
@@ -55,6 +70,12 @@ pub(crate) fn run_moved(
 ) -> u8 {
     use crate::dispatch::run_as;
     match op.name {
+        "store.snapshot" => {
+            run_as::<SnapshotRequest, SnapshotData>(op, matches, global, print_head)
+        }
+        "store.verify" => {
+            run_as::<VerifySnapshotRequest, SnapshotData>(op, matches, global, print_head)
+        }
         "store.snapshots" => run_as::<
             mdkg_api::backup::SnapshotsRequest,
             mdkg_api::backup::SnapshotsData,
@@ -68,6 +89,16 @@ pub(crate) fn run_moved(
             )
         }
         _ => crate::dispatch::run(op, matches, global),
+    }
+}
+
+fn print_head(data: &SnapshotData) {
+    println!(
+        "{} · store {} · seq {} · {}",
+        data.path, data.store, data.seq, data.hash
+    );
+    if data.barrier.as_deref() == Some("fsync") {
+        println!("snapshot published with plain fsync only");
     }
 }
 

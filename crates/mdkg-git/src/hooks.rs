@@ -655,17 +655,7 @@ pub(crate) mod tests {
         let repo = scratch.join("repo");
         let global = scratch.join("global.cfg");
         std::fs::write(&global, "[user]\n\tname = A\n").unwrap();
-        let init = std::process::Command::new(&crate::git_program().0)
-            .env_clear()
-            .env("PATH", &crate::git_program().1)
-            .env("HOME", scratch.join("home"))
-            .env("GIT_CONFIG_GLOBAL", &global)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args(["init", "-q"])
-            .arg(&repo)
-            .status()
-            .unwrap();
-        assert!(init.success());
+        crate::test_git::init(&repo, "main");
         let overlay = EnvOverlay::default()
             .set("HOME", scratch.join("home"))
             .remove("XDG_CONFIG_HOME")
@@ -691,21 +681,7 @@ pub(crate) mod tests {
         // Another repository's folder (F9): its files stamp as they did.
         let other = scratch.join("other");
         std::fs::create_dir_all(other.join("home")).unwrap();
-        let git = |args: &[&str], at: &Path| {
-            let ok = std::process::Command::new(&crate::git_program().0)
-                .env_clear()
-                .env("PATH", &crate::git_program().1)
-                .env("HOME", scratch.join("home"))
-                .env("GIT_CONFIG_GLOBAL", &global)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .arg("-C")
-                .arg(at)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(ok.success(), "{args:?}");
-        };
-        git(&["init", "-q", "other"], &scratch);
+        crate::test_git::init(&other, "main");
         assert!(!held.unchanged(&other, &overlay), "another repository");
         std::fs::write(&global, "[user]\n\tname = B\n").unwrap();
         assert!(!held.unchanged(&repo, &overlay), "the global file changed");

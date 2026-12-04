@@ -71,7 +71,7 @@ pub struct InitArgs {
     /// (ref mode).
     #[arg(long)]
     pub new_graph: bool,
-    /// Start the graph straight on the graph ref (refs/heads/mdkg-graph) in
+    /// Start the graph straight on the graph ref (refs/heads/mdkg-sync) in
     /// this setup, as `install --setup` names them: `personal` (the graph
     /// syncs with origin), `professional` (with --graph-remote) or `local`
     /// (no remote). No branch gets a commit and the checkout is unchanged;

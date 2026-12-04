@@ -4,7 +4,8 @@ Development tooling, never published or shipped: this repository's check
 runner, `cargo run --quiet --locked -p mdkg-xtask -- <command>`.
 
 - `check [--affected <base> [--main <ref>]]`: the core gates (the
-  architecture guard, the credential gate, the runner's and this crate's
+  architecture guard, the credential gate, the scan of HEAD's public export
+  in the private checkout, the runner's and this crate's
   own tests, fmt, clippy, unused dependencies, the tests and doctests, the
   workflow pins and the license notices), with exit codes 0
   passed, 1 a gate failed, 2 usage, 3 local checks passed but a selected

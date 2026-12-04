@@ -46,10 +46,10 @@ mod tests {
 
     #[test]
     fn only_another_actor_naming_the_orchestrator_mailbox_reads_by_role() {
-        assert!(reads_role_mailbox("omni", Some("orchestrator")));
+        assert!(reads_role_mailbox("host", Some("orchestrator")));
         assert!(!reads_role_mailbox("orchestrator", Some("orchestrator")));
-        assert!(!reads_role_mailbox("omni", Some("lane-a")));
-        assert!(!reads_role_mailbox("omni", None));
+        assert!(!reads_role_mailbox("host", Some("lane-a")));
+        assert!(!reads_role_mailbox("host", None));
     }
 
     /// Review 1: a decision's provenance carries the body's digest, so the

@@ -11,7 +11,8 @@
 //! reaches (`guard/decision.rs`): a new or raised allowance (`count`), a
 //! site moved between rows (`split`), an extended expiry or a dated
 //! allowance made permanent (`expiry`), and a transferred ownership
-//! (`owner`), each reported as its kind. Growth a main commit the branch
+//! (`owner`), and a new script path (`script-files`), each reported as
+//! its kind. Growth a main commit the branch
 //! builds on already has isn't the branch's. `--base` is for a branch
 //! guarded from where it was cut or the main it last merged: over a range
 //! that crosses other tasks' landings, approvals apply across the range.
@@ -47,6 +48,8 @@
 //!   source file, build script, example or bench holds, and the oversized
 //!   files allowed more, each held to its ceiling and, with `--base`, to
 //!   its size at the base (or its rename's).
+//! - `script-files` (`script-files.toml`): the exact set of tracked script
+//!   paths. A new row requires a `script-files` decision when using `--base`.
 //! - `clippy-lints` (`clippy-lints.toml`): report-only. It counts each
 //!   listed clippy lint's warnings across the workspace, lints no gate
 //!   denies yet, and reports the counts without failing on them. They
@@ -101,6 +104,7 @@ mod layers;
 mod methods;
 pub mod ratchet;
 pub mod scan;
+mod scripts;
 mod size;
 
 use std::cell::OnceCell;
@@ -175,6 +179,7 @@ pub enum Check {
     GitSpawnBudgets,
     Layers,
     FileSize,
+    ScriptFiles,
     ClippyLints,
     NegativeKill,
     TestHygiene,
@@ -185,7 +190,7 @@ pub enum Check {
 
 impl Check {
     /// Every check that can be listed in guard.toml.
-    pub const ALL: [Check; 15] = [
+    pub const ALL: [Check; 16] = [
         Check::SpawnAllowlist,
         Check::OneSpawner,
         Check::TimerAllowlist,
@@ -195,6 +200,7 @@ impl Check {
         Check::GitSpawnBudgets,
         Check::Layers,
         Check::FileSize,
+        Check::ScriptFiles,
         Check::ClippyLints,
         Check::NegativeKill,
         Check::TestHygiene,
@@ -215,6 +221,7 @@ impl Check {
             Check::GitSpawnBudgets => "git-spawn-budgets",
             Check::Layers => "layers",
             Check::FileSize => "file-size",
+            Check::ScriptFiles => "script-files",
             Check::ClippyLints => "clippy-lints",
             Check::NegativeKill => "negative-kill",
             Check::TestHygiene => "test-hygiene",
@@ -237,6 +244,7 @@ impl Check {
             Check::GitSpawnBudgets => "git-spawn-budgets.toml",
             Check::Layers => "layers.toml",
             Check::FileSize => "file-size.toml",
+            Check::ScriptFiles => "script-files.toml",
             Check::ClippyLints => "clippy-lints.toml",
             Check::NegativeKill => "negative-kill.txt",
             Check::TestHygiene => "test-hygiene.txt",
@@ -552,8 +560,8 @@ pub struct CheckData {
     /// that was given none, whose baseline alone passed).
     pub status: String,
     pub violations: Vec<Violation>,
-    /// What a report-only check measured, by name: `clippy-lints`' warnings
-    /// by lint. Reported, never failed on.
+    /// Informational counts: `clippy-lints` warnings by lint and
+    /// `script-files` paths by top folder (`.` for the repository root).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub counts: BTreeMap<String, usize>,
 }
@@ -584,7 +592,8 @@ pub struct BaseData {
     pub main: Option<String>,
     /// The branch's own commits whose `DECISION:` lines approve growth.
     pub approving: Vec<String>,
-    /// The kinds those lines approve: `owner`, `split`, `count`, `expiry`.
+    /// The kinds those lines approve: `owner`, `split`, `count`,
+    /// `expiry`, `script-files`.
     pub approved: Vec<String>,
     /// The main commits the branch builds on (cut from or merged), whose
     /// growth passed guard on main.
@@ -654,6 +663,56 @@ pub fn check_product_clippy(
         },
     )
     .map(Option::unwrap_or_default)
+}
+
+/// The lint names configured by `clippy-lints` (`guard/clippy-lints.toml`),
+/// or empty when `clippy-lints` is not enabled in `guard.toml`.
+pub fn clippy_lint_names(top: &Path) -> Result<Vec<String>, GraphError> {
+    let config = Config::load_with(top, true)?;
+    if !config.checks.contains(&Check::ClippyLints) {
+        return Ok(Vec::new());
+    }
+    let rel = config.baseline(Check::ClippyLints);
+    let text = baseline_text(top, Check::ClippyLints, &rel)?;
+    let (baseline, _) = Baseline::parse(Check::ClippyLints, &rel, &text, None, None)
+        .map_err(|error| private_error(true, &rel, error))?;
+    match baseline.rules {
+        Rules::Lints(lints) => Ok(lints),
+        _ => unreachable!("clippy-lints parses as lint names"),
+    }
+}
+
+/// Measure `clippy-lints` from already-produced `cargo clippy --message-format=json`
+/// output without invoking Clippy a second time. Returns `None` when
+/// `clippy-lints` is not enabled in `guard.toml`.
+pub fn check_clippy_lints(
+    top: &Path,
+    messages: &str,
+) -> Result<Option<BTreeMap<String, usize>>, GraphError> {
+    let lints = clippy_lint_names(top)?;
+    if lints.is_empty() {
+        return Ok(None);
+    }
+    measured_clippy_lints(&lints, messages).map(Some)
+}
+
+/// Count the lints enabled for this particular product Clippy invocation.
+pub fn measured_clippy_lints(
+    lints: &[String],
+    messages: &str,
+) -> Result<BTreeMap<String, usize>, GraphError> {
+    let found = parse_clippy_messages(messages, "product Clippy output")?;
+    Ok(listed_lint_counts(lints, &found))
+}
+
+fn listed_lint_counts(
+    lints: &[String],
+    found: &BTreeMap<String, usize>,
+) -> BTreeMap<String, usize> {
+    lints
+        .iter()
+        .map(|lint| (lint.clone(), found.get(lint).copied().unwrap_or(0)))
+        .collect()
 }
 
 /// Targets compiled in a product Clippy pass. The primary passes also
@@ -862,11 +921,25 @@ fn run_one(
             found.extend(ratchet::one_reconcile_pass(name, &policy.marks));
             Some(found)
         }
-        Rules::Modules(modules) if check == Check::CliOpModules => Some(ratchet::thin_cli(
-            name,
-            &ratchet::op_logic_modules(&sources()?.code),
-            &modules.iter().map(String::as_str).collect::<Vec<_>>(),
-        )),
+        Rules::CliModules(modules) => {
+            let sources = sources()?;
+            let kernel_listed: Vec<_> = modules
+                .keys()
+                .filter(|key| !key.contains('#'))
+                .map(String::as_str)
+                .collect();
+            let mut found = ratchet::thin_cli(
+                name,
+                &ratchet::op_logic_modules(&sources.code),
+                &kernel_listed,
+            );
+            found.extend(ratchet::thin_cli_apis(
+                name,
+                &ratchet::forbidden_cli_api_modules(&sources.code),
+                &modules,
+            ));
+            Some(found)
+        }
         // The text checks read every source and script under their roots,
         // test code included, not the product sources.
         Rules::Modules(listed) if matches!(check, Check::NegativeKill | Check::TestHygiene) => {
@@ -885,11 +958,7 @@ fn run_one(
         // their lifetimes and, with `--base`, their growth are checked.
         Rules::Modules(_) | Rules::Deny(_) => Some(Vec::new()),
         Rules::Lints(lints) => inputs.clippy.map(|found| {
-            // Only the listed lints count: the run warns of others too.
-            for lint in lints {
-                let n = found.get(&lint).copied().unwrap_or(0);
-                counts.insert(lint, n);
-            }
+            counts = listed_lint_counts(&lints, found);
             Vec::new()
         }),
         Rules::Budgets(ceilings) => inputs
@@ -920,6 +989,14 @@ fn run_one(
             }
             Some(found)
         }
+        Rules::Scripts(paths) => Some(scripts::check(
+            top,
+            &rel,
+            &paths,
+            base,
+            inputs.confined,
+            &mut counts,
+        )?),
         Rules::Layers(policy) => inputs
             .cargo_metadata
             .map(|metadata| layers::check(top, &policy, metadata))
@@ -1003,6 +1080,7 @@ fn run(
     input_path: impl Fn(&str) -> Result<PathBuf, GraphError>,
 ) -> Result<Report<GuardData>, GraphError> {
     let config = Config::load_with(top, confined)?;
+    scripts::require_enabled(top, &config, confined)?;
     let base = req
         .base
         .as_deref()
@@ -1082,14 +1160,17 @@ fn run(
                             Check::ClippyLints => "clippy's JSON messages (--clippy)",
                             _ => "a measurement (--measured)",
                         };
-                        diagnostics.push(Diagnostic::new(
-                            Code::GuardNotMeasured,
-                            Severity::Info,
-                            format!(
-                                "{} needs {input}; only {baseline} was checked",
-                                check.name()
-                            ),
-                        ));
+                        diagnostics.push(
+                            Diagnostic::new(
+                                Code::GuardNotMeasured,
+                                Severity::Info,
+                                format!(
+                                    "{} needs {input}; only {baseline} was checked",
+                                    check.name()
+                                ),
+                            )
+                            .at(baseline.clone(), None),
+                        );
                         "not_measured"
                     }
                     Some(v) if v.is_empty() => "passed",
@@ -1162,7 +1243,9 @@ fn scan_roots_result(
             violation(file, None, message)
         })
         .collect();
-    for (file, line, named) in scan::path_modules_outside(top, roots, sources).map_err(unread)? {
+    for (file, line, named) in
+        scan::path_modules_outside(top, roots, metadata, sources).map_err(unread)?
+    {
         let message = format!(
             "{file}:{line} loads the module {named:?} (#[path]) from outside {CONFIG}'s scan_roots"
         );
@@ -1236,13 +1319,20 @@ fn read_measured(path: &Path) -> Result<BTreeMap<String, usize>, GraphError> {
 /// (`--all-targets`) repeats its messages. A run that didn't finish
 /// cleanly is refused.
 fn read_clippy(path: &Path) -> Result<BTreeMap<String, usize>, GraphError> {
-    let bad = |message: String| {
+    let label = format!("the clippy messages {}", path.display());
+    let text = fs::read_to_string(path).map_err(|e| {
         GraphError::usage(
             Code::UsageInvalidArguments,
-            format!("the clippy messages {} {message}", path.display()),
+            format!("{label} can't be read: {}", e.kind()),
         )
+    })?;
+    parse_clippy_messages(&text, &label)
+}
+
+fn parse_clippy_messages(text: &str, source: &str) -> Result<BTreeMap<String, usize>, GraphError> {
+    let bad = |message: String| {
+        GraphError::usage(Code::UsageInvalidArguments, format!("{source} {message}"))
     };
-    let text = fs::read_to_string(path).map_err(|e| bad(format!("can't be read: {}", e.kind())))?;
     let mut seen = BTreeSet::new();
     let mut finished = false;
     for (n, line) in text

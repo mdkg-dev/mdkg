@@ -9,14 +9,14 @@ use std::{
 mod common;
 
 struct Fixture {
-    dir: PathBuf,
+    dir: common::temp::Root,
     repo: PathBuf,
     root: PathBuf,
     home: PathBuf,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        self.dir.cleanup();
     }
 }
 impl Fixture {
@@ -98,8 +98,7 @@ impl Fixture {
                 }
             }
         }
-        let dir = fs::canonicalize(common::temp::short("mdkg-receipts"))
-            .expect("canonical fixture directory");
+        let dir = common::temp::short("mdkg-receipts").canonical();
         let f = Self {
             repo: dir.join("repo"),
             root: dir.join("repo/.worktrees/graph"),
@@ -147,7 +146,7 @@ impl Fixture {
                     "*.args\n*.prompt\n*.environ\n/.worktrees/\n",
                 )
                 .expect("write fixture ignore rules");
-                f.git(repo, &["init", "-q", "-b", "main"]);
+                common::test_git::init(repo, "main");
                 f.git(repo, &["add", "."]);
                 f.git(repo, &["commit", "-qm", "fixture"]);
                 let migration = f.ok(repo, "orchestrator", &["migrate", "--dry-run"]);

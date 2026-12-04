@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-launcher-traces"
-version = "0.7.5"
+version = "0.7.6"
 description = "Test support for launcher migration, with traces captured from mdkg-run and replayed against a scratch store"
 edition.workspace = true
 license.workspace = true

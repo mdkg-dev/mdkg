@@ -3,8 +3,8 @@
 
 use super::fixes::fix_record;
 use super::rounds::{
-    PROMOTED, Round, Starts, WALK_WORK, Witnesses, final_round, rounds_in, rounds_now, walks_to,
-    walks_within,
+    PROMOTED, Round, Starts, WALK_WORK, Witnesses, final_round, present_rounds, rounds_in,
+    rounds_now, walks_to, walks_within,
 };
 use super::rows::{load, load_all};
 use super::{Entry, EntryError, Env, Kind, Verdict, close, landing};
@@ -333,7 +333,7 @@ pub(super) struct Containment<'a> {
     at: &'a str,
     env: &'a dyn Env,
     entries: &'a [Entry],
-    /// The node's closed rounds as stored ([`rounds_in`]): the landing
+    /// The node's closed rounds as stored ([`rounds_in`], [`present_rounds`]): the landing
     /// judge's bound as before GATEWALK reads them (review 1's F2).
     stored: Vec<Round>,
     /// Whether gate-time starts are taken.
@@ -383,7 +383,7 @@ impl<'a> Containment<'a> {
         let owned = |w: Vec<&Round>| -> Vec<Round> { w.into_iter().cloned().collect() };
         // Today's: the final round and its walks from stored starts, with
         // today's budget and refusal.
-        let stored = rounds_in(entries, true);
+        let stored = present_rounds(rounds_in(entries, true), env)?;
         let today = final_round(&stored, at, env)?.cloned();
         let (mut walks, used): (Vec<Vec<Round>>, usize) = match &today {
             Some(l) => {
@@ -880,10 +880,19 @@ impl<'a> Containment<'a> {
                 return Ok(None);
             }
             unread |= touched.is_none() || accepted.is_none();
-            reverify.get_or_insert_with(|| (touched.unwrap_or_default(), outside));
+            // The walk whose range `outside` was judged against: the one
+            // carrying the verification, which a re-pointed fix must lie
+            // in (review 1's F2 on ENTRYREPOINT).
+            reverify.get_or_insert_with(|| {
+                let reviewed = (
+                    covered[0].base.clone(),
+                    covered[covered.len() - 1].head.clone(),
+                );
+                (touched.unwrap_or_default(), outside, reviewed)
+            });
         }
-        if let Some((touched, outside)) = reverify {
-            return Ok(Some(fail(
+        if let Some((touched, outside, (base, head))) = reverify {
+            let mut failure = fail(
                 "needs_reverify",
                 true,
                 if unread {
@@ -902,7 +911,9 @@ impl<'a> Containment<'a> {
                     )
                 },
                 json!({"entry": e.path(), "final": f, "paths": touched, "outside": outside}),
-            )));
+            );
+            self.name_repoint(e, &mut failure, &outside, &base, &head);
+            return Ok(Some(failure));
         }
         Ok(Some(fail(
             "not_covered",
@@ -914,6 +925,58 @@ impl<'a> Containment<'a> {
             ),
             json!({"entry": e.path(), "final": f, "paths": []}),
         )))
+    }
+
+    /// ENTRYREPOINT R2: names the re-point in finding `e`'s
+    /// `needs_reverify` `failure` when a fix commit in `outside` has the
+    /// tree of a commit on the first-parent line of `base..head`, the walk
+    /// carrying the verification (the newest such commit), as an amend
+    /// that changed only a commit's identity leaves it: its hint gives the
+    /// `entry fix --repoint` that moves the fix there, with no reopen and
+    /// no new round, and its data's `repoint` lists each `{from, to,
+    /// tree}`. Read only on this failure, and only in-process
+    /// ([`Env::commit_tree`], [`Env::verification_range`]), so it never
+    /// starts git; a range or tree this env can't read names none.
+    fn name_repoint(
+        &self,
+        e: &Entry,
+        failure: &mut GateFailure,
+        outside: &[&str],
+        base: &str,
+        head: &str,
+    ) {
+        let wanted: Vec<(&str, String)> = outside
+            .iter()
+            .filter_map(|fix| Some((*fix, self.env.commit_tree(fix).ok()?)))
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let Ok(Some(range)) = self.env.verification_range(base, head) else {
+            return;
+        };
+        let trees: Vec<(&str, Option<String>)> = range
+            .iter()
+            .map(|(c, _)| (c.as_str(), self.env.commit_tree(c).ok()))
+            .collect();
+        let mut found: Vec<(&str, &str, String)> = Vec::new();
+        for (fix, tree) in wanted {
+            if let Some((to, _)) = trees.iter().find(|(_, t)| t.as_ref() == Some(&tree)) {
+                found.push((fix, to, tree));
+            }
+        }
+        let Some((from, to, _)) = found.first() else {
+            return;
+        };
+        failure.hint.push_str(&format!(
+            "; or, as fix commit {from} has the same tree as the reviewed {to}, its fixer or a \
+             coordinator re-points the fix there: `entry fix {} {} --sha {to} --repoint {from}`",
+            e.node.id, e.id,
+        ));
+        failure.data["repoint"] = found
+            .iter()
+            .map(|(from, to, tree)| json!({"from": from, "to": to, "tree": tree}))
+            .collect();
     }
 
     /// Condition 2's `not_covered` for finding `e` when no closed review
@@ -1049,32 +1112,14 @@ fn extra_walks(
     Ok(out)
 }
 
-/// A node's id and its clean closed review rounds, each its id, base and
-/// head ([`clean_closed_rounds`]).
-type CleanRounds = (String, Vec<(String, String, String)>);
-
-/// Node `uuid`'s id and its review rounds that are closed and every one of
-/// whose completions is `clean` (not ones `abandon --branch` closed):
-/// each round's id, base and head.
+/// Node `uuid`'s closed review rounds whose completions are all clean.
 pub(super) fn clean_closed_rounds(
     ledger: &Connection,
     uuid: &str,
-) -> Result<CleanRounds, EntryError> {
-    let entries = load_all(ledger, uuid)?;
-    let id = entries
-        .first()
-        .map_or_else(|| uuid.to_string(), |e| e.node.id.clone());
-    let rounds = entries
-        .iter()
-        .filter(|e| e.kind == Kind::Review && e.state == "closed")
-        .filter(|e| !e.data.contains_key("abandoned") && !e.is_withdrawn())
-        .filter(|e| round_verdict(e) == Some(Verdict::Clean))
-        .filter_map(|e| {
-            let (base, head) = e.reviewed_range()?;
-            Some((e.id.clone(), base, head))
-        })
-        .collect();
-    Ok((id, rounds))
+) -> Result<Vec<Round>, EntryError> {
+    let mut entries = load_all(ledger, uuid)?;
+    entries.retain(|e| round_verdict(e) == Some(Verdict::Clean));
+    Ok(rounds_in(&entries, true))
 }
 
 /// The landing check's failure hint (GATELAND, GATELINEAR R3): each
@@ -1166,17 +1211,14 @@ pub fn evaluate_gate(
         ..Gate::default()
     };
     let findings = || entries.iter().filter(|e| e.kind == Kind::Finding);
-    // A finding is serious from the graph's blocking severity up.
+    // The graph's threshold still applies to rejected findings and fix checks.
     let blocking = env.blocking_severity()?;
     let serious = |e: &Entry| close::blocks(e.severity.as_deref(), blocking);
-    // 1. No open serious finding.
+    // 1. No open finding or rejected finding at the blocking severity.
     let open: Vec<String> = findings()
-        .filter(|e| serious(e))
         .filter(|e| {
-            matches!(
-                e.state.as_str(),
-                "open" | "reopened" | "rejected" | "disputed"
-            )
+            matches!(e.state.as_str(), "open" | "reopened" | "disputed")
+                || (e.state == "rejected" && serious(e))
         })
         .map(|e| e.id.clone())
         .collect();
@@ -1246,9 +1288,17 @@ pub fn evaluate_gate(
         reason: "not_contained",
         items,
         residual: false,
+        // ENTRYREBIND R3: a SHA on no ref, as a branch rewrite leaves
+        // it, no fetch brings into `at`'s history.
         hint: format!(
             "verified at a SHA that {at} doesn't hold: fetch and pull, or run the gate at a head \
-             that holds it"
+             that holds it; when that SHA is on no ref, as after a branch rewrite, fetching \
+             can't help: where {at} still holds every fix commit, a reviewer who never fixed it \
+             re-verifies it at a reviewed head (`entry verify <node> <entry> --at <head>`); \
+             otherwise the reviewer the latest round names reopens it at that round's head \
+             (`entry reopen <node> <entry> --at <head> --text <why>`), a fixer supersedes the \
+             fix with commits that head holds (`entry fix <node> <entry> --sha <commit> \
+             --supersede`), and a reviewer who never fixed it verifies it there"
         ),
         data: Value::Null,
     };

@@ -58,6 +58,10 @@ pub fn op_failure(e: EntryError, op: Option<&str>) -> GraphError {
         EntryError::NotAllowed { op, .. } => {
             GraphError::conflict(code, message).with_hint(class_refusal_hint(&op))
         }
+        EntryError::RoundCapNeedsPerson => GraphError::conflict(code, message).with_hint(
+            "the node's coordinator can record a person's ruling outside any turn with \
+             `--for human:<name> --ruling \"<the person's words>\"`",
+        ),
         EntryError::NotAllowedOnNode { op, context, .. } => {
             let holder = |actor: Option<&str>| match actor {
                 Some(actor) => format!("`{}`", shown_path(actor)),
@@ -83,6 +87,14 @@ pub fn op_failure(e: EntryError, op: Option<&str>) -> GraphError {
         EntryError::FixBeforeVerdict { .. } => GraphError::conflict(code, message).with_hint(
             "commit the fix after the head the requirement was judged unmet at, and attest that \
              commit; or have a reviewer record the verdict at the head reviewed"
+                .to_string(),
+        ),
+        // How to go on (ENTRYREPOINT): a re-point never changes what was
+        // fixed, so a fix with other content is reviewed.
+        EntryError::RepointRefused(_) => GraphError::conflict(code, message).with_hint(
+            "a re-point names one of the finding's fix commits (`entry show <node> <entry>` \
+             lists them) and a commit with the same tree; a fix with other content is verified \
+             by a reviewer at a head that holds it, or reopened and fixed again"
                 .to_string(),
         ),
         // How to go on (ATTESTUNREC): a fix made after the last review, or
@@ -228,6 +240,7 @@ pub fn bad_op_flag(field: &str) -> Option<Given> {
         "supersedes" => Given::Flag("supersedes"),
         "evidence" => Given::Flag("evidence"),
         "supersede" => Given::Flag("supersede"),
+        "repoint" => Given::Flag("repoint"),
         "sha" => Given::Flag("sha"),
         "at" => Given::Flag("at"),
         "of" => Given::Flag("of"),

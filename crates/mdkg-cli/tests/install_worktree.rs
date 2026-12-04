@@ -8,11 +8,11 @@ use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -57,20 +57,55 @@ fn ok(root: &Path, args: &[&str]) -> Value {
 }
 
 fn repo(commit: bool) -> Scratch {
-    let path = std::env::temp_dir().join(format!(
-        "mdkg-install-worktree-{}-{}",
-        std::process::id(),
-        uuid::Uuid::now_v7()
-    ));
-    fs::create_dir_all(&path).expect("scratch");
-    let path = fs::canonicalize(path).expect("canonical");
-    git(&path, &["init", "-q", "-b", "main"]);
+    repo_named("mdkg-install-worktree", commit)
+}
+
+fn repo_named(name: &str, commit: bool) -> Scratch {
+    let path = common::temp::dir(name).canonical();
+    common::test_git::init(&path, "main");
     ok(&path, &["init"]);
     if commit {
         git(&path, &["add", ".mdkg"]);
         git(&path, &["commit", "-q", "-m", "graph"]);
     }
     Scratch(path)
+}
+
+#[test]
+fn checkout_install_requires_a_choice_only_when_the_graph_checkout_is_missing() {
+    let r = repo(true);
+    let root = &r.0;
+    let graph = root.join(".worktrees/graph");
+    git(root, &["branch", "mdkg-sync"]);
+    git(root, &["branch", "mdkg-graph"]);
+    let refs = git(root, &["show-ref"]);
+    let out = mdkg(root, &["install"]);
+    assert!(!out.status.success(), "{out:?}");
+    let report = String::from_utf8(out.stdout).expect("report");
+    for hint in [
+        "git config mdkg.graph.ref refs/heads/mdkg-sync",
+        "git config mdkg.graph.ref refs/heads/mdkg-graph",
+        "mdkg install --setup <personal|professional|local>",
+    ] {
+        assert!(report.contains(hint), "{report}");
+    }
+    assert!(!graph.exists());
+    assert_eq!(git(root, &["show-ref"]), refs);
+
+    git(root, &["branch", "-d", "mdkg-sync"]);
+    ok(root, &["install"]);
+    let tip = git(&graph, &["rev-parse", "HEAD"]);
+    git(root, &["branch", "mdkg-sync"]);
+    let report = ok(root, &["install"]);
+    assert!(
+        !report.to_string().contains("install --setup local"),
+        "{report}"
+    );
+    assert_eq!(
+        git(&graph, &["symbolic-ref", "HEAD"]),
+        "refs/heads/mdkg-graph"
+    );
+    assert_eq!(git(&graph, &["rev-parse", "HEAD"]), tip);
 }
 
 #[test]
@@ -91,7 +126,7 @@ fn install_creates_graph_checkout_once_and_dry_run_changes_nothing() {
     assert!(graph.join(".mdkg/config.json").is_file(), "{out}");
     assert_eq!(
         git(&graph, &["symbolic-ref", "--short", "HEAD"]),
-        "mdkg-graph"
+        "mdkg-sync"
     );
     assert_eq!(
         git(&graph, &["rev-parse", "HEAD"]),
@@ -698,7 +733,7 @@ fn doctor_warns_about_a_graph_branch_main_squash_merged() {
 
     let c = graph_check(&r.0);
     assert_eq!(c["status"], "ok", "{c}");
-    git(&r.0, &["merge", "-q", "--squash", "mdkg-graph"]);
+    git(&r.0, &["merge", "-q", "--squash", "mdkg-sync"]);
     git(&r.0, &["commit", "-qm", "squash the graph branch"]);
     let c = graph_check(&r.0);
     assert_eq!(c["status"], "warning", "{c}");
@@ -828,6 +863,11 @@ fn the_move_to_the_graph_ref_is_offered_only_when_it_keeps_the_graph() {
     git(&r.0, &["add", ".mdkg/later.md"]);
     git(&r.0, &["commit", "-qm", "graph change on main"]);
     git(&r.0, &["branch", "-m", "main", "trunk"]);
+    let clean = ok(&r.0, &["install"]);
+    assert!(
+        !clean.to_string().contains("install --setup local"),
+        "{clean}"
+    );
     let out = mdkg(&r.0, &["install", "--enable", "agents-md"]);
     assert!(out.status.success(), "{out:?}");
     let text = notes(&out);
@@ -1814,13 +1854,7 @@ fn install_declared_child_without_committed_identity_requires_child_repair() {
 #[test]
 fn repair_commands_use_the_invoked_binary_and_quote_checkout_paths() {
     use std::os::unix::process::CommandExt as _;
-    let mut r = repo(true);
-    let quoted = r.0.with_file_name(format!(
-        "{} with ' quote",
-        r.0.file_name().expect("name").to_string_lossy()
-    ));
-    fs::rename(&r.0, &quoted).expect("quoted primary path");
-    r.0 = quoted;
+    let r = repo_named("mdkg-install-worktree with ' quote", true);
     let invoke = |root: &Path, args: &[&str]| {
         isolated(
             Command::new(env!("CARGO_BIN_EXE_mdkg"))

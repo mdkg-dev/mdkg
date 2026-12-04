@@ -170,9 +170,9 @@ pub fn withheld(name: &std::ffi::OsStr) -> bool {
             && KEY_PREFIXES.iter().any(|p| bytes.starts_with(p.as_bytes())))
 }
 
-/// The session variables a host Claude Code session (the desktop app, an
-/// SDK host) exports to what it runs, which an agent mdkg starts from
-/// inside one must not take as its own: bare mode (`CLAUDE_CODE_SIMPLE`
+/// The variables that a parent Claude Code session (CLI, desktop or SDK host)
+/// exports to what it runs, which an agent mdkg starts from inside one must
+/// not take as its own: bare mode (`CLAUDE_CODE_SIMPLE`
 /// skips hooks), the host's session ids and messaging socket and token,
 /// its account identity, its effort and its SDK-host switches (spike,
 /// 2026-10-25). The user's own login (`CLAUDE_CODE_OAUTH_TOKEN`) and

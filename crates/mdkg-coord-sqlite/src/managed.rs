@@ -70,6 +70,75 @@ fn marked(dir: &Path) -> Result<bool, StoreError> {
     }
 }
 
+/// Whether the machine-local config beside the store at `store` routes its
+/// checkout to a store on another machine (REACH1): it names a `reach`
+/// that isn't an empty object. Such a store is never opened, created,
+/// copied or restored here ([`crate::store::routed_fence`]): the checkout's
+/// coordinator is the far machine's. Read beside the store and beside the
+/// file a link resolves to, as [`store_managed`] reads its marker. A config
+/// that's there but can't be read as config (not JSON, a link the settings
+/// reader refuses) may name a reach, so it routes too: every open refuses,
+/// read-only and upgrade-allowed ones included. A folder that can't be
+/// read at all holds no store this process could open either.
+pub fn store_routed(store: &Path) -> bool {
+    let named = folder_of(store);
+    let resolved = std::fs::canonicalize(store)
+        .map(|real| folder_of(&real))
+        .or_else(|_| std::fs::canonicalize(&named))
+        .ok();
+    routed_in(&named) || resolved.is_some_and(|real| real != named && routed_in(&real))
+}
+
+/// [`StoreError::Routed`]'s text.
+pub(crate) const ROUTED: &str = "this checkout's coordinator store is on another machine (a reach in the \
+     machine-local config beside it), so the store here is never opened; nothing was read or written";
+
+/// Refuses a store the machine-local config beside it routes away
+/// ([`store_routed`]): every open, copy and restore of a store file comes
+/// through here or [`sqlite_fence`], before anything is made or read.
+pub(crate) fn fence(path: &Path) -> Result<(), StoreError> {
+    if !path.as_os_str().is_empty() && store_routed(path) {
+        return Err(StoreError::Routed);
+    }
+    Ok(())
+}
+
+/// [`fence`], as SQLite's own open refuses: `open_durable`'s, which every
+/// connection to a store file or a copy beside it opens through.
+pub(crate) fn sqlite_fence(path: &Path) -> rusqlite::Result<()> {
+    fence(path).map_err(|_| {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(ROUTED.to_string()),
+        )
+    })
+}
+
+/// Whether `e` is [`sqlite_fence`]'s refusal.
+pub(crate) fn is_routed(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(_, Some(m)) if m == ROUTED)
+}
+
+/// Whether `dir`'s machine-local config names a reach, or is there but
+/// can't be read as config.
+fn routed_in(dir: &Path) -> bool {
+    let path = dir.join(LOCAL_CONFIG);
+    match Input::read(Layer::Local, &path) {
+        Ok(Some(input)) => reaches(&input.value),
+        Ok(None) => false,
+        Err(_) => std::fs::symlink_metadata(&path).is_ok(),
+    }
+}
+
+/// Whether a machine-local config `value` names a reach: a `reach` that
+/// isn't an empty object (a malformed one counts, so it never opens a
+/// store it might route away from).
+pub fn reaches(value: &Value) -> bool {
+    value
+        .get("reach")
+        .is_some_and(|reach| !reach.as_object().is_some_and(serde_json::Map::is_empty))
+}
+
 /// The marker in a config `value`: `false` when it sets none.
 pub fn managed_in(value: &Value) -> Result<bool, String> {
     match value.pointer("/coordination/store/managed") {
@@ -102,6 +171,10 @@ mod tests {
 
         fn mark(&self, text: &str) {
             std::fs::write(self.0.join(LOCAL_CONFIG), text).unwrap();
+        }
+
+        fn route(&self) {
+            self.mark(r#"{"reach": {"g": {"host": "hub", "root": "/g", "transport": ["x"]}}}"#);
         }
 
         /// A store one schema behind this build's, which opening upgrades.
@@ -239,5 +312,82 @@ mod tests {
         let e = Store::open_with(&dir.store(), 1_000, Upgrade::Standalone).unwrap_err();
         assert!(matches!(e, StoreError::ManagedMarker(_)), "{e:?}");
         assert!(!dir.store().exists(), "no store made");
+    }
+
+    /// REACH1 F2: a routed checkout's store is never opened, created,
+    /// read, copied or restored: every entry refuses `StoreError::Routed`,
+    /// and an older store stays byte for byte as it was.
+    #[test]
+    fn a_routed_store_is_never_opened_created_copied_or_restored() {
+        let fresh = Dir::new();
+        fresh.route();
+        for e in [
+            Store::open_with(&fresh.store(), 1_000, Upgrade::Allow).err(),
+            Store::open_read_only(&fresh.store()).err(),
+        ] {
+            assert!(matches!(e, Some(StoreError::Routed)), "{e:?}");
+        }
+        assert!(!fresh.store().exists(), "no store made");
+
+        let old = Dir::new();
+        old.older_store();
+        let copy = crate::store::snapshot(&old.store(), "before").unwrap();
+        let before = std::fs::read(old.store()).unwrap();
+        old.route();
+        assert!(store_routed(&old.store()));
+        let refused = [
+            Store::open_with(&old.store(), 1_000, Upgrade::Allow).err(),
+            Store::open_read_only(&old.store()).err(),
+            crate::store::check_on_open(&old.store()).err(),
+            crate::store::snapshot(&old.store(), "again").err(),
+            crate::store::restore(&old.store(), &copy).err(),
+            crate::Store::open_raw_read_only(&old.store()).err(),
+        ];
+        for e in refused {
+            assert!(matches!(e, Some(StoreError::Routed)), "{e:?}");
+        }
+        assert_eq!(std::fs::read(old.store()).unwrap(), before, "unchanged");
+        // An empty reach routes nothing.
+        old.mark(r#"{"reach": {}}"#);
+        assert!(!store_routed(&old.store()));
+        assert!(!matches!(
+            Store::open_read_only(&old.store()),
+            Err(StoreError::Routed)
+        ));
+    }
+
+    /// REACH1 review 2 F1: a machine-local config that's there but can't
+    /// be read as config (not JSON, a link the settings reader refuses)
+    /// may name a reach, so its store refuses every open: read-only, raw,
+    /// its check, and an upgrade-allowed one.
+    #[test]
+    fn an_unreadable_config_shuts_the_store_beside_it() {
+        let linked = Dir::new();
+        let elsewhere = Dir::new();
+        elsewhere.mark("{}");
+        for (name, dir) in [("not JSON", Dir::new()), ("a link", linked)] {
+            dir.older_store();
+            let before = std::fs::read(dir.store()).unwrap();
+            if name == "a link" {
+                std::os::unix::fs::symlink(
+                    elsewhere.0.join(LOCAL_CONFIG),
+                    dir.0.join(LOCAL_CONFIG),
+                )
+                .unwrap();
+            } else {
+                dir.mark("{ not JSON");
+            }
+            assert!(store_routed(&dir.store()), "{name}");
+            let refused = [
+                Store::open_with(&dir.store(), 1_000, Upgrade::Allow).err(),
+                Store::open_read_only(&dir.store()).err(),
+                crate::Store::open_raw_read_only(&dir.store()).err(),
+                crate::store::check_on_open(&dir.store()).err(),
+            ];
+            for e in refused {
+                assert!(matches!(e, Some(StoreError::Routed)), "{name}: {e:?}");
+            }
+            assert_eq!(std::fs::read(dir.store()).unwrap(), before, "{name}");
+        }
     }
 }

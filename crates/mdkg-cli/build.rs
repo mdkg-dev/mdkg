@@ -5,8 +5,9 @@
 //!
 //! Git is read as the CLI reads it (`hardened` in mdkg-coord-sqlite's
 //! git.rs): read-only, found on the absolute entries of `$PATH`, with every
-//! `GIT_*` variable cleared and no hook, fsmonitor, replace object, graft,
-//! commit-graph or attribute filter able to run or steer it. Without git
+//! inherited `GIT_*` variable cleared, global and system config skipped,
+//! and no hook, fsmonitor, replace object, graft, commit-graph or
+//! attribute filter able to run or steer it. Without git
 //! (a source tree that isn't this workspace's checkout), each value is
 //! "unknown"; so is git older than 2.31 (`--path-format`), and "dirty"
 //! with git older than 2.41 (`--attr-source`). A crate `cargo package`
@@ -34,7 +35,7 @@ const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b
 /// What "dirty" covers, relative to the workspace root.
 const SOURCES: [&str; 4] = ["crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"];
 
-fn main() {
+pub(crate) fn main() {
     let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     println!("cargo:rerun-if-changed=build.rs");
@@ -313,7 +314,9 @@ fn git(dir: &Path, args: &[&str], attr_source: Option<&str>) -> Option<String> {
             c.env_remove(key);
         }
     }
-    c.env("GIT_GRAFT_FILE", "/dev/null/none")
+    c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_GRAFT_FILE", "/dev/null/none")
         .env("GIT_SHALLOW_FILE", "/dev/null/none")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "none")

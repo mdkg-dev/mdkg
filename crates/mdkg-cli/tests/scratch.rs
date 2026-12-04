@@ -10,17 +10,17 @@ use serde_json::{Value, json};
 
 mod common;
 
-struct Fixture(PathBuf);
+struct Fixture(common::temp::Root);
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("mdkg-scratch-{}", uuid::Uuid::now_v7()));
+        let dir = common::temp::dir("mdkg-scratch");
         let root = dir.join("main");
         for folder in [".git/objects", ".git/refs"] {
             fs::create_dir_all(root.join(folder)).expect("git metadata");
@@ -31,7 +31,7 @@ impl Fixture {
             "[core]\nrepositoryformatversion = 0\nbare = false\n",
         )
         .expect("git config");
-        let f = Self(fs::canonicalize(dir).expect("fixture path"));
+        let f = Self(dir.canonical());
         let output = command(&f.main())
             .args([
                 "init",

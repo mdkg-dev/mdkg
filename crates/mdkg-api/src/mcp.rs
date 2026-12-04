@@ -96,6 +96,10 @@ pub struct Config {
     /// Why there's no actor, when the host couldn't resolve one: the
     /// tools that need one report that instead of guessing.
     pub no_actor: Option<Refusal>,
+    /// What the handshake's instructions add about the actor: who it is
+    /// and what named it, or why there is none. Discovery's answer is
+    /// cached publicly, so it never carries this.
+    pub actor_note: Option<String>,
     /// Why the actor can't have a mailbox, when it can't: the mail tools
     /// refuse with it, and every other tool still works (orchestrator,
     /// 2026-10-21).
@@ -275,8 +279,17 @@ fn long_poll(
     progress: Option<&(dyn Fn(Duration) + Sync)>,
 ) -> Value {
     let mut given = wait_cut(op, given);
+    if op.name == "events.wait" {
+        // The MCP reply is the final delivery, even when the host forwards the call.
+        given.insert("defer_mark".into(), Value::Bool(true));
+    }
     let poll = op.long_poll().expect("a long poll");
     let asked = given.get(poll.arg).and_then(Value::as_u64).unwrap_or(0);
+    let asked = if op.name == "msg.wait" {
+        crate::mail::arm_duration(given.get("watch").and_then(Value::as_str), asked)
+    } else {
+        asked
+    };
     let capped = ctx
         .config
         .timeout_cap
@@ -351,11 +364,8 @@ fn no_actor_envelope(ctx: &Context, tool: &Tool) -> Value {
             envelope
         }
         None => {
-            let mut envelope = failure_envelope(
-                tool,
-                Code::McpCliFailed,
-                "couldn't tell which actor this is",
-            );
+            let mut envelope =
+                failure_envelope(tool, Code::McpNoActor, "couldn't tell which actor this is");
             envelope["diagnostics"][0]["hint"] = json!("pass --as <name> or set MDKG_ACTOR");
             envelope
         }
@@ -371,26 +381,67 @@ const LISTS_MAIL: &[&str] = &["inbox", "inbox_wait", "room_read", "channel_read"
 /// `<seq>/<digest>/<id>` for `msg inbox --mark-shown`, when it succeeded.
 fn replied_mail(params: &Value, result: &Result<Value, RpcError>) -> Option<Vec<String>> {
     let name = params.get("name").and_then(Value::as_str)?;
-    if !LISTS_MAIL.contains(&name) {
+    if name != "events_wait" && !LISTS_MAIL.contains(&name) {
         return None;
     }
-    let content = result.as_ref().ok()?.get("content")?.as_array()?;
-    // The envelope is the last text item (a notice may come first).
-    let envelope: Value = serde_json::from_str(content.last()?.get("text")?.as_str()?).ok()?;
+    let envelope = reply_envelope(result)?;
     if envelope.get("ok").and_then(Value::as_bool) != Some(true) {
         return None;
+    }
+    if name == "events_wait" {
+        return Some(vec![
+            envelope["data"]["delivery"]["listed"].as_str()?.into(),
+        ]);
     }
     let seqs: Vec<String> = envelope["data"]["messages"]
         .as_array()?
         .iter()
-        .filter_map(|m| {
-            let seq = m.get("seq").and_then(Value::as_u64)?;
-            let digest = m.get("digest").and_then(Value::as_str)?;
-            let id = m.get("messageId").and_then(Value::as_str)?;
-            Some(format!("{seq}/{digest}/{id}"))
+        .filter_map(if name == "inbox_wait" {
+            crate::mail::reads::delivered_body
+        } else {
+            crate::mail::reads::listed_message
         })
         .collect();
     (!seqs.is_empty()).then_some(seqs)
+}
+
+/// A tool result's envelope: its last text item (a notice may come
+/// first).
+fn reply_envelope(result: &Result<Value, RpcError>) -> Option<Value> {
+    let content = result.as_ref().ok()?.get("content")?.as_array()?;
+    serde_json::from_str(content.last()?.get("text")?.as_str()?).ok()
+}
+
+/// Completes the named watch of a cancelled `inbox_wait` whose own arm
+/// kept its lease (it ended with a page or a timeout before the cancel
+/// reached it), once the call's id is retired (TWOM-U1K2 review 2 A3,
+/// A4): the reply is never sent, so no next arm would come. This server
+/// is the lease's holder, or forwards the `done` to the hub that is, and
+/// `done` releases only a lease kept between arms, never another call's
+/// arm still waiting. A busy wait, a `done`, or any other refusal held
+/// nothing.
+fn retire_cancelled_watch(ctx: &Context, params: &Value, result: &Result<Value, RpcError>) {
+    if params.get("name").and_then(Value::as_str) != Some("inbox_wait") {
+        return;
+    }
+    let given = params.get("arguments");
+    let Some(watch) = given.and_then(|g| g.get("watch")).and_then(Value::as_str) else {
+        return;
+    };
+    if given.and_then(|g| g.get("done")) == Some(&Value::Bool(true)) {
+        return;
+    }
+    let Some(envelope) = reply_envelope(result) else {
+        return;
+    };
+    let code = envelope["diagnostics"][0]["code"].as_str();
+    let kept = envelope.get("ok").and_then(Value::as_bool) == Some(true)
+        || matches!(code, Some("msg.wait_timeout" | "mcp.call_timeout"));
+    let Some(tool) = ctx.tool("inbox_wait").filter(|_| kept) else {
+        return;
+    };
+    ctx.host
+        .answer(tool.op, json!({"watch": watch, "done": true}), None);
 }
 
 /// Takes `lock` even if its previous holder panicked.
@@ -471,6 +522,14 @@ fn server_info() -> Value {
     })
 }
 
+/// The instructions, with the host's note on the actor after them.
+fn instructions(note: Option<&str>) -> String {
+    match note {
+        Some(note) => format!("{INSTRUCTIONS} {note}"),
+        None => INSTRUCTIONS.to_owned(),
+    }
+}
+
 fn discover() -> Value {
     json!({
         "supportedVersions": STATELESS_VERSIONS,
@@ -492,7 +551,7 @@ fn complete(result: Result<Value, RpcError>, stateless: bool) -> Result<Value, R
     })
 }
 
-fn initialize(params: &Value) -> Value {
+fn initialize(params: &Value, note: Option<&str>) -> Value {
     // The newest revision no newer than the one asked for (dates sort as
     // text), so a client on 2025-03-26 gets 2024-11-05, which it can speak.
     let asked = params.get("protocolVersion").and_then(Value::as_str);
@@ -503,7 +562,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": server_info(),
-        "instructions": INSTRUCTIONS,
+        "instructions": instructions(note),
     })
 }
 
@@ -724,7 +783,10 @@ impl Session {
             }
         };
         match method {
-            "initialize" => self.out.reply(&id, Ok(initialize(&params))),
+            "initialize" => self.out.reply(
+                &id,
+                Ok(initialize(&params, self.ctx.config.actor_note.as_deref())),
+            ),
             "server/discover" if modern => self.out.reply(&id, complete(Ok(discover()), true)),
             "server/discover" => self.out.reply(
                 &id,
@@ -854,10 +916,15 @@ impl Session {
                 )
             };
             slot.free_id();
+            // Read once the id is retired: no cancel can reach it after.
+            let cancelled = flag.load(Ordering::SeqCst);
+            if cancelled {
+                retire_cancelled_watch(&ctx, &params, &result);
+            }
             let listed = replied_mail(&params, &result);
             let _marking = listed.is_some().then(|| hold(&marking));
             // A cancelled request gets no response.
-            if !flag.load(Ordering::SeqCst)
+            if !cancelled
                 && out.reply_sent(&call_id, complete(result, modern))
                 && let Some(seqs) = listed
             {
@@ -1022,6 +1089,7 @@ mod tests {
             ops,
             actor: actor.map(String::from),
             no_actor: None,
+            actor_note: None,
             no_mailbox: None,
             progress_every: PROGRESS_EVERY,
             timeout_cap: None,
@@ -1107,7 +1175,7 @@ mod tests {
     #[test]
     fn a_managed_grant_without_a_tool_fails_completeness() {
         let snapshot: Value = serde_json::from_str(include_str!("mcp/managed_grants.golden.json"))
-            .expect("Omni's recorded managed grants");
+            .expect("recorded managed grants");
         let grants: Vec<String> =
             serde_json::from_value(snapshot["operations"].clone()).expect("operations");
         assert!(!grants.is_empty());
@@ -1390,7 +1458,7 @@ mod tests {
             assert!(host.calls().is_empty(), "{:?}", host.calls());
             codes
         };
-        assert_eq!(codes(None), ["mcp.cli_failed"; 3]);
+        assert_eq!(codes(None), ["mcp.no_actor"; 3]);
         assert_eq!(
             codes(Some((Code::ConfigInvalid, "m".into(), None))),
             ["config.invalid"; 3],
@@ -1435,6 +1503,78 @@ mod tests {
         assert_eq!(failed["diagnostics"][0]["code"], "mcp.call_timeout");
         // The wait the handler got is the cap's.
         assert_eq!(host.calls()[0].1["timeout"], 0);
+    }
+
+    #[test]
+    fn events_wait_defers_the_hosts_delivery_mark() {
+        let host = Arc::new(Fake::default());
+        let ctx = context(config(crate::registry::OPS, Some("lane-a")), &host);
+        call(&ctx, "events_wait", json!({"agent": "lane-a"}));
+        let calls = host.calls();
+        assert_eq!(calls[0].0, "events.wait");
+        assert_eq!(calls[0].1["defer_mark"], true);
+    }
+
+    /// TWOM-U1K2 review 1 F3: `inbox_wait` takes `done`, so an MCP
+    /// client that keeps a named watch between calls can complete it.
+    #[test]
+    fn inbox_wait_completes_a_named_watch() {
+        let host = Arc::new(Fake::default());
+        let ctx = context(config(crate::registry::OPS, Some("lane-a")), &host);
+        let result = call(&ctx, "inbox_wait", json!({"watch": "loop", "done": true}));
+        assert_eq!(envelope(&result)["ok"], true, "{result}");
+        let calls = host.calls();
+        assert_eq!(calls[0].0, "msg.wait");
+        assert_eq!(calls[0].1["done"], true, "{:?}", calls[0].1);
+        assert_eq!(calls[0].1["watch"], "loop", "{:?}", calls[0].1);
+    }
+
+    /// TWOM-U1K2 review 2 A7: an ordinary `inbox_wait` sends no `done`, so
+    /// a hub that predates it still takes the request.
+    #[test]
+    fn inbox_wait_sends_done_only_when_it_completes() {
+        let host = Arc::new(Fake::default());
+        let ctx = context(config(crate::registry::OPS, Some("lane-a")), &host);
+        call(&ctx, "inbox_wait", json!({"watch": "loop", "done": false}));
+        let calls = host.calls();
+        assert_eq!(calls[0].1.get("done"), None, "{:?}", calls[0].1);
+    }
+
+    /// TWOM-U1K2 review 2 A3, A4: a cancelled `inbox_wait` whose own arm
+    /// kept the watch (a page or a timeout) completes it once retired;
+    /// one that was busy, completed it already, or named no watch sends
+    /// nothing.
+    #[test]
+    fn a_retired_cancelled_watch_wait_completes_only_what_its_arm_kept() {
+        let result = |envelope: Value| -> Result<Value, RpcError> {
+            Ok(json!({"content": [{"type": "text", "text": envelope.to_string()}]}))
+        };
+        let timeout = result(json!({"ok": false, "diagnostics": [{"code": "msg.wait_timeout"}]}));
+        let page = result(json!({"ok": true, "data": {"messages": []}, "diagnostics": []}));
+        let busy = result(json!({"ok": false, "diagnostics": [{"code": "msg.watch_busy"}]}));
+        let wait = |args: Value| json!({"name": "inbox_wait", "arguments": args});
+        for (params, reply, sends) in [
+            (wait(json!({"watch": "loop"})), &timeout, true),
+            (wait(json!({"watch": "loop"})), &page, true),
+            (wait(json!({"watch": "loop"})), &busy, false),
+            (wait(json!({"watch": "loop", "done": true})), &page, false),
+            (wait(json!({})), &timeout, false),
+            (
+                json!({"name": "inbox", "arguments": {"watch": "loop"}}),
+                &page,
+                false,
+            ),
+        ] {
+            let host = Arc::new(Fake::default());
+            let ctx = context(config(crate::registry::OPS, Some("lane-a")), &host);
+            retire_cancelled_watch(&ctx, &params, reply);
+            let calls = host.calls();
+            assert_eq!(!calls.is_empty(), sends, "{params} {reply:?}");
+            if sends {
+                assert_eq!(calls[0].0, "msg.wait");
+                assert_eq!(calls[0].1, json!({"watch": "loop", "done": true}));
+            }
+        }
     }
 
     #[test]
@@ -1529,15 +1669,32 @@ mod tests {
 
     #[test]
     fn initialize_negotiates_a_known_version() {
-        let known = initialize(&json!({ "protocolVersion": "2025-06-18" }));
+        let known = initialize(&json!({ "protocolVersion": "2025-06-18" }), None);
         assert_eq!(known["protocolVersion"], "2025-06-18");
-        let between = initialize(&json!({ "protocolVersion": "2025-03-26" }));
+        let between = initialize(&json!({ "protocolVersion": "2025-03-26" }), None);
         assert_eq!(between["protocolVersion"], "2024-11-05");
-        let future = initialize(&json!({ "protocolVersion": "2099-01-01" }));
+        let future = initialize(&json!({ "protocolVersion": "2099-01-01" }), None);
         assert_eq!(future["protocolVersion"], PROTOCOL_VERSIONS[0]);
-        let ancient = initialize(&json!({ "protocolVersion": "1999-01-01" }));
+        let ancient = initialize(&json!({ "protocolVersion": "1999-01-01" }), None);
         assert_eq!(ancient["protocolVersion"], PROTOCOL_VERSIONS[0]);
         assert!(known["capabilities"]["tools"].is_object());
+    }
+
+    /// MCPACTOR R2: the host's note on its actor follows the handshake's
+    /// instructions. Discovery's answer is cached publicly (`cacheScope`),
+    /// so it keeps the plain instructions (V1 F2).
+    #[test]
+    fn the_handshake_alone_ends_with_the_hosts_actor_note() {
+        let note = "You act as `alice`, named by --as.";
+        let asked = json!({ "protocolVersion": "2025-06-18" });
+        assert_eq!(
+            initialize(&asked, Some(note))["instructions"],
+            format!("{INSTRUCTIONS} {note}")
+        );
+        assert_eq!(initialize(&asked, None)["instructions"], INSTRUCTIONS);
+        let found = discover();
+        assert_eq!(found["cacheScope"], "public");
+        assert_eq!(found["instructions"], INSTRUCTIONS);
     }
 
     /// A host links the session and serves it on its own lines: the
@@ -1550,7 +1707,7 @@ mod tests {
                 let messages = if body.get("mark_shown").is_some() {
                     json!([])
                 } else {
-                    json!([{ "seq": 3, "digest": "d", "messageId": "m-3", "sender": "a" }])
+                    json!([{ "seq": 3, "digest": "d", "messageId": "m-3", "parts": [{"text":"body"}], "sender": "a" }])
                 };
                 json!({
                     "schema": op.output_schema,

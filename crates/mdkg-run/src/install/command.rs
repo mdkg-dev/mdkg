@@ -19,7 +19,7 @@ use mdkg_session::install::{Action, InstallReport, ignore, record};
 use mdkg_session::{Harness, RunError, projection};
 
 use super::DEFAULT_SERVER;
-use super::held::{held_for_install, hold_turns};
+use super::held::{held_for_install, hold_turns, hold_unbound_install};
 use super::ignores::{
     at_tip_has, created, git_stdout, ignore_hook_files, ignore_hook_files_first,
     preview_professional_ignores, projection_exclusions,
@@ -58,6 +58,9 @@ pub struct InstallRequest {
     pub hooks: bool,
     /// Go back to checkout mode.
     pub checkout_mode: bool,
+    /// The actor the MCP entries install writes start their server as:
+    /// `MDKG_ACTOR` in each entry's environment.
+    pub mcp_actor: Option<String>,
 }
 
 /// The warning a finished install gives when the config it read has no
@@ -130,6 +133,11 @@ pub fn install(
     let disable = list(choice.disable.as_deref()).map_err(graph_error)?;
     no_inherited_git_env()?;
     mdkg_api::doctor::require_git()?;
+    // The server refuses the names no actor can be, so no entry names one.
+    if let Some(actor) = &choice.mcp_actor {
+        mdkg_api::actor::check_mailbox(actor)?;
+        mdkg_api::actor::check_actor(actor)?;
+    }
     if undo && installs_ref_mode(root, choice) {
         return ref_undo(host, root, actor, dry_run);
     }
@@ -173,6 +181,7 @@ pub fn install(
     let command = program.to_str().unwrap_or_default();
     let server = super::Server {
         command,
+        actor: choice.mcp_actor.as_deref(),
         ..DEFAULT_SERVER
     };
     let aside = if dry_run {
@@ -317,13 +326,7 @@ pub fn install(
     report.notes.push(graph_note);
     // Only a move that keeps the graph is offered: setup's own check,
     // for the local branch and each remote's (#14187).
-    let keeps = git::toplevel(&repo.top).is_ok_and(|top| {
-        std::iter::once(None)
-            .chain(setup::remotes(&top).into_iter().map(Some))
-            .all(|remote| {
-                setup::move_keeps_graph(&top, setup::GRAPH, remote.as_deref(), setup::GRAPH).is_ok()
-            })
-    });
+    let keeps = git::toplevel(&repo.top).is_ok_and(|top| setup::can_offer_graph_move(&top));
     if keeps {
         report.notes.push(format!(
             "this clone is in checkout mode; `{BIN} install --setup local` (or `personal`, \
@@ -459,6 +462,21 @@ fn ref_install(
                 );
                 None
             }
+            // The operator may have chosen a conventional ref without a
+            // local branch or identity record. Its turns still share the
+            // repository's coordinator.
+            Err(e)
+                if choice.setup.is_some()
+                    && matches!(
+                        e.diagnostic.code,
+                        Code::GraphRefMissing | Code::GraphIdentityUnrecorded
+                    )
+                    && mdkg_graph::graphref::resolve(&top).is_ok_and(|g| {
+                        g.is_some_and(|g| setup::is_default_or_legacy_graph_ref(&g.name))
+                    }) =>
+            {
+                hold_unbound_install(host, &top, actor.clone())?
+            }
             held => held?,
         }
     };
@@ -582,6 +600,7 @@ fn preview_setup_projections(
     let program = server_program(choice.binary.as_deref())?;
     let server = super::Server {
         command: program.to_str().unwrap_or_default(),
+        actor: choice.mcp_actor.as_deref(),
         ..DEFAULT_SERVER
     };
     for h in Harness::ALL.into_iter().filter(|h| requested.hooks(*h)) {
@@ -650,6 +669,7 @@ fn projections(
     let command = program.to_str().unwrap_or_default();
     let server = super::Server {
         command,
+        actor: choice.mcp_actor.as_deref(),
         ..DEFAULT_SERVER
     };
     let bound = |e: Option<PathBuf>| {

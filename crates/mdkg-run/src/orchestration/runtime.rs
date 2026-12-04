@@ -223,7 +223,7 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             let f = Self(fs::canonicalize(dir).unwrap());
             fs::create_dir_all(f.root()).unwrap();
-            f.git(&["init", "-q", "-b", "main"]);
+            crate::test_git::init(&f.root(), "main");
             f.write(
                 "project/.mdkg/config.json",
                 &json!({

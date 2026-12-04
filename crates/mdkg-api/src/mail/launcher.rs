@@ -461,11 +461,8 @@ mod tests {
                 .to_string(),
             )
             .expect("config");
-            for args in [
-                &["init", "-q", "-b", "main"][..],
-                &["add", "."],
-                &["commit", "-qm", "fixture"],
-            ] {
+            crate::test_git::init(&root, "main");
+            for args in [&["add", "."][..], &["commit", "-qm", "fixture"]] {
                 let out = std::process::Command::new("git")
                     .args(["-c", "user.name=test", "-c", "user.email=t@example.invalid"])
                     .args(["-c", "core.hooksPath=/dev/null"])

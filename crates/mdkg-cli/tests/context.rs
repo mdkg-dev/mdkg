@@ -29,12 +29,12 @@ const NOON: &str = "1795521600000";
 const TWO_DAYS_ON: &str = "1795651200000";
 
 struct Repo {
-    dir: PathBuf,
+    dir: common::temp::Root,
 }
 
 impl Drop for Repo {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.dir).ok();
+        self.dir.cleanup();
     }
 }
 
@@ -43,11 +43,11 @@ impl Repo {
     /// projection on, and AGENTS.md holding the project's own words; all
     /// committed.
     fn new() -> Self {
-        let dir = fs::canonicalize(common::temp::dir("mdkg-context")).expect("canonical");
+        let dir = common::temp::dir("mdkg-context").canonical();
         fs::create_dir_all(dir.join("home")).expect("home");
         fs::create_dir_all(dir.join("repo")).expect("repo");
         let r = Self { dir };
-        r.git(&["init", "-q", "-b", "main"]);
+        common::test_git::init(&r.repo(), "main");
         r.git(&["config", "user.name", "Context Test"]);
         r.git(&["config", "user.email", "context@example.invalid"]);
         fs::write(
@@ -170,6 +170,7 @@ impl Repo {
         self.git(&["commit", "-q", "-m", "agents", "--allow-empty"]);
         let clone = self.dir.join("clone");
         self.git(&["clone", "-q", ".", clone.to_str().expect("utf-8")]);
+        common::test_git::set_identity(&clone);
         clone
     }
 
@@ -643,11 +644,11 @@ const GRAPH: &str = "refs/heads/mdkg-graph";
 /// A graph-ref clone with A and B accepted on its graph ref, the AGENTS.md
 /// projection on, and the project's own AGENTS.md in its checkout.
 fn ref_mode_repo() -> Repo {
-    let dir = fs::canonicalize(common::temp::dir("mdkg-context-ref")).expect("canonical");
+    let dir = common::temp::dir("mdkg-context-ref").canonical();
     fs::create_dir_all(dir.join("home")).expect("home");
     fs::create_dir_all(dir.join("repo")).expect("repo");
     let r = Repo { dir };
-    r.git(&["init", "-q", "-b", "trunk"]);
+    common::test_git::init(&r.repo(), "trunk");
     r.git(&["config", "user.name", "Context Test"]);
     r.git(&["config", "user.email", "context@example.invalid"]);
     fs::write(
@@ -790,4 +791,310 @@ fn graph_ref_mode_judges_and_reads_the_pins_at_the_graph_ref() {
         .to_owned();
     assert!(text.contains(&format!("{A} · superseded: `")), "{text}");
     assert_eq!(mdkg_git::git_runs(), spawned, "a git process started");
+}
+
+/// CONTEXTRENDER: the AGENTS.md of a project whose session context was
+/// written by hand between two sections, with markers placed around it.
+const HAND: &str = "# Guide\n\nThe project's own words.\n\n<!-- mdkg:context:start -->\n## \
+                    Session context\n\n- 2026-11-20 · written by hand\n<!-- mdkg:context:end \
+                    -->\n\n## After\n\nMore words.\n";
+
+/// A repository with the AGENTS.md projection off, so no pin writes the
+/// block: B by an agent until 2026-11-25, then C and A by a person, and
+/// AGENTS.md as [`HAND`].
+fn render_repo() -> Repo {
+    let r = Repo::new();
+    let (code, out) = r.mdkg(&["config", "set", "projections", "[]", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    for (id, by, lifetime) in [
+        (B, "orchestrator", &["--until", "2026-11-25"][..]),
+        (C, "human:alice", &["--permanent"][..]),
+        (A, "human:alice", &["--permanent"][..]),
+    ] {
+        let (code, out) = r.pin(id, by, lifetime);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out["data"]["agents_md"], Value::Null, "{out}");
+    }
+    fs::write(r.repo().join("AGENTS.md"), HAND).expect("agents");
+    r
+}
+
+/// [`HAND`] with `inner` between its markers.
+fn hand_with(inner: &str) -> String {
+    format!(
+        "# Guide\n\nThe project's own words.\n\n<!-- mdkg:context:start -->\n{inner}<!-- \
+         mdkg:context:end -->\n\n## After\n\nMore words.\n"
+    )
+}
+
+fn codes(out: &Value) -> Vec<String> {
+    out["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| d["code"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// CONTEXTRENDER R1: `context render` writes the block between the
+/// markers AGENTS.md has, one dated line per pin in force, Rulings then
+/// Working practices, each in the pinned order; every byte outside the
+/// markers is kept, it starts no process, and a second run changes
+/// nothing. It writes even with the AGENTS.md projection off.
+#[test]
+fn render_writes_the_block_between_the_markers_in_pinned_order() {
+    let r = render_repo();
+    let tally = r.dir.join("spawn.tally");
+    fs::write(&tally, b"").expect("tally");
+    let tally_var = tally.to_str().expect("utf-8");
+    let (code, out) = r.run_in(
+        &r.repo(),
+        &["context", "render", "--json"],
+        &[("MDKG_SPAWN_TALLY", tally_var)],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(fs::read(&tally).expect("tally"), b"", "a process started");
+    let out: Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(out["data"]["agents_md"]["action"], "updated", "{out}");
+    let want = "## Session context\n\nThe rulings and working practices in force, one line \
+                each: since · node id · until or permanent · title. Pinned with `mdkg context \
+                pin`; live read: `mdkg context show`; a line's node: `mdkg show <node \
+                id>`.\n\n### Rulings\n\n- 2026-11-24 · \
+                dec-01a20f4d-0000-7000-8000-0000000000a3 · permanent · Rule three\n- 2026-11-24 \
+                · dec-01a20f4d-0000-7000-8000-0000000000a1 · permanent · Rule one\n\n### \
+                Working practices\n\n- 2026-11-24 · dec-01a20f4d-0000-7000-8000-0000000000a2 · \
+                until 2026-11-25 · Tonight's budget\n";
+    assert_eq!(out["data"]["text"], want, "{out}");
+    let path = r.repo().join("AGENTS.md");
+    assert_eq!(fs::read_to_string(&path).expect("agents"), hand_with(want));
+    let (code, again) = r.mdkg(&["context", "render", "--json"]);
+    assert_eq!(code, 0, "{again}");
+    assert_eq!(again["data"]["agents_md"]["action"], "unchanged", "{again}");
+    assert_eq!(fs::read_to_string(&path).expect("agents"), hand_with(want));
+}
+
+/// CONTEXTRENDER R2: a pin past its `until` day is left out of the block
+/// and reported as expired.
+#[test]
+fn render_leaves_an_expired_pin_out_and_reports_it() {
+    let r = render_repo();
+    let (code, out) = r.run_in(
+        &r.repo(),
+        &["context", "render", "--json"],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    assert_eq!(code, 0, "{out}");
+    let out: Value = serde_json::from_str(&out).expect("envelope");
+    let expired: Vec<&Value> = out["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .filter(|d| d["code"] == "context.expired_pin")
+        .collect();
+    assert_eq!(expired.len(), 1, "{out}");
+    assert!(
+        expired[0]["message"].as_str().expect("message").contains(B),
+        "{out}"
+    );
+    let b = out["data"]["pins"]
+        .as_array()
+        .expect("pins")
+        .iter()
+        .find(|j| j["pin"]["id"] == B)
+        .expect("B judged");
+    assert_eq!(b["state"], "expired", "{out}");
+    let block = Repo::block(&r.repo());
+    assert!(
+        !block.contains(B) && block.contains(A) && block.contains(C),
+        "{block}"
+    );
+    assert!(!block.contains("### Working practices"), "{block}");
+}
+
+/// CONTEXTRENDER R3: `render --check` passes when the block is the
+/// render, and fails without writing when it isn't.
+#[test]
+fn render_check_fails_on_a_different_block_and_writes_nothing() {
+    let r = render_repo();
+    let path = r.repo().join("AGENTS.md");
+    let (code, out) = r.mdkg(&["context", "render", "--check", "--json"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        codes(&out).contains(&"context.block_differs".to_owned()),
+        "{out}"
+    );
+    assert_eq!(fs::read_to_string(&path).expect("agents"), HAND);
+    assert_eq!(r.mdkg(&["context", "render", "--json"]).0, 0);
+    let (code, out) = r.mdkg(&["context", "render", "--check", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["agents_md"]["action"], "unchanged", "{out}");
+    let rendered = fs::read_to_string(&path).expect("agents");
+    let edited = rendered.replace("Rule one", "Rule won");
+    fs::write(&path, &edited).expect("hand edit");
+    let (code, out) = r.mdkg(&["context", "render", "--check", "--json"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(
+        codes(&out).contains(&"context.block_differs".to_owned()),
+        "{out}"
+    );
+    assert_eq!(fs::read_to_string(&path).expect("agents"), edited);
+}
+
+/// CONTEXTRENDER N1: with no markers, a doubled block, or a rewrite that
+/// would change text outside the markers, the render (and its check)
+/// refuses and writes nothing.
+#[test]
+fn render_refuses_without_markers_or_when_outside_text_would_change() {
+    let r = render_repo();
+    let path = r.repo().join("AGENTS.md");
+    let end = "<!-- mdkg:context:end -->";
+    for (text, code) in [
+        (
+            "# Guide\n\nThe project's own words.\n".to_owned(),
+            "context.no_block",
+        ),
+        (
+            HAND.replace(&format!("{end}\n"), &format!("{end} words after\n")),
+            "context.bad_block",
+        ),
+        (
+            HAND.replace(&format!("{end}\n"), &format!("{end}  \n")),
+            "context.bad_block",
+        ),
+        (format!("{HAND}{end}\n"), "context.bad_block"),
+    ] {
+        fs::write(&path, &text).expect("agents");
+        for check in [false, true] {
+            let mut args = vec!["context", "render", "--json"];
+            if check {
+                args.push("--check");
+            }
+            let (exit, out) = r.mdkg(&args);
+            assert_ne!(exit, 0, "{out}");
+            assert_eq!(out["diagnostics"][0]["code"], code, "{out}");
+            assert_eq!(fs::read_to_string(&path).expect("agents"), text);
+        }
+    }
+    fs::remove_file(&path).expect("remove");
+    let (exit, out) = r.mdkg(&["context", "render", "--json"]);
+    assert_ne!(exit, 0, "{out}");
+    assert_eq!(out["diagnostics"][0]["code"], "context.no_block", "{out}");
+    assert!(!path.exists(), "AGENTS.md was created");
+}
+
+/// CONTEXTRENDER N2: a pin whose node no longer resolves refuses the
+/// render, naming it, and nothing is written.
+#[test]
+fn render_refuses_a_pin_that_no_longer_resolves() {
+    let r = render_repo();
+    r.git(&["rm", "-q", &format!(".mdkg/design/{C}.md")]);
+    r.git(&["commit", "-q", "-m", "drop C"]);
+    let path = r.repo().join("AGENTS.md");
+    for check in [false, true] {
+        let mut args = vec!["context", "render", "--json"];
+        if check {
+            args.push("--check");
+        }
+        let (exit, out) = r.mdkg(&args);
+        assert_ne!(exit, 0, "{out}");
+        assert_eq!(out["diagnostics"][0]["code"], "context.stale_pin", "{out}");
+        let message = out["diagnostics"][0]["message"].as_str().expect("message");
+        assert!(message.contains(C) && !message.contains(A), "{out}");
+        assert_eq!(fs::read_to_string(&path).expect("agents"), HAND);
+    }
+}
+
+/// The lock a block write takes, in the checkout's git folder.
+fn lock_file(r: &Repo) -> PathBuf {
+    r.repo().join(".git/mdkg-context.lock")
+}
+
+/// CONTEXTRENDER review 1 F3: a refusal and a check take no lock (no file
+/// appears in the git folder), and with no `context.session` the markers
+/// are still checked while AGENTS.md is left byte for byte.
+#[test]
+fn render_refusals_and_checks_take_no_lock_and_an_unconfigured_render_checks_markers() {
+    let r = render_repo();
+    let path = r.repo().join("AGENTS.md");
+    fs::write(&path, "# Guide\n\nNo block.\n").expect("agents");
+    assert_ne!(r.mdkg(&["context", "render", "--json"]).0, 0);
+    fs::write(&path, HAND).expect("agents");
+    assert_ne!(r.mdkg(&["context", "render", "--check", "--json"]).0, 0);
+    assert!(
+        !lock_file(&r).exists(),
+        "a refusal or a check took the lock"
+    );
+
+    let bare = Repo::new();
+    let path = bare.repo().join("AGENTS.md");
+    let before = fs::read_to_string(&path).expect("agents");
+    let (code, out) = bare.mdkg(&["context", "render", "--json"]);
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(out["diagnostics"][0]["code"], "context.no_block", "{out}");
+    fs::write(&path, HAND).expect("agents");
+    for args in [
+        &["context", "render", "--json"][..],
+        &["context", "render", "--check", "--json"],
+    ] {
+        let (code, out) = bare.mdkg(args);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out["data"]["configured"], false, "{out}");
+        assert_eq!(fs::read_to_string(&path).expect("agents"), HAND);
+    }
+    assert_ne!(before, HAND);
+}
+
+/// CONTEXTRENDER review 1 F1: a graph nested in a folder of a project
+/// renders into the AGENTS.md in its own folder, and never touches the
+/// project's AGENTS.md at the checkout's top; its check reads its own.
+#[test]
+fn a_nested_graph_renders_only_its_own_agents_md() {
+    let dir = common::temp::dir("mdkg-context").canonical();
+    fs::create_dir_all(dir.join("home")).expect("home");
+    fs::create_dir_all(dir.join("repo/sub")).expect("sub");
+    let r = Repo { dir };
+    common::test_git::init(&r.repo(), "main");
+    r.git(&["config", "user.name", "Context Test"]);
+    r.git(&["config", "user.email", "context@example.invalid"]);
+    let top = r.repo().join("AGENTS.md");
+    fs::write(&top, HAND).expect("top agents");
+    fs::write(r.repo().join("sub/README.md"), "Sub.\n").expect("readme");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "code"]);
+    let sub = r.repo().join("sub");
+    let (code, out) = r.run_in(&sub, &["init", "--json"], &[]);
+    assert_eq!(code, 0, "{out}");
+    fs::create_dir_all(sub.join(".mdkg/design")).expect("design");
+    fs::write(
+        sub.join(format!(".mdkg/design/{A}.md")),
+        dec(A, "Rule one", "accepted", None),
+    )
+    .expect("dec");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "graph"]);
+    let (code, out) = r.pin_in(&sub, A, "orchestrator", &["--permanent"]);
+    assert_eq!(code, 0, "{out}");
+    let own = sub.join("AGENTS.md");
+
+    // No markers in its own: refused, the project's left alone.
+    for args in [
+        &["context", "render", "--json"][..],
+        &["context", "render", "--check", "--json"],
+    ] {
+        let (code, out) = r.run_in(&sub, args, &[]);
+        assert_ne!(code, 0, "{out}");
+        let out: Value = serde_json::from_str(&out).expect("envelope");
+        assert_eq!(out["diagnostics"][0]["code"], "context.no_block", "{out}");
+        assert_eq!(fs::read_to_string(&top).expect("top"), HAND);
+    }
+    fs::write(&own, HAND).expect("own agents");
+    let (code, out) = r.run_in(&sub, &["context", "render", "--json"], &[]);
+    assert_eq!(code, 0, "{out}");
+    let out: Value = serde_json::from_str(&out).expect("envelope");
+    assert_eq!(out["data"]["agents_md"]["path"], "sub/AGENTS.md", "{out}");
+    assert_eq!(out["data"]["agents_md"]["action"], "updated", "{out}");
+    assert!(Repo::block(&sub).contains(A));
+    assert_eq!(fs::read_to_string(&top).expect("top"), HAND);
+    let (code, out) = r.run_in(&sub, &["context", "render", "--check", "--json"], &[]);
+    assert_eq!(code, 0, "{out}");
 }

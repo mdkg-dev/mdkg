@@ -4,9 +4,9 @@
 //! shipping them. `notices --check` fails when the file isn't what it
 //! would write.
 //!
-//! `cargo metadata` resolves the locked graph for each target, and each
+//! `cargo metadata` resolves the locked graph once, and each
 //! crate's own license and notice files are read from Cargo's unpacked
-//! sources. `cargo fetch --locked` runs per target first, offline when the
+//! sources. `cargo fetch --locked` runs first, offline when the
 //! cache has the sources, so a cache a native build filled is enough when
 //! nothing is missing, and the registry fills the rest. Only normal
 //! dependencies count: what a build or test needs but doesn't ship (build
@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -93,7 +93,11 @@ pub struct Rendered {
 /// Fails when THIRD_PARTY_NOTICES.md isn't what [`write`] would write
 /// for the current Cargo.lock.
 pub fn check(root: &Path) -> Result<(), String> {
-    let rendered = render(root)?;
+    check_with(root, &|name| tool_command(root, name))
+}
+
+pub(crate) fn check_with(root: &Path, tool: &dyn Fn(&str) -> Command) -> Result<(), String> {
+    let rendered = render_with(tool)?;
     compare(&root.join(OUT), &rendered.text)?;
     println!("{OUT} is current ({} crates)", rendered.crates.len());
     Ok(())
@@ -146,9 +150,18 @@ pub fn write(root: &Path) -> Result<(), String> {
 /// The notices for the checkout's Cargo.lock: every target's shipped
 /// crates, with their notice files read from Cargo's sources.
 pub fn render(root: &Path) -> Result<Rendered, String> {
+    render_with(&|name| tool_command(root, name))
+}
+
+fn render_with(tool: &dyn Fn(&str) -> Command) -> Result<Rendered, String> {
     let mut crates: BTreeMap<String, Crate> = BTreeMap::new();
+    let meta = metadata(tool)?;
     for target in TARGETS {
-        for c in shipped(&metadata(root, target)?)? {
+        let cfg = crate::check::capture(tool("rustc").args(["--print", "cfg", "--target", target]))
+            .map_err(|e| e.message().to_owned())?;
+        let cfg = std::str::from_utf8(&cfg).map_err(|e| format!("rustc cfg: {e}"))?;
+        let facts = cfg.lines().collect();
+        for c in shipped_where(&meta, |condition| matches_target(condition, target, &facts))? {
             crates.insert(c.id.clone(), c);
         }
     }
@@ -170,27 +183,27 @@ pub fn render(root: &Path) -> Result<Rendered, String> {
     })
 }
 
-/// Runs `cargo` in the checkout with the caller's environment.
-fn cargo(root: &Path, args: &[&str]) -> Result<Output, String> {
-    crate::check::command("cargo")
-        .args(args)
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .output()
+/// Standalone notices commands use the caller's environment.
+fn tool_command(root: &Path, name: &str) -> Command {
+    let mut cmd = crate::check::command(name);
+    cmd.current_dir(root);
+    cmd
+}
+
+fn run_cargo(mut cargo: Command, args: &[&str]) -> Result<Output, String> {
+    crate::check::output(cargo.args(args).stdin(Stdio::null()))
         .map_err(|e| format!("cargo {}: {e}", args.join(" ")))
 }
 
-/// The locked sources for `target`, which a native build doesn't unpack
-/// for another platform (linux-raw-sys on macOS): from the cache when
-/// they're there, else from the registry.
-fn fetch(root: &Path, target: &str) -> Result<(), String> {
+/// Unfiltered offline metadata needs the locked sources for all platforms.
+fn fetch(tool: &dyn Fn(&str) -> Command) -> Result<(), String> {
     let mut last = None;
     for offline in [true, false] {
-        let mut args = vec!["fetch", "--locked", "--target", target];
+        let mut args = vec!["fetch", "--locked"];
         if offline {
             args.push("--offline");
         }
-        let out = cargo(root, &args)?;
+        let out = run_cargo(tool("cargo"), &args)?;
         if out.status.success() {
             return Ok(());
         }
@@ -198,24 +211,15 @@ fn fetch(root: &Path, target: &str) -> Result<(), String> {
     }
     let stderr = last.map(|o| String::from_utf8_lossy(&o.stderr).into_owned());
     Err(format!(
-        "cargo fetch --locked --target {target} failed:\n{}",
+        "cargo fetch --locked failed:\n{}",
         stderr.unwrap_or_default()
     ))
 }
 
-/// `cargo metadata` for `target`, after its sources are fetched.
-fn metadata(root: &Path, target: &str) -> Result<Value, String> {
-    fetch(root, target)?;
-    let args = [
-        "metadata",
-        "--format-version",
-        "1",
-        "--offline",
-        "--locked",
-        "--filter-platform",
-        target,
-    ];
-    let out = cargo(root, &args)?;
+fn metadata(tool: &dyn Fn(&str) -> Command) -> Result<Value, String> {
+    fetch(tool)?;
+    let args = ["metadata", "--format-version", "1", "--offline", "--locked"];
+    let out = run_cargo(tool("cargo"), &args)?;
     if !out.status.success() {
         return Err(format!(
             "cargo {} failed ({}):\n{}",
@@ -224,7 +228,57 @@ fn metadata(root: &Path, target: &str) -> Result<Value, String> {
             String::from_utf8_lossy(&out.stderr)
         ));
     }
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata for {target}: {e}"))
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata: {e}"))
+}
+
+/// Cargo emits either a literal triple or a normalized cfg expression. Match
+/// atoms against rustc's actual facts (including target features and atomics).
+fn matches_target(condition: &str, triple: &str, facts: &BTreeSet<&str>) -> Result<bool, String> {
+    let Some(expr) = condition.strip_prefix("cfg(") else {
+        return Ok(condition == triple);
+    };
+    fn eval(input: &mut &str, facts: &BTreeSet<&str>) -> Option<bool> {
+        let start = input.trim_start();
+        let end = start
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(start.len());
+        let name = start.get(..end).filter(|s| !s.is_empty())?;
+        *input = start[end..].trim_start();
+        if let Some(rest) = input.strip_prefix('=') {
+            let rest = rest.trim_start().strip_prefix('"')?;
+            let (value, tail) = rest.split_once('"')?;
+            *input = tail.trim_start();
+            return Some(facts.contains(format!("{name}=\"{value}\"").as_str()));
+        }
+        let Some(rest) = input.strip_prefix('(') else {
+            return Some(match name {
+                "true" => true,
+                "false" => false,
+                _ => facts.contains(name),
+            });
+        };
+        *input = rest.trim_start();
+        let mut values = Vec::new();
+        while !input.starts_with(')') {
+            values.push(eval(input, facts)?);
+            if let Some(rest) = input.strip_prefix(',') {
+                *input = rest.trim_start();
+            } else {
+                break;
+            }
+        }
+        *input = input.strip_prefix(')')?.trim_start();
+        match name {
+            "all" => Some(values.iter().all(|v| *v)),
+            "any" => Some(values.iter().any(|v| *v)),
+            "not" if values.len() == 1 => Some(!values[0]),
+            _ => None,
+        }
+    }
+    let mut input = expr;
+    eval(&mut input, facts)
+        .filter(|_| input == ")")
+        .ok_or_else(|| format!("unsupported Cargo platform predicate {condition}"))
 }
 
 fn text_field(value: &Value, key: &str) -> Option<String> {
@@ -234,6 +288,13 @@ fn text_field(value: &Value, key: &str) -> Option<String> {
 /// The packages the binary is built from: a walk over normal dependency
 /// edges from the binary's package, workspace members left out.
 pub fn shipped(meta: &Value) -> Result<Vec<Crate>, String> {
+    shipped_where(meta, |_| Ok(true))
+}
+
+fn shipped_where(
+    meta: &Value,
+    matches: impl Fn(&str) -> Result<bool, String>,
+) -> Result<Vec<Crate>, String> {
     let list = |key: &str| meta.get(key).and_then(Value::as_array);
     let packages = list("packages").ok_or("cargo metadata: no packages")?;
     let members: BTreeSet<&str> = list("workspace_members")
@@ -274,16 +335,23 @@ pub fn shipped(meta: &Value) -> Result<Vec<Crate>, String> {
             .into_iter()
             .flatten()
         {
-            let normal = dep
-                .get("dep_kinds")
-                .and_then(Value::as_array)
-                .is_some_and(|kinds| {
-                    kinds
-                        .iter()
-                        .any(|k| k.get("kind").is_some_and(Value::is_null))
-                });
-            if normal && let Some(pkg) = dep.get("pkg").and_then(Value::as_str) {
-                todo.push(pkg);
+            let kinds = dep["dep_kinds"]
+                .as_array()
+                .ok_or("cargo metadata: no dep_kinds")?;
+            for kind in kinds {
+                if kind["kind"].is_null()
+                    && match kind["target"].as_str() {
+                        Some(target) => matches(target)?,
+                        None => true,
+                    }
+                {
+                    todo.push(
+                        dep["pkg"]
+                            .as_str()
+                            .ok_or("cargo metadata: no dependency id")?,
+                    );
+                    break;
+                }
             }
         }
     }
@@ -525,6 +593,37 @@ mod tests {
     }
 
     #[test]
+    fn platform_edges_match_one_release_target_at_a_time() {
+        let facts = ["unix", r#"target_os="macos""#, r#"target_arch="aarch64""#].into();
+        for (expr, expected) in [
+            (TARGETS[0], true),
+            (TARGETS[1], false),
+            ("cfg(any())", false),
+            ("cfg(all())", true),
+            ("cfg(true)", true),
+            ("cfg(false)", false),
+            ("cfg(not(false))", true),
+            ("cfg(all(true, unix))", true),
+            ("cfg(any(false, windows))", false),
+            (
+                r#"cfg(all(unix, not(windows), any(target_os = "linux", target_os = "macos")))"#,
+                true,
+            ),
+            (
+                r#"cfg(all(target_arch = "aarch64", target_os = "linux"))"#,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                matches_target(expr, TARGETS[0], &facts),
+                Ok(expected),
+                "{expr}"
+            );
+        }
+        assert!(matches_target("cfg(not(unix, windows))", TARGETS[0], &facts).is_err());
+    }
+
+    #[test]
     fn metadata_without_the_binary_is_refused() {
         let mut meta = fixture();
         meta["workspace_members"] = serde_json::json!([]);
@@ -717,12 +816,12 @@ a '''fence''' inside
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The real tree: runs cargo fetch and cargo metadata for each target
-    /// (`xtask notices --check` runs the same in the check), so it is left
-    /// out of the unit run.
+    /// Compare the real release notices byte for byte.
     #[test]
-    #[ignore = "runs cargo for each release target; `xtask notices --check` is the gate"]
+    #[ignore = "reads the complete locked dependency graph and its license files"]
     fn the_repositorys_notices_are_current() {
-        check(&crate::checkout().unwrap()).unwrap();
+        let root = crate::checkout().unwrap();
+        let rendered = render(&root).unwrap();
+        assert!(std::fs::read(root.join(OUT)).unwrap() == rendered.text.as_bytes());
     }
 }

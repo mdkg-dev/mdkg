@@ -144,17 +144,17 @@ fn local_turn_readiness_child_lease_outlasts_startup_allowance() {
     );
 }
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
 fn scratch() -> Scratch {
     let dir = common::temp::dir("mdkg-cli-authority");
-    Scratch(fs::canonicalize(dir).expect("canonical"))
+    Scratch(dir.canonical())
 }
 
 fn copy_tree(src: &Path, dest: &Path) {
@@ -189,11 +189,8 @@ impl Setup {
         copy_tree(&conformance.join("cases/g01-valid-basic"), &repo);
         fs::remove_file(repo.join("commands")).ok();
         fs::remove_file(repo.join("README.md")).ok();
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["add", "."],
-            &["commit", "-q", "-m", "init"],
-        ] {
+        common::test_git::init(&repo, "main");
+        for args in [&["add", "."][..], &["commit", "-q", "-m", "init"]] {
             let out = isolated(Command::new("git").arg("-C").arg(&repo).args(args))
                 .output()
                 .expect("git");
@@ -964,6 +961,7 @@ impl Pair {
         .output()
         .expect("clone");
         assert!(out.status.success());
+        common::test_git::set_identity(&host);
         let wrapper = worker.dir.0.join("host.sh");
         fs::write(
             &wrapper,

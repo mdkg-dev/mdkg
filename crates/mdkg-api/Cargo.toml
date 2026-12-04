@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-api"
-version = "0.7.5"
+version = "0.7.6"
 description = "Shared memory and traffic control for coding agents. The kernel's library interface: every operation, one implementation each, behind the one registry the CLI, MCP and HTTP dispatch through. Pre-1.0: a minor version may break it"
 edition.workspace = true
 license.workspace = true
@@ -9,17 +9,17 @@ rust-version.workspace = true
 homepage.workspace = true
 
 [dependencies]
-mdkg-coord = { path = "../mdkg-coord", version = "0.7.5" }
-mdkg-coord-sqlite = { path = "../mdkg-coord-sqlite", version = "0.7.5" }
-mdkg-format = { path = "../mdkg-format", version = "0.7.5", features = ["settings-fs", "directory-fd"] }
-mdkg-git = { path = "../mdkg-git", version = "0.7.5" }
-mdkg-graph = { path = "../mdkg-graph", version = "0.7.5" }
-mdkg-index = { path = "../mdkg-index", version = "0.7.5" }
-mdkg-lock = { path = "../mdkg-lock", version = "0.7.5" }
+mdkg-coord = { path = "../mdkg-coord", version = "0.7.6" }
+mdkg-coord-sqlite = { path = "../mdkg-coord-sqlite", version = "0.7.6" }
+mdkg-format = { path = "../mdkg-format", version = "0.7.6", features = ["settings-fs", "directory-fd"] }
+mdkg-git = { path = "../mdkg-git", version = "0.7.6" }
+mdkg-graph = { path = "../mdkg-graph", version = "0.7.6" }
+mdkg-index = { path = "../mdkg-index", version = "0.7.6" }
+mdkg-lock = { path = "../mdkg-lock", version = "0.7.6" }
 # The record chain's bundles and anchors.
-mdkg-log = { path = "../mdkg-log", version = "0.7.5" }
-mdkg-ops = { path = "../mdkg-ops", version = "0.7.5" }
-mdkg-session = { path = "../mdkg-session", version = "0.7.5" }
+mdkg-log = { path = "../mdkg-log", version = "0.7.6" }
+mdkg-ops = { path = "../mdkg-ops", version = "0.7.6" }
+mdkg-session = { path = "../mdkg-session", version = "0.7.6" }
 # The send's transaction a review round opens in, and the store's versions
 # `doctor --only store` reads from its meta table.
 rusqlite.workspace = true

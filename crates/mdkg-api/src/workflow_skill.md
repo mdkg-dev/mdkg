@@ -2,7 +2,7 @@
 name: mdkg-workflow
 description: Use for every task in a project that uses mdkg (a `.mdkg/` folder, or `mdkg.graph.ref` set), whatever the agent: mdkg is the system of record, so each turn starts with your mdkg mail and mdkg status, every edit is claimed first, questions and handoffs go through mdkg mail, and work closes with mdkg done.
 tags: [stage:plan, stage:execute, mdkg]
-version: 0.7.5
+version: 0.7.6
 authors: [mdkg]
 ---
 
@@ -57,7 +57,13 @@ codes.
 - In ref mode (no `.mdkg/` folder here), a node whose path is under
   `.mdkg/` lives on the graph ref: `mdkg node edit <id>` takes its lease
   and writes a copy to `.mdkg-edit/<path>`; edit that copy (set
-  `updated:` too), then `mdkg node save <id>` publishes it.
+  `updated:` too), then `mdkg node save <id>` publishes it. With
+  `--dir <folder>` (pass the same one to `node save`), the copy goes
+  there instead: a missing folder inside the checkout is made, and one
+  anywhere else must exist first (`mkdir -p <folder>`). A folder under
+  `.git` or `.mdkg`, reached through a link in the checkout, or with a
+  `..` in it, is refused, as is any git folder or another worktree's
+  top. The copy is recorded by its real path, so save from the same place.
 - Commit as you go. Temporary states live in the coordinator, never in
   the file: `mdkg update <id> --status blocked` or `--status review`, and
   `--clear` removes it.

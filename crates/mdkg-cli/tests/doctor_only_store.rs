@@ -10,11 +10,11 @@ use serde_json::Value;
 
 mod common;
 
-struct Scratch(PathBuf);
+struct Scratch(common::temp::Root);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).ok();
+        self.0.cleanup();
     }
 }
 
@@ -86,16 +86,12 @@ fn snapshot(dir: &Path, into: &mut BTreeMap<PathBuf, (Vec<u8>, std::time::System
 
 #[test]
 fn only_store_reads_the_store_versions_and_nothing_else() {
-    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-doctor-store")).expect("dir"));
+    let dir = Scratch(common::temp::dir("mdkg-cli-doctor-store").canonical());
     let repo = dir.0.join("repo");
     fs::create_dir_all(&repo).expect("repo");
     fs::create_dir_all(dir.0.join("home")).expect("home");
     let mdkg = env!("CARGO_BIN_EXE_mdkg");
-    assert!(
-        run(&dir.0, "git", &["init", "-q", "-b", "main"])
-            .status
-            .success()
-    );
+    common::test_git::init(&dir.0.join("repo"), "main");
     let init = run(&dir.0, mdkg, &["--as", "launcher", "init", "--json"]);
     assert!(
         init.status.success(),
@@ -229,15 +225,11 @@ fn store_envelope(dir: &Path, cwd: &Path) -> (bool, Value) {
 
 /// A repository with a graph and a store, at `dir/repo`.
 fn with_store(name: &str) -> Scratch {
-    let dir = Scratch(fs::canonicalize(common::temp::dir(name)).expect("dir"));
+    let dir = Scratch(common::temp::dir(name).canonical());
     fs::create_dir_all(dir.0.join("repo")).expect("repo");
     fs::create_dir_all(dir.0.join("home")).expect("home");
     let mdkg = env!("CARGO_BIN_EXE_mdkg");
-    assert!(
-        run(&dir.0, "git", &["init", "-q", "-b", "main"])
-            .status
-            .success()
-    );
+    common::test_git::init(&dir.0.join("repo"), "main");
     for args in [
         &["--as", "launcher", "init", "--json"][..],
         &[
@@ -261,14 +253,7 @@ fn only_store_in_a_nested_repository_reads_that_repository() {
     let dir = with_store("mdkg-cli-doctor-nested");
     let inner = dir.0.join("repo/inner");
     fs::create_dir_all(&inner).expect("inner");
-    let out = Command::new("git")
-        .args(["init", "-q", "-b", "main"])
-        .current_dir(&inner)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .expect("git");
-    assert!(out.status.success());
+    common::test_git::init(&inner, "main");
     // The parent's store is there to be read wrongly.
     let (ok, parent) = store_only(&dir.0, &dir.0.join("repo"));
     assert!(ok, "{parent}");
@@ -290,7 +275,7 @@ fn only_store_in_a_nested_repository_reads_that_repository() {
 /// repository (review of fad81967).
 #[test]
 fn only_store_fails_where_git_cant_open_the_repository() {
-    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-doctor-broken")).expect("dir"));
+    let dir = Scratch(common::temp::dir("mdkg-cli-doctor-broken").canonical());
     let repo = dir.0.join("repo");
     fs::create_dir_all(&repo).expect("repo");
     fs::create_dir_all(dir.0.join("home")).expect("home");
@@ -420,15 +405,10 @@ fn only_store_fails_on_an_unreadable_store() {
 /// (review of f167c83d).
 #[test]
 fn only_store_fails_where_the_git_config_is_broken() {
-    let dir =
-        Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-doctor-badconfig")).expect("dir"));
+    let dir = Scratch(common::temp::dir("mdkg-cli-doctor-badconfig").canonical());
     fs::create_dir_all(dir.0.join("repo")).expect("repo");
     fs::create_dir_all(dir.0.join("home")).expect("home");
-    assert!(
-        run(&dir.0, "git", &["init", "-q", "-b", "main"])
-            .status
-            .success()
-    );
+    common::test_git::init(&dir.0.join("repo"), "main");
     let config = dir.0.join("repo/.git/config");
     let mut text = fs::read_to_string(&config).expect("config");
     text.push_str("[broken\n");
@@ -475,7 +455,7 @@ fn store_at(dir: &Path, root: &Path, envs: &[(&str, &str)]) -> (i32, Value) {
 /// repository, as without it: hardened git clears it (#20870).
 #[test]
 fn only_store_ignores_an_inherited_git_dir_outside_a_repository() {
-    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-doctor-gitdir")).expect("dir"));
+    let dir = Scratch(common::temp::dir("mdkg-cli-doctor-gitdir").canonical());
     let plain = dir.0.join("plain");
     fs::create_dir_all(&plain).expect("plain");
     fs::create_dir_all(dir.0.join("home")).expect("home");
@@ -493,7 +473,7 @@ fn only_store_ignores_an_inherited_git_dir_outside_a_repository() {
 /// skipped as a folder outside git (#20870).
 #[test]
 fn only_store_fails_on_an_absent_root() {
-    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-doctor-absent")).expect("dir"));
+    let dir = Scratch(common::temp::dir("mdkg-cli-doctor-absent").canonical());
     fs::create_dir_all(dir.0.join("home")).expect("home");
     let gone = dir.0.join("gone");
     let (code, store) = store_at(&dir.0, &gone, &[]);
@@ -513,15 +493,11 @@ fn only_store_fails_on_an_absent_root() {
 #[test]
 fn only_store_fails_on_a_repository_it_cant_enter() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = Scratch(fs::canonicalize(common::temp::dir("mdkg-cli-doctor-noexec")).expect("dir"));
+    let dir = Scratch(common::temp::dir("mdkg-cli-doctor-noexec").canonical());
     let repo = dir.0.join("repo");
     fs::create_dir_all(&repo).expect("repo");
     fs::create_dir_all(dir.0.join("home")).expect("home");
-    assert!(
-        run(&dir.0, "git", &["init", "-q", "-b", "main"])
-            .status
-            .success()
-    );
+    common::test_git::init(&dir.0.join("repo"), "main");
     fs::set_permissions(&repo, fs::Permissions::from_mode(0o600)).expect("drop search");
     let results: Vec<(i32, Value)> = [&[][..], &[("GIT_DIR", "/nonexistent")]]
         .iter()

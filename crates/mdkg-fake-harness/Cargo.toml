@@ -1,6 +1,6 @@
 [package]
 name = "mdkg-fake-harness"
-version = "0.7.5"
+version = "0.7.6"
 description = "Test support: a fake Claude Code, Codex or OpenCode that plays a scripted turn (output lines, a usage limit, an exit code, a crash, a hang) from a fixture file. Never shipped"
 edition.workspace = true
 license.workspace = true
@@ -27,7 +27,7 @@ serde_json.workspace = true
 [dev-dependencies]
 # The scenario test (tests/mdkg_run_turn.rs) runs a whole launcher turn
 # against the fake. Test-only: the fake itself never depends on the
-# launcher, so Omni and the trace corpus can use it without mdkg-run.
+# launcher, so a linked host and the trace corpus can use it without mdkg-run.
 mdkg-run = { path = "../mdkg-run" }
 
 [lints]

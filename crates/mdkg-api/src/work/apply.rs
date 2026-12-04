@@ -1147,7 +1147,7 @@ mod tests {
         }
         for tamper in ["none", "hash", "extra", "missing removal", "config blob"] {
             let f = Fixture::new();
-            git(&f.root, &["init", "-q", "-b", "main"]);
+            crate::test_git::init(&f.root, "main");
             git(&f.root, &["add", ".mdkg"]);
             git(&f.root, &["commit", "-qm", "shared graph"]);
             git(&f.root, &["checkout", "-qb", "convert"]);

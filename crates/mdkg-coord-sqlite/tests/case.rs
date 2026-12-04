@@ -3,6 +3,8 @@
 
 #[path = "common/temp.rs"]
 mod temp;
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,10 +27,6 @@ fn run(dir: &Path, args: &[&str], stdin: Option<&str>) -> String {
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -49,7 +47,7 @@ fn run(dir: &Path, args: &[&str], stdin: Option<&str>) -> String {
 #[test]
 fn files_that_differ_only_in_case_are_refused() {
     let dir = Scratch(temp::dir("mdkg-case"));
-    run(&dir.0, &["init", "-q", "-b", "main"], None);
+    test_git::init(&dir.0, "main");
     // Built with plumbing, so it works on a disk that ignores case too.
     let upper = run(&dir.0, &["hash-object", "-w", "--stdin"], Some("upper\n"));
     let lower = run(&dir.0, &["hash-object", "-w", "--stdin"], Some("lower\n"));
@@ -66,7 +64,7 @@ fn files_that_differ_only_in_case_are_refused() {
         );
     }
     let tree = run(&dir.0, &["write-tree"], None);
-    let commit = run(&dir.0, &["commit-tree", &tree, "-m", "two cases"], None);
+    let commit = test_git::commit_tree(&dir.0, &[&tree, "-m", "two cases"]);
     run(&dir.0, &["update-ref", "refs/heads/main", &commit], None);
 
     let err = git::leaves(&dir.0, "main", ".mdkg").expect_err("two spellings of one file");
@@ -81,9 +79,9 @@ fn repo_with(files: &[(&str, &str)]) -> Scratch {
         std::fs::create_dir_all(p.parent().expect("parent")).expect("dir");
         std::fs::write(p, text).expect("write");
     }
-    run(&dir.0, &["init", "-q", "-b", "main"], None);
+    test_git::init(&dir.0, "main");
     run(&dir.0, &["add", "."], None);
-    run(&dir.0, &["commit", "-q", "-m", "init"], None);
+    test_git::commit(&dir.0, &["-qm", "init"]);
     dir
 }
 
@@ -183,7 +181,7 @@ fn an_ignored_path_is_an_error_not_an_empty_commit() {
 #[test]
 fn a_prefix_spelled_like_pathspec_magic_reads_that_folder() {
     let dir = Scratch(temp::dir("mdkg-literal"));
-    run(&dir.0, &["init", "-q", "-b", "main"], None);
+    test_git::init(&dir.0, "main");
     let magic = run(&dir.0, &["hash-object", "-w", "--stdin"], Some("magic\n"));
     let plain = run(&dir.0, &["hash-object", "-w", "--stdin"], Some("plain\n"));
     for (oid, path) in [
@@ -202,7 +200,7 @@ fn a_prefix_spelled_like_pathspec_magic_reads_that_folder() {
         );
     }
     let tree = run(&dir.0, &["write-tree"], None);
-    let commit = run(&dir.0, &["commit-tree", &tree, "-m", "magic name"], None);
+    let commit = test_git::commit_tree(&dir.0, &[&tree, "-m", "magic name"]);
     run(&dir.0, &["update-ref", "refs/heads/main", &commit], None);
 
     let leaves = git::leaves(&dir.0, "main", ":(top)team/.mdkg").expect("leaves");

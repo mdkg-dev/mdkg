@@ -410,16 +410,6 @@ pub struct Withdrawn {
     pub reopen: String,
 }
 
-/// The tag words that withdraw an item, each bare or with a `-<suffix>`
-/// (`archived-2026-11-16`, `archived-realign1117`, `superseded`), and the
-/// reason each gives.
-const WITHDRAWING: &[(&str, &str)] = &[
-    ("archived", "archived"),
-    ("archive", "archived"),
-    ("folded", "folded"),
-    ("superseded", "superseded"),
-];
-
 /// Whether a tag withdraws `n`: an archive, a fold into another item or a
 /// supersession is recorded as a tag (the bulk archive's
 /// `archived-<date>`), and the item stays withdrawn until the tag is taken
@@ -427,20 +417,13 @@ const WITHDRAWING: &[(&str, &str)] = &[
 /// first withdrawing tag names the reason; the reopen command takes every
 /// one off.
 pub fn withdrawn(n: &IndexNode) -> Option<Withdrawn> {
-    // Tags are lowercase (the format refuses others).
-    let reason_of = |tag: &str| {
-        WITHDRAWING.iter().find_map(|(word, reason)| {
-            let rest = tag.strip_prefix(word)?;
-            (rest.is_empty() || rest.starts_with('-')).then_some(*reason)
-        })
-    };
     let tags: Vec<String> = n
         .tags
         .iter()
-        .filter(|t| reason_of(t).is_some())
+        .filter(|t| index::withdrawal_reason(t).is_some())
         .cloned()
         .collect();
-    let reason = reason_of(tags.first()?)?;
+    let reason = index::withdrawal_reason(tags.first()?)?;
     let edit = serde_json::json!({"edits": [{"node": n.id, "untag": tags}]});
     Some(Withdrawn {
         reason,
@@ -1374,15 +1357,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            let ok = std::process::Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(&dir)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .status()
-                .unwrap()
-                .success();
-            assert!(ok, "git init");
+            crate::test_git::init(&dir, "main");
             Self(dir)
         }
 

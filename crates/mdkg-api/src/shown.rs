@@ -48,3 +48,23 @@ pub fn shown(s: &str) -> String {
         })
         .collect()
 }
+
+/// A message body for a terminal: lines and tabs kept, every other
+/// control, format or bidirectional character escaped, so a body can't
+/// hide, erase or rewrite what the reader sees. Other text is kept.
+pub fn shown_body(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        let mut buf = [0u8; 4];
+        // A line's `\r\n` ending is kept; a lone `\r` would let the rest
+        // of the line overwrite its start.
+        let kept = c == '\n' || c == '\t' || (c == '\r' && chars.peek() == Some(&'\n'));
+        if !kept && hidden_characters(c.encode_utf8(&mut buf)) {
+            out.push_str(&c.escape_unicode().to_string());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}

@@ -410,13 +410,7 @@ mod tests {
             mdkg_format::time::now_ms()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let ok = std::process::Command::new("git")
-            .args(["init", "-q", "-b", "main"])
-            .current_dir(&dir)
-            .status()
-            .expect("git starts")
-            .success();
-        assert!(ok, "git init");
+        crate::test_git::init(&dir, "main");
         let root = std::fs::canonicalize(&dir).expect("canonical");
         assert_eq!(
             run_dir(&root).expect("run dir"),

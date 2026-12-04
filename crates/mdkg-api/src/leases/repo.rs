@@ -73,8 +73,19 @@ struct Opened {
     trust: mdkg_git::WorktreeTrust,
     top: PathBuf,
     prefix: String,
+    /// The common git folder the check trusted, so a kept open notes its
+    /// layout as a fresh one does ([`crate::git_env::note_repository`]).
+    common: PathBuf,
     seen: Seen,
     at: std::time::Instant,
+}
+
+/// What [`Repo::check`] checked: the repository, its git folder and its
+/// common git folder.
+struct Checked {
+    repo: Repo,
+    git_dir: PathBuf,
+    common: PathBuf,
 }
 
 /// How long a kept check serves: a command's opens, not a long-running
@@ -341,11 +352,12 @@ impl Repo {
         // Ref mode: the root `bind` handed the command is the cache, which
         // no git check applies to; its checkout was checked when bound.
         if let Some(mode) = graph_git::for_root(root) {
+            crate::git_env::note_repository(&mode.graph.common);
             return Ok(Self::from_ref_mode(mode, None));
         }
         let trust = mdkg_git::WorktreeTrust::current();
         let Ok(canonical) = std::fs::canonicalize(root) else {
-            return Ok(Self::check(root)?.0);
+            return Ok(Self::check(root)?.repo);
         };
         let before = seen(&canonical, config_files);
         let kept = OPENED.lock().ok().and_then(|opened| {
@@ -357,9 +369,10 @@ impl Repo {
                         && o.at.elapsed() < KEPT_FOR
                         && before.as_ref() == Some(&o.seen)
                 })
-                .map(|(_, o)| (o.top.clone(), o.prefix.clone()))
+                .map(|(_, o)| (o.top.clone(), o.prefix.clone(), o.common.clone()))
         });
-        if let Some((top, prefix)) = kept {
+        if let Some((top, prefix, common)) = kept {
+            crate::git_env::note_repository(&common);
             return Ok(Self {
                 place: Place::new(root.to_path_buf(), top, prefix, None),
                 committed: std::cell::OnceCell::new(),
@@ -367,7 +380,11 @@ impl Repo {
                 own_merge_driver: None,
             });
         }
-        let (repo, git_dir) = Self::check(root)?;
+        let Checked {
+            repo,
+            git_dir,
+            common,
+        } = Self::check(root)?;
         // Kept only if nothing changed while the checks ran, and the nearest
         // `.git` leads to the git folder they trusted: so what's kept is
         // what was checked.
@@ -386,6 +403,7 @@ impl Repo {
                     trust,
                     top: repo.top.clone(),
                     prefix: repo.prefix.clone(),
+                    common,
                     seen,
                     at: std::time::Instant::now(),
                 },
@@ -394,9 +412,14 @@ impl Repo {
         Ok(repo)
     }
 
-    /// Every check `open` makes, run now, and the git folder they trusted.
-    fn check(root: &Path) -> Result<(Self, PathBuf), GraphError> {
-        let top = git::toplevel(root).map_err(|e| {
+    /// Every check `open` makes, run now, and the git folders they trusted.
+    fn check(root: &Path) -> Result<Checked, GraphError> {
+        let discovered = crate::git_env::naming(
+            crate::git_env::GitLayout::Discovery,
+            "the checkout's discovery",
+            || git::toplevel(root),
+        );
+        let top = discovered.map_err(|e| {
             git_error(e).with_hint("coordination needs the graph to be inside a git repository")
         })?;
         let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
@@ -459,6 +482,7 @@ impl Repo {
             )
             .with_hint("is something rewriting .git? Run the command again"));
         }
+        crate::git_env::note_repository(&checkout.common);
         let git_dir = checkout.git_dir;
         let top = checkout.top;
         let prefix = canonical
@@ -468,15 +492,16 @@ impl Repo {
                 if s.is_empty() { s } else { format!("{s}/") }
             })
             .unwrap_or_default();
-        Ok((
-            Self {
+        Ok(Checked {
+            repo: Self {
                 place: Place::new(root.to_path_buf(), top, prefix, None),
                 committed: std::cell::OnceCell::new(),
                 mode: None,
                 own_merge_driver: None,
             },
             git_dir,
-        ))
+            common: checkout.common,
+        })
     }
 
     /// How a command names `scope` from this graph: its path relative to the

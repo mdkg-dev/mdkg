@@ -51,11 +51,16 @@ mod ignores;
 pub struct Server<'a> {
     pub command: &'a str,
     pub args: &'a [&'a str],
+    /// The actor the server starts as, set as `MDKG_ACTOR` in the entry's
+    /// environment (`install --mcp-actor`); `None` leaves the entry's
+    /// environment as it is.
+    pub actor: Option<&'a str>,
 }
 
 pub const DEFAULT_SERVER: Server<'static> = Server {
     command: "mdkg",
     args: &["mcp"],
+    actor: None,
 };
 
 /// The markers of the block mdkg v0.1's installer kept, replaced in
@@ -80,7 +85,9 @@ fn remote_entry(root: &Path, path: &Path, section: &str) -> RunError {
 /// Merges `fields` into `obj[section][MCP_SERVER]`: only those keys are
 /// set, so the user's other keys on the entry (an `env`, `enabled: false`)
 /// and everything else in the file are kept (orchestrator, 2026-10-21).
-/// `defaults` are set only where the entry lacks them.
+/// `defaults` are set only where the entry lacks them. `actor`, when
+/// given, is `(the entry's environment key, the actor)`: `MDKG_ACTOR` is
+/// set there and the user's other variables are kept.
 fn merge_server(
     root: &Path,
     path: &Path,
@@ -88,6 +95,7 @@ fn merge_server(
     section: &str,
     fields: Map<String, Value>,
     defaults: Map<String, Value>,
+    actor: Option<(&str, &str)>,
 ) -> Result<Value, RunError> {
     let servers = obj
         .entry(section)
@@ -124,6 +132,19 @@ fn merge_server(
         entry.entry(k).or_insert(v);
     }
     entry.extend(fields);
+    if let Some((key, actor)) = actor {
+        let Value::Object(env) = entry
+            .entry(key)
+            .or_insert_with(|| Value::Object(Map::new()))
+        else {
+            return Err(unmergeable(
+                root,
+                path,
+                &format!("has an mdkg server `{key}` that isn't an object"),
+            ));
+        };
+        env.insert(mdkg_ops::caller::ACTOR_ENV.into(), json!(actor));
+    }
     Ok(Value::Object(obj))
 }
 
@@ -138,7 +159,8 @@ pub(crate) fn claude_mcp(root: &Path, server: &Server<'_>) -> Result<Planned, Ru
     let path = root.join(".mcp.json");
     let (old, obj, at) = read_object(root, &path)?;
     let fields = object(json!({"command": server.command, "args": server.args}));
-    let merged = merge_server(root, &path, obj, "mcpServers", fields, Map::new())?;
+    let actor = server.actor.map(|a| ("env", a));
+    let merged = merge_server(root, &path, obj, "mcpServers", fields, Map::new(), actor)?;
     Ok(plan_text(path, at, old.as_deref(), pretty(&merged)))
 }
 
@@ -154,7 +176,8 @@ pub(crate) fn opencode_mcp(root: &Path, server: &Server<'_>) -> Result<Planned, 
     command.extend(server.args.iter().map(|a| a.to_string()));
     let fields = object(json!({"command": command}));
     let defaults = object(json!({"type": "local", "enabled": true}));
-    let merged = merge_server(root, &path, obj, "mcp", fields, defaults)?;
+    let actor = server.actor.map(|a| ("environment", a));
+    let merged = merge_server(root, &path, obj, "mcp", fields, defaults, actor)?;
     Ok(plan_text(path, at, old.as_deref(), pretty(&merged)))
 }
 
@@ -193,12 +216,22 @@ pub(crate) fn codex_mcp(root: &Path, server: &Server<'_>) -> Result<Planned, Run
         .get("args")
         .and_then(Item::as_array)
         .map(|a| a.iter().filter_map(toml_edit::Value::as_str).collect());
+    // Without an actor to set, the entry's `env` is the user's, whatever it is.
+    let actor_set = server.actor.is_none_or(|actor| {
+        entry
+            .get("env")
+            .and_then(Item::as_table_like)
+            .and_then(|t| t.get(mdkg_ops::caller::ACTOR_ENV))
+            .and_then(Item::as_str)
+            == Some(actor)
+    });
     let already = entry.get("command").and_then(Item::as_str) == Some(server.command)
         && current_args.as_deref() == Some(server.args)
         && entry
             .get("args")
             .and_then(Item::as_array)
-            .is_some_and(|a| a.len() == server.args.len());
+            .is_some_and(|a| a.len() == server.args.len())
+        && actor_set;
     if already {
         // Nothing to change: the file stays byte for byte.
         return Ok(plan_text(path, at, old.as_deref(), text));
@@ -224,6 +257,28 @@ pub(crate) fn codex_mcp(root: &Path, server: &Server<'_>) -> Result<Planned, Run
         Some(v) => set(v, toml_edit::Value::Array(args)),
         None => {
             entry.insert("args", value(args));
+        }
+    }
+    // The actor goes in `env`, inline or a sub-table as the file has it;
+    // the user's other variables are kept.
+    if let Some(actor) = server.actor
+        && !actor_set
+    {
+        let env = entry
+            .entry("env")
+            .or_insert(value(toml_edit::InlineTable::new()))
+            .as_table_like_mut()
+            .ok_or_else(|| {
+                unmergeable(root, &path, "has an mdkg server `env` that isn't a table")
+            })?;
+        match env
+            .get_mut(mdkg_ops::caller::ACTOR_ENV)
+            .and_then(Item::as_value_mut)
+        {
+            Some(v) => set(v, actor.into()),
+            None => {
+                env.insert(mdkg_ops::caller::ACTOR_ENV, value(actor));
+            }
         }
     }
     // A new table goes at the end of the file, after every other table (left
@@ -976,7 +1031,7 @@ fn readme_note(source: &Path, root: &Path) -> String {
     let name = mdkg_graph::graphref::resolve(root)
         .ok()
         .flatten()
-        .map_or_else(|| "refs/heads/mdkg-graph".to_owned(), |g| g.name);
+        .map_or_else(|| mdkg_api::setup::GRAPH.to_owned(), |g| g.name);
     let show = mdkg_format::shell::shell_word(&format!("{name}:.mdkg/README.md"));
     format!("See the graph's .mdkg/README.md (`git show {show}`) {WHAT_REF}")
 }
@@ -2713,6 +2768,75 @@ mod tests {
         );
         let again = install(&r, &DEFAULT_SERVER, false, None).expect("again");
         assert!(again.changes.iter().all(|c| c.action == Action::Unchanged));
+        let _ = fs::remove_dir_all(r);
+    }
+
+    /// MCPACTOR R3: a server with an actor sets `MDKG_ACTOR` in each
+    /// entry's environment, a sub-table or inline as the file has it, and
+    /// keeps the user's other variables; a second run changes nothing. An
+    /// `env` that isn't a table is refused only when an actor must go in it.
+    #[test]
+    fn an_actor_goes_in_each_entrys_environment_beside_the_users() {
+        let alice = Server {
+            actor: Some("alice"),
+            ..DEFAULT_SERVER
+        };
+        for codex in [
+            "[mcp_servers.mdkg]\ncommand = \"mdkg\"\nargs = [\"mcp\"]\n\n[mcp_servers.mdkg.env]\nA = \"1\"\n",
+            "[mcp_servers.mdkg]\ncommand = \"mdkg\"\nargs = [\"mcp\"]\nenv = { A = \"1\", MDKG_ACTOR = \"bob\" }\n",
+        ] {
+            let r = root("actor");
+            fs::write(
+                r.join(".mcp.json"),
+                json!({"mcpServers": {"mdkg": {"env": {"A": "1"}}}}).to_string(),
+            )
+            .expect("w");
+            fs::write(
+                r.join("opencode.json"),
+                json!({"mcp": {"mdkg": {"environment": {"A": "1"}}}}).to_string(),
+            )
+            .expect("w");
+            fs::create_dir_all(r.join(".codex")).expect("d");
+            fs::write(r.join(".codex/config.toml"), codex).expect("w");
+            install(&r, &alice, false, None).expect("install");
+            let read = |p: &str| -> Value {
+                serde_json::from_str(&fs::read_to_string(r.join(p)).expect("r")).expect("j")
+            };
+            let both = json!({"A": "1", (mdkg_ops::caller::ACTOR_ENV): "alice"});
+            assert_eq!(read(".mcp.json")["mcpServers"]["mdkg"]["env"], both);
+            assert_eq!(read("opencode.json")["mcp"]["mdkg"]["environment"], both);
+            let doc: toml_edit::DocumentMut = fs::read_to_string(r.join(".codex/config.toml"))
+                .expect("r")
+                .parse()
+                .expect("toml");
+            let env = doc["mcp_servers"]["mdkg"]["env"]
+                .as_table_like()
+                .expect("env");
+            assert_eq!(env.get("A").and_then(|v| v.as_str()), Some("1"));
+            assert_eq!(
+                env.get(mdkg_ops::caller::ACTOR_ENV)
+                    .and_then(|v| v.as_str()),
+                Some("alice")
+            );
+            let again = install(&r, &alice, false, None).expect("again");
+            assert!(again.changes.iter().all(|c| c.action == Action::Unchanged));
+            let _ = fs::remove_dir_all(r);
+        }
+        let r = root("actor-env");
+        fs::create_dir_all(r.join(".codex")).expect("d");
+        let odd = "[mcp_servers.mdkg]\ncommand = \"mdkg\"\nargs = [\"mcp\"]\nenv = \"x\"\n";
+        fs::write(r.join(".codex/config.toml"), odd).expect("w");
+        fs::write(
+            r.join(".mcp.json"),
+            json!({"mcpServers": {"mdkg": {"env": "x"}}}).to_string(),
+        )
+        .expect("w");
+        assert!(install(&r, &alice, false, None).is_err());
+        install(&r, &DEFAULT_SERVER, false, None).expect("no actor, env kept");
+        assert_eq!(
+            fs::read_to_string(r.join(".codex/config.toml")).expect("r"),
+            odd
+        );
         let _ = fs::remove_dir_all(r);
     }
 
@@ -4850,6 +4974,7 @@ mod tests {
     const SERVER2: Server<'static> = Server {
         command: "mdkg",
         args: &["mcp", "--v2"],
+        actor: None,
     };
 
     /// AGENTS.md with a line of the user's own after install's block.

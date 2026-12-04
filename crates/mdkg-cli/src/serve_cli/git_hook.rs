@@ -709,7 +709,7 @@ mod tests {
         let host = tmp.path().join("host");
         let work = tmp.path().join("work");
         std::fs::create_dir_all(&host).expect("mkdir");
-        run_git(&host, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&host, "main");
         let main = commit(
             &host,
             &[(".mdkg/config.json", "{}\n"), ("src/a.rs", "1\n")],
@@ -719,6 +719,7 @@ mod tests {
             tmp.path(),
             &["clone", "-q", host.to_str().expect("utf-8"), "work"],
         );
+        crate::test_git::set_identity(&work);
         Host {
             git_dir: host.join(".git"),
             _tmp: tmp,
@@ -1312,12 +1313,13 @@ mod sc56 {
         let home = tmp.path().join("home");
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).expect("mkdir");
-        run_git(&repo, &["init", "-q", "-b", "main"]);
+        crate::test_git::init(&repo, "main");
         commit(&repo, &[(".mdkg/config.json", "{}\n")], "main");
         run_git(
             tmp.path(),
             &["clone", "-q", repo.to_str().expect("utf-8"), "work"],
         );
+        crate::test_git::set_identity(&tmp.path().join("work"));
         let config = git_serve::config_path(&home);
         std::fs::create_dir_all(config.parent().expect("dir")).expect("mkdir");
         std::fs::write(

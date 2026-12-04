@@ -1,4 +1,4 @@
-//! `msg.send` in process (MSGSENDINPROC): a linked host such as Omni sends
+//! `msg.send` in process (MSGSENDINPROC): a linked host sends
 //! through the registry's handler, the same function the CLI, MCP and
 //! serve run, with no mdkg process. A ranged review request opens its
 //! round in the send's transaction, the round cap refuses a third whole,
@@ -6,8 +6,11 @@
 
 use std::path::{Path, PathBuf};
 
+use mdkg_api::git_env::{GitLayout, in_process_only};
 use mdkg_api::mail::sending::SendRequest;
-use mdkg_api::{Caller, Kernel, OpenOptions, Options, Report, Request, Transport};
+use mdkg_api::{
+    CallInputs, Caller, Code, Kernel, OpenOptions, Options, Report, Request, Transport,
+};
 use serde_json::{Value, json};
 
 const NODE: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e3";
@@ -15,8 +18,8 @@ const OTHER: &str = "task-01a1878e-3e6f-710b-9d01-68d002aed3e4";
 const GRAPH: &str = "0192f3a0-0000-7000-8000-000000000000";
 
 /// A git repository holding a format 0.7 graph with one task node and a
-/// reviewer `rev`, committed on main, then one commit more: the range a
-/// review covers.
+/// reviewer `rev`, committed on main, then one commit of the task's on
+/// branch `work`: the range a review covers.
 struct Fixture {
     root: PathBuf,
     base: String,
@@ -36,7 +39,7 @@ impl Fixture {
             &json!({
                 "schema_version": 3, "format_version": "0.7", "graph_id": GRAPH,
                 "work": {"location": "git"},
-                "coordination": {"reviews": {"routing_mailboxes": ["omni"]}}
+                "coordination": {"reviews": {"routing_mailboxes": ["host"]}}
             })
             .to_string(),
         );
@@ -68,14 +71,17 @@ impl Fixture {
                 ),
             );
         }
-        git(&root, &["init", "-q", "-b", "main"]);
+        test_git::init(&root, "main");
         git(&root, &["add", "."]);
         git(&root, &["commit", "-qm", "fixture"]);
         let base = git(&root, &["rev-parse", "HEAD"]);
+        // The task's own commit, off main: a review range holds one
+        // (EMPTYRANGE).
+        git(&root, &["checkout", "-qb", "work"]);
         std::fs::create_dir_all(root.join("src")).expect("src");
         write("src/lib.rs", "fixed\n");
         git(&root, &["add", "src/lib.rs"]);
-        git(&root, &["commit", "-qm", "fix"]);
+        git(&root, &["commit", "-qm", &format!("fix\n\nTask: {NODE}")]);
         let head = git(&root, &["rev-parse", "HEAD"]);
         Self { root, base, head }
     }
@@ -92,6 +98,16 @@ impl Fixture {
 
     /// [`Fixture::call`] through `transport`, as that interface makes it.
     fn call_via(&self, actor: &str, key: Option<&str>, transport: Transport) -> mdkg_api::Call {
+        self.call_via_with(actor, key, transport, CallInputs::default())
+    }
+
+    fn call_via_with(
+        &self,
+        actor: &str,
+        key: Option<&str>,
+        transport: Transport,
+        inputs: CallInputs,
+    ) -> mdkg_api::Call {
         let caller = Caller {
             actor: None,
             ..Caller::this_process()
@@ -99,11 +115,12 @@ impl Fixture {
         Kernel::new(Options::default())
             .open(&self.root, OpenOptions::default())
             .expect("the graph")
-            .call_via(
+            .call_via_with(
                 caller,
                 Some(actor.to_owned()),
                 transport,
                 key.map(str::to_owned),
+                inputs,
             )
             .expect("a call")
     }
@@ -214,7 +231,23 @@ impl Drop for Fixture {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    let out = git_run(root, args);
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// `git <args>` in `root` with the fixture's settings, as it ran.
+fn git_run(root: &Path, args: &[&str]) -> std::process::Output {
+    git_command(root, args).output().expect("git runs")
+}
+
+fn git_command(root: &Path, args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command
         .args([
             "-c",
             "user.name=test",
@@ -225,15 +258,8 @@ fn git(root: &Path, args: &[&str]) -> String {
         .args(args)
         .current_dir(root)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .expect("git runs");
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
 }
 
 /// The error a refused report carries.
@@ -249,6 +275,51 @@ fn refusal<T>(report: &Report<T>) -> &str {
         .find(|d| d.severity == mdkg_format::Severity::Error)
         .map(|d| d.code.as_str())
         .expect("an error")
+}
+
+/// Linux enforces write permission on a pathname datagram socket at sendto.
+#[cfg(target_os = "linux")]
+#[test]
+fn denied_doorbell_warns_only_on_the_send_that_committed_with_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        return; // Root can send through a mode-000 socket.
+    }
+    let f = Fixture::new();
+    let send = |id| {
+        f.send_json(
+            "wkr",
+            json!({"id":id, "to":"rev", "kind":"note", "text":id}),
+        )
+    };
+    let seed = send("seed");
+    assert!(seed.failure.is_none(), "{:?}", seed.diagnostics);
+    let path = f.root.join(".git/mdkg/coord.sqlite");
+    let mut waiter = mdkg_api::wake::Waiter::arm_for(&path, Some("rev"));
+    let bell = waiter.nudge();
+    let socket = bell
+        .path()
+        .unwrap_or_else(|| panic!("mailbox doorbell did not arm: {:?}", waiter.take_notes()));
+    let permissions = std::fs::metadata(socket).unwrap().permissions();
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = send("denied");
+    std::fs::set_permissions(socket, permissions).unwrap();
+
+    assert!(denied.failure.is_none(), "{:?}", denied.diagnostics);
+    assert!(denied.diagnostics.iter().any(|d| d.code == Code::WakeRingDenied
+        && d.severity == mdkg_format::Severity::Warning), "{:?}", denied.diagnostics);
+    let next = send("next");
+    assert!(next.failure.is_none(), "{:?}", next.diagnostics);
+    assert!(
+        next.diagnostics
+            .iter()
+            .all(|d| d.code != Code::WakeRingDenied),
+        "{:?}",
+        next.diagnostics
+    );
+    assert_eq!(f.parts_of("denied")[0]["text"], "denied");
+    assert_eq!(f.parts_of("next")[0]["text"], "next");
 }
 
 /// R1: a ranged review request sent in process, through the registry's
@@ -285,6 +356,376 @@ fn a_ranged_review_request_sent_in_process_opens_its_round() {
     assert_eq!(again["duplicate"], true, "{again:#}");
     assert!(again["round"].is_null(), "{again:#}");
     assert_eq!(f.rounds().len(), 1);
+}
+
+fn opener_refuses(f: &Fixture, report: &Report<Value>, code: Code, commit: &str) {
+    assert_eq!(refusal(report), code.as_str());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == code && d.message.contains(commit)),
+        "the refusal must name {commit}: {:?}",
+        report.diagnostics
+    );
+    assert!(report.data.is_none());
+    assert!(f.rounds().is_empty());
+    assert_eq!(f.delivered(), 0);
+}
+
+fn opener_request(id: &str, base: &str, head: &str) -> Value {
+    json!({
+        "to": "rev", "kind": "review_request", "id": id,
+        "text": "Review the candidate", "node": NODE, "range": format!("{base}..{head}"),
+    })
+}
+
+fn empty_commit(f: &Fixture, message: &str) -> String {
+    git(&f.root, &["commit", "--allow-empty", "-qm", message]);
+    git(&f.root, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn opener_refuses_a_divergent_range_and_names_its_head() {
+    let f = Fixture::new();
+    git(&f.root, &["checkout", "-qb", "candidate", &f.base]);
+    let head = empty_commit(&f, &format!("candidate\n\nTask: {NODE}"));
+    let report = f.send_json(
+        "orchestrator",
+        opener_request("rr-divergent", &f.head, &head),
+    );
+    opener_refuses(&f, &report, Code::EntryRangeNotAncestor, &head);
+}
+
+#[test]
+fn opener_refuses_foreign_and_unnamed_commits_under_a_valid_tip() {
+    let f = Fixture::new();
+    for message in [
+        format!("foreign\n\nTask: {OTHER}"),
+        "no task".to_string(),
+        format!("mixed\n\nTask: {NODE}\nTask: {OTHER}"),
+    ] {
+        git(&f.root, &["checkout", "-qB", "candidate", &f.head]);
+        let wrong = empty_commit(&f, &message);
+        let head = empty_commit(&f, &format!("tip\n\nTask: {NODE}"));
+        let report = f.send_json(
+            "orchestrator",
+            opener_request("rr-off-task", &f.head, &head),
+        );
+        opener_refuses(&f, &report, Code::EntryRangeWrongTask, &wrong);
+    }
+}
+
+/// EMPTYRANGE R1: a range holding none of the task's commits (main..main,
+/// or only a sibling's landed ones) opens no round and sends nothing. N1
+/// (the task's commits with landed siblings) is the next test's second send.
+#[test]
+fn opener_refuses_a_range_with_none_of_the_tasks_commits() {
+    let f = Fixture::new();
+    let main = git(&f.root, &["rev-parse", "main"]);
+    assert_eq!(main, f.base);
+    let report = f.send_json("orchestrator", opener_request("rr-empty", &main, &main));
+    opener_refuses(&f, &report, Code::EntryRangeEmpty, &main);
+    assert!(
+        report.diagnostics.iter().any(|d| d.message.contains(NODE)),
+        "the refusal names the task: {:?}",
+        report.diagnostics
+    );
+
+    git(&f.root, &["checkout", "-qb", "sibling", &main]);
+    let sibling = empty_commit(&f, &format!("sibling\n\nTask: {OTHER}"));
+    git(&f.root, &["branch", "-f", "main", &sibling]);
+    let report = f.send_json("orchestrator", opener_request("rr-landed", &main, &sibling));
+    opener_refuses(&f, &report, Code::EntryRangeEmpty, &sibling);
+
+    // The task's own commits still count once main holds them.
+    git(&f.root, &["branch", "-f", "main", &f.head]);
+    let report = f.send_json("orchestrator", opener_request("rr-own", &f.base, &f.head));
+    assert_eq!(report.failure, None, "{:?}", report.diagnostics);
+    assert_eq!(f.rounds().len(), 1);
+    assert_eq!(f.delivered(), 1);
+}
+
+/// EMPTYRANGE review 1's F1: after a clock correction, a time-ordered
+/// walk can list a task-marked commit the base already holds. Here the
+/// task's T is newer than the base B (older-dated commits after it), and
+/// a sibling S forked from T lands through a merge M on main: B..M holds
+/// only S and M, none of the task's, and is refused by exact ancestry.
+#[test]
+fn opener_refuses_a_range_whose_only_task_commit_the_base_holds_after_a_clock_correction() {
+    let f = Fixture::new();
+    git(&f.root, &["checkout", "-qB", "main", &f.base]);
+    let task = empty_commit(&f, &format!("task\n\nTask: {NODE}"));
+    for _ in 0..8 {
+        let out = git_command(&f.root, &["commit", "--allow-empty", "-qm", "corrected"])
+            .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+            .output()
+            .expect("dated commit");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let base = git(&f.root, &["rev-parse", "HEAD"]);
+    git(&f.root, &["checkout", "-qb", "sibling", &task]);
+    let sibling = empty_commit(&f, &format!("sibling\n\nTask: {OTHER}"));
+    git(&f.root, &["checkout", "-q", "main"]);
+    git(
+        &f.root,
+        &["merge", "-q", "--no-ff", "-m", "merge sibling", "sibling"],
+    );
+    let head = git(&f.root, &["rev-parse", "HEAD"]);
+    // The premise: the time-ordered walk lists T, which B holds.
+    let walked: Vec<String> = mdkg_api::git_env::range_messages(&f.root, &base, &head)
+        .expect("walk")
+        .into_iter()
+        .map(|(commit, _)| commit)
+        .collect();
+    assert!(walked.contains(&sibling), "{walked:?}");
+    assert!(walked.contains(&task), "the walk lists T: {walked:?}");
+    let report = f.send_json("orchestrator", opener_request("rr-skewed", &base, &head));
+    opener_refuses(&f, &report, Code::EntryRangeEmpty, &head);
+}
+
+/// EMPTYRANGE review 2's F2: the empty-range rule counts what
+/// range_wrong_task counts, non-merge commits naming the task alone. A
+/// range holding only a worker's merge of main, with a `Task:` line, and
+/// main's commits is refused; so is one of only unlanded commits naming
+/// no task, as empty rather than wrong-task.
+#[test]
+fn opener_refuses_a_range_of_only_a_task_marked_merge_of_main_or_untrailered_commits() {
+    let f = Fixture::new();
+    git(&f.root, &["checkout", "-qb", "worker", &f.base]);
+    git(&f.root, &["checkout", "-q", "main"]);
+    empty_commit(&f, "main moves");
+    git(&f.root, &["checkout", "-q", "worker"]);
+    let message = format!("merge main\n\nTask: {NODE}");
+    git(&f.root, &["merge", "-q", "--no-ff", "-m", &message, "main"]);
+    let merge = git(&f.root, &["rev-parse", "HEAD"]);
+    let report = f.send_json("orchestrator", opener_request("rr-merge", &f.base, &merge));
+    opener_refuses(&f, &report, Code::EntryRangeEmpty, &merge);
+
+    git(&f.root, &["checkout", "-qb", "untrailered", &merge]);
+    let mixed = empty_commit(&f, &format!("mixed\n\nTask: {NODE}\nTask: {OTHER}"));
+    let bare = empty_commit(&f, "no task");
+    let report = f.send_json("orchestrator", opener_request("rr-bare", &merge, &bare));
+    opener_refuses(&f, &report, Code::EntryRangeEmpty, &bare);
+    let report = f.send_json("orchestrator", opener_request("rr-mixed", &f.base, &mixed));
+    opener_refuses(&f, &report, Code::EntryRangeEmpty, &mixed);
+}
+
+#[test]
+fn opener_exempts_a_merged_siblings_commits_only_after_they_land_on_main() {
+    let f = Fixture::new();
+    git(&f.root, &["checkout", "-qb", "sibling"]);
+    let sibling = empty_commit(&f, &format!("sibling\n\nTask: {OTHER}"));
+    git(&f.root, &["checkout", "-qb", "candidate", &f.head]);
+    empty_commit(&f, &format!("candidate\n\nTask: {NODE}"));
+    git(
+        &f.root,
+        &["merge", "-q", "--no-ff", "-m", "merge sibling", "sibling"],
+    );
+    let head = git(&f.root, &["rev-parse", "HEAD"]);
+    let body = opener_request("rr-sibling", &f.head, &head);
+    let report = f.send_json("orchestrator", body.clone());
+    opener_refuses(&f, &report, Code::EntryRangeWrongTask, &sibling);
+
+    git(&f.root, &["branch", "-f", "main", &sibling]);
+    let report = f.send_json("orchestrator", body);
+    assert_eq!(report.failure, None, "{:?}", report.diagnostics);
+    assert_eq!(f.rounds().len(), 1);
+    assert_eq!(f.delivered(), 1);
+}
+
+#[test]
+fn opener_reads_a_symbolic_code_base_in_the_common_repository() {
+    let f = Fixture::new();
+    git(&f.root, &["checkout", "-qb", "sibling"]);
+    let sibling = empty_commit(&f, &format!("sibling\n\nTask: {OTHER}"));
+    let linked = Fixture {
+        root: f.root.join("candidate"),
+        base: f.base.clone(),
+        head: f.head.clone(),
+    };
+    git(
+        &f.root,
+        &["worktree", "add", "-qb", "candidate", "candidate", &sibling],
+    );
+    let head = empty_commit(&linked, &format!("candidate\n\nTask: {NODE}"));
+    let request = opener_request("rr-common", &f.head, &head);
+
+    let main = "refs/heads/code-base";
+    let target = "refs/worktree/landed";
+    git(&f.root, &["config", "mdkg.mainRef", main]);
+    git(&f.root, &["symbolic-ref", main, target]);
+    git(&f.root, &["update-ref", target, &f.head]);
+    git(&linked.root, &["update-ref", target, &f.head]);
+    let before = linked.send_json("orchestrator", request.clone());
+    opener_refuses(&linked, &before, Code::EntryRangeWrongTask, &sibling);
+
+    // Only the common repository's tip advances. The sending checkout
+    // still sees the old tip through the very same symbolic branch.
+    git(&f.root, &["update-ref", target, &sibling, &f.head]);
+    assert_eq!(git(&f.root, &["rev-parse", main]), sibling);
+    assert_eq!(git(&linked.root, &["rev-parse", main]), f.head);
+    let (sent, children) =
+        measured(|| in_process_only(|| linked.send_json("orchestrator", request)));
+    let sent = sent.expect("answered in process");
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    assert_eq!(
+        (children, linked.rounds().len(), linked.delivered()),
+        (0, 1, 1)
+    );
+}
+
+#[test]
+fn opener_exempts_only_commits_landed_on_main_or_the_hosts_room_ref() {
+    let f = Fixture::new();
+    let room_ref = "refs/heads/release/room";
+    git(&f.root, &["checkout", "-qb", "sibling"]);
+    let landed = empty_commit(&f, &format!("first change\n\nTask: {OTHER}"));
+    git(&f.root, &["update-ref", room_ref, &landed]);
+    let sibling = empty_commit(&f, &format!("second change\n\nTask: {OTHER}"));
+    git(&f.root, &["branch", "release/another-room", &sibling]);
+
+    git(&f.root, &["checkout", "-q", "main"]);
+    empty_commit(&f, &format!("landed on main\n\nTask: {OTHER}"));
+    git(&f.root, &["checkout", "-qb", "candidate"]);
+    empty_commit(&f, &format!("candidate\n\nTask: {NODE}"));
+    git(
+        &f.root,
+        &["merge", "-q", "--no-ff", "-m", "merge sibling", "sibling"],
+    );
+    let head = git(&f.root, &["rev-parse", "HEAD"]);
+    let request = opener_request("rr-room", &f.head, &head);
+    let send = |reference: &str| {
+        let mut inputs = CallInputs::default();
+        inputs.review_landing_ref = Some(reference.to_owned());
+        let call = f.call_via_with("orchestrator", None, Transport::Library, inputs);
+        call.run(
+            "msg.send",
+            &Request {
+                op: "msg.send",
+                body: request.clone(),
+            },
+        )
+    };
+
+    // Another room already has the second change. This room has only the first.
+    opener_refuses(&f, &send(room_ref), Code::EntryRangeWrongTask, &sibling);
+    // The release clock moved backward after the sibling landed. Its tip
+    // still reaches both changes through these older-dated commits.
+    git(&f.root, &["checkout", "-q", "release/room"]);
+    git(&f.root, &["merge", "--ff-only", &sibling]);
+    for _ in 0..8 {
+        let out = git_command(&f.root, &["commit", "--allow-empty", "-qm", "release"])
+            .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+            .output()
+            .expect("release commit");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    git(&f.root, &["checkout", "-q", "candidate"]);
+    let mut spoofed = request.clone();
+    spoofed["review_landing_ref"] = json!(room_ref);
+    let spoofed = f.send_json("orchestrator", spoofed);
+    assert_eq!(refusal(&spoofed), Code::UsageInvalidArguments.as_str());
+    let revision = format!("{room_ref}^0");
+    assert_eq!(
+        refusal(&send(&revision)),
+        Code::UsageInvalidArguments.as_str()
+    );
+    opener_refuses(
+        &f,
+        &f.send_json("orchestrator", request.clone()),
+        Code::EntryRangeWrongTask,
+        &sibling,
+    );
+    let (sent, children) = measured(|| in_process_only(|| send(room_ref)));
+    let sent = sent.expect("answered in process");
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    assert_eq!(children, 0);
+    let rounds = f.rounds();
+    assert_eq!((rounds.len(), f.delivered()), (1, 1));
+    f.import_reply("rev", &["rr-room"], "Verdict: clean\n")
+        .expect("review");
+    let closed = f.round("V1");
+    assert_eq!(closed["state"], "closed");
+    assert_eq!(closed["range"], json!({"base": f.head, "sha": head}));
+}
+
+#[test]
+fn opener_refuses_shallow_main_that_hides_a_foreign_merge_parent() {
+    let f = Fixture::new();
+    git(&f.root, &["checkout", "-qb", "sibling"]);
+    empty_commit(&f, &format!("sibling\n\nTask: {OTHER}"));
+
+    git(&f.root, &["checkout", "-qb", "candidate", &f.head]);
+    empty_commit(&f, &format!("candidate\n\nTask: {NODE}"));
+    git(
+        &f.root,
+        &["merge", "-q", "--no-ff", "-m", "merge sibling", "sibling"],
+    );
+    let head = git(&f.root, &["rev-parse", "HEAD"]);
+
+    git(&f.root, &["checkout", "-q", "main"]);
+    git(&f.root, &["merge", "-q", "--ff-only", "sibling"]);
+    let main = empty_commit(&f, "main advances");
+    // Keep the sibling object available through the candidate's merge,
+    // but make main's visible history end before it.
+    std::fs::write(f.root.join(".git/shallow"), format!("{main}\n")).expect("shallow main");
+
+    let report = f.send_json("orchestrator", opener_request("rr-shallow", &f.head, &head));
+    opener_refuses(&f, &report, Code::HistoryUnreadable, &head);
+}
+
+#[test]
+fn opener_refuses_when_a_commit_in_main_history_is_missing() {
+    let f = Fixture::new();
+    git(&f.root, &["checkout", "-qb", "candidate"]);
+    let head = empty_commit(&f, &format!("candidate\n\nTask: {NODE}"));
+    git(&f.root, &["checkout", "-q", "main"]);
+    let missing = empty_commit(&f, "main first change");
+    empty_commit(&f, "main second change");
+    std::fs::remove_file(
+        f.root
+            .join(".git/objects")
+            .join(&missing[..2])
+            .join(&missing[2..]),
+    )
+    .expect("remove required commit object");
+
+    let report = f.send_json("orchestrator", opener_request("rr-missing", &f.head, &head));
+    opener_refuses(&f, &report, Code::HistoryUnreadable, &missing);
+}
+
+#[test]
+fn opener_ignores_the_merge_commits_task_lines() {
+    let f = Fixture::new();
+    git(&f.root, &["checkout", "-qb", "side"]);
+    empty_commit(&f, &format!("side\n\nTask: {NODE}"));
+    git(&f.root, &["checkout", "-qb", "candidate", &f.head]);
+    empty_commit(&f, &format!("candidate\n\nTask: {NODE}"));
+    git(
+        &f.root,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            &format!("merge side\n\nTask: {OTHER}"),
+            "side",
+        ],
+    );
+    let head = git(&f.root, &["rev-parse", "HEAD"]);
+    let report = f.send_json("orchestrator", opener_request("rr-merge", &f.head, &head));
+    assert_eq!(report.failure, None, "{:?}", report.diagnostics);
+    assert_eq!(f.rounds().len(), 1);
+    assert_eq!(f.delivered(), 1);
 }
 
 /// K5 through the in-process send: a node's third review request is
@@ -423,14 +864,19 @@ fn an_explicit_null_data_value_is_a_data_part() {
     assert_eq!(f.parts_of("n-typed"), json!([null_part]));
 }
 
-/// F2 (review 1): decision mail is refused by the handler itself over MCP
-/// and HTTP, in any spelling, before the decision grant is looked at.
+/// F2 (review 1): decision mail is refused by the handler itself over MCP,
+/// HTTP and a reach transport (REACH1 R3), in any spelling, before the
+/// decision grant is looked at.
 #[test]
 fn decision_mail_is_refused_over_mcp_and_http_by_the_handler() {
     let f = Fixture::new();
     for (transport, says) in [
         (Transport::Mcp, "a channel post doesn't send a `decision`"),
         (Transport::Http, "a decision isn't sent over HTTP"),
+        (
+            Transport::Remote,
+            "a decision isn't sent over HTTP or a reach transport",
+        ),
     ] {
         for kind in ["decision", " Decision ", "DECISION"] {
             let refused = f.send_over(
@@ -684,7 +1130,7 @@ impl Fixture {
 }
 
 /// R1 and R3: the routing mailbox's replacement, sent in process through
-/// the typed handler (as Omni calls it), withdraws the worker's round and
+/// the typed handler (as a linked host calls it), withdraws the worker's round and
 /// opens the named reviewer's in the send: the receipt names both rounds
 /// and both requests, the source is closed `withdrawn` for the successor,
 /// which names it, and only the reviewer gets the new request. The exact
@@ -693,11 +1139,11 @@ impl Fixture {
 #[test]
 fn a_routing_round_is_replaced_in_process_and_a_repeat_returns_its_receipt() {
     let f = Fixture::on_graph_ref();
-    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    let sent = f.send("wkr", None, &f.request_to("host", "rr-1"));
     assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
-    assert_eq!(f.round("V1")["routing"], "omni");
+    assert_eq!(f.round("V1")["routing"], "host");
     let replacement = f.replacement("V1", "rr-1", "rev2", "rr-2");
-    let done = f.send("omni", None, &replacement);
+    let done = f.send("host", None, &replacement);
     assert_eq!(done.failure, None, "{:?}", done.diagnostics);
     let data = serde_json::to_value(done.data.expect("data")).expect("json");
     assert_eq!(data["message"]["messageId"], "rr-2", "{data:#}");
@@ -711,8 +1157,8 @@ fn a_routing_round_is_replaced_in_process_and_a_repeat_returns_its_receipt() {
     assert_eq!(source["state"], "closed");
     assert_eq!(source["withdrawn"]["successor"], "rr-2");
     assert_eq!(source["withdrawn"]["successor_round"], "V2");
-    assert_eq!(source["withdrawn"]["by"], "omni");
-    assert_eq!(source["reviewers"], json!(["omni"]));
+    assert_eq!(source["withdrawn"]["by"], "host");
+    assert_eq!(source["reviewers"], json!(["host"]));
     assert_eq!(source["request"], "rr-1");
     let next = f.round("V2");
     assert_eq!(next["state"], "requested");
@@ -721,22 +1167,22 @@ fn a_routing_round_is_replaced_in_process_and_a_repeat_returns_its_receipt() {
     assert_eq!(next["range"], source["range"]);
     assert_eq!(f.delivered_to("rev2"), 1);
 
-    let again = f.send("omni", None, &replacement);
+    let again = f.send("host", None, &replacement);
     assert_eq!(again.failure, None, "{:?}", again.diagnostics);
     let again = serde_json::to_value(again.data.expect("data")).expect("json");
     assert_eq!(again["duplicate"], true, "{again:#}");
     assert_eq!(again["round"], data["round"], "the same linked receipt");
     assert_eq!(f.rounds().len(), 2);
     assert_eq!(f.delivered_to("rev2"), 1);
-    let other = f.send("omni", None, &f.replacement("V1", "rr-x", "rev2", "rr-2"));
+    let other = f.send("host", None, &f.replacement("V1", "rr-x", "rev2", "rr-2"));
     assert_eq!(refusal(&other), "msg.id_reused");
     // F4 (review 1): another reason under the same id is another request.
     let reason = SendRequest {
         withdraw_reason: Some("another reason".into()),
         ..replacement.clone()
     };
-    assert_eq!(refusal(&f.send("omni", None, &reason)), "msg.id_reused");
-    let late = f.send("omni", None, &f.replacement("V1", "rr-1", "rev2", "rr-3"));
+    assert_eq!(refusal(&f.send("host", None, &reason)), "msg.id_reused");
+    let late = f.send("host", None, &f.replacement("V1", "rr-1", "rev2", "rr-3"));
     assert_eq!(refusal(&late), "entry.round_withdrawn");
     assert_eq!(f.rounds().len(), 2);
 }
@@ -746,10 +1192,10 @@ fn a_routing_round_is_replaced_in_process_and_a_repeat_returns_its_receipt() {
 #[test]
 fn a_routing_round_is_replaced_through_the_json_handler_over_mcp() {
     let f = Fixture::on_graph_ref();
-    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    let sent = f.send("wkr", None, &f.request_to("host", "rr-1"));
     assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
     let op = mdkg_api::find("msg.send").expect("send's row");
-    let done = f.call_via("omni", None, Transport::Mcp).run(
+    let done = f.call_via("host", None, Transport::Mcp).run(
         op.name,
         &Request {
             op: op.name,
@@ -795,7 +1241,7 @@ fn a_routing_round_is_replaced_through_the_json_handler_over_mcp() {
 fn only_the_routing_mailbox_or_the_coordinator_withdraws_and_a_refusal_sends_nothing() {
     let f = Fixture::on_graph_ref();
     f.claim_node("wkr");
-    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    let sent = f.send("wkr", None, &f.request_to("host", "rr-1"));
     assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
     for actor in ["wkr", "rev"] {
         let refused = f.send(actor, None, &f.replacement("V1", "rr-1", "rev2", "rr-2"));
@@ -807,7 +1253,7 @@ fn only_the_routing_mailbox_or_the_coordinator_withdraws_and_a_refusal_sends_not
     // committed worker, a role mailbox or an undefined name can't complete
     // it (another graph's address: the kernel's test).
     for to in ["wkr2", "role:reviewer", "ghost"] {
-        let refused = f.send("omni", None, &f.replacement("V1", "rr-1", to, "rr-2"));
+        let refused = f.send("host", None, &f.replacement("V1", "rr-1", to, "rr-2"));
         assert_eq!(refusal(&refused), "entry.not_withdrawable", "{to}");
         assert_eq!(f.rounds().len(), 1, "{to}");
     }
@@ -817,12 +1263,12 @@ fn only_the_routing_mailbox_or_the_coordinator_withdraws_and_a_refusal_sends_not
         ..f.replacement("V1", "rr-1", "rev2", "rr-2")
     };
     assert_eq!(
-        refusal(&f.send("omni", None, &no_id)),
+        refusal(&f.send("host", None, &no_id)),
         "usage.invalid_arguments"
     );
     let bad_round = f.replacement("F1", "rr-1", "rev2", "rr-2");
     assert_eq!(
-        refusal(&f.send("omni", None, &bad_round)),
+        refusal(&f.send("host", None, &bad_round)),
         "usage.invalid_arguments"
     );
     let alone = SendRequest {
@@ -830,7 +1276,7 @@ fn only_the_routing_mailbox_or_the_coordinator_withdraws_and_a_refusal_sends_not
         ..f.replacement("V1", "rr-1", "rev2", "rr-2")
     };
     assert_eq!(
-        refusal(&f.send("omni", None, &alone)),
+        refusal(&f.send("host", None, &alone)),
         "usage.invalid_arguments"
     );
     let unranged = SendRequest {
@@ -839,7 +1285,7 @@ fn only_the_routing_mailbox_or_the_coordinator_withdraws_and_a_refusal_sends_not
         ..f.replacement("V1", "rr-1", "rev2", "rr-2")
     };
     assert_eq!(
-        refusal(&f.send("omni", None, &unranged)),
+        refusal(&f.send("host", None, &unranged)),
         "usage.invalid_arguments"
     );
     assert_eq!(f.delivered_to("rev2"), 0);
@@ -854,7 +1300,7 @@ fn only_the_routing_mailbox_or_the_coordinator_withdraws_and_a_refusal_sends_not
     assert_eq!(f.delivered_to("rev2"), 1);
     // A named reviewer's round is no routing round: its replacement is
     // refused.
-    let named = f.send("omni", None, &f.replacement("V2", "rr-2", "rev", "rr-3"));
+    let named = f.send("host", None, &f.replacement("V2", "rr-2", "rev", "rr-3"));
     assert_eq!(refusal(&named), "entry.not_withdrawable");
 }
 
@@ -865,23 +1311,23 @@ fn only_the_routing_mailbox_or_the_coordinator_withdraws_and_a_refusal_sends_not
 fn an_imported_reply_and_a_withdrawal_race_and_one_wins_whole() {
     // The reply wins.
     let f = Fixture::on_graph_ref();
-    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    let sent = f.send("wkr", None, &f.request_to("host", "rr-1"));
     assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
-    f.import_reply("omni", &["rr-1"], "I read it.\n")
+    f.import_reply("host", &["rr-1"], "I read it.\n")
         .expect("imported");
     assert!(f.round("V1")["review_imports"].is_object());
-    let refused = f.send("omni", None, &f.replacement("V1", "rr-1", "rev2", "rr-2"));
+    let refused = f.send("host", None, &f.replacement("V1", "rr-1", "rev2", "rr-2"));
     assert_eq!(refusal(&refused), "entry.not_withdrawable");
     assert_eq!(f.rounds().len(), 1, "no successor");
     assert_eq!(f.delivered_to("rev2"), 0, "the replacement wasn't sent");
     // The withdrawal wins.
     let f = Fixture::on_graph_ref();
-    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    let sent = f.send("wkr", None, &f.request_to("host", "rr-1"));
     assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
-    let done = f.send("omni", None, &f.replacement("V1", "rr-1", "rev2", "rr-2"));
+    let done = f.send("host", None, &f.replacement("V1", "rr-1", "rev2", "rr-2"));
     assert_eq!(done.failure, None, "{:?}", done.diagnostics);
     let late = f
-        .import_reply("omni", &["rr-1"], "Verdict: clean\n")
+        .import_reply("host", &["rr-1"], "Verdict: clean\n")
         .expect_err("a late reply");
     assert_eq!(late.code(), Some("entry.round_withdrawn"));
     let source = f.round("V1");
@@ -897,13 +1343,13 @@ fn an_imported_reply_and_a_withdrawal_race_and_one_wins_whole() {
 #[test]
 fn a_late_findings_reply_to_a_withdrawn_round_records_no_finding() {
     let f = Fixture::on_graph_ref();
-    let sent = f.send("wkr", None, &f.request_to("omni", "rr-1"));
+    let sent = f.send("wkr", None, &f.request_to("host", "rr-1"));
     assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
-    let done = f.send("omni", None, &f.replacement("V1", "rr-1", "rev2", "rr-2"));
+    let done = f.send("host", None, &f.replacement("V1", "rr-1", "rev2", "rr-2"));
     assert_eq!(done.failure, None, "{:?}", done.diagnostics);
     let reply = "Verdict: major\n\nF1 (major): retry never stops.\n";
     let late = f
-        .import_reply("omni", &["rr-1"], reply)
+        .import_reply("host", &["rr-1"], reply)
         .expect_err("a late reply");
     assert_eq!(late.code(), Some("entry.round_withdrawn"));
     assert!(f.entries("finding").is_empty());
@@ -932,12 +1378,12 @@ fn a_placeholder_is_replaced_within_the_cap_and_a_third_real_round_is_refused() 
         None
     );
     assert_eq!(
-        f.send("wkr", None, &f.request_to("omni", "rr-2")).failure,
+        f.send("wkr", None, &f.request_to("host", "rr-2")).failure,
         None
     );
-    let plain = f.send("omni", None, &f.request_to("rev2", "rr-x"));
+    let plain = f.send("host", None, &f.request_to("rev2", "rr-x"));
     assert_eq!(refusal(&plain), "entry.round_cap");
-    let done = f.send("omni", None, &f.replacement("V2", "rr-2", "rev2", "rr-3"));
+    let done = f.send("host", None, &f.replacement("V2", "rr-2", "rev2", "rr-3"));
     assert_eq!(done.failure, None, "{:?}", done.diagnostics);
     let third = f.send("wkr", None, &f.request_to("rev", "rr-4"));
     assert_eq!(refusal(&third), "entry.round_cap");
@@ -953,7 +1399,7 @@ fn a_coordinator_repairs_a_pre_upgrade_placeholder_through_entry_update() {
     let f = Fixture::on_graph_ref();
     f.claim_node("wkr");
     assert_eq!(
-        f.send("wkr", None, &f.request_to("omni", "rr-1")).failure,
+        f.send("wkr", None, &f.request_to("host", "rr-1")).failure,
         None
     );
     let db = mdkg_coord_sqlite::git::store_path(&f.root).expect("store path");
@@ -977,12 +1423,12 @@ fn a_coordinator_repairs_a_pre_upgrade_placeholder_through_entry_update() {
                 op: op.name,
                 body: json!({"node": NODE, "op": {
                     "op": "review.withdraw", "round": "V1", "request": "rr-1",
-                    "recipient": "omni", "range": f.range(), "successor": "V2",
+                    "recipient": "host", "range": f.range(), "successor": "V2",
                     "text": "pre-upgrade placeholder"}}),
             },
         )
     };
-    let refused = repair("omni");
+    let refused = repair("host");
     let data = refused.data.clone().unwrap_or_default();
     assert!(
         refused.failure.is_some() || data["results"][0]["ok"] == false,
@@ -1010,7 +1456,10 @@ impl Fixture {
         std::fs::create_dir_all(file.parent().expect("a parent")).expect(path);
         std::fs::write(file, format!("{path}\n")).expect(path);
         git(&self.root, &["add", path]);
-        git(&self.root, &["commit", "-qm", path]);
+        git(
+            &self.root,
+            &["commit", "-qm", &format!("{path}\n\nTask: {NODE}")],
+        );
         git(&self.root, &["rev-parse", "HEAD"])
     }
 
@@ -1239,3 +1688,308 @@ fn the_committed_round_cap_sets_the_code_rounds_a_node_takes() {
         (json!(3), json!(false))
     );
 }
+
+/// NOSPAWNEXPORT: the layouts the gate or a review round's opening hands
+/// to git today, each set up on a fixture's repository, with the layout
+/// the no-spawn scope names for it.
+const FALLBACKS: &[(&str, GitLayout)] = &[
+    ("shallow", GitLayout::Shallow),
+    ("grafts", GitLayout::Grafts),
+    ("negative_refspec", GitLayout::Upstream),
+    ("worktree_config", GitLayout::Upstream),
+    ("trailing_dot", GitLayout::Upstream),
+    ("include", GitLayout::Discovery),
+    ("reftable", GitLayout::Reftable),
+];
+
+/// Gives the fixture's repository the layout `name` ([`FALLBACKS`]):
+/// whether it could, as a reftable needs `git refs migrate` (Git 2.46
+/// and later; this project supports older ones), whose absence skips
+/// that layout only.
+fn set_layout(f: &Fixture, name: &str) -> bool {
+    let common = f.root.join(".git");
+    let config = |args: &[&str]| {
+        git(&f.root, &[&["config"], args].concat());
+    };
+    let write = |path: &str, text: String| {
+        let path = common.join(path);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+        std::fs::write(path, text).expect("layout");
+    };
+    match name {
+        "shallow" => write("shallow", format!("{}\n", f.base)),
+        "grafts" => write("info/grafts", format!("{}\n", f.base)),
+        "include" => config(&["include.path", "/dev/null"]),
+        "reftable" => {
+            let migrated = git_run(&f.root, &["refs", "migrate", "--ref-format=reftable"]);
+            if !migrated.status.success() {
+                eprintln!(
+                    "skipped reftable: this git has no `git refs migrate` (Git 2.46 and later)"
+                );
+                return false;
+            }
+        }
+        upstream => {
+            // main tracks origin's main, mapped by a refspec only git maps.
+            config(&["branch.main.remote", "origin"]);
+            config(&["branch.main.merge", "refs/heads/main"]);
+            config(&["remote.origin.url", "/nonexistent"]);
+            let spec = match upstream {
+                "trailing_dot" => "refs/heads/main:refs/remotes/origin/main.",
+                _ => "+refs/heads/*:refs/remotes/origin/*",
+            };
+            config(&["--add", "remote.origin.fetch", spec]);
+            git(
+                &f.root,
+                &["update-ref", "refs/remotes/origin/main", &f.base],
+            );
+            match upstream {
+                "negative_refspec" => config(&["--add", "remote.origin.fetch", "^refs/heads/x"]),
+                "worktree_config" => {
+                    config(&["core.repositoryformatversion", "1"]);
+                    config(&["extensions.worktreeConfig", "true"]);
+                }
+                "trailing_dot" => {}
+                other => panic!("no layout {other}"),
+            }
+        }
+    }
+    mdkg_api::git_env::fresh_reads();
+    true
+}
+
+/// `call`'s answer, and the children it started on this thread.
+fn measured<T>(call: impl FnOnce() -> T) -> (T, u64) {
+    let before = mdkg_git::children::spawned_here();
+    let answer = call();
+    (answer, mdkg_git::children::spawned_here() - before)
+}
+
+impl Fixture {
+    /// NODE's entry gate at the fixture's head, through the registry.
+    fn gate(&self) -> Report {
+        let op = mdkg_api::find("entry.gate").expect("the gate's row");
+        self.call("orchestrator", None).run(
+            op.name,
+            &Request {
+                op: op.name,
+                body: json!({"node": NODE, "at": self.head}),
+            },
+        )
+    }
+}
+
+/// NOSPAWNEXPORT R1 and N1, a normal repository: in the no-spawn scope
+/// the gate answers and a review request opens its round, as outside it,
+/// with no child started.
+#[test]
+fn a_normal_repository_answers_the_gate_and_opens_a_round_in_the_no_spawn_scope() {
+    let f = Fixture::new();
+    let (gate, spawned) = measured(|| in_process_only(|| f.gate()));
+    let gate = gate.expect("answered in process");
+    assert_eq!(gate.failure, None, "{:?}", gate.diagnostics);
+    assert_eq!(spawned, 0);
+    let (sent, spawned) =
+        measured(|| in_process_only(|| f.send("orchestrator", None, &f.review_request("rr-1"))));
+    let sent = sent.expect("answered in process");
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    assert!(sent.data.expect("data").round.is_some(), "a round opened");
+    assert_eq!(spawned, 0);
+    assert_eq!((f.rounds().len(), f.delivered()), (1, 1));
+}
+
+/// NOSPAWNEXPORT R1, N1 and R3: for each layout that falls back today, a
+/// review request outside the scope starts git, as before; inside it,
+/// the same request is refused as `Unanswered` naming the layout, with
+/// no child started, no round opened and nothing sent.
+#[test]
+fn each_fallback_layout_is_unanswered_when_a_round_opens_in_the_no_spawn_scope() {
+    for &(name, layout) in FALLBACKS {
+        let today = Fixture::new();
+        if !set_layout(&today, name) {
+            continue;
+        }
+        if matches!(name, "shallow" | "grafts") {
+            // OPENERCHECK refuses shallow and grafted ranges before any fallback.
+            let (sent, spawned) = measured(|| {
+                in_process_only(|| today.send("orchestrator", None, &today.review_request("rr")))
+            });
+            let refused = sent.expect("the opener returns the refusal in its report");
+            assert_eq!(refusal(&refused), "history.unreadable");
+            assert_eq!(spawned, 0, "{name}: no Git process started");
+            assert_eq!((today.rounds().len(), today.delivered()), (0, 0), "{name}");
+            continue;
+        }
+        let (_, spawned) =
+            measured(|| today.send("orchestrator", None, &today.review_request("rr")));
+        assert!(
+            spawned > 0,
+            "{name}: the round's opening falls back to git today"
+        );
+
+        let f = Fixture::new();
+        assert!(set_layout(&f, name), "{name}");
+        let (sent, spawned) =
+            measured(|| in_process_only(|| f.send("orchestrator", None, &f.review_request("rr"))));
+        let refused = sent.expect_err(name);
+        assert_eq!(refused.layout, layout, "{name}: {refused}");
+        assert!(
+            refused.to_string().contains("no git was started"),
+            "{refused}"
+        );
+        assert_eq!(spawned, 0, "{name}: no child started");
+        assert_eq!((f.rounds().len(), f.delivered()), (0, 0), "{name}");
+    }
+}
+
+/// NOSPAWNEXPORT R1, N1 and R3 for the gate, with a round open: in the
+/// scope it answers where it reads in process and is refused naming the
+/// layout where outside it starts git; no child starts in the scope.
+#[test]
+fn the_gate_is_unanswered_in_the_no_spawn_scope_wherever_it_falls_back() {
+    let (mut fell_back, mut skipped) = (Vec::new(), Vec::new());
+    for &(name, layout) in FALLBACKS {
+        let f = Fixture::new();
+        let sent = f.send("orchestrator", None, &f.review_request("rr"));
+        assert_eq!(sent.failure, None, "{name}: {:?}", sent.diagnostics);
+        if !set_layout(&f, name) {
+            skipped.push(name);
+            continue;
+        }
+        let (scoped, spawned) = measured(|| in_process_only(|| f.gate()));
+        assert_eq!(spawned, 0, "{name}: no child started");
+        let (_, today) = measured(|| f.gate());
+        match scoped {
+            Err(refused) => {
+                assert!(
+                    today > 0,
+                    "{name}: refused where git isn't asked: {refused}"
+                );
+                assert_eq!(refused.layout, layout, "{name}: {refused}");
+                fell_back.push(name);
+            }
+            Ok(gate) => {
+                assert_eq!(
+                    today, 0,
+                    "{name}: the gate starts git, and the scope answered"
+                );
+                assert_eq!(gate.failure, None, "{name}: {:?}", gate.diagnostics);
+            }
+        }
+    }
+    for name in ["include", "reftable"] {
+        assert!(
+            fell_back.contains(&name) || skipped.contains(&name),
+            "{name}: {fell_back:?}"
+        );
+    }
+}
+
+/// NOSPAWNEXPORT V1 F1 (R1, nothing written): a review request whose
+/// range carries a `Fixes:` trailer for a finding raised against a round
+/// that stored an abbreviated head reaches the trailer fixes after its
+/// round is inserted, where the git fallback for that head is refused
+/// and taken as a missing value. In the no-spawn scope the send is still
+/// refused whole: no round opened, nothing delivered and no fix recorded.
+/// Outside the scope, git answers and the send lands (R3).
+#[test]
+fn a_swallowed_refusal_in_a_scoped_review_request_leaves_nothing_written() {
+    let f = Fixture::new();
+    let sent = f.send("orchestrator", None, &f.review_request("rr-1"));
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    f.import_reply(
+        "rev",
+        &["rr-1"],
+        "Verdict: major\n\nF1 (major): retry never stops.\n",
+    )
+    .expect("the reply's findings");
+    let db = mdkg_coord_sqlite::git::store_path(&f.root).expect("store path");
+    rusqlite::Connection::open(&db)
+        .expect("db")
+        .execute(
+            "UPDATE entries SET data = json_set(data, '$.range.sha', \
+             substr(json_extract(data, '$.range.sha'), 1, 12)) \
+             WHERE entry_id = 'V1'",
+            [],
+        )
+        .expect("an abbreviated head, as an older round stored one");
+    git(
+        &f.root,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            &format!("retry stops\n\nFixes: F1\nTask: {NODE}"),
+        ],
+    );
+    let fixed = git(&f.root, &["rev-parse", "HEAD"]);
+    let request = SendRequest {
+        range: Some(format!("{}..{fixed}", f.base)),
+        ..f.review_request("rr-2")
+    };
+    let delivered = f.delivered();
+
+    let (scoped, spawned) = measured(|| in_process_only(|| f.send("orchestrator", None, &request)));
+    let refused = scoped.expect_err("refused in the scope");
+    assert_eq!(refused.layout, GitLayout::HistoryForm, "{refused}");
+    assert_eq!(spawned, 0);
+    assert_eq!(f.rounds().len(), 1, "no second round");
+    assert_eq!(f.delivered(), delivered, "nothing sent");
+    let finding = &f.entries("finding")[0];
+    assert_eq!(finding["state"], "open", "{finding:#}");
+
+    let (sent, spawned) = measured(|| f.send("orchestrator", None, &request));
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    assert!(
+        spawned > 0,
+        "outside the scope, git answers the abbreviated head"
+    );
+    assert_eq!(f.rounds().len(), 2);
+}
+
+/// NOSPAWNEXPORT V1 F2 (R1): a reftable checkout an unscoped call checked
+/// and kept, opened again in the no-spawn scope from that kept check,
+/// still names the reftable, not `Other`.
+#[test]
+fn a_scoped_send_on_a_kept_reftable_checkout_names_the_reftable() {
+    let f = Fixture::new();
+    if !set_layout(&f, "reftable") {
+        return;
+    }
+    // Explicit git config-file inputs, as an interface captures them, so
+    // the checkout's check is kept for the next open.
+    let send = |id: &str| {
+        let mut inputs = mdkg_api::CallInputs::default();
+        inputs.git_config_files = Some(Vec::new());
+        let op = mdkg_api::find("msg.send").expect("send's row");
+        Kernel::new(Options::default())
+            .open(&f.root, OpenOptions::default())
+            .expect("the graph")
+            .call_via_with(
+                Caller {
+                    actor: None,
+                    ..Caller::this_process()
+                },
+                Some("orchestrator".into()),
+                Transport::Library,
+                None,
+                inputs,
+            )
+            .expect("a call")
+            .run_as::<_, mdkg_api::mail::SendData>(op.name, f.review_request(id))
+    };
+    let unscoped = send("rr-1");
+    assert!(
+        unscoped.failure.is_some(),
+        "a reftable round needs git today"
+    );
+    let (scoped, spawned) = measured(|| in_process_only(|| send("rr-2")));
+    let refused = scoped.expect_err("refused in the scope");
+    assert_eq!(refused.layout, GitLayout::Reftable, "{refused}");
+    assert_eq!(spawned, 0);
+    assert_eq!((f.rounds().len(), f.delivered()), (0, 0));
+}
+
+#[path = "../../mdkg-git/tests/support/git.rs"]
+mod test_git;

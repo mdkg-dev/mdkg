@@ -83,7 +83,7 @@ fn every_type_a_journal_holds_conforms() {
     ] {
         assert!(seen.contains(kind), "no {kind} in {seen:?}");
     }
-    std::fs::remove_dir_all(&dir).ok();
+    dir.cleanup();
 }
 
 #[test]

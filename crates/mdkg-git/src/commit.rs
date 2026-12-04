@@ -27,14 +27,28 @@
 //!   from the buffer the check saw. A file that changes between its read
 //!   and the write refuses.
 //! - **No stray paths.** A path with a `.git` component, or inside a
-//!   nested repository, refuses. Index entries the request doesn't name
+//!   nested repository, refuses. Where the disk may treat two spellings as
+//!   one file (`core.ignoreCase`, or any Apple host), a named path that
+//!   another spelling in HEAD, the index or on the disk would alias
+//!   refuses, as does a name git or the disk would respell ([`Refusal`],
+//!   module `names`). Index entries the request doesn't name
 //!   keep their path, mode, object, stage and flags; only git's racy-clean
 //!   smudge of their size ([`smudge_racily_clean`]) may touch them.
-//! - **Three outcomes, by type** ([`Stopped`]): refused before anything is
-//!   written; failed after the objects were published, with every ref and
-//!   the index as they were (unreferenced objects may remain); committed
-//!   ([`Committed`]). A layout this doesn't write is
-//!   [`Stopped::Unsupported`], which callers refuse.
+//! - **Resolve-undo is kept** (docs/design/resolve-undo.md): the index's
+//!   REUC records stay byte for byte, and a named path's conflict stages
+//!   the commit drops are recorded as git records them. TREE, UNTR and
+//!   FSMN are left out, for git to rebuild; any other extension, or index
+//!   bytes the walk finds malformed, is unsupported, and malformed REUC
+//!   data refuses with nothing written.
+//! - **Four outcomes, by type** ([`Stopped`]): refused before anything is
+//!   written (a typed [`Refusal`] for the checks that have one); failed
+//!   after the objects were published, with every ref, its reflogs and
+//!   the index as they were (unreferenced objects may remain); unsettled
+//!   ([`Stopped::Unsettled`]), a failed branch swap that couldn't be shown
+//!   to leave them so, with each as read back; committed ([`Committed`]).
+//!   A layout this doesn't write is [`Stopped::Unsupported`], which
+//!   callers refuse. With [`Request::require_changed_tree`], a commit
+//!   whose tree would be HEAD's refuses before the index lock.
 //! - **Settling a crash.** [`settle`] reads the branch to tell a caller
 //!   whether a commit it may not have heard back from landed. The caller
 //!   keeps its receipts ([`Prepared`] gives it what one holds before the
@@ -42,8 +56,11 @@
 //!
 //! It prepares the objects, index lock and branch compare-and-swap before
 //! publishing objects ([`crate::plumbing`]). It then installs the flushed
-//! index and moves the branch. A swap that fails puts the old index back.
-//! A crash between the index and the swap leaves the named files staged
+//! index and moves the branch. A swap that fails is judged by the branch
+//! read again under every ref lock it held, with git's index lock still
+//! held: at the expected commit, the reflog lines are taken back and the
+//! old index put back ([`Stopped::Failed`]); anything else, or a cleanup
+//! that fails, is [`Stopped::Unsettled`]. A crash between the index and the swap leaves the named files staged
 //! as they'd be committed, which a commit of the same files completes.
 //!
 //! Unsupported: whatever [`crate::plumbing`] leaves to git, an unborn
@@ -52,7 +69,7 @@
 //! holding a carriage return (`core.autocrlf` may convert it), and a named
 //! path where a folder is, in HEAD or the index.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
@@ -183,6 +200,180 @@ pub struct Request<'a> {
     /// The most bytes the commit may read: the named files and HEAD's
     /// copies of them. More refuses before the file over it is read.
     pub max_bytes: u64,
+    /// Refuse ([`Refusal::TreeUnchanged`]) when the tree committed would
+    /// be HEAD's: an unchanged file, or a change to the index alone (a
+    /// staged-only file named a delete, conflict stages cleared). Checked
+    /// once the tree is computed, before the index lock, `before_publish`
+    /// or any write. Off, such a request updates the index alone and
+    /// returns `commit: None`.
+    pub require_changed_tree: bool,
+}
+
+/// Why a check refused, carried in [`Stopped::Refused`]'s error: read it
+/// with `e.get_ref().and_then(|e| e.downcast_ref::<Refusal>())`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// [`Request::require_changed_tree`], and the tree would be HEAD's.
+    TreeUnchanged,
+    /// The disk holds `path` (or a folder on its way) spelled otherwise:
+    /// `disk`, relative to the top.
+    SpelledOtherwiseOnDisk { path: PathBuf, disk: PathBuf },
+    /// HEAD (`in_head`) or the index holds `entry`, a spelling the disk
+    /// may take for `path` or a folder on its way.
+    FoldsOnto {
+        path: PathBuf,
+        entry: PathBuf,
+        in_head: bool,
+    },
+    /// A segment of `path` isn't ASCII, with `core.ignoreCase` on (git
+    /// folds ASCII case only; the disk folds more).
+    NonAscii { path: PathBuf },
+    /// On Apple, a segment of `path` isn't one spelling only: not UTF-8,
+    /// outside the Basic Multilingual Plane, or not the same precomposed
+    /// and decomposed.
+    Precomposition { path: PathBuf },
+    /// `core.ignoreCase` isn't a boolean, or a non-ASCII name is named
+    /// while an `include` the in-process read doesn't follow could set it.
+    CaseConfig { why: String },
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TreeUnchanged => {
+                f.write_str("nothing to commit: the named files leave HEAD's tree unchanged")
+            }
+            Self::SpelledOtherwiseOnDisk { path, disk } => write!(
+                f,
+                "{}: the disk spells it {}; name it as the disk spells it",
+                path.display(),
+                disk.display()
+            ),
+            Self::FoldsOnto {
+                path,
+                entry,
+                in_head,
+            } => write!(
+                f,
+                "{}: {} holds {}, which the disk may take for it",
+                path.display(),
+                if *in_head { "HEAD" } else { "the index" },
+                entry.display()
+            ),
+            Self::NonAscii { path } => write!(
+                f,
+                "{}: a name that isn't ASCII, with core.ignoreCase on",
+                path.display()
+            ),
+            Self::Precomposition { path } => write!(
+                f,
+                "{}: a name with more than one Unicode spelling",
+                path.display()
+            ),
+            Self::CaseConfig { why } => write!(f, "the name rules can't be read: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+fn refusal(why: Refusal) -> Stopped {
+    Stopped::Refused(io::Error::new(io::ErrorKind::InvalidInput, why))
+}
+
+/// A failed branch swap that couldn't be shown to leave the branch, its
+/// reflogs and the index as they were: each as read back, with git's
+/// index lock still held. The caller parks the worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsettled {
+    /// The branch, as its full name.
+    pub branch: String,
+    /// The commit it named before.
+    pub expected: String,
+    /// The commit made and published, which the branch may not name.
+    pub prepared: String,
+    /// The swap's error.
+    pub swap: String,
+    /// The error putting the old index back, when that was tried.
+    pub restore: Option<String>,
+    pub branch_now: BranchNow,
+    pub index_now: IndexNow,
+    pub reflog: ReflogNow,
+    /// Each named path whose index entry the new index changed, with its
+    /// entries before (a staged version this replaced can be found again).
+    pub paths: Vec<PathBefore>,
+}
+
+/// What the branch named after a failed swap, read under its lock again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchNow {
+    /// The expected commit.
+    AtExpected,
+    /// The prepared commit, though the swap reported a failure (another
+    /// writer may have put it there).
+    AtPrepared,
+    /// Another commit.
+    Elsewhere(String),
+    Missing,
+    Symbolic,
+    /// It couldn't be read: why.
+    Unread(String),
+}
+
+/// What the index file holds, read back under git's index lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexNow {
+    /// The new index: the named files staged as committed.
+    Committed,
+    /// The index as it was before the commit.
+    Original,
+    Missing,
+    /// Neither.
+    Other,
+    /// It couldn't be read: why.
+    Unread(String),
+}
+
+/// What the branch's reflogs (and HEAD's, and each symbolic ref's on the
+/// way) hold after a failed swap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReflogNow {
+    /// As they were.
+    RolledBack,
+    /// They keep the commit's line.
+    Kept,
+    /// One may still hold the commit's line: why it wasn't taken back.
+    MayHoldLine(String),
+}
+
+/// A named path's index entries before the commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathBefore {
+    pub path: PathBuf,
+    pub entries: Vec<EntryBefore>,
+}
+
+/// One index entry: its stage (0, or a conflict's 1 to 3), mode bits and
+/// object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryBefore {
+    pub stage: u8,
+    pub mode: u32,
+    pub id: String,
+}
+
+impl std::fmt::Display for Unsettled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} didn't move as committed ({}): it's {:?}, the index is {:?}, the reflogs {:?}",
+            self.branch, self.swap, self.branch_now, self.index_now, self.reflog
+        )?;
+        if let Some(restore) = &self.restore {
+            write!(f, "; the old index couldn't be put back ({restore})")?;
+        }
+        write!(f, "; settle it before committing again")
+    }
 }
 
 /// A named-path commit's result.
@@ -201,13 +392,16 @@ pub struct Committed {
 /// Why a commit (or a head read) stopped short.
 #[derive(Debug)]
 pub enum Stopped {
-    /// Refused before anything was written.
+    /// Refused before anything was written. A check with a typed reason
+    /// carries a [`Refusal`] as the error.
     Refused(io::Error),
-    /// Failed after the objects were published: every ref and the index
-    /// are as they were; unreferenced objects may remain. (The one
-    /// exception, a failed swap whose index can't be put back either,
-    /// says so: the named files show as staged.)
+    /// Failed after the objects were published: every ref, its reflogs
+    /// and the index are as they were (read back to be so);
+    /// unreferenced objects may remain.
     Failed(io::Error),
+    /// A failed branch swap that couldn't be shown to leave them so:
+    /// what each holds now ([`Unsettled`]). The caller parks the worktree.
+    Unsettled(Box<Unsettled>),
     /// A layout this doesn't write (the module's list), with nothing
     /// written. Callers refuse it.
     Unsupported(String),
@@ -217,6 +411,7 @@ impl std::fmt::Display for Stopped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(e) | Self::Failed(e) => e.fmt(f),
+            Self::Unsettled(left) => left.fmt(f),
             Self::Unsupported(why) => write!(f, "not committed in process: {why}"),
         }
     }
@@ -477,7 +672,7 @@ fn bind(checkout: &Checkout, expected: &ExpectedHead) -> Result<(), Stopped> {
 /// unsupported, as a commit is, for the module's list of layouts (an
 /// unborn branch among them). Starts no git process.
 pub fn expected_head(dir: &Path) -> Result<ExpectedHead, Stopped> {
-    let opened = open(dir)?;
+    let opened = open(dir).map_err(|stopped| screened(dir, stopped))?;
     Ok(ExpectedHead {
         repository: repository_id(&opened.checkout.common)?,
         git_dir: canonical(&opened.checkout.git_dir),
@@ -495,31 +690,6 @@ pub fn message_digest(message: &str) -> String {
 fn digest(bytes: &[u8]) -> String {
     gix::objs::compute_hash(gix::hash::Kind::Sha256, gix::object::Kind::Blob, bytes)
         .map_or_else(|_| String::new(), |id| id.to_string())
-}
-
-/// What a full ref names, read fresh from disk (packed refs reread).
-/// Nothing is peeled, so no object is read.
-enum RefIs {
-    Missing,
-    Object(gix::ObjectId),
-    Symbolic,
-}
-
-fn ref_target(repo: &gix::Repository, name: &str) -> io::Result<RefIs> {
-    // No packed refs is fine: then every ref is a loose file.
-    if let Err(e) = repo.refs.force_refresh_packed_buffer()
-        && std::fs::symlink_metadata(repo.common_dir().join("packed-refs")).is_ok()
-    {
-        return Err(failure(format!("packed refs can't be read: {e}")));
-    }
-    let found = repo
-        .try_find_reference(name)
-        .map_err(|e| failure(format!("{name} can't be read: {e}")))?;
-    Ok(match found.as_ref().map(gix::Reference::target) {
-        None => RefIs::Missing,
-        Some(gix::refs::TargetRef::Object(id)) => RefIs::Object(id.to_owned()),
-        Some(gix::refs::TargetRef::Symbolic(_)) => RefIs::Symbolic,
-    })
 }
 
 /// After a commit at `expected` that may have crashed: whether it landed,
@@ -554,10 +724,10 @@ pub fn settle(
         }
     };
     bind(&checkout, expected)?;
-    let tip = match ref_target(&repo, &expected.branch)? {
-        RefIs::Object(tip) => tip,
+    let tip = match plumbing::ref_is(&repo, &expected.branch)? {
+        plumbing::RefIs::Object(tip) => tip,
         // Gone, or made symbolic: not the branch the commit was bound to.
-        RefIs::Missing | RefIs::Symbolic => return Ok(Settled::Moved),
+        plumbing::RefIs::Missing | plumbing::RefIs::Symbolic => return Ok(Settled::Moved),
     };
     if tip == oid(&expected.commit)? {
         return Ok(Settled::NotApplied);
@@ -704,13 +874,18 @@ fn unchanged(before: &std::fs::Metadata, now: &std::fs::Metadata) -> bool {
         && (before.ctime(), before.ctime_nsec()) == (now.ctime(), now.ctime_nsec())
 }
 
-/// Refused unless each file read is still as it was read and each deleted
-/// path is still gone.
+/// Refused unless each named path is still spelled on the disk as named
+/// (a case-only rename of a folder on its way refuses), each file read is
+/// still as it was read and each deleted path is still gone.
 fn revalidate(
     top: &Path,
     read: &[(&Path, std::fs::Metadata)],
     deleted: &[&Path],
+    names: names::Names,
 ) -> Result<(), Stopped> {
+    for rel in read.iter().map(|(rel, _)| rel).chain(deleted) {
+        names.check_disk(top, rel, rel.as_os_str().as_encoded_bytes())?;
+    }
     for (rel, before) in read {
         match std::fs::symlink_metadata(top.join(rel)) {
             Ok(now) if unchanged(before, &now) => {}
@@ -752,10 +927,10 @@ fn hold_branch(
             )),
             crate::lockfile::Refused::Io(e) => Stopped::Refused(e),
         })?;
-    let tip = match ref_target(repo, branch)? {
-        RefIs::Object(tip) => tip.to_string(),
-        RefIs::Missing => "nothing".to_owned(),
-        RefIs::Symbolic => "a symbolic ref".to_owned(),
+    let tip = match plumbing::ref_is(repo, branch)? {
+        plumbing::RefIs::Object(tip) => tip.to_string(),
+        plumbing::RefIs::Missing => "nothing".to_owned(),
+        plumbing::RefIs::Symbolic => "a symbolic ref".to_owned(),
     };
     if tip != parent {
         return Err(refused(format!(
@@ -788,12 +963,41 @@ fn hold_branch(
 /// lock taken, the commit's byte limit passed and `before_publish`'s
 /// error each refuse ([`Stopped::Refused`]). A layout this doesn't write
 /// is [`Stopped::Unsupported`] (the module's list). After the objects are
-/// published, a failure is [`Stopped::Failed`]: the index and every ref
-/// as they were. git's index lock is held from before the index is read
-/// again until after the branch moved or the old index is back.
+/// published, a failure is [`Stopped::Failed`]: the index, every ref and
+/// its reflogs as they were; or, when a failed swap can't be shown to
+/// leave them so, [`Stopped::Unsettled`], each read back. A named path
+/// another spelling would alias, and with `require_changed_tree` a tree
+/// that would be HEAD's, refuse with a typed [`Refusal`]. git's index
+/// lock is held from before the index is read again until after the
+/// branch moved, the old index is back, or the swap is left unsettled.
 /// `before_publish` sees the commit about to be made (none when the named
-/// files already match HEAD).
+/// files already match HEAD). Malformed resolve-undo data in the index
+/// refuses ahead of any unsupported layout ([`screened`]).
 pub fn commit_at(
+    dir: &Path,
+    request: &Request<'_>,
+    check: &mut Check<'_>,
+    before_publish: &mut BeforePublish<'_>,
+) -> Result<Committed, Stopped> {
+    commit_unscreened(dir, request, check, before_publish).map_err(|stopped| screened(dir, stopped))
+}
+
+/// `stopped`, unless it's [`Stopped::Unsupported`] and the index at `dir`
+/// holds malformed resolve-undo data: then that refusal, the index left as
+/// it was. An unsupported layout hands the commit to git, which would drop
+/// the data, so every one, config-driven ones included, is screened here
+/// rather than at each early return.
+fn screened(dir: &Path, stopped: Stopped) -> Stopped {
+    if matches!(stopped, Stopped::Unsupported(_))
+        && let Some(refusal) = resolve_undo::screen(dir)
+    {
+        return refusal;
+    }
+    stopped
+}
+
+/// [`commit_at`] before its screen.
+fn commit_unscreened(
     dir: &Path,
     request: &Request<'_>,
     check: &mut Check<'_>,
@@ -808,6 +1012,7 @@ pub fn commit_at(
         tip,
         head_tree,
     } = open(dir)?;
+    let rules = names::Names::of(&repo)?;
     let expected = request.expected;
     bind(&checkout, expected)?;
     if on != expected.branch {
@@ -828,8 +1033,30 @@ pub fn commit_at(
     let parent = expected.commit.as_str();
     let index_path = checkout.git_dir.join("index");
     let index_stamp = crate::file_stamp(&index_path);
-    let Some(mut index) = status::read_index(&repo, &checkout)? else {
-        return Err(unsupported("an index the in-process reader doesn't read"));
+    let mut spent = status::Spent::new(status::Budget::UNLIMITED);
+    let (mut index, present) = match status::read_index_found(&repo, &checkout, false, &mut spent) {
+        Ok(found) => found,
+        Err(status::Refusal::Unanswered { .. }) => {
+            return Err(unsupported("an index the in-process reader doesn't read"));
+        }
+        // Unsupported only for bytes this module's walk confirms are
+        // malformed; a file that isn't a regular one, or an I/O
+        // failure, stays the reader's refusal.
+        Err(refusal) => {
+            if matches!(&refusal, status::Refusal::Unreadable { at, .. } if *at == index_path)
+                && let Some(malformed) = resolve_undo::confirm(&index_path, repo.object_hash())
+            {
+                return Err(malformed);
+            }
+            return Err(Stopped::Refused(refusal.into()));
+        }
+    };
+    // Taken before the entries change: what the index under the lock must
+    // still be for its resolve-undo records to be kept.
+    let first = resolve_undo::FirstRead {
+        present,
+        checksum: index.checksum(),
+        entries: index.entries().len(),
     };
     if index.link().is_some() || split_index(&checkout, &index)? {
         return Err(unsupported("a split index"));
@@ -848,6 +1075,11 @@ pub fn commit_at(
             twice[0].path.display()
         )));
     }
+    // Every spelling the index holds of each named path and folder.
+    let spellings = rules.index_spellings(
+        &index,
+        names.iter().map(|n| n.path.as_os_str().as_encoded_bytes()),
+    );
     let max = request.max_bytes;
     let mut budget = max;
     let mut dirs = HashMap::new();
@@ -865,6 +1097,7 @@ pub fn commit_at(
         // The spelling first, then the folders above it: nothing is read
         // through a link, outside the worktree, or in a nested repository.
         let key = check_spelling(rel)?;
+        rules.check_name(rel, &key)?;
         if !status::plain_parents(&checkout.top, rel, &mut dirs)? {
             return Err(refused(format!(
                 "{}: a folder above it is a link or a file",
@@ -883,6 +1116,9 @@ pub fn commit_at(
                 rel.display()
             )));
         }
+        // No other spelling the disk may take for it, in HEAD or the index.
+        rules.check_head(&repo, head_tree, rel, &key)?;
+        rules.check_index(&spellings, rel, &key)?;
         let in_index =
             index.entry_index_by_path(BStr::new(&key)).is_ok() || has_stage(&index, &key);
         let in_head = tree_entry(&repo, head_tree, &key)?;
@@ -898,6 +1134,8 @@ pub fn commit_at(
                 rel.display()
             )));
         }
+        // Nor on the disk, the leaf included when it's gone.
+        rules.check_disk(&checkout.top, rel, &key)?;
         let head_mode = in_head.map(|(kind, _)| file_mode_of(kind));
         let full = checkout.top.join(rel);
         let before = match std::fs::symlink_metadata(&full) {
@@ -990,6 +1228,14 @@ pub fn commit_at(
 
     let tree = edit_tree(&repo, &mut pending, Some(head_tree), &changes)?
         .unwrap_or_else(|| gix::ObjectId::empty_tree(repo.object_hash()));
+    // Every check has run and nothing is written yet (the objects are
+    // still in memory): an unchanged tree refuses here when asked, before
+    // any racy read, the index lock, `before_publish` or publication.
+    if request.require_changed_tree && tree == head_tree {
+        return Err(refusal(Refusal::TreeUnchanged));
+    }
+    // Each named path's entries as they were, for a swap left unsettled.
+    let before_entries = entries_before(&index, &changes);
     let racy_after = index.timestamp();
     let racy_after = (racy_after.unix_seconds(), racy_after.nanoseconds());
     let smudged = smudge_racily_clean(
@@ -1000,7 +1246,9 @@ pub fn commit_at(
         racy_after,
         &mut budget,
     )?;
-    let index_changed = update_index(&mut index, &changes) || smudged;
+    let mut dropped = Vec::new();
+    let restaged = update_index(&mut index, &changes, &mut dropped);
+    let index_changed = !restaged.is_empty() || smudged;
     let mut result = Committed {
         commit: None,
         parent: parent.to_owned(),
@@ -1008,7 +1256,7 @@ pub fn commit_at(
         branch: branch.to_owned(),
     };
     if tree == head_tree && !index_changed {
-        revalidate(&checkout.top, &read, &deleted)?;
+        revalidate(&checkout.top, &read, &deleted, rules)?;
         return Ok(result);
     }
     let prepared = if tree == head_tree {
@@ -1057,18 +1305,11 @@ pub fn commit_at(
         Err(e) if status::missing(&e) => None,
         Err(e) => return Err(e.into()),
     };
-    let options = gix::index::write::Options {
-        // The tree cache would name trees this commit replaced.
-        extensions: gix::index::write::Extensions::Given {
-            tree_cache: false,
-            end_of_index_entry: false,
-        },
-        skip_hash: false,
-    };
-    let mut new_index = Vec::new();
-    index
-        .write_to(&mut new_index, options)
-        .map_err(|e| failure(format!("the index can't be encoded: {e}")))?;
+    // The resolve-undo records kept from the index under the lock, the
+    // conflict stages this commit drops added, all before any write.
+    let mut records = resolve_undo::kept(old_index.as_deref(), &first, repo.object_hash())?;
+    resolve_undo::record(&mut records, &dropped)?;
+    let new_index = resolve_undo::encode_index(&index, &records, repo.object_hash())?;
 
     let store = plumbing::ref_update_store(&repo);
     let (transaction, _branch_lock) = match prepared {
@@ -1109,7 +1350,7 @@ pub fn commit_at(
     };
     // The last look before publication: each file still as it was read,
     // each deleted path still gone.
-    revalidate(&checkout.top, &read, &deleted)?;
+    revalidate(&checkout.top, &read, &deleted, rules)?;
 
     // All hand-offs, refusals and lock/CAS refusals precede publication.
     // The index and ref still become visible only after the objects do.
@@ -1132,30 +1373,142 @@ pub fn commit_at(
     #[cfg(test)]
     INDEX_LOCK_AT_SWAP.with(|held| held.set(Some(lock_path(&index_path).exists())));
 
-    if let Some(transaction) = transaction {
-        let swapped = if fail_swap() {
+    if let Some(transaction) = transaction
+        && let Err(swap) = transaction.finish()
+    {
+        // Still under the index lock: no git writer staged anything since.
+        let prepared = result.commit.clone().unwrap_or_default();
+        let unsettled = |restore: Option<String>, branch_now: BranchNow, reflog: ReflogNow| {
+            let index_now = index_now(&index_path, &new_index, old_index.as_deref());
+            Stopped::Unsettled(Box::new(Unsettled {
+                branch: branch.to_owned(),
+                expected: parent.to_owned(),
+                prepared: prepared.clone(),
+                swap: swap.error.to_string(),
+                restore,
+                branch_now,
+                index_now,
+                reflog,
+                paths: paths_before(&restaged, &before_entries),
+            }))
+        };
+        let reflog = match &swap.reflog {
+            plumbing::ReflogLeft::RolledBack => ReflogNow::RolledBack,
+            plumbing::ReflogLeft::Kept => ReflogNow::Kept,
+            plumbing::ReflogLeft::MayHoldLine(why) => ReflogNow::MayHoldLine(why.clone()),
+        };
+        let branch_now = match &swap.observed {
+            // Failed before the transaction committed: by construction.
+            None => BranchNow::AtExpected,
+            Some(Ok(plumbing::RefIs::Object(id))) if oid(parent).ok() == Some(*id) => {
+                BranchNow::AtExpected
+            }
+            Some(Ok(plumbing::RefIs::Object(id))) if oid(&prepared).ok() == Some(*id) => {
+                BranchNow::AtPrepared
+            }
+            Some(Ok(plumbing::RefIs::Object(id))) => BranchNow::Elsewhere(id.to_string()),
+            Some(Ok(plumbing::RefIs::Missing)) => BranchNow::Missing,
+            Some(Ok(plumbing::RefIs::Symbolic)) => BranchNow::Symbolic,
+            Some(Err(why)) => BranchNow::Unread(why.clone()),
+        };
+        if swap.completed {
+            // Known made: the transaction's commit returned success, and
+            // ref, index and reflogs are a landed commit's.
+            drop(lock);
+            return Ok(result);
+        }
+        if swap.landed != plumbing::Landed::Unmoved {
+            // At the prepared commit or anywhere else after an error:
+            // nothing tells this commit's move from another writer's, so
+            // nothing more is touched.
+            return Err(unsettled(None, branch_now, reflog));
+        }
+        // The branch didn't move, judged under every ref lock taken again,
+        // which `swap` holds until this returns: the old index goes back
+        // over only this commit's.
+        #[cfg(test)]
+        REF_LOCK_AT_RESTORE.with(|held| {
+            held.set(Some(
+                checkout.common.join(format!("{branch}.lock")).exists(),
+            ))
+        });
+        let restored = if fail_restore() {
             Err(failure(
-                "the branch swap failed (a test's injected failure)",
+                "putting the index back failed (a test's injected failure)",
             ))
         } else {
-            transaction.finish(branch)
+            put_index(&index_path, old_index.as_deref())
         };
-        if let Err(error) = swapped {
-            // Still under the index lock: no git writer staged anything
-            // since, so the old index goes back over only this commit's.
-            put_index(&index_path, old_index.as_deref()).map_err(|e| {
-                // The one exit that leaves the index changed: say so.
-                failed(failure(format!(
-                    "{branch} didn't move ({error}), and the index couldn't be put back \
-                     ({e}): the named files show as staged; commit them again"
-                )))
-            })?;
-            return Err(failed(error));
-        }
+        return Err(match (restored, reflog) {
+            (Ok(()), ReflogNow::RolledBack)
+                if index_now(&index_path, &new_index, old_index.as_deref())
+                    == IndexNow::Original =>
+            {
+                failed(failure(format!("{branch} didn't move: {}", swap.error)))
+            }
+            (restored, reflog) => {
+                unsettled(restored.err().map(|e| e.to_string()), branch_now, reflog)
+            }
+        });
     }
     // Released only now (removed, never renamed over the index).
     drop(lock);
     Ok(result)
+}
+
+/// The index file as read back under git's index lock. Bytes that are the
+/// original index are `Original` first, even when the new index is the
+/// same bytes (a commit that restages nothing): restored is restored
+/// (KCOMMITGAPS F4).
+fn index_now(index: &Path, new: &[u8], old: Option<&[u8]>) -> IndexNow {
+    match std::fs::read(index) {
+        Ok(bytes) if Some(bytes.as_slice()) == old => IndexNow::Original,
+        Ok(bytes) if bytes == new => IndexNow::Committed,
+        Ok(_) => IndexNow::Other,
+        Err(e) if status::missing(&e) && old.is_none() => IndexNow::Original,
+        Err(e) if status::missing(&e) => IndexNow::Missing,
+        Err(e) => IndexNow::Unread(e.to_string()),
+    }
+}
+
+/// Each named path's index entries, at every stage, before the commit.
+fn entries_before(
+    index: &gix::index::File,
+    changes: &BTreeMap<Vec<u8>, Change>,
+) -> BTreeMap<Vec<u8>, Vec<EntryBefore>> {
+    changes
+        .keys()
+        .map(|path| {
+            let found = [Stage::Unconflicted, Stage::Base, Stage::Ours, Stage::Theirs]
+                .into_iter()
+                .filter_map(|stage| {
+                    let at = index.entry_index_by_path_and_stage(BStr::new(path), stage)?;
+                    let entry = &index.entries()[at];
+                    Some(EntryBefore {
+                        stage: stage as u8,
+                        mode: entry.mode.bits(),
+                        id: entry.id.to_string(),
+                    })
+                })
+                .collect();
+            (path.clone(), found)
+        })
+        .collect()
+}
+
+/// The paths the new index changed, each with its entries before.
+fn paths_before(
+    restaged: &BTreeSet<Vec<u8>>,
+    before: &BTreeMap<Vec<u8>, Vec<EntryBefore>>,
+) -> Vec<PathBefore> {
+    use std::os::unix::ffi::OsStrExt as _;
+    restaged
+        .iter()
+        .map(|path| PathBefore {
+            path: PathBuf::from(std::ffi::OsStr::from_bytes(path)),
+            entries: before.get(path).cloned().unwrap_or_default(),
+        })
+        .collect()
 }
 
 fn changed(rel: &Path) -> Stopped {
@@ -1193,16 +1546,19 @@ fn split_index(checkout: &Checkout, read: &gix::index::File) -> io::Result<bool>
 
 #[cfg(test)]
 thread_local! {
-    /// A test's injected failure of the branch swap.
-    pub(crate) static FAIL_SWAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A test's injected failure of putting the old index back.
+    pub(crate) static FAIL_RESTORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether git's index lock was there when the branch was about to
     /// move, the new index already in place.
     pub(crate) static INDEX_LOCK_AT_SWAP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether the branch's ref lock was there when the old index was put
+    /// back after a failed swap.
+    pub(crate) static REF_LOCK_AT_RESTORE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-fn fail_swap() -> bool {
+fn fail_restore() -> bool {
     #[cfg(test)]
-    if FAIL_SWAP.with(std::cell::Cell::get) {
+    if FAIL_RESTORE.with(std::cell::Cell::get) {
         return true;
     }
     false
@@ -1510,13 +1866,28 @@ fn smudge_racily_clean(
 
 /// The index with `changes` made: each set file's entry at stage 0 with
 /// its blob, mode and stat data, and no conflict stages or flags; each
-/// deleted file's entries gone. Whether anything changed.
-fn update_index(index: &mut gix::index::File, changes: &BTreeMap<Vec<u8>, Change>) -> bool {
-    let mut changed = false;
+/// deleted file's entries gone, each conflict stage removed from a named
+/// path pushed onto `dropped`. The paths whose entries changed.
+fn update_index(
+    index: &mut gix::index::File,
+    changes: &BTreeMap<Vec<u8>, Change>,
+    dropped: &mut Vec<resolve_undo::Dropped>,
+) -> BTreeSet<Vec<u8>> {
+    let mut changed = BTreeSet::new();
     index.remove_entries(|_, path, entry| {
         let Some(change) = changes.get(path.as_bytes()) else {
             return false;
         };
+        let stage = entry.flags.stage();
+        if stage != Stage::Unconflicted {
+            // A named path's conflict stage goes: git records it.
+            dropped.push(resolve_undo::Dropped {
+                path: path.to_vec(),
+                stage,
+                mode: entry.mode.bits(),
+                id: entry.id,
+            });
+        }
         let keep = match change {
             Change::Delete => false,
             Change::Set(kind, id, stat) => {
@@ -1526,7 +1897,7 @@ fn update_index(index: &mut gix::index::File, changes: &BTreeMap<Vec<u8>, Change
                     let mode = index_mode(*kind);
                     let flags = entry.flags - (Flags::ASSUME_VALID | Flags::SKIP_WORKTREE);
                     if entry.id != *id || entry.mode != mode || entry.flags != flags {
-                        changed = true;
+                        changed.insert(path.as_bytes().to_vec());
                     }
                     entry.id = *id;
                     entry.mode = mode;
@@ -1536,7 +1907,9 @@ fn update_index(index: &mut gix::index::File, changes: &BTreeMap<Vec<u8>, Change
                 }
             }
         };
-        changed |= !keep;
+        if !keep {
+            changed.insert(path.as_bytes().to_vec());
+        }
         !keep
     });
     for (path, change) in changes {
@@ -1552,7 +1925,7 @@ fn update_index(index: &mut gix::index::File, changes: &BTreeMap<Vec<u8>, Change
                 index_mode(*kind),
                 BStr::new(path),
             );
-            changed = true;
+            changed.insert(path.clone());
         }
     }
     index.sort_entries();
@@ -1561,6 +1934,9 @@ fn update_index(index: &mut gix::index::File, changes: &BTreeMap<Vec<u8>, Change
 
 /// A new repository written in process from a tree the caller read.
 pub mod fresh;
+mod resolve_undo;
+
+mod names;
 
 #[cfg(test)]
 mod tests;
