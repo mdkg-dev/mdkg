@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
 use super::{
-    Acked, MailError, Outgoing, Retention, To, ack_in, body_digest, check_role_mailbox_on,
+    Acked, MailError, Outgoing, Retention, Skipped, To, ack_in, body_digest, check_role_mailbox_on,
     message_by_id, ms, not_cancelled, purge_due, request_digest, send_in, sql_ms,
 };
 use crate::Store;
@@ -62,24 +62,41 @@ pub struct Failed {
     pub parked: bool,
     /// The notice its parking sent, once parked.
     pub notice: Option<String>,
+    /// Set when the delivery was retired before this report, so nothing
+    /// was counted: `superseded`, its sender replaced the message
+    /// (`--supersedes` or `--slot`) and mdkg acked it then (TWOM-U2-F1).
+    pub skipped: Option<Skipped>,
 }
 
-/// The deliveries of message `seq` to `mailboxes`, with their state and
-/// whether they were shown.
-fn deliveries_to(
+/// One delivery as an ack or failure report finds it: its mailbox, its
+/// state, when it was first shown there, and whether its sender
+/// superseded it.
+pub(super) type Held = (String, String, Option<i64>, bool);
+
+/// The deliveries of message `seq` to the mailboxes `listed` names (a JSON
+/// array), in mailbox order. A sender's supersession is mdkg's ack `via`
+/// `supersede` (`ledger::on_send`), never a recipient's: [`ack_in`]
+/// refuses an actor's ack that would write it.
+pub(super) fn deliveries_to(
     tx: &Transaction<'_>,
     seq: i64,
-    mailboxes: &[String],
-) -> Result<Vec<(String, String, Option<i64>)>, MailError> {
+    listed: &str,
+) -> Result<Vec<Held>, MailError> {
     let mut held = tx.prepare_cached(
-        "SELECT mailbox, state, shown_ms FROM msg_deliveries
+        "SELECT mailbox, state, shown_ms,
+             state = 'acked' AND acked_by IS 'mdkg' AND acked_via IS 'supersede'
+         FROM msg_deliveries
          WHERE seq = ?1 AND mailbox IN (SELECT value FROM json_each(?2)) ORDER BY mailbox",
     )?;
-    let listed = Value::from(mailboxes.to_vec()).to_string();
     let rows = held.query_map(params![seq, listed], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// `mailboxes` as the JSON array [`deliveries_to`] takes.
+pub(super) fn listed(mailboxes: &[String]) -> String {
+    Value::from(mailboxes.to_vec()).to_string()
 }
 
 /// Refuses ([`MailError::Fenced`]) unless `fence`'s attempt delivered
@@ -215,9 +232,9 @@ impl Store {
             )
             .optional()?;
         let seq = seq.ok_or_else(|| MailError::UnknownMessage(id.to_owned()))?;
-        let reached: Vec<String> = deliveries_to(&tx, seq, mailboxes)?
+        let reached: Vec<String> = deliveries_to(&tx, seq, &listed(mailboxes))?
             .into_iter()
-            .map(|(mailbox, _, _)| mailbox)
+            .map(|(mailbox, ..)| mailbox)
             .collect();
         if reached.is_empty() {
             return Err(MailError::NotHolder(id.to_owned()));
@@ -247,8 +264,9 @@ impl Store {
     /// one notice, from [`PARK_SENDER`] to `actor`'s own mailbox, in the same
     /// transaction: a repeated report, a later attempt or a race with
     /// another report never parks it twice or sends a second notice. An
-    /// acked delivery isn't counted. The rules for whose mail it is, and
-    /// that it was shown, are [`Store::ack`]'s.
+    /// acked delivery isn't counted; one its sender superseded comes back
+    /// with [`Failed::skipped`] set (TWOM-U2-F1). The rules for whose mail
+    /// it is, and that it was shown, are [`Store::ack`]'s.
     #[allow(clippy::too_many_arguments)]
     pub fn fail_delivery(
         &mut self,
@@ -264,29 +282,36 @@ impl Store {
         let cancel = self.cancel.clone();
         let tx = self.mail_tx()?;
         check_role_mailbox_on(&tx, actor, mailboxes, now_ms.max(clock()))?;
-        let seq: Option<i64> = tx
+        let (seq, kind): (i64, String) = tx
             .query_row(
-                "SELECT seq FROM msg_messages WHERE message_id = ?1",
+                "SELECT seq, kind FROM msg_messages WHERE message_id = ?1",
                 params![id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?;
-        let seq = seq.ok_or_else(|| MailError::UnknownMessage(id.to_owned()))?;
-        let mine = deliveries_to(&tx, seq, mailboxes)?;
+            .optional()?
+            .ok_or_else(|| MailError::UnknownMessage(id.to_owned()))?;
+        let mine = deliveries_to(&tx, seq, &listed(mailboxes))?;
         if mine.is_empty() {
             return Err(MailError::NotHolder(id.to_owned()));
         }
         if mine
             .iter()
-            .any(|(_, state, shown)| state != "acked" && shown.is_none())
+            .any(|(_, state, shown, _)| state != "acked" && shown.is_none())
         {
             return Err(MailError::NotShown(id.to_owned()));
         }
-        let reached: Vec<String> = mine.iter().map(|(m, _, _)| m.clone()).collect();
+        let reached: Vec<String> = mine.iter().map(|(m, ..)| m.clone()).collect();
         fenced_in(&tx, seq, &reached, fence)?;
         let mut failed = Vec::new();
         let mut newly = Vec::new();
-        for (mailbox, state, _) in mine {
+        for (mailbox, state, _, superseded) in mine {
+            let skipped = superseded.then(|| Skipped {
+                message_id: id.to_owned(),
+                seq: ms(seq),
+                mailbox: mailbox.clone(),
+                kind: kind.clone(),
+                reason: "superseded",
+            });
             let counted = state != "acked"
                 && tx
                     .prepare_cached(
@@ -334,6 +359,7 @@ impl Store {
                 failures,
                 parked: notice.is_some(),
                 notice,
+                skipped,
             });
         }
         if !newly.is_empty() {

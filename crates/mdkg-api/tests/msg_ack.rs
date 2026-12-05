@@ -882,3 +882,101 @@ fn through_takes_a_whole_valued_double() {
 
 #[path = "../../mdkg-git/tests/support/git.rs"]
 mod test_git;
+
+/// TWOM-U2-F1 (R2, N1, N2): a remote `msg.ack` with its attempt token
+/// that overlaps its sender's supersession answers `skipped`, reason
+/// `superseded`, never a bare `acked`, on every retry and interface; mail
+/// the recipient acked before its sender superseded it still answers
+/// `acked`.
+#[test]
+fn an_ack_overlapping_its_senders_supersession_is_skipped_not_acked() {
+    let f = Fixture::new();
+    f.send("w2", "w1", "m-keep");
+    f.read("w1");
+    assert_eq!(f.ack("w1", &ids(&["m-keep"])).failure, None);
+    f.send("w2", "w1", "m-old");
+    let given = f
+        .wait(
+            "w1",
+            CallInputs::default(),
+            json!({"watch":"loop","timeout":600}),
+        )
+        .data
+        .expect("delivered");
+    assert_eq!(given["messages"][0]["messageId"], "m-old");
+    // The sender replaces both while w1's ack of m-old is in flight.
+    let sent = f.ran::<Value>(
+        "w2",
+        "msg.send",
+        &json!({"to": ["w1"], "kind": "note", "id": "m-new", "text": "new",
+                "supersedes": ["m-old", "m-keep"]}),
+    );
+    assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    let skipped = json!({"acked": [], "purged": [], "skipped": [{
+        "messageId": "m-old", "seq": given["messages"][0]["seq"], "mailbox": "w1",
+        "kind": "note", "reason": "superseded"}]});
+    for transport in [Transport::Mcp, Transport::Http, Transport::Library] {
+        let fenced = f.ack_json(
+            "w1",
+            transport,
+            json!({"ids": ["m-old"], "attempt": given["attempt"]}),
+        );
+        assert_eq!(fenced.failure, None, "{:?}", fenced.diagnostics);
+        assert_eq!(fenced.data.expect("data"), skipped);
+        let by_id = f.ack_json("w1", transport, json!({"ids": ["m-old"]}));
+        assert_eq!(by_id.data.expect("data"), skipped);
+    }
+    let again = f.ack("w1", &ids(&["m-keep"])).data.expect("again");
+    assert_eq!(again.acked.len(), 1);
+    assert_eq!(again.acked[0].message_id, "m-keep");
+    assert!(again.skipped.is_empty());
+}
+
+/// TWOM-U2-F1 review 1 F6 and F3: a delivery replaced by its sender's
+/// `--slot` after a watch handed it out answers its attempt-token ack
+/// `skipped`, reason `superseded`, never a bare `acked`, on every retry;
+/// and a failure report on it counts nothing and says so the same way,
+/// never a `failed` entry.
+#[test]
+fn a_slot_replaced_delivery_skips_its_attempt_ack_and_failure_report() {
+    let f = Fixture::new();
+    let slot = |id: &str| {
+        let sent = f.ran::<Value>(
+            "w2",
+            "msg.send",
+            &json!({"to": ["w1"], "kind": "note", "id": id, "text": id, "slot": "brief"}),
+        );
+        assert_eq!(sent.failure, None, "{:?}", sent.diagnostics);
+    };
+    slot("m-brief-1");
+    let given = f
+        .wait(
+            "w1",
+            CallInputs::default(),
+            json!({"watch":"loop","timeout":600}),
+        )
+        .data
+        .expect("delivered");
+    assert_eq!(given["messages"][0]["messageId"], "m-brief-1");
+    slot("m-brief-2");
+    let skipped = json!([{"messageId": "m-brief-1", "seq": given["messages"][0]["seq"],
+        "mailbox": "w1", "kind": "note", "reason": "superseded"}]);
+    let fenced = |extra: Value| {
+        let mut body = json!({"ids": ["m-brief-1"], "attempt": given["attempt"]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let r = f.ack_json("w1", Transport::Mcp, body);
+        assert_eq!(r.failure, None, "{:?}", r.diagnostics);
+        r.data.expect("data")
+    };
+    for _ in 0..2 {
+        let acked = fenced(json!({}));
+        assert_eq!(acked["acked"], json!([]), "{acked}");
+        assert_eq!(acked["skipped"], skipped, "{acked}");
+        let failed = fenced(json!({"disposition": "failed"}));
+        assert_eq!(failed["skipped"], skipped, "{failed}");
+        assert!(failed.get("failed").is_none(), "{failed}");
+        assert_eq!(failed["acked"], json!([]), "{failed}");
+    }
+}

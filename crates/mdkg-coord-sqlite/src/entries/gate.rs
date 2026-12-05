@@ -268,27 +268,48 @@ fn verifying_round(e: &Entry) -> Option<&str> {
     e.data.get("verified")?.get("review")?.as_str()
 }
 
-fn verified_fix_paths(e: &Entry) -> BTreeSet<String> {
-    e.data
-        .get("verified")
-        .and_then(|v| v.get("fix_paths"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect()
+/// The paths re-verify watches for verified finding `e`: its fix
+/// commits' `fix_paths` (the evidence), with any path its verifier's
+/// confirmed scope adds (`watch_paths`, Q5A). `None` when its
+/// verification recorded no `fix_paths`, as one before GATELAND R6.
+fn verified_fix_paths(e: &Entry) -> Option<BTreeSet<String>> {
+    let v = e.data.get("verified")?;
+    let strs = |k: &str| -> Vec<String> {
+        v.get(k)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    };
+    v.get("fix_paths").and_then(Value::as_array)?;
+    Some(
+        strs("fix_paths")
+            .into_iter()
+            .chain(strs("watch_paths"))
+            .collect(),
+    )
 }
 
-/// Rebuild the fix paths when an older verification did not record them.
-fn resolved_fix_paths(env: &dyn Env, e: &Entry) -> Result<BTreeSet<String>, EntryError> {
-    let mut paths = verified_fix_paths(e);
-    if paths.is_empty() {
-        for c in verified_fixes(e) {
-            paths.extend(env.commit_paths(c)?.0);
+/// Rebuild the fix paths when an older verification did not record them:
+/// every path its fix commits changed. A commit whose history can't be
+/// read returns `Ok(None)` so the caller fails closed per-finding as
+/// `needs_reverify` (`unread`), never aborting the whole node gate
+/// (review 1's and review 2's F3).
+fn resolved_fix_paths(env: &dyn Env, e: &Entry) -> Result<Option<BTreeSet<String>>, EntryError> {
+    if let Some(paths) = verified_fix_paths(e) {
+        return Ok(Some(paths));
+    }
+    let mut paths = BTreeSet::new();
+    for c in verified_fixes(e) {
+        match env.commit_paths(c) {
+            Ok((changed, _)) => paths.extend(changed),
+            Err(EntryError::Git(_) | EntryError::UnknownCommit(_)) => return Ok(None),
+            Err(err) => return Err(err),
         }
     }
-    Ok(paths)
+    Ok(Some(paths))
 }
 
 /// Compare entries in the two trees directly, including mode changes
@@ -818,7 +839,6 @@ impl<'a> Containment<'a> {
     /// ([`Self::landed`]), never per finding.
     fn check(&mut self, e: &Entry) -> Result<Option<GateFailure>, EntryError> {
         let v = e.verified_sha().unwrap_or_default().to_string();
-        let fix_paths = verified_fix_paths(e);
         let f = self.last.as_ref().map(|l| l.head.clone());
         let fail = |reason: &'static str, residual: bool, hint: String, data: Value| GateFailure {
             condition: 2,
@@ -832,6 +852,8 @@ impl<'a> Containment<'a> {
             return Ok(self.unreviewed(e));
         }
         let f = f.unwrap_or_default();
+        let recorded = verified_fix_paths(e);
+        let mut resolved: Option<Option<BTreeSet<String>>> = None;
         let mut reverify = None;
         let mut unread = false;
         for i in 0..self.walks.len() {
@@ -848,23 +870,38 @@ impl<'a> Containment<'a> {
                 earlier_rounds,
             } = self.fix_coverage(e, &covered, !verification_carried)?;
             let carried = verification_carried || !earlier_rounds.is_empty();
-            let carried_paths;
-            let fix_paths = if carried && fix_paths.is_empty() {
-                carried_paths = resolved_fix_paths(self.env, e)?;
-                &carried_paths
-            } else {
-                &fix_paths
+            if !carried && v == f && outside.is_empty() {
+                self.used_rounds.extend(walk.iter().map(|r| r.id.clone()));
+                self.used_rounds
+                    .extend(covered.iter().map(|r| r.id.clone()));
+                self.used_rounds.extend(earlier_rounds);
+                return Ok(None);
+            }
+            // Resolve missing legacy `fix_paths` lazily only when an
+            // applicable walk needs them; unreadable commit history marks
+            // this finding `unread` instead of aborting the node gate
+            // (review 1's and review 2's F3).
+            let fix_paths = match &recorded {
+                Some(paths) => Some(paths),
+                None => {
+                    if resolved.is_none() {
+                        resolved = Some(resolved_fix_paths(self.env, e)?);
+                    }
+                    resolved.as_ref().and_then(Option::as_ref)
+                }
             };
-            let mut touched = if v == f {
-                Some(BTreeSet::new())
-            } else {
-                self.own_after(&v, &f, fix_paths)?
+            let mut touched = match fix_paths {
+                None if carried || v != f => None,
+                None => Some(BTreeSet::new()),
+                Some(_) if v == f => Some(BTreeSet::new()),
+                Some(paths) => self.own_after(&v, &f, paths)?,
             };
             if let Some(touched) = &mut touched
                 && carried
+                && let Some(paths) = fix_paths
             {
-                touched.extend(changed_fix_paths(self.env, &v, &f, fix_paths)?);
-                touched.extend(changed_fix_paths(self.env, &v, self.at, fix_paths)?);
+                touched.extend(changed_fix_paths(self.env, &v, &f, paths)?);
+                touched.extend(changed_fix_paths(self.env, &v, self.at, paths)?);
             }
             let accepted = if outside.is_empty() && touched.as_ref().is_some_and(BTreeSet::is_empty)
             {
@@ -945,8 +982,11 @@ impl<'a> Containment<'a> {
         base: &str,
         head: &str,
     ) {
+        // A scoped finding's re-point is judged by the op alone, which
+        // may read git: this hint never does, so names none (Q5A).
         let wanted: Vec<(&str, String)> = outside
             .iter()
+            .filter(|fix| !super::fixes::scoped(e, fix))
             .filter_map(|fix| Some((*fix, self.env.commit_tree(fix).ok()?)))
             .collect();
         if wanted.is_empty() {
@@ -1011,7 +1051,7 @@ impl<'a> Containment<'a> {
         e: &Entry,
         v: &str,
         walk: &[Round],
-        fix_paths: &BTreeSet<String>,
+        fix_paths: Option<&BTreeSet<String>>,
         carried: bool,
     ) -> Result<Option<bool>, EntryError> {
         let b = &walk[0].base;
@@ -1040,18 +1080,30 @@ impl<'a> Containment<'a> {
                 let Some(accepted_at) = accepted_at else {
                     continue;
                 };
-                if !self.env.contains(&accepted_at, self.at)?
-                    || !changed_fix_paths(self.env, &accepted_at, self.at, fix_paths)?.is_empty()
-                    || !changed_fix_paths(self.env, &h, f, fix_paths)?.is_empty()
-                {
+                if !self.env.contains(&accepted_at, self.at)? {
                     continue;
+                }
+                if accepted_at != self.at || &h != f {
+                    let Some(paths) = fix_paths else {
+                        result = None;
+                        continue;
+                    };
+                    if !changed_fix_paths(self.env, &accepted_at, self.at, paths)?.is_empty()
+                        || !changed_fix_paths(self.env, &h, f, paths)?.is_empty()
+                    {
+                        continue;
+                    }
                 }
             }
             if &h == f {
                 return Ok(Some(true));
             }
             if self.env.contains(&h, f)? {
-                match self.own_after(&h, f, fix_paths)? {
+                let Some(paths) = fix_paths else {
+                    result = None;
+                    continue;
+                };
+                match self.own_after(&h, f, paths)? {
                     Some(paths) if paths.is_empty() => return Ok(Some(true)),
                     Some(_) => (),
                     None => result = None,

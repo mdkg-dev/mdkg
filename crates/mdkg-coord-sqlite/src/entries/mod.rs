@@ -390,11 +390,22 @@ pub enum EntryError {
     /// A re-point of a finding's fix (`fix` with `repoint`,
     /// ENTRYREPOINT) that would change what was fixed.
     RepointRefused(Box<RepointRefusal>),
+    /// A fix's declared path its commit `commit` didn't change (`fix`
+    /// `paths`); a verify's watch scope (`confirm_fix_paths`) leaving out
+    /// a path the fix declared, or adding one head `commit` doesn't hold;
+    /// or a fix commit no path of the scope names (`fix_paths`)
+    /// (GATEWALK-PER-FINDING-SCOPE, Q5A).
+    ScopeRefused {
+        entry: String,
+        field: &'static str,
+        path: String,
+        commit: Option<String>,
+    },
 }
 
 /// [`EntryError::RepointRefused`]'s facts: finding `entry`'s fix commit
 /// `from` and the commit `to` it was to move to. `why` is
-/// [`REPOINT_NOT_FIX`], [`REPOINT_SAME`] or [`REPOINT_TREE`], with
+/// [`REPOINT_NOT_FIX`], [`REPOINT_SAME`], [`REPOINT_TREE`] or [`REPOINT_SCOPE`], with
 /// `trees` (`from`'s, then `to`'s) for the last.
 #[derive(Debug)]
 pub struct RepointRefusal {
@@ -410,6 +421,10 @@ pub struct RepointRefusal {
 pub const REPOINT_NOT_FIX: &str = "not_a_fix_commit";
 pub const REPOINT_SAME: &str = "same_commit";
 pub const REPOINT_TREE: &str = "tree_differs";
+/// `to` doesn't change every path the finding declared for `from`, or
+/// the finding's verification holds a narrowed scope and `to` changes
+/// other paths than `from` (Q5A): it's reopened and verified again.
+pub const REPOINT_SCOPE: &str = "scope_differs";
 
 impl EntryError {
     /// The diagnostic code (A27); `None` for a store failure, which the
@@ -417,7 +432,7 @@ impl EntryError {
     pub fn code(&self) -> Option<&'static str> {
         Some(match self {
             Self::Store(_) => return None,
-            Self::BadOp(_) | Self::ShortHandle(_) => "entry.bad_op",
+            Self::BadOp(_) | Self::ShortHandle(_) | Self::ScopeRefused { .. } => "entry.bad_op",
             Self::BadText(_) => "entry.bad_text",
             Self::NotFound(_) => "entry.not_found",
             Self::NoNode => "entry.no_node",
@@ -503,6 +518,12 @@ impl EntryError {
             Self::RoundWithdrawn { entry, successor } => {
                 json!({"entry": entry, "successor_request": successor})
             }
+            Self::ScopeRefused {
+                entry,
+                field,
+                path,
+                commit,
+            } => json!({"entry": entry, "field": field, "path": path, "commit": commit}),
             Self::RepointRefused(r) => json!({
                 "entry": r.entry, "from": r.from, "to": r.to, "why": r.why,
                 "from_tree": r.trees.as_ref().map(|t| &t.0),
@@ -694,6 +715,41 @@ impl std::fmt::Display for EntryError {
                 f,
                 "{entry} was withdrawn: it takes no reply, completion, relay or other withdrawal"
             ),
+            Self::ScopeRefused {
+                entry,
+                field: "fix_paths",
+                commit: Some(commit),
+                ..
+            } => write!(
+                f,
+                "{entry}'s fix scope names no path its fix commit {commit} changed: declare its \
+                 paths again"
+            ),
+            Self::ScopeRefused {
+                entry,
+                field: "confirm_fix_paths",
+                path,
+                commit: Some(at),
+            } => write!(
+                f,
+                "{path:?} isn't a file entry in {at}'s tree: a watch path {entry}'s verify adds \
+                 is a blob, symlink or submodule the verified head holds"
+            ),
+            Self::ScopeRefused {
+                entry,
+                path,
+                commit: Some(commit),
+                ..
+            } => write!(
+                f,
+                "{commit} doesn't change {path:?}: {entry}'s fix declares only paths its commit \
+                 changed"
+            ),
+            Self::ScopeRefused { entry, path, .. } => write!(
+                f,
+                "the watch paths leave out {path:?}, which {entry}'s fix declared: a verify \
+                 confirms the declared paths and may add more"
+            ),
             Self::RepointRefused(r) => {
                 let RepointRefusal {
                     entry, from, to, ..
@@ -705,6 +761,11 @@ impl std::fmt::Display for EntryError {
                          fix keeps its tree"
                     ),
                     (REPOINT_SAME, _) => write!(f, "{entry}'s fix is already {to}"),
+                    (REPOINT_SCOPE, _) => write!(
+                        f,
+                        "{to} doesn't change the paths {entry}'s narrowed fix scope names for \
+                         {from}: reopen it, fix it at {to} and have it verified again"
+                    ),
                     _ => write!(f, "{from} isn't one of {entry}'s fix commits"),
                 }
             }
@@ -1267,7 +1328,7 @@ impl Entry {
     pub fn snapshot(&self) -> Value {
         let field = |k: &str| self.data.get(k).cloned().unwrap_or(Value::Null);
         let list = |k: &str| self.data.get(k).cloned().unwrap_or_else(|| json!([]));
-        json!({
+        let mut snapshot = json!({
             "kind": self.kind.as_str(),
             "state": self.state,
             "severity": self.severity,
@@ -1301,7 +1362,13 @@ impl Entry {
             "predecessor": field("predecessor"),
             "title_digest": crate::log::text_digest(&self.title),
             "text_digest": self.text.as_deref().map(crate::log::text_digest),
-        })
+        });
+        // A fix's declarations (Q5A), kept with the event that made them
+        // across later re-points and supersedes; absent where none were.
+        if let Some(declared) = self.data.get("fix_declared_paths") {
+            snapshot["fix_declared_paths"] = declared.clone();
+        }
+        snapshot
     }
 
     /// The whole entry for a read: identity, classification, content,

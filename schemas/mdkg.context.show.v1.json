@@ -44,17 +44,17 @@
           "type": "boolean"
         },
         "text": {
-          "description": "The render, exactly as AGENTS.md's session-context block holds it;\nempty when unconfigured.",
+          "description": "The render, exactly as AGENTS.md's session-context block holds it\n(or the scoped selection when `--scope` is given); empty when\nunconfigured.",
           "type": "string"
         },
         "max_bytes": {
-          "description": "The size limit, in bytes.",
+          "description": "The block size limit (`max_bytes`), in bytes.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "pins": {
-          "description": "Every configured pin, in order, as judged today.",
+          "description": "Configured (or matching) pins, in order, as judged today.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Judged"
@@ -105,7 +105,7 @@
       ]
     },
     "Pin": {
-      "description": "One pin, as the config holds it.",
+      "description": "One pin, as the config holds it. Legacy unscoped normal pins serialize\nbyte-identically because default `scopes` (`[\"global\"]`) and `priority`\n(`normal`) are omitted.",
       "type": "object",
       "properties": {
         "id": {
@@ -130,6 +130,17 @@
         "permanent": {
           "description": "In force until it's unpinned.",
           "type": "boolean"
+        },
+        "scopes": {
+          "description": "Visibility scopes (`global`, `orchestrator`, `repo:<name>`,\n`tag:<tag>`, `task:<id>`); omitted on disk when `[\"global\"]`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "priority": {
+          "description": "Render priority (`safety` before `normal`); omitted on disk when\n`normal`.",
+          "$ref": "#/$defs/Priority"
         }
       },
       "additionalProperties": false,
@@ -137,6 +148,14 @@
         "id",
         "by",
         "since"
+      ]
+    },
+    "Priority": {
+      "description": "Pin render priority (`safety` renders ahead of `normal`).\nAssigning `Safety` is restricted to human rulings (`by: human:<name>`\nrecorded by a coordinator outside turns with `--ruling`).",
+      "type": "string",
+      "enum": [
+        "safety",
+        "normal"
       ]
     },
     "State": {
@@ -264,6 +283,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -626,6 +646,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

@@ -53,6 +53,14 @@ use serde_json::{Map, Value, json};
 use crate::session::SessionError;
 use crate::store::{Store, StoreError};
 
+mod due;
+pub use due::{DueFilter, DueState, EarliestDue, MAX_DUE_HANDLERS};
+
+/// Creates Schema "9"'s earliest-due partial indexes when `queue_items` exists.
+pub(crate) fn create_schema_9(conn: &Connection) -> Result<(), StoreError> {
+    due::create_indexes_if_present(conn)
+}
+
 /// The record kind of every queue transition.
 pub const TRANSITION: &str = "queue.transition";
 
@@ -568,6 +576,7 @@ fn upgrade(conn: &Connection) -> Result<(), StoreError> {
         }
     }
     conn.execute_batch(LEASE_INDEXES)?;
+    conn.execute_batch(due::DUE_INDEXES)?;
     Ok(())
 }
 
@@ -3121,5 +3130,387 @@ mod tests {
             .filter(|k| k == TRANSITION)
             .collect();
         assert_eq!(queue.len(), 3);
+    }
+
+    /// Schema "9" earliest-due query: covers empty queues,
+    /// immediate-due items, future-due items, handler filtering, tie-breaking,
+    /// and uses the partial due indexes without a full-table scan.
+    #[test]
+    fn earliest_due_covers_empty_immediate_future_handler_filters_and_uses_index() {
+        // 1. Fresh store with no queue tables returns None cleanly.
+        let (_empty_s, empty_store) = store();
+        assert_eq!(
+            empty_store
+                .queue_earliest_due(&DueFilter::default(), 1_000)
+                .unwrap(),
+            None
+        );
+
+        let (_s, mut store) = booted();
+        // 2. Open item without a deadline is not a scheduled wakeup.
+        enqueue(&mut store, 1, &spec("no-due", None, 0), 10);
+        assert_eq!(
+            store
+                .queue_earliest_due(&DueFilter::default(), 1_000)
+                .unwrap(),
+            None
+        );
+
+        let with_due = |key: &str, handler: &str, priority: u8, deadline: u64| EnqueueSpec {
+            key: key.into(),
+            kind: "interrupted".into(),
+            class: "resume".into(),
+            priority,
+            subject: format!("ses-{key}"),
+            handler: handler.into(),
+            agent: None,
+            deadline_ms: Some(deadline),
+        };
+
+        let imm = enqueue(&mut store, 1, &with_due("imm", "turn-resume", 2, 500), 11).item;
+        let bound = enqueue(&mut store, 1, &with_due("bound", "rule", 2, 1_000), 12).item;
+        let fut_low = enqueue(
+            &mut store,
+            1,
+            &with_due("fut-low", "turn-resume", 3, 2_000),
+            13,
+        )
+        .item;
+        let fut_hi = enqueue(
+            &mut store,
+            1,
+            &with_due("fut-hi", "turn-resume", 1, 2_000),
+            14,
+        )
+        .item;
+        let esc = enqueue(&mut store, 1, &with_due("esc", "escalate", 2, 2_500), 15).item;
+
+        // `Any`: returns immediate-due item first with `due_now == true`.
+        let any = store
+            .queue_earliest_due(&DueFilter::default(), 1_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(any.deadline_ms, 500);
+        assert!(any.due_now);
+        assert_eq!(any.item.item_id, imm.item_id);
+
+        // `Ready`: includes <= now_ms; for `rule` returns boundary item at 1_000.
+        let ready_rule = store
+            .queue_earliest_due(
+                &DueFilter {
+                    handlers: vec!["rule".into()],
+                    due: DueState::Ready,
+                    ..DueFilter::default()
+                },
+                1_000,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(ready_rule.deadline_ms, 1_000);
+        assert!(ready_rule.due_now);
+        assert_eq!(ready_rule.item.item_id, bound.item_id);
+
+        // `Ready` for `escalate` (only future item at 2_500) returns None.
+        assert_eq!(
+            store
+                .queue_earliest_due(
+                    &DueFilter {
+                        handlers: vec!["escalate".into()],
+                        due: DueState::Ready,
+                        ..DueFilter::default()
+                    },
+                    1_000
+                )
+                .unwrap(),
+            None
+        );
+
+        // `Future`: skips <= 1_000 and breaks ties at 2_000 by priority (1 before 3).
+        let future = store
+            .queue_earliest_due(
+                &DueFilter {
+                    handlers: vec!["turn-resume".into()],
+                    due: DueState::Future,
+                    ..DueFilter::default()
+                },
+                1_000,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(future.deadline_ms, 2_000);
+        assert!(!future.due_now);
+        assert_eq!(future.item.item_id, fut_hi.item_id);
+        assert_ne!(future.item.item_id, fut_low.item_id);
+
+        // Multi-handler filter picks minimum across requested handlers.
+        let multi = store
+            .queue_earliest_due(
+                &DueFilter {
+                    handlers: vec!["escalate".into(), "rule".into()],
+                    due: DueState::Future,
+                    ..DueFilter::default()
+                },
+                1_000,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(multi.deadline_ms, 2_500);
+        assert_eq!(multi.item.item_id, esc.item_id);
+
+        // Future query past all deadlines returns None cleanly.
+        assert_eq!(
+            store
+                .queue_earliest_due(
+                    &DueFilter {
+                        due: DueState::Future,
+                        ..DueFilter::default()
+                    },
+                    3_000
+                )
+                .unwrap(),
+            None
+        );
+
+        // Invalid handler token is rejected fail-closed.
+        assert!(matches!(
+            store.queue_earliest_due(
+                &DueFilter {
+                    handlers: vec!["BAD HANDLER".into()],
+                    ..DueFilter::default()
+                },
+                1_000
+            ),
+            Err(QueueError::Field {
+                field: "handler",
+                ..
+            })
+        ));
+
+        // Distinct handler cap (F11): 64 distinct handlers succeeds (even with
+        // duplicates), while 65 distinct handlers fails with `QueueError::Field`.
+        let sixty_four: Vec<String> = (0..MAX_DUE_HANDLERS)
+            .map(|n| format!("h-{n}"))
+            .chain(std::iter::once("h-0".into()))
+            .collect();
+        assert_eq!(
+            store
+                .queue_earliest_due(
+                    &DueFilter {
+                        handlers: sixty_four,
+                        ..DueFilter::default()
+                    },
+                    1_000,
+                )
+                .unwrap(),
+            None
+        );
+        let sixty_five: Vec<String> = (0..=MAX_DUE_HANDLERS).map(|n| format!("h-{n}")).collect();
+        assert!(matches!(
+            store.queue_earliest_due(
+                &DueFilter {
+                    handlers: sixty_five,
+                    ..DueFilter::default()
+                },
+                1_000,
+            ),
+            Err(QueueError::Field {
+                field: "handler",
+                ..
+            })
+        ));
+
+        // Verify EXPLAIN QUERY PLAN on the EXACT production SQL generated by
+        // `due::build_due_query` for 0, 1, and 3 handlers: every open arm uses
+        // the partial due index, both stranded arms use `queue_items_claims`
+        // and `queue_items_leases`, with ZERO `SCAN queue_items` and ZERO
+        // `TEMP B-TREE` (F3 + F10).
+        let live_now = live(&store.conn, 1_000).unwrap();
+        for (handlers, lo, hi, want_index) in [
+            (vec![], Some(1_000_i64), None, "queue_items_due_all"),
+            (
+                vec!["turn-resume"],
+                Some(1_000),
+                Some(3_000),
+                "queue_items_due",
+            ),
+            (
+                vec!["escalate", "rule", "turn-resume"],
+                Some(1_000),
+                None,
+                "queue_items_due",
+            ),
+        ] {
+            let set: std::collections::BTreeSet<&str> = handlers.into_iter().collect();
+            let (prod_sql, args) = due::build_due_query(&set, lo, hi, &live_now);
+            let explain_sql = format!("EXPLAIN QUERY PLAN {prod_sql}");
+            let plan: Vec<String> = store
+                .conn
+                .prepare(&explain_sql)
+                .unwrap()
+                .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+                    r.get::<_, String>(3)
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let joined = plan.join(" | ");
+            let want_seeks = set.len().max(1);
+            let search_needle = format!("SEARCH queue_items USING INDEX {want_index}");
+            let got_seeks = plan
+                .iter()
+                .filter(|line| line.contains(&search_needle))
+                .count();
+            assert_eq!(
+                got_seeks, want_seeks,
+                "expected {want_seeks} indexed seeks ({search_needle}) in production plan: {joined}"
+            );
+            assert_eq!(
+                plan.iter()
+                    .filter(
+                        |line| line.contains("SEARCH queue_items USING INDEX queue_items_claims")
+                    )
+                    .count(),
+                1,
+                "expected 1 indexed seek on queue_items_claims in production plan: {joined}"
+            );
+            assert_eq!(
+                plan.iter()
+                    .filter(
+                        |line| line.contains("SEARCH queue_items USING INDEX queue_items_leases")
+                    )
+                    .count(),
+                1,
+                "expected 1 indexed seek on queue_items_leases in production plan: {joined}"
+            );
+            assert!(
+                !joined.contains("SCAN queue_items"),
+                "unexpected table scan in production plan: {joined}"
+            );
+            assert!(
+                !joined.contains("TEMP B-TREE"),
+                "unexpected temp sort in production plan: {joined}"
+            );
+        }
+    }
+
+    /// Schema "9" earliest-due query (negative): cancelled, completed, live claimed-and-in-flight,
+    /// and mismatched-handler items are NEVER returned as the next due wakeup;
+    /// an expired external claim (stranded) reads as claimable `open`.
+    #[test]
+    fn earliest_due_excludes_done_cancelled_live_claimed_and_mismatched_handlers() {
+        let (_s, mut store) = booted();
+        let make = |key: &str, handler: &str, deadline: u64| EnqueueSpec {
+            key: key.into(),
+            kind: "interrupted".into(),
+            class: "resume".into(),
+            priority: 2,
+            subject: format!("ses-{key}"),
+            handler: handler.into(),
+            agent: None,
+            deadline_ms: Some(deadline),
+        };
+
+        let done_item = enqueue(&mut store, 1, &make("done", "turn-resume", 100), 1).item;
+        let cancel_item = enqueue(&mut store, 1, &make("cancel", "turn-resume", 150), 2).item;
+        let claimed_managed = enqueue(&mut store, 1, &make("claimed", "turn-resume", 200), 3).item;
+        let claimed_ext = enqueue(&mut store, 1, &make("ext", "turn-resume", 250), 4).item;
+        let _wrong_handler = enqueue(&mut store, 1, &make("other", "other-handler", 300), 5).item;
+        let open_target = enqueue(&mut store, 1, &make("open", "turn-resume", 900), 6).item;
+
+        // Complete `done_item`.
+        store
+            .queue_claim(
+                "svc",
+                1,
+                &ClaimSpec {
+                    by: "svc".into(),
+                    item_id: Some(done_item.item_id.clone()),
+                    limit: 1,
+                    ..ClaimSpec::default()
+                },
+                10,
+            )
+            .unwrap();
+        store
+            .queue_complete("svc", 1, &done_item.item_id, None, None, 11)
+            .unwrap();
+
+        // Cancel `cancel_item`.
+        store
+            .queue_cancel("svc", 1, &cancel_item.item_id, None, Some("stale"), 12)
+            .unwrap();
+
+        // Keep `claimed_managed` live and in-flight under incarnation 1.
+        store
+            .queue_claim(
+                "svc",
+                1,
+                &ClaimSpec {
+                    by: "svc".into(),
+                    item_id: Some(claimed_managed.item_id.clone()),
+                    limit: 1,
+                    ..ClaimSpec::default()
+                },
+                13,
+            )
+            .unwrap();
+
+        // Keep `claimed_ext` live under an external session lease until t = 5_014.
+        let ext = external(&mut store, "ext-holder");
+        store
+            .queue_claim(
+                "x",
+                session(&ext),
+                &ClaimSpec {
+                    by: "x".into(),
+                    item_id: Some(claimed_ext.item_id.clone()),
+                    lease_ms: Some(5_000),
+                    limit: 1,
+                    ..ClaimSpec::default()
+                },
+                14,
+            )
+            .unwrap();
+
+        // At t = 50, every earlier `turn-resume` item is done/cancelled/live-claimed,
+        // so ONLY `open_target` (deadline 900) is returned!
+        let filter = DueFilter {
+            handlers: vec!["turn-resume".into()],
+            due: DueState::Any,
+            ..DueFilter::default()
+        };
+        let found = store.queue_earliest_due(&filter, 50).unwrap().unwrap();
+        assert_eq!(found.deadline_ms, 900);
+        assert!(!found.due_now);
+        assert_eq!(found.item.item_id, open_target.item_id);
+
+        // Once the external lease expires at t = 6_000, `claimed_ext` (deadline 250)
+        // is immediately returned as claimable `open` (`requeue`) with NO prior
+        // write or reap, matching `queue_list`/`queue_show`/`queue_summary` (F10).
+        let expired = store.queue_earliest_due(&filter, 6_000).unwrap().unwrap();
+        assert_eq!(expired.deadline_ms, 250);
+        assert!(expired.due_now);
+        assert_eq!(expired.item.item_id, claimed_ext.item_id);
+        assert_eq!(expired.item.state, ItemState::Open);
+        assert_eq!(expired.item.reason.as_deref(), Some(REQUEUE));
+
+        // Similarly, a managed claim left under an older incarnation (e.g. a
+        // pre-queue boot minted incarnation 2 without requeuing) is returned as
+        // claimable `open` (`requeue`) without any prior write/reap (F10),
+        // beating `claimed_ext` (250) because `claimed_managed` has deadline 200.
+        store
+            .conn
+            .execute(
+                "INSERT INTO session_incarnations (incarnation, boot_id, pid, actor, started_ms)
+                 VALUES (2, 'boot-b', 2, 'svc', 6001)",
+                [],
+            )
+            .unwrap();
+        let stranded_managed = store.queue_earliest_due(&filter, 6_002).unwrap().unwrap();
+        assert_eq!(stranded_managed.deadline_ms, 200);
+        assert!(stranded_managed.due_now);
+        assert_eq!(stranded_managed.item.item_id, claimed_managed.item_id);
+        assert_eq!(stranded_managed.item.state, ItemState::Open);
+        assert_eq!(stranded_managed.item.reason.as_deref(), Some(REQUEUE));
     }
 }

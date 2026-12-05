@@ -7964,3 +7964,32 @@ fn answered_takes_many_asks_and_answers_each_in_order() {
         assert_eq!(out["ok"], false, "{bad:?}: {out}");
     }
 }
+
+/// TWOM-U2-F1 review 1 F2: `msg ack` in text mode names a delivery its
+/// sender superseded as superseded, never as acked or as unread mail.
+#[test]
+fn text_ack_names_a_superseded_delivery() {
+    let (_dir, wa, wb) = two_worktrees();
+    let note = ["msg", "send", "--to", "b", "--kind", "note", "--text"];
+    ok(&wa, "a", 1, &[&note[..], &["old", "--id", "old"]].concat());
+    ok(&wb, "b", 2, &["msg", "inbox"]);
+    let replace = ["new", "--id", "new", "--supersedes", "old"];
+    ok(&wa, "a", 3, &[&note[..], &replace[..]].concat());
+    let out = isolated(&mut Command::new(env!("CARGO_BIN_EXE_mdkg")))
+        .arg("--root")
+        .arg(&wb)
+        .args(["--as", "b", "msg", "ack", "old"])
+        .env("MDKG_NOW_MS", "4")
+        .output()
+        .expect("run");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("old (note) for b: superseded by its sender (nothing to ack)"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("acked old") && !text.contains("never listed"),
+        "{text}"
+    );
+}

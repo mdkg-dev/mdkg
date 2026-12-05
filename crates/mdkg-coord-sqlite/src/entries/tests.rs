@@ -180,6 +180,8 @@ fn op_fields_lists_exactly_what_each_op_takes() {
             "anchor" => "src/a.rs:3".into(),
             "blocking" | "supersede" => true.into(),
             "commits" | "paths" => json!(["c1"]),
+            "confirm_fix_paths" if op == "review.complete" => json!(["F1:src/a.rs"]),
+            "confirm_fix_paths" => json!(["src/a.rs"]),
             "kind" if op == "ask" => "question".into(),
             "kind" if decision => "decision".into(),
             "kind" => "finding".into(),
@@ -322,6 +324,9 @@ struct Fake {
     /// Commits whose ancestry reads fail, as a commit missing from the
     /// object store makes them.
     missing: Vec<&'static str>,
+    /// Commits whose `commit_paths` reads fail, as an unreadable legacy
+    /// commit makes them.
+    unread_commits: BTreeSet<&'static str>,
     unread_verification: Option<(String, String)>,
     /// Commit -> its tree id, where two commits share one; any other
     /// commit's tree is its own.
@@ -369,6 +374,7 @@ impl Fake {
             main_log: None,
             main_moves: None,
             missing: Vec::new(),
+            unread_commits: BTreeSet::new(),
             unread_verification: None,
             tree_ids: BTreeMap::new(),
         }
@@ -451,6 +457,9 @@ impl Env for Fake {
             .map(|t| t.iter().map(|k| sha(k)).collect()))
     }
     fn commit_paths(&self, c: &str) -> Result<(BTreeSet<String>, Option<String>), EntryError> {
+        if self.unread_commits.iter().any(|u| sha(u) == c) {
+            return Err(EntryError::Git("can't list the changed paths".into()));
+        }
         let key = self.parents.keys().find(|k| sha(k) == c).copied();
         let paths = key
             .and_then(|k| self.paths.get(k))
@@ -9750,4 +9759,1273 @@ fn a_rejected_or_unverified_high_finding_blocks_at_the_default_threshold() {
     };
     assert_eq!(items("findings_open"), ["F1"], "{:?}", g.failures);
     assert_eq!(items("fixes_unverified"), ["F3"], "{:?}", g.failures);
+}
+
+/// GATEWALK-PER-FINDING-SCOPE's replay fixture: c2 fixes F1 (src/a.rs),
+/// F2 (src/b.rs) and F3 (src/a.rs) in one grouped commit, each fix
+/// declaring its path; c3 then changes `edit`'s path to its blob. F1 is
+/// verified at c2 with `confirm` as its watch scope, F2 confirming
+/// src/b.rs, and F3 with none, so it keeps the full commit union. Round
+/// V1 (c1..c3) closes clean and main merges the lane at c3 (m1).
+fn scoped_fix(s: &mut Store, edit: (&'static str, &'static str), confirm: &[&str]) -> Fake {
+    let mut env = Fake::new();
+    env.parents.insert("m1", Some("c1"));
+    env.sides.insert("m1", "c3");
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("c3", vec![edit.0]);
+    for (at, path, blob) in [
+        ("c1", "src/a.rs", "aaa"),
+        ("c1", "src/b.rs", "bbb"),
+        ("c1", "src/c.rs", "ccc"),
+        ("c2", "src/a.rs", "a22"),
+        ("c2", "src/b.rs", "b22"),
+        ("c2", "src/c.rs", "ccc"),
+    ] {
+        env.trees.insert(
+            (at, path),
+            Box::leak(format!("100644 blob {blob}\t{path}").into_boxed_str()),
+        );
+    }
+    for path in ["src/a.rs", "src/b.rs", "src/c.rs"] {
+        let blob = match path {
+            p if p == edit.0 => edit.1,
+            "src/a.rs" => "a22",
+            "src/b.rs" => "b22",
+            _ => "ccc",
+        };
+        env.trees.insert(
+            ("c3", path),
+            Box::leak(format!("100644 blob {blob}\t{path}").into_boxed_str()),
+        );
+    }
+    for (id, path) in [("F1", "src/a.rs"), ("F2", "src/b.rs"), ("F3", "src/a.rs")] {
+        run_env(s, &env, "rev", Reviewer, finding(id)).expect("finding");
+        run_env(
+            s,
+            &env,
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": id, "sha": "c2", "paths": [path]}),
+        )
+        .expect("fix");
+    }
+    round(s, "c1", "c3", "m1");
+    for (id, scope) in [
+        ("F1", confirm.to_vec()),
+        ("F2", vec!["src/b.rs"]),
+        ("F3", vec![]),
+    ] {
+        run_env(
+            s,
+            &env,
+            "rev",
+            Reviewer,
+            json!({"op": "verify", "entry": id, "at": "c2", "confirm_fix_paths": scope}),
+        )
+        .expect("verify");
+    }
+    run_env(
+        s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..c3", "verdict": "clean"}),
+    )
+    .expect("complete");
+    env
+}
+
+/// The findings `needs_reverify` names at m1, each with its paths.
+fn reverify_at_m1(s: &Store, env: &Fake) -> Vec<(String, Value)> {
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), env)
+        .expect("gate");
+    assert!(
+        g.failures.iter().all(|f| f.reason == "needs_reverify"),
+        "{:?}",
+        g.failures
+    );
+    g.failures
+        .iter()
+        .map(|f| (f.items.join(","), f.data["paths"].clone()))
+        .collect()
+}
+
+/// GATEWALK-PER-FINDING-SCOPE N1, replay 1 (R1, R2): c3 edits only
+/// src/b.rs, which the grouped commit c2 also changed. F1, whose
+/// reviewer confirmed src/a.rs, stays verified; F2, watching src/b.rs,
+/// and F3, confirmed by no one and so watching c2's whole union, are
+/// re-flagged. The verification keeps its evidence (`fix_paths`) apart
+/// from the watch scope, and the store carries the narrowed marker.
+#[test]
+fn a_grouped_fix_s_unrelated_edit_re_flags_only_the_findings_watching_it() {
+    let dir = Scratch::new("scope-grouped");
+    let mut s = dir.store();
+    let env = scoped_fix(&mut s, ("src/b.rs", "b33"), &["src/a.rs"]);
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [
+            ("F2".to_string(), json!(["src/b.rs"])),
+            ("F3".to_string(), json!(["src/b.rs"])),
+        ]
+    );
+    let get = |id: &str| {
+        load(&s.conn, &node(NODE_A).uuid, id)
+            .expect("load")
+            .expect("finding")
+    };
+    let (f1, f3) = (get("F1"), get("F3"));
+    assert_eq!(
+        f1.data["fix_declared_paths"],
+        json!({sha("c2"): ["src/a.rs"]})
+    );
+    assert_eq!(f1.data["verified"]["fix_paths"], json!(["src/a.rs"]));
+    // Confirmed, adding nothing past the declaration.
+    assert_eq!(f1.data["verified"]["watch_paths"], json!([]));
+    assert_eq!(
+        f3.data["verified"]["fix_paths"],
+        json!(["src/a.rs", "src/b.rs"])
+    );
+    assert!(f3.data["verified"].get("watch_paths").is_none());
+    let marker: String = s
+        .conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [super::fixes::NARROWED_SCOPE_META],
+            |r| r.get(0),
+        )
+        .expect("the narrowed-scope marker");
+    assert_eq!(marker, "1");
+}
+
+/// GATEWALK-PER-FINDING-SCOPE N1, replay 2 (R2's widened scope): F1's
+/// reviewer widened its scope past its fix to src/c.rs, a path c2 never
+/// changed. c3's edit to src/c.rs alone re-flags F1, as does any edit to
+/// a confirmed path; F2 and F3 are untouched.
+#[test]
+fn an_edit_to_a_confirmed_path_re_flags_its_finding() {
+    let dir = Scratch::new("scope-widened");
+    let mut s = dir.store();
+    let env = scoped_fix(&mut s, ("src/c.rs", "c33"), &["src/a.rs", "src/c.rs"]);
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [("F1".to_string(), json!(["src/c.rs"]))]
+    );
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.data["verified"]["fix_paths"], json!(["src/a.rs"]));
+    assert_eq!(f1.data["verified"]["watch_paths"], json!(["src/c.rs"]));
+}
+
+/// GATEWALK-PER-FINDING-SCOPE N1, replay 3 (U1K2 F2): c3 puts src/a.rs
+/// back as it was before the fix, reversing its semantics, while git
+/// still holds the fix commit c2. F1 (confirmed src/a.rs) and F3 (the
+/// union) are re-flagged; F2 is not. The fixer can't settle it, and an
+/// independent reviewer's re-verify of the confirmed scope at c3 finds
+/// the fix absent there, though c2's src/b.rs still stands (review 1's
+/// F1): F1 is reopened, never re-verified away.
+#[test]
+fn a_semantic_reversal_in_a_confirmed_path_still_reaches_a_reviewer() {
+    let dir = Scratch::new("scope-reversal");
+    let mut s = dir.store();
+    let env = scoped_fix(&mut s, ("src/a.rs", "aaa"), &["src/a.rs"]);
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [
+            ("F1".to_string(), json!(["src/a.rs"])),
+            ("F3".to_string(), json!(["src/a.rs"])),
+        ]
+    );
+    let again = |s: &mut Store, actor: &str, class: Class, id: &str| {
+        run_env(
+            s,
+            &env,
+            actor,
+            class,
+            json!({"op": "verify", "entry": id, "at": "c3", "confirm_fix_paths": ["src/a.rs"]}),
+        )
+    };
+    assert_eq!(
+        code(again(&mut s, "wrk", Worker, "F1")),
+        "entry.not_allowed"
+    );
+    let err = again(&mut s, "rev", Reviewer, "F1").expect_err("the fix is gone");
+    assert_eq!(err.code(), Some("entry.fix_absent"));
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [
+            ("F1".to_string(), json!(["src/a.rs"])),
+            ("F3".to_string(), json!(["src/a.rs"])),
+        ]
+    );
+}
+
+/// GATEWALK-PER-FINDING-SCOPE R1 and Q5A's refusals: a declared path the
+/// fix commit didn't change, a watch scope leaving out a declared path,
+/// and confirmations on a findings verdict or for no finding are each
+/// refused, writing nothing.
+#[test]
+fn a_scope_outside_its_fix_or_short_of_its_declaration_is_refused() {
+    let dir = Scratch::new("scope-refused");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    for c in ["c2", "c3"] {
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob a22\tsrc/a.rs");
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("One")).expect("finding");
+    let err = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/c.rs"]}),
+    )
+    .expect_err("not in c2");
+    assert_eq!(err.code(), Some("entry.bad_op"));
+    assert_eq!(err.data()["path"], "src/c.rs");
+    for bad in ["/src/a.rs", "src/../a.rs", "", "src//a.rs"] {
+        let parsed = Op::from_object(
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": [bad]})
+                .as_object()
+                .expect("an object"),
+        );
+        assert!(
+            matches!(parsed, Err(EntryError::BadOp(ref f)) if f == "paths"),
+            "{bad:?}: {parsed:?}"
+        );
+    }
+    for bad in ["src/a.rs", "F1", "X1:src/a.rs", "F1:/a.rs"] {
+        let parsed = Op::from_object(
+            json!({"op": "review.complete", "round": "V1", "range": "c1..c3",
+                   "verdict": "clean", "confirm_fix_paths": [bad]})
+            .as_object()
+            .expect("an object"),
+        );
+        assert!(
+            matches!(parsed, Err(EntryError::BadOp(ref f)) if f == "confirm_fix_paths"),
+            "{bad:?}: {parsed:?}"
+        );
+    }
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix");
+    round(&mut s, "c1", "c3", "m1");
+    let err = run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2", "confirm_fix_paths": ["src/b.rs"]}),
+    )
+    .expect_err("short of the declaration");
+    assert_eq!(err.code(), Some("entry.bad_op"));
+    assert_eq!(err.data()["field"], "confirm_fix_paths");
+    assert_eq!(err.data()["path"], "src/a.rs");
+    for (verdict, scope) in [("findings", "F1:src/a.rs"), ("clean", "F9:src/a.rs")] {
+        assert_eq!(
+            code(run_env(
+                &mut s,
+                &env,
+                "rev",
+                Reviewer,
+                json!({"op": "review.complete", "round": "V1", "range": "c1..c3",
+                       "verdict": verdict, "confirm_fix_paths": [scope]}),
+            )),
+            "entry.bad_op",
+            "{verdict} {scope}"
+        );
+    }
+    // An added watch path the verified head doesn't hold (review 1's F5).
+    let err = run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2",
+               "confirm_fix_paths": ["src/a.rs", "src/typo.rs"]}),
+    )
+    .expect_err("no such path");
+    assert_eq!(err.data()["path"], "src/typo.rs");
+    assert_eq!(err.data()["commit"], json!(sha("c2")));
+    // A scoped finding whose verify is refused, or that isn't fixed,
+    // fails the whole completion: the round stays open (review 1's F6).
+    run_env(&mut s, &env, "rev", Reviewer, finding("Two")).expect("F2");
+    for (scope, want) in [
+        ("F1:src/typo.rs", "entry.bad_op"),
+        ("F2:src/a.rs", "entry.bad_transition"),
+    ] {
+        assert_eq!(
+            code(run_env(
+                &mut s,
+                &env,
+                "rev",
+                Reviewer,
+                json!({"op": "review.complete", "round": "V1", "range": "c1..c3",
+                       "verdict": "clean", "confirm_fix_paths": ["F1:src/a.rs", scope]}),
+            )),
+            want,
+            "{scope}"
+        );
+        let v1 = load(&s.conn, &node(NODE_A).uuid, "V1")
+            .expect("load")
+            .expect("V1");
+        assert_ne!(v1.state, "closed", "{scope}");
+    }
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.state, "fixed");
+    // A clean completion confirming F1's scope verifies it with it.
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..c3",
+               "verdict": "clean", "confirm_fix_paths": ["F1:src/a.rs"]}),
+    )
+    .expect("complete");
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.state, "verified");
+    assert_eq!(f1.data["verified"]["watch_paths"], json!([]));
+    assert_eq!(f1.data["verified"]["fix_paths"], json!(["src/a.rs"]));
+}
+
+/// GATEWALK-PER-FINDING-SCOPE R3 (Q5A's repoint guard): a re-point keeps
+/// a narrowed scope exact or is refused with `scope_differs`, never
+/// dropping it. a2 and a3 have c2's tree; a2 changes only src/b.rs, a3
+/// what c2 did.
+#[test]
+fn a_re_point_that_would_change_a_narrowed_scope_is_refused() {
+    let dir = Scratch::new("scope-repoint");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("a2", Some("e1"));
+    env.parents.insert("a3", Some("c1"));
+    env.parents.insert("a4", Some("e1"));
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("a2", vec!["src/b.rs"]);
+    env.paths.insert("a3", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("a4", vec!["src/a.rs", "src/b.rs"]);
+    // a4's first parent e1 held another src/a.rs than c2's (c1): the same
+    // tree and paths, but another change (review 1's F4).
+    env.trees
+        .insert(("c1", "src/a.rs"), "100644 blob aaa\tsrc/a.rs");
+    env.trees
+        .insert(("e1", "src/a.rs"), "100644 blob zzz\tsrc/a.rs");
+    for c in ["c2", "a2", "a3", "a4"] {
+        env.tree_ids.insert(c, "e2");
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob a22\tsrc/a.rs");
+        env.trees
+            .insert((c, "src/b.rs"), "100644 blob b22\tsrc/b.rs");
+    }
+    let repoint = |s: &mut Store, entry: &str, to: &str| {
+        run_env(
+            s,
+            &env,
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": entry, "sha": to, "repoint": "c2"}),
+        )
+    };
+    // F1 declared src/a.rs, which a2 doesn't change.
+    run_env(&mut s, &env, "rev", Reviewer, finding("One")).expect("F1");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix");
+    let before = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    let err = repoint(&mut s, "F1", "a2").expect_err("declared path dropped");
+    assert_eq!(err.code(), Some("entry.bad_transition"));
+    assert_eq!(err.data()["why"], REPOINT_SCOPE);
+    let after = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(after, before, "a refused re-point writes nothing");
+    let err = repoint(&mut s, "F1", "a4").expect_err("another change to src/a.rs");
+    assert_eq!(err.data()["why"], REPOINT_SCOPE);
+    // a3 changes it: the declaration moves to a3.
+    repoint(&mut s, "F1", "a3").expect("same scope");
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(
+        f1.data["fix_declared_paths"],
+        json!({sha("a3"): ["src/a.rs"]})
+    );
+    assert_eq!(
+        f1.snapshot()["fix_declared_paths"],
+        f1.data["fix_declared_paths"]
+    );
+    // The fix event keeps the declaration it made (review 1's F10).
+    let first: String = s
+        .conn
+        .query_row(
+            "SELECT l.record FROM entry_events ev JOIN log l ON l.seq = ev.log_seq
+              WHERE ev.node_uuid = ?1 AND ev.entry_id = 'F1' AND ev.op = 'fix'",
+            [node(NODE_A).uuid],
+            |r| r.get(0),
+        )
+        .expect("the fix record");
+    let first: Value = serde_json::from_str(&first).expect("json");
+    assert_eq!(
+        first.pointer("/body/snapshot/fix_declared_paths"),
+        Some(&json!({sha("c2"): ["src/a.rs"]}))
+    );
+    // F2 declared nothing, but its verify confirmed a watch scope: a2,
+    // changing other paths than c2, is refused while it's verified.
+    run_env(&mut s, &env, "rev", Reviewer, finding("Two")).expect("F2");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F2", "sha": "c2"}),
+    )
+    .expect("fix");
+    round(&mut s, "c1", "c3", "m1");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F2", "at": "c2",
+               "confirm_fix_paths": ["src/a.rs", "src/b.rs"]}),
+    )
+    .expect("verify");
+    let err = repoint(&mut s, "F2", "a2").expect_err("watched scope");
+    assert_eq!(err.data()["why"], REPOINT_SCOPE);
+    let err = repoint(&mut s, "F2", "a4").expect_err("watched, another change");
+    assert_eq!(err.data()["why"], REPOINT_SCOPE);
+    repoint(&mut s, "F2", "a3").expect("the same paths");
+    // F3, verified with no scope, re-points to a2 freely, and its
+    // evidence is read again from a2 (review 1's F4).
+    run_env(&mut s, &env, "rev", Reviewer, finding("Three")).expect("F3");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F3", "sha": "c2"}),
+    )
+    .expect("fix");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F3", "at": "c2"}),
+    )
+    .expect("verify");
+    repoint(&mut s, "F3", "a2").expect("unscoped");
+    let f3 = load(&s.conn, &node(NODE_A).uuid, "F3")
+        .expect("load")
+        .expect("F3");
+    assert_eq!(f3.data["verified"]["fix_paths"], json!(["src/b.rs"]));
+    assert!(f3.snapshot().get("fix_declared_paths").is_none());
+}
+
+/// Review 1's F3: a verification that recorded no `fix_paths` (one made
+/// before GATELAND R6) is read from its fix commits on an ordinary walk
+/// too, never as watching nothing: c3's edit to the fix's src/a.rs
+/// re-flags it.
+#[test]
+fn a_verification_without_recorded_paths_reads_them_on_every_walk() {
+    let dir = Scratch::new("scope-legacy");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("m1", Some("c1"));
+    env.sides.insert("m1", "c3");
+    env.paths.insert("c2", vec!["src/a.rs"]);
+    env.paths.insert("c3", vec!["src/a.rs"]);
+    for (at, blob) in [("c1", "aaa"), ("c2", "a22"), ("c3", "a33")] {
+        env.trees.insert(
+            (at, "src/a.rs"),
+            Box::leak(format!("100644 blob {blob}\tsrc/a.rs").into_boxed_str()),
+        );
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("Legacy")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2"}),
+    )
+    .expect("fix");
+    round(&mut s, "c1", "c3", "m1");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2"}),
+    )
+    .expect("verify");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..c3", "verdict": "clean"}),
+    )
+    .expect("complete");
+    let mut f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    if let Some(Value::Object(v)) = f1.data.get_mut("verified") {
+        v.remove("fix_paths");
+    }
+    super::rows::update(&s.conn, &f1).expect("an older verification");
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [("F1".to_string(), json!(["src/a.rs"]))]
+    );
+}
+
+/// Review 1's F4: the gate's re-point hint, which never reads git, names
+/// no re-point of a scoped fix commit: [`amended_fix`]'s shape, with F1's
+/// fix at c2 declaring src/a.rs. The op judges such a re-point itself.
+#[test]
+fn the_re_point_hint_leaves_a_scoped_fix_to_the_op() {
+    let dir = Scratch::new("scope-hint");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("a2", Some("c1"));
+    env.parents.insert("m1", Some("c1"));
+    env.sides.insert("m1", "a2");
+    for c in ["c2", "a2", "m1"] {
+        env.paths.insert(c, vec!["src/a.rs"]);
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob bbb\tsrc/a.rs");
+        env.tree_ids.insert(c, "e2");
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("Leaks")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix");
+    round(&mut s, "c1", "a2", "m1");
+    assert_eq!(trailer_fix(&mut s, &env, "F1", "a2").len(), 1);
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..a2", "verdict": "clean"}),
+    )
+    .expect("complete");
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate");
+    assert_eq!(reasons_of(&g), ["needs_reverify"], "{:?}", g.failures);
+    assert!(
+        g.failures[0].data.get("repoint").is_none(),
+        "{:?}",
+        g.failures
+    );
+    assert!(
+        !g.failures[0].hint.contains("--repoint"),
+        "{}",
+        g.failures[0].hint
+    );
+}
+
+/// Review 1's F7: a watch scope goes only with the completion that
+/// closes the round, and never from one who fixed the finding. In a
+/// round naming human:peer, who fixed F1, and rev, human:peer's scope is
+/// refused while rev hasn't completed, and again once rev has.
+#[test]
+fn a_fixer_s_or_an_early_completion_s_scope_is_refused() {
+    let dir = Scratch::new("scope-fixer");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs"]);
+    for c in ["c2", "c3"] {
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob a22\tsrc/a.rs");
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("One")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "human:peer",
+        Person,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix");
+    let tx = s.conn.transaction().expect("tx");
+    open_review_from_mail_in(
+        &tx,
+        &node(NODE_A),
+        "review",
+        (&sha("c1"), &sha("c3")),
+        &["human:peer".into(), "rev".into()],
+        "orchestrator",
+        "m1",
+        1,
+        Some("first"),
+        &Default::default(),
+        RoundKind::Code,
+        None,
+        &Fake::new(),
+    )
+    .expect("round");
+    tx.commit().expect("commit");
+    let complete = |s: &mut Store, actor: &str, class: Class, scope: &[&str]| {
+        run_env(
+            s,
+            &env,
+            actor,
+            class,
+            json!({"op": "review.complete", "round": "V1", "range": "c1..c3",
+                   "verdict": "clean", "confirm_fix_paths": scope}),
+        )
+    };
+    assert_eq!(
+        code(complete(&mut s, "human:peer", Person, &["F1:src/a.rs"])),
+        "entry.bad_op"
+    );
+    complete(&mut s, "rev", Reviewer, &[]).expect("rev completes");
+    assert_eq!(
+        code(complete(&mut s, "human:peer", Person, &["F1:src/a.rs"])),
+        "entry.not_allowed"
+    );
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(f1.state, "fixed");
+}
+
+/// Review 1's F8: a supersede replaces every declaration with only those
+/// it gives for its own commit, even re-declaring the same commit.
+#[test]
+fn a_supersede_replaces_the_fix_s_declarations() {
+    let dir = Scratch::new("scope-supersede");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    for path in ["src/a.rs", "src/b.rs"] {
+        env.trees.insert(
+            ("c2", path),
+            Box::leak(format!("100644 blob x22\t{path}").into_boxed_str()),
+        );
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("One")).expect("finding");
+    let fix = |s: &mut Store, paths: &[&str], supersede: bool| {
+        run_env(
+            s,
+            &env,
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": paths,
+                   "supersede": supersede}),
+        )
+        .expect("fix")
+    };
+    let declared = |s: &Store| {
+        load(&s.conn, &node(NODE_A).uuid, "F1")
+            .expect("load")
+            .expect("F1")
+            .data
+            .get("fix_declared_paths")
+            .cloned()
+    };
+    let reopen = |s: &mut Store| {
+        run_env(
+            s,
+            &env,
+            "rev",
+            Reviewer,
+            json!({"op": "reopen", "entry": "F1", "at": "c2"}),
+        )
+        .expect("reopen")
+    };
+    fix(&mut s, &["src/a.rs"], false);
+    round(&mut s, "c1", "c3", "m1");
+    reopen(&mut s);
+    fix(&mut s, &["src/b.rs"], true);
+    assert_eq!(declared(&s), Some(json!({sha("c2"): ["src/b.rs"]})));
+    reopen(&mut s);
+    fix(&mut s, &[], true);
+    assert_eq!(declared(&s), None);
+}
+
+/// Review 1's and review 2's F9: a scope path is Git's literal name,
+/// commas, globs and tabs included, never split or matched; a NUL is
+/// refused; `ScopeRefused` escapes control characters for display; and
+/// literal names round-trip through the SQLite store (`fix`, `entry`,
+/// `verify`, `entry_gate`).
+#[test]
+fn a_scope_path_is_taken_literally() {
+    let paths = ["a,b.rs", "src/*.rs", "t\tab.rs"];
+    let o = op(json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": paths}));
+    let Action::Fix { paths: got, .. } = o.action else {
+        panic!("a fix")
+    };
+    let mut want: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+    want.sort();
+    assert_eq!(got, want);
+    let o = op(
+        json!({"op": "review.complete", "round": "V1", "range": "a1..b2",
+                      "verdict": "clean", "confirm_fix_paths": ["F1:t\tab.rs", "F1:a,b.rs"]}),
+    );
+    let Action::ReviewComplete {
+        confirm_fix_paths, ..
+    } = o.action
+    else {
+        panic!("a completion")
+    };
+    assert_eq!(
+        confirm_fix_paths["F1"],
+        BTreeSet::from(["t\tab.rs".to_string(), "a,b.rs".to_string()])
+    );
+    let parsed = Op::from_object(
+        json!({"op": "verify", "entry": "F1", "at": "c2", "confirm_fix_paths": ["a\0b"]})
+            .as_object()
+            .expect("an object"),
+    );
+    assert!(matches!(parsed, Err(EntryError::BadOp(ref f)) if f == "confirm_fix_paths"));
+
+    // Control characters in `ScopeRefused` paths are escaped for display.
+    let ctrl = "t\tab\n\x1b.rs";
+    for err in [
+        EntryError::ScopeRefused {
+            entry: "n#F1".into(),
+            field: "paths",
+            path: ctrl.into(),
+            commit: Some(sha("c2")),
+        },
+        EntryError::ScopeRefused {
+            entry: "n#F1".into(),
+            field: "confirm_fix_paths",
+            path: ctrl.into(),
+            commit: Some(sha("c2")),
+        },
+        EntryError::ScopeRefused {
+            entry: "n#F1".into(),
+            field: "confirm_fix_paths",
+            path: ctrl.into(),
+            commit: None,
+        },
+    ] {
+        let rendered = err.to_string();
+        assert!(
+            !rendered.chars().any(char::is_control),
+            "unescaped control char in {rendered:?}"
+        );
+        assert!(rendered.contains("\\t"), "{rendered}");
+        assert!(rendered.contains("\\n"), "{rendered}");
+        assert!(rendered.contains("\\u{1b}"), "{rendered}");
+    }
+
+    // Real SQLite coordinator round-trip: fix, show (`entry`), verify, gate.
+    let dir = Scratch::new("scope-literal-store");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("m1", Some("c1"));
+    env.sides.insert("m1", "c3");
+    env.paths
+        .insert("c2", vec!["a,b.rs", "src/*.rs", "t\tab.rs", "other.rs"]);
+    env.paths.insert("c3", vec!["t\tab.rs"]);
+    for (at, path, blob) in [
+        ("c1", "a,b.rs", "a11"),
+        ("c1", "src/*.rs", "g11"),
+        ("c1", "t\tab.rs", "t11"),
+        ("c1", "watch\t*.rs", "w11"),
+        ("c2", "a,b.rs", "a22"),
+        ("c2", "src/*.rs", "g22"),
+        ("c2", "t\tab.rs", "t22"),
+        ("c2", "watch\t*.rs", "w11"),
+        ("c3", "a,b.rs", "a22"),
+        ("c3", "src/*.rs", "g22"),
+        ("c3", "t\tab.rs", "t33"),
+        ("c3", "watch\t*.rs", "w11"),
+    ] {
+        env.trees.insert(
+            (at, path),
+            Box::leak(format!("100644 blob {blob}\t{path}").into_boxed_str()),
+        );
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("Literal")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": paths}),
+    )
+    .expect("fix");
+    let shown = s
+        .entry(&node(NODE_A).uuid, "F1")
+        .expect("read")
+        .expect("F1");
+    assert_eq!(shown.data["fix_declared_paths"], json!({sha("c2"): want}));
+    round(&mut s, "c1", "c3", "m1");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2",
+               "confirm_fix_paths": ["a,b.rs", "src/*.rs", "t\tab.rs", "watch\t*.rs"]}),
+    )
+    .expect("verify");
+    let shown = s
+        .entry(&node(NODE_A).uuid, "F1")
+        .expect("read")
+        .expect("F1");
+    assert_eq!(shown.data["verified"]["fix_paths"], json!(want));
+    assert_eq!(
+        shown.data["verified"]["watch_paths"],
+        json!(["watch\t*.rs"])
+    );
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..c3", "verdict": "clean"}),
+    )
+    .expect("complete");
+    assert_eq!(
+        reverify_at_m1(&s, &env),
+        [("F1".to_string(), json!(["t\tab.rs"]))]
+    );
+    env.paths.insert("c3", vec!["other.rs"]);
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate");
+    assert!(g.ok(), "{:?}", g.failures);
+}
+
+/// Review 2's F3: on an ordinary walk, a legacy verification missing
+/// `fix_paths` whose fix commit is unreadable fails closed per-finding
+/// as `needs_reverify` (`unread`), without aborting the node gate: a
+/// major finding fails, a minor finding warns, a finding verified at
+/// the final head passes without reading the commit, and a residual at
+/// the final head settles it. Without a closed round, it reports
+/// `not_covered` without aborting.
+#[test]
+fn an_unreadable_legacy_fix_commit_flags_only_its_finding_as_unread() {
+    let dir = Scratch::new("scope-legacy-unread");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("m1", Some("c1"));
+    env.sides.insert("m1", "c3");
+    env.paths.insert("c2", vec!["src/a.rs"]);
+    env.paths.insert("c3", vec!["src/b.rs"]);
+    for (at, path, blob) in [
+        ("c1", "src/a.rs", "aaa"),
+        ("c2", "src/a.rs", "a22"),
+        ("c3", "src/a.rs", "a22"),
+        ("c1", "src/b.rs", "bbb"),
+        ("c2", "src/b.rs", "bbb"),
+        ("c3", "src/b.rs", "b33"),
+    ] {
+        env.trees.insert(
+            (at, path),
+            Box::leak(format!("100644 blob {blob}\t{path}").into_boxed_str()),
+        );
+    }
+    for (title, severity) in [("Major", "major"), ("Minor", "minor"), ("AtFinal", "major")] {
+        run_env(
+            &mut s,
+            &env,
+            "rev",
+            Reviewer,
+            json!({"op": "add", "kind": "finding", "title": title, "severity": severity}),
+        )
+        .expect("finding");
+    }
+    for id in ["F1", "F2", "F3"] {
+        run_env(
+            &mut s,
+            &env,
+            "wrk",
+            Worker,
+            json!({"op": "fix", "entry": id, "sha": "c2"}),
+        )
+        .expect("fix");
+    }
+    round(&mut s, "c1", "c3", "m1");
+    for (id, at) in [("F1", "c2"), ("F2", "c2"), ("F3", "c3")] {
+        run_env(
+            &mut s,
+            &env,
+            "rev",
+            Reviewer,
+            json!({"op": "verify", "entry": id, "at": at}),
+        )
+        .expect("verify");
+        let mut entry = load(&s.conn, &node(NODE_A).uuid, id)
+            .expect("load")
+            .expect("finding");
+        if let Some(Value::Object(v)) = entry.data.get_mut("verified") {
+            v.remove("fix_paths");
+        }
+        super::rows::update(&s.conn, &entry).expect("legacy row");
+    }
+    // Before any closed round: unreadable legacy commit doesn't abort;
+    // findings report `not_covered`.
+    env.unread_commits.insert("c2");
+    let before = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate without closed round");
+    assert!(
+        before.failures.iter().all(|f| f.reason == "not_covered"),
+        "{:?}",
+        before.failures
+    );
+
+    // Close the ordinary walk c1..c3 and run the gate with unreadable c2.
+    env.unread_commits.clear();
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "review.complete", "round": "V1", "range": "c1..c3", "verdict": "clean"}),
+    )
+    .expect("complete");
+    env.unread_commits.insert("c2");
+    let g = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate must not abort on unreadable legacy commit");
+    assert_eq!(g.failures.len(), 1, "{:?}", g.failures);
+    assert_eq!(g.failures[0].reason, "needs_reverify");
+    assert_eq!(g.failures[0].items, ["F1"]);
+    assert!(
+        g.failures[0].hint.contains("history could not be read"),
+        "{}",
+        g.failures[0].hint
+    );
+    assert_eq!(g.warnings.len(), 1, "{:?}", g.warnings);
+    assert_eq!(g.warnings[0].reason, "needs_reverify");
+    assert_eq!(g.warnings[0].items, ["F2"]);
+    assert!(
+        g.warnings[0].hint.contains("history could not be read"),
+        "{}",
+        g.warnings[0].hint
+    );
+
+    // A coordinator's residual bound at the final head settles F1.
+    run_env(
+        &mut s,
+        &env,
+        "orchestrator",
+        Coordinator,
+        json!({"op": "residual", "entry": "F1", "at": "m1", "text": "accepted at final head"}),
+    )
+    .expect("residual");
+    let after = s
+        .entry_gate(&node(NODE_A).uuid, &[], &sha("m1"), &env)
+        .expect("gate after residual");
+    assert!(after.ok(), "{:?}", after.failures);
+    assert_eq!(after.warnings.len(), 1);
+    assert_eq!(after.warnings[0].items, ["F2"]);
+}
+
+/// Review 2's F11: multi-commit `fix_absent` judges each fix commit
+/// strictly against its own declared paths (or all its changed paths
+/// when it declared none), never against the combined union of all fix
+/// commits. When c2 edits a.rs + b.rs declaring only a.rs, and c4 edits
+/// b.rs declaring b.rs, reverting a.rs at c5 triggers `entry.fix_absent`
+/// for c2 even though b.rs still differs from c2's first parent.
+#[test]
+fn multi_commit_fix_absent_judges_each_commit_against_its_own_scope() {
+    let dir = Scratch::new("scope-multi-fix-absent");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.parents.insert("c4", Some("c2"));
+    env.parents.insert("c5", Some("c4"));
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("c4", vec!["src/b.rs"]);
+    env.paths.insert("c5", vec!["src/a.rs"]);
+    for (at, path, blob) in [
+        ("c1", "src/a.rs", "aaa"),
+        ("c1", "src/b.rs", "bbb"),
+        ("c2", "src/a.rs", "a22"),
+        ("c2", "src/b.rs", "b22"),
+        ("c4", "src/a.rs", "a22"),
+        ("c4", "src/b.rs", "b44"),
+        ("c5", "src/a.rs", "aaa"),
+        ("c5", "src/b.rs", "b44"),
+    ] {
+        env.trees.insert(
+            (at, path),
+            Box::leak(format!("100644 blob {blob}\t{path}").into_boxed_str()),
+        );
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("Multi")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix c2");
+    round(&mut s, "c1", "c5", "m1");
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "reopen", "entry": "F1", "at": "c2"}),
+    )
+    .expect("reopen");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c4", "paths": ["src/b.rs"]}),
+    )
+    .expect("fix c4");
+    // At c5, a.rs is reverted to c1 while b.rs stays at b44: c2 is undone.
+    let err = run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c5",
+               "confirm_fix_paths": ["src/a.rs", "src/b.rs"]}),
+    )
+    .expect_err("c2's declared fix a.rs was reverted");
+    assert_eq!(err.code(), Some("entry.fix_absent"));
+    assert_eq!(err.data()["commit"], json!(sha("c2")));
+    // At c4, both c2's a.rs and c4's b.rs stand: verify succeeds.
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c4",
+               "confirm_fix_paths": ["src/a.rs", "src/b.rs"]}),
+    )
+    .expect("verify at c4");
+}
+
+/// Review 2's F12: `watch_paths` validation rejects directory (`040000
+/// tree`) entries, which `diff-tree -r` never emits, while accepting
+/// blobs (`100644`, `100755`), symlinks (`120000`), and submodules
+/// (`160000 commit`).
+#[test]
+fn a_directory_watch_path_is_refused_while_leaf_entries_are_accepted() {
+    let dir = Scratch::new("scope-dir-watch");
+    let mut s = dir.store();
+    let mut env = Fake::new();
+    env.paths.insert("c2", vec!["src/a.rs"]);
+    env.trees
+        .insert(("c1", "src/a.rs"), "100644 blob aaa\tsrc/a.rs");
+    env.trees
+        .insert(("c2", "src/a.rs"), "100644 blob a22\tsrc/a.rs");
+    env.trees.insert(("c2", "src"), "040000 tree ddd\tsrc");
+    env.trees
+        .insert(("c2", "src/b.rs"), "100644 blob b22\tsrc/b.rs");
+    env.trees
+        .insert(("c2", "bin/run"), "100755 blob e22\tbin/run");
+    env.trees
+        .insert(("c2", "src/link"), "120000 blob l22\tsrc/link");
+    env.trees
+        .insert(("c2", "vendor/sub"), "160000 commit s22\tvendor/sub");
+    run_env(&mut s, &env, "rev", Reviewer, finding("Tree")).expect("finding");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix");
+    round(&mut s, "c1", "c3", "m1");
+    let err = run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2",
+               "confirm_fix_paths": ["src/a.rs", "src"]}),
+    )
+    .expect_err("directory watch path refused");
+    assert_eq!(err.code(), Some("entry.bad_op"));
+    assert_eq!(err.data()["field"], "confirm_fix_paths");
+    assert_eq!(err.data()["path"], "src");
+    assert_eq!(err.data()["commit"], json!(sha("c2")));
+    run_env(
+        &mut s,
+        &env,
+        "rev",
+        Reviewer,
+        json!({"op": "verify", "entry": "F1", "at": "c2",
+               "confirm_fix_paths": ["src/a.rs", "src/b.rs", "bin/run", "src/link", "vendor/sub"]}),
+    )
+    .expect("blobs, symlinks and submodules accepted");
+    let f1 = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(
+        f1.data["verified"]["watch_paths"],
+        json!(["bin/run", "src/b.rs", "src/link", "vendor/sub"])
+    );
+}
+
+/// Review 1's F2 (R3 across builds): narrowed fix scope writes require
+/// Schema "9", so pre-scope Schema "8" binaries cannot open a protected
+/// store or run legacy `repoint` against narrowed findings.
+#[test]
+fn narrowed_fix_scope_writes_require_schema_9_and_older_builds_refuse_protected_store() {
+    use crate::store::{SCHEMA_VERSION, StoreError, Upgrade};
+    use rusqlite::OptionalExtension;
+
+    assert_eq!(SCHEMA_VERSION, "9");
+    let dir = Scratch::new("scope-schema-9");
+    let db = dir.0.join("mdkg").join("coord.sqlite");
+    let mut s = Store::open_with(&db, 1_000, Upgrade::Allow).expect("open schema 9");
+    let mut env = Fake::new();
+    env.parents.insert("a2", Some("e1"));
+    env.paths.insert("c2", vec!["src/a.rs", "src/b.rs"]);
+    env.paths.insert("a2", vec!["src/b.rs"]);
+    for c in ["c2", "a2"] {
+        env.tree_ids.insert(c, "e2");
+        env.trees
+            .insert((c, "src/a.rs"), "100644 blob a22\tsrc/a.rs");
+        env.trees
+            .insert((c, "src/b.rs"), "100644 blob b22\tsrc/b.rs");
+    }
+    run_env(&mut s, &env, "rev", Reviewer, finding("Scoped")).expect("F1");
+
+    // A store at Schema "8" refuses narrowed fix writes both at the
+    // transaction schema check and inside `mark_narrowed`, writing nothing.
+    s.conn
+        .execute("UPDATE meta SET value = '8' WHERE key = 'schema'", [])
+        .expect("stamp 8");
+    let err = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect_err("schema 8 refuses entry write");
+    assert!(
+        matches!(err, EntryError::Store(StoreError::BadMeta(ref m)) if m.contains("\"8\"")),
+        "expected BadMeta(schema \"8\"), got {err:?}"
+    );
+    {
+        let a = node(NODE_A);
+        let o = op(json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}));
+        let tx = s.conn.transaction().expect("raw tx");
+        let err = super::apply::apply_in(
+            &tx,
+            &Change {
+                op: &o,
+                actor: "wrk",
+                class: Worker,
+                node: Some(&a),
+                message: None,
+                turn: Some("turn-1"),
+                now_ms: 5,
+            },
+            &env,
+        )
+        .expect_err("mark_narrowed refuses schema 8");
+        assert!(
+            matches!(err, EntryError::Store(StoreError::BadMeta(ref m)) if m.contains("\"8\"")),
+            "expected BadMeta(schema \"8\"), got {err:?}"
+        );
+    }
+    let marker: Option<String> = s
+        .conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [super::fixes::NARROWED_SCOPE_META],
+            |r| r.get(0),
+        )
+        .optional()
+        .expect("meta");
+    assert_eq!(marker, None, "refused write must not set marker");
+    drop(s);
+
+    // Reopening a Schema "8" store with Upgrade::Allow upgrades it to "9"
+    // with a backup copy and permits narrowed scope writes.
+    let mut s = Store::open_with(&db, 1_000, Upgrade::Allow).expect("upgrade 8->9");
+    let schema: String = s
+        .conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
+            r.get(0)
+        })
+        .expect("schema");
+    assert_eq!(schema, "9");
+    run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "c2", "paths": ["src/a.rs"]}),
+    )
+    .expect("fix on schema 9");
+    let marker: String = s
+        .conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [super::fixes::NARROWED_SCOPE_META],
+            |r| r.get(0),
+        )
+        .expect("narrowed marker on schema 9");
+    assert_eq!(marker, "1");
+    let before = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+
+    // Cross-version refusal: a store one schema ahead of an opener's build
+    // (standing in for a pre-scope Schema "8" binary opening this Schema "9"
+    // store) is refused on open AND on in-transaction `repoint`, leaving the
+    // narrowed finding untouched.
+    s.conn
+        .execute("UPDATE meta SET value = '10' WHERE key = 'schema'", [])
+        .expect("stamp newer");
+    match Store::open_with(&db, 1_000, Upgrade::Allow) {
+        Err(StoreError::Schema(v)) => assert_eq!(v, "10"),
+        Err(other) => panic!("expected Schema(10), got {other:?}"),
+        Ok(_) => panic!("older build opened a newer protected store"),
+    }
+    let err = run_env(
+        &mut s,
+        &env,
+        "wrk",
+        Worker,
+        json!({"op": "fix", "entry": "F1", "sha": "a2", "repoint": "c2"}),
+    )
+    .expect_err("older handle must not repoint a newer protected store");
+    assert!(
+        matches!(err, EntryError::Store(StoreError::Schema(ref v)) if v == "10"),
+        "expected Schema(10), got {err:?}"
+    );
+    let after = load(&s.conn, &node(NODE_A).uuid, "F1")
+        .expect("load")
+        .expect("F1");
+    assert_eq!(after, before, "refused cross-version repoint wrote nothing");
 }

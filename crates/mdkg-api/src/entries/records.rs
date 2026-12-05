@@ -347,10 +347,17 @@ pub struct Verified {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
     pub fix_commits: Option<Vec<String>>,
-    /// A finding's: the paths they changed.
+    /// A finding's: the paths they changed, or those its fix declared
+    /// for each, when the verifier confirmed a scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
     pub fix_paths: Option<Vec<String>>,
+    /// A finding's, when its verifier confirmed a scope
+    /// (`confirm_fix_paths`): the paths it adds past `fix_paths`, whose
+    /// later edit re-flags the finding as theirs does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub watch_paths: Option<Vec<String>>,
 }
 
 /// A finding's or a requirement's attestation ([`EntryRecord::attested`]).

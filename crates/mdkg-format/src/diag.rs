@@ -67,6 +67,7 @@ codes! {
     ContextNoLifetime => "context.no_lifetime", "A session-context pin needs exactly one lifetime, --until <date> or --permanent; nothing was written.";
     ContextPastUntil => "context.past_until", "A session-context pin's --until date has already passed; nothing was written.";
     ContextOverLimit => "context.over_limit", "The pin would take the session context over its size limit; nothing was written.";
+    ContextNearLimit => "context.near_limit", "AGENTS.md is approaching its session-context size limit.";
     ContextForeignPin => "context.foreign_pin", "A pin names a node of this graph only, by its id; nothing was written.";
     ContextStalePin => "context.stale_pin", "A pinned node is missing, not accepted, or superseded.";
     ContextNotPinned => "context.not_pinned", "No pin names that node, so an unpin changes nothing.";
@@ -458,6 +459,7 @@ codes! {
     GraphWriteNoop => "graph.write_noop", "A graph write's content is what the graph already holds; nothing was written.";
     GraphUnmerged => "graph.unmerged", "Checkout mode: the graph checkout's branch has commits the main ref lacks, so a node commit on the main ref would diverge them.";
     GraphNeedsRepair => "graph.needs_repair", "Checkout mode: the graph checkout needs repair, so graph writes are refused; a status read says what it could not trust (a warning).";
+    GraphMigratingRef => "graph.migrating_ref", "A graph ref migration is in progress; run graph migrate-ref to finish it.";
     // Foreign graph refs checked against a caller's map (0.7.5).
     RefsForeignMissing => "refs.foreign_missing", "A graph ref into another graph names a node that graph doesn't have.";
     RefsForeignStaleType => "refs.foreign_stale_type", "A graph ref into another graph names a node by a type it no longer has.";

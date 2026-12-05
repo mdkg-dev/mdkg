@@ -6,7 +6,7 @@ use super::{Anchor, EntryError, EntryRef, Kind, New, Override, ReqState, TEXT_MA
 use crate::ledger::check_entry_id;
 use mdkg_format::actor::is_person;
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One ledger op, in the form a ledger block, `mdkg entry update` and the
 /// MCP `entry_update` tool share (A32).
@@ -39,10 +39,19 @@ pub enum Action {
         /// tree, as an identity-only amend leaves it (op `repoint`,
         /// ENTRYREPOINT).
         repoint: Option<String>,
+        /// The paths of `sha` that fix this finding, each one `sha`
+        /// changed (GATEWALK-PER-FINDING-SCOPE R1): its narrowed scope,
+        /// which counts only once a reviewer confirms it. Empty: all of
+        /// them.
+        paths: Vec<String>,
     },
     Verify {
         entry: EntryRef,
         at: String,
+        /// The verifier's watch scope, which holds every path the fix
+        /// declared and may add more (Q5A): the paths whose later edit
+        /// re-flags it. Empty: every path its fix commits changed.
+        confirm_fix_paths: BTreeSet<String>,
     },
     /// An attestation, by one who may fix, that every fix commit of a
     /// finding, or `commits` of a requirement a review left `unmet`, is in
@@ -183,7 +192,35 @@ pub enum Action {
         base: String,
         sha: String,
         verdict: Verdict,
+        /// A clean verdict's watch scopes for the findings it verifies,
+        /// by finding id (`F3:<path>` each), as `verify`'s.
+        confirm_fix_paths: BTreeMap<String, BTreeSet<String>>,
     },
+}
+
+/// A scope path (Q5A): one repository-relative path as Git names it,
+/// literally (commas, globs and tabs included), never absolute, empty,
+/// `.`/`..`-stepping or holding a NUL.
+pub(super) fn check_scope_path(path: &str, field: &str) -> Result<(), EntryError> {
+    let bad = path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\0')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..");
+    if bad {
+        return Err(Fields::bad(field));
+    }
+    Ok(())
+}
+
+fn scope_set(paths: Vec<String>, field: &str) -> Result<BTreeSet<String>, EntryError> {
+    let mut out = BTreeSet::new();
+    for p in paths {
+        check_scope_path(&p, field)?;
+        out.insert(p);
+    }
+    Ok(out)
 }
 
 impl Action {
@@ -443,10 +480,12 @@ impl Op {
                 commits: f.strs("commits")?,
                 supersede: f.bool("supersede")?,
                 repoint: f.str("repoint")?,
+                paths: scope_set(f.strs("paths")?, "paths")?.into_iter().collect(),
             },
             "verify" => Action::Verify {
                 entry: f.entry("entry")?,
                 at: f.need("at")?,
+                confirm_fix_paths: scope_set(f.strs("confirm_fix_paths")?, "confirm_fix_paths")?,
             },
             // A title and no entry: the finding it records (ATTESTUNREC).
             "attest" if obj.get("entry").is_none() && obj.get("title").is_some() => {
@@ -615,11 +654,25 @@ impl Op {
                     "findings" => Verdict::Findings,
                     _ => return Err(Fields::bad("verdict")),
                 };
+                let mut confirm_fix_paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                for given in f.strs("confirm_fix_paths")? {
+                    let bad = || Fields::bad("confirm_fix_paths");
+                    let (id, path) = given.split_once(':').ok_or_else(bad)?;
+                    if !id.starts_with('F') || check_entry_id(id).is_err() {
+                        return Err(bad());
+                    }
+                    check_scope_path(path, "confirm_fix_paths")?;
+                    confirm_fix_paths
+                        .entry(id.to_string())
+                        .or_default()
+                        .insert(path.to_string());
+                }
                 Action::ReviewComplete {
                     round,
                     base: base.to_string(),
                     sha: sha.to_string(),
                     verdict,
+                    confirm_fix_paths,
                 }
             }
             _ => return Err(Fields::bad("op")),
@@ -746,8 +799,11 @@ fn op_shape(op: &str) -> Option<(&'static [&'static str], usize)> {
             ],
             0,
         ),
-        "fix" => (&["entry", "sha", "commits", "supersede", "repoint"], 2),
-        "verify" => (&["entry", "at"], 2),
+        "fix" => (
+            &["entry", "sha", "commits", "supersede", "repoint", "paths"],
+            2,
+        ),
+        "verify" => (&["entry", "at", "confirm_fix_paths"], 2),
         // An entry's attestation, or (`title` and no `entry`) the finding
         // it records with its fix commits (ATTESTUNREC).
         "attest" => (
@@ -785,7 +841,7 @@ fn op_shape(op: &str) -> Option<(&'static [&'static str], usize)> {
             ],
             5,
         ),
-        "review.complete" => (&["round", "range", "verdict"], 3),
+        "review.complete" => (&["round", "range", "verdict", "confirm_fix_paths"], 3),
         _ => return None,
     })
 }

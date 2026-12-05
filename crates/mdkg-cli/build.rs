@@ -6,8 +6,9 @@
 //! Git is read as the CLI reads it (`hardened` in mdkg-coord-sqlite's
 //! git.rs): read-only, found on the absolute entries of `$PATH`, with every
 //! inherited `GIT_*` variable cleared, global and system config skipped,
-//! and no hook, fsmonitor, replace object, graft, commit-graph or
-//! attribute filter able to run or steer it. Without git
+//! `safe.directory` scoped to this canonical workspace root, and no hook,
+//! fsmonitor, replace object, graft, commit-graph or attribute filter able
+//! to run or steer it. Without git
 //! (a source tree that isn't this workspace's checkout), each value is
 //! "unknown"; so is git older than 2.31 (`--path-format`), and "dirty"
 //! with git older than 2.41 (`--attr-source`). A crate `cargo package`
@@ -25,6 +26,8 @@
 //! Build an install in a target folder of its own.
 
 use std::ffi::OsString;
+use std::io::Write;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -38,20 +41,30 @@ const SOURCES: [&str; 4] = ["crates", "Cargo.toml", "Cargo.lock", "rust-toolchai
 pub(crate) fn main() {
     let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src");
-    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
-    let (commit, dirty) = match where_git_is(&dir) {
+    let mut stdout = std::io::stdout().lock();
+    emit(&dir, &version, |_| {}, &mut stdout);
+}
+
+pub(crate) fn emit(
+    dir: &Path,
+    version: &str,
+    configure: impl FnMut(&mut Command),
+    out: &mut impl Write,
+) {
+    let _ = writeln!(out, "cargo:rerun-if-changed=build.rs");
+    let _ = writeln!(out, "cargo:rerun-if-changed=src");
+    let _ = writeln!(out, "cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let (commit, dirty) = match where_git_is_with(dir, configure) {
         Some(repo) => {
             // Rebuilt when HEAD, its branch, the index or the sources move.
             for path in repo.watch() {
-                println!("cargo:rerun-if-changed={}", path.display());
+                let _ = writeln!(out, "cargo:rerun-if-changed={}", path.display());
             }
             (repo.commit, repo.dirty)
         }
         // A crate from crates.io has no git, but cargo recorded the commit
         // it was packaged from.
-        None => vcs_info(&dir),
+        None => vcs_info(dir, out),
     };
     let commit = commit.unwrap_or_else(|| "unknown".into());
     let dirty = match dirty {
@@ -81,19 +94,22 @@ pub(crate) fn main() {
     };
     // The checkout this ran for, as rustc sees it: a compile in another
     // checkout that reuses this output reports "unknown".
-    println!(
+    let _ = writeln!(
+        out,
         "cargo:rustc-env=MDKG_BUILD_ROOT={}",
-        std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default()
+        dir.to_str().unwrap_or_default()
     );
-    println!("cargo:rustc-env=MDKG_BUILD_COMMIT={commit}");
-    println!("cargo:rustc-env=MDKG_BUILD_DIRTY={dirty}");
-    println!("cargo:rustc-env=MDKG_BUILD_DATE={built}");
+    let _ = writeln!(out, "cargo:rustc-env=MDKG_BUILD_COMMIT={commit}");
+    let _ = writeln!(out, "cargo:rustc-env=MDKG_BUILD_DIRTY={dirty}");
+    let _ = writeln!(out, "cargo:rustc-env=MDKG_BUILD_DATE={built}");
     for (suffix, fido2) in [("", ""), ("_NO_FIDO2", NO_FIDO2)] {
-        println!(
+        let _ = writeln!(
+            out,
             "cargo:rustc-env=MDKG_BUILD_VERSION{suffix}={}",
             line(&commit, dirty, fido2)
         );
-        println!(
+        let _ = writeln!(
+            out,
             "cargo:rustc-env=MDKG_BUILD_VERSION_ELSEWHERE{suffix}={}",
             line("unknown", "unknown", fido2)
         );
@@ -101,13 +117,13 @@ pub(crate) fn main() {
 }
 
 /// The worktree the crate is built in, as git places it.
-struct Repo {
-    git_dir: PathBuf,
-    common: PathBuf,
-    top: PathBuf,
-    head_ref: Option<String>,
-    commit: Option<String>,
-    dirty: Option<bool>,
+pub(crate) struct Repo {
+    pub(crate) git_dir: PathBuf,
+    pub(crate) common: PathBuf,
+    pub(crate) top: PathBuf,
+    pub(crate) head_ref: Option<String>,
+    pub(crate) commit: Option<String>,
+    pub(crate) dirty: Option<bool>,
 }
 
 impl Repo {
@@ -131,44 +147,76 @@ impl Repo {
     }
 }
 
-fn where_git_is(dir: &Path) -> Option<Repo> {
-    let fields = git(
-        dir,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-dir",
-            "--git-common-dir",
-            "--show-toplevel",
-            "--show-object-format",
-        ],
-        None,
-    )?;
-    let fields: Vec<&str> = fields.lines().collect();
-    let [git_dir, common, top, format] = fields[..] else {
+pub(crate) fn where_git_is_with(
+    dir: &Path,
+    mut configure: impl FnMut(&mut Command),
+) -> Option<Repo> {
+    // Only this workspace's own checkout: a packaged crate unpacked two
+    // levels under an unrelated repository isn't at `crates/mdkg-cli` and
+    // must fall back to `.cargo_vcs_info.json` without trusting that repo.
+    let dir_canonical = dir.canonicalize().ok()?;
+    let workspace = dir_canonical.parent()?.parent()?.to_path_buf();
+    if dir_canonical != workspace.join("crates/mdkg-cli") {
         return None;
-    };
+    }
+    let top = git_path(
+        &dir_canonical,
+        &workspace,
+        &["rev-parse", "--path-format=absolute", "--show-toplevel"],
+        &mut configure,
+    )?;
     // Only this workspace's own checkout: a source tree without .git inside
     // another repository (a dotfiles repo at ~) isn't that repository's
     // commit.
-    let workspace = dir.join("../..").canonicalize().ok()?;
-    if Path::new(top).canonicalize().ok()? != workspace {
+    if top.canonicalize().ok()? != workspace {
         return None;
     }
-    let empty_tree = match format {
+    let git_dir = git_path(
+        &dir_canonical,
+        &workspace,
+        &["rev-parse", "--path-format=absolute", "--git-dir"],
+        &mut configure,
+    )?;
+    let common = git_path(
+        &dir_canonical,
+        &workspace,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        &mut configure,
+    )?;
+    let format = git_text(
+        &dir_canonical,
+        &workspace,
+        &["rev-parse", "--show-object-format"],
+        None,
+        &mut configure,
+    )?;
+    let empty_tree = match format.as_str() {
         "sha1" => EMPTY_TREE_SHA1,
         "sha256" => EMPTY_TREE_SHA256,
         _ => return None,
     };
-    let commit = git(dir, &["rev-parse", "--verify", "-q", "HEAD"], None)
-        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_hexdigit()));
-    let head_ref = git(dir, &["symbolic-ref", "-q", "HEAD"], None)
-        .filter(|r| r.starts_with("refs/heads/") && !r.contains(".."));
+    let commit = git_text(
+        &dir_canonical,
+        &workspace,
+        &["rev-parse", "--verify", "-q", "HEAD"],
+        None,
+        &mut configure,
+    )
+    .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_hexdigit()));
+    let head_ref = git_text(
+        &dir_canonical,
+        &workspace,
+        &["symbolic-ref", "-q", "HEAD"],
+        None,
+        &mut configure,
+    )
+    .filter(|r| r.starts_with("refs/heads/") && !r.contains(".."));
     // Tracked files only: a scratch file nobody added isn't a change to the
     // build's source.
     let dirty = commit.as_ref().and_then(|_| {
-        git(
-            dir,
+        git_bytes(
+            &dir_canonical,
+            &workspace,
             &[
                 "status",
                 "--porcelain",
@@ -182,13 +230,14 @@ fn where_git_is(dir: &Path) -> Option<Repo> {
                 ":(top)rust-toolchain.toml",
             ],
             Some(empty_tree),
+            &mut configure,
         )
         .map(|out| !out.is_empty())
     });
     Some(Repo {
-        git_dir: PathBuf::from(git_dir),
-        common: PathBuf::from(common),
-        top: PathBuf::from(top),
+        git_dir,
+        common,
+        top,
         head_ref,
         commit,
         dirty,
@@ -200,13 +249,13 @@ fn where_git_is(dir: &Path) -> Option<Repo> {
 /// package made from a dirty tree, so a whole file without it is clean.
 /// A file that's cut short, or whose values aren't what cargo writes,
 /// names no commit.
-fn vcs_info(dir: &Path) -> (Option<String>, Option<bool>) {
+fn vcs_info(dir: &Path, out: &mut impl Write) -> (Option<String>, Option<bool>) {
     let path = dir.join(".cargo_vcs_info.json");
     // Watched only when it's there: a missing path reruns this every build.
     if !path.is_file() {
         return (None, None);
     }
-    println!("cargo:rerun-if-changed={}", path.display());
+    let _ = writeln!(out, "cargo:rerun-if-changed={}", path.display());
     let Ok(text) = std::fs::read_to_string(&path) else {
         return (None, None);
     };
@@ -303,9 +352,20 @@ fn git_program() -> Option<(PathBuf, OsString)> {
     Some((program, std::env::join_paths(&dirs).ok()?))
 }
 
-/// One read-only git command in `dir`: its trimmed output, or `None` when
-/// git isn't there or the command fails.
-fn git(dir: &Path, args: &[&str], attr_source: Option<&str>) -> Option<String> {
+/// The isolated git command for the canonical workspace root. A checkout
+/// mounted into a build container can belong to a different UID.
+pub(crate) fn git_command(
+    dir: &Path,
+    workspace: &Path,
+    attr_source: Option<&str>,
+) -> Option<Command> {
+    // Git treats `*` and values ending in `/*` as wildcards; only exact
+    // absolute workspace roots may be trusted.
+    if !workspace.is_absolute() || workspace.file_name().is_some_and(|name| name == "*") {
+        return None;
+    }
+    let mut safe_directory = OsString::from("safe.directory=");
+    safe_directory.push(workspace);
     let (program, path) = git_program()?;
     let mut c = Command::new(program);
     c.env("PATH", path);
@@ -333,22 +393,66 @@ fn git(dir: &Path, args: &[&str], attr_source: Option<&str>) -> Option<String> {
             "core.commitGraph=false",
             "-c",
             "core.attributesFile=/dev/null",
-        ]);
+        ])
+        .arg("-c")
+        .arg(safe_directory);
     if let Some(tree) = attr_source {
         c.arg(format!("--attr-source={tree}"));
     }
-    let out = c
-        .arg("-C")
+    c.arg("-C")
         .arg(dir)
-        .args(args)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(Stdio::null());
+    Some(c)
+}
+
+/// One read-only git command in `dir`: its raw stdout bytes, or `None` when
+/// git isn't there or the command fails.
+fn git_bytes(
+    dir: &Path,
+    workspace: &Path,
+    args: &[&str],
+    attr_source: Option<&str>,
+    configure: &mut impl FnMut(&mut Command),
+) -> Option<Vec<u8>> {
+    let mut c = git_command(dir, workspace, attr_source)?;
+    configure(&mut c);
+    let out = c.args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }
-    let text = String::from_utf8(out.stdout).ok()?;
+    Some(out.stdout)
+}
+
+/// One single-path `git rev-parse` output in `dir`, preserving raw Unix
+/// bytes (including non-UTF-8 and embedded newlines).
+fn git_path(
+    dir: &Path,
+    workspace: &Path,
+    args: &[&str],
+    configure: &mut impl FnMut(&mut Command),
+) -> Option<PathBuf> {
+    let mut bytes = git_bytes(dir, workspace, args, None, configure)?;
+    if bytes.ends_with(b"\n") {
+        bytes.pop();
+    }
+    if bytes.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(OsString::from_vec(bytes)))
+}
+
+/// One read-only git command in `dir`: its trimmed UTF-8 output, or `None`
+/// when git isn't there, the command fails, or the output isn't UTF-8.
+fn git_text(
+    dir: &Path,
+    workspace: &Path,
+    args: &[&str],
+    attr_source: Option<&str>,
+    configure: &mut impl FnMut(&mut Command),
+) -> Option<String> {
+    let bytes = git_bytes(dir, workspace, args, attr_source, configure)?;
+    let text = String::from_utf8(bytes).ok()?;
     Some(text.trim_end_matches(['\n', '\r']).to_string())
 }
 

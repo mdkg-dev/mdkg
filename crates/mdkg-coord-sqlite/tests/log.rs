@@ -472,7 +472,7 @@ fn a_snapshot_is_a_copy_restore_takes() {
     drop(store);
     let copy = mdkg_coord_sqlite::snapshot(&dir.db(), "migrate").unwrap();
     assert!(
-        copy.ends_with("coord.sqlite.pre-8+msg5-to-migrate.sqlite"),
+        copy.ends_with("coord.sqlite.pre-9+msg5-to-migrate.sqlite"),
         "{copy:?}"
     );
     let listed = mdkg_coord_sqlite::backups(&dir.db()).unwrap();

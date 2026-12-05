@@ -257,11 +257,14 @@ fn acked(call: &Call, req: &AckRequest) -> Result<(AckData, Vec<Diagnostic>), Gr
             let failed = store
                 .fail_delivery(&id, &mailboxes, &who, outcome, &fence, park_after, now)
                 .map_err(super::mail_error)?;
+            // A delivery its sender superseded counted nothing: skipped,
+            // never a failure (TWOM-U2-F1 F3).
+            let (skipped, failed): (Vec<_>, Vec<_>) =
+                failed.into_iter().partition(|f| f.skipped.is_some());
+            let skipped = skipped.into_iter().filter_map(|f| f.skipped).collect();
             AckData {
-                acked: Vec::new(),
-                purged: Vec::new(),
-                skipped: Vec::new(),
                 failed: failed.into_iter().map(failed_record).collect(),
+                ..super::ack_data(Default::default(), skipped)
             }
         } else {
             let acked = store

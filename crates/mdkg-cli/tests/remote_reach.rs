@@ -2058,7 +2058,7 @@ fn peer_status_join_mail_and_disk_recovery() {
     assert_eq!(envelope["ok"], true, "{status}");
     let data = &envelope["data"];
     assert_eq!(data["peer"]["name"], "mac");
-    assert_eq!(data["schema_version"], "8");
+    assert_eq!(data["schema_version"], "9");
     assert!(
         data["features"]
             .as_array()
@@ -2131,7 +2131,7 @@ fn peer_status_join_mail_and_disk_recovery() {
     assert!(!near.join(".git/mdkg/config.local.json").exists());
     let (joined, _) = join(&["--peer", "mac", "--transport", MDKG]);
     assert_eq!(joined["data"]["peer"]["actor"], "lane-a", "{joined}");
-    assert_eq!(joined["data"]["hub_schema_version"], "8");
+    assert_eq!(joined["data"]["hub_schema_version"], "9");
     enroll(&f, &graph, 0);
     let (mut far, mut ask) = stdio_at(&hub, Some(&f.0), &["--peer", "mac"]);
     for _ in 0..2 {
@@ -2346,13 +2346,13 @@ sed "s/REQUEST_ID/$id/" "$0""#;
             &[],
         )
     };
-    let status = json!({"schema_version":"8","features":["peer_v1","watch_lease_v1","disk_full_v1"],"build_commit":"unknown","peer":{"name":"mac","actor":"lane-a","graph_id":graph,"mailbox":"lane-a","verbs":["coordination.status"]}});
+    let status = json!({"schema_version":"9","features":["peer_v1","watch_lease_v1","disk_full_v1"],"build_commit":"unknown","peer":{"name":"mac","actor":"lane-a","graph_id":graph,"mailbox":"lane-a","verbs":["coordination.status"]}});
     for (path, bad) in [
         ("/peer", Value::Null),
         ("/peer/name", json!("other")),
         ("/peer/actor", json!("other")),
         ("/peer/graph_id", json!("other")),
-        ("/schema_version", json!("9")),
+        ("/schema_version", json!("10")),
         ("/features", json!(["peer_v1"])),
     ] {
         let mut data = status.clone();

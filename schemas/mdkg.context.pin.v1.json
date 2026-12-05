@@ -36,11 +36,11 @@
   ],
   "$defs": {
     "ChangeData": {
-      "description": "A pin or an unpin.",
+      "description": "A pin, unpin, or prune result.",
       "type": "object",
       "properties": {
         "pin": {
-          "description": "The pin as the config now holds it (pin), or as it held it (unpin);\nnull for an unpin no pin answers to.",
+          "description": "The pin as the config now holds it (pin), or as it held it (unpin);\nnull for a prune or an unpin no pin answers to.",
           "anyOf": [
             {
               "$ref": "#/$defs/Pin"
@@ -51,7 +51,7 @@
           ]
         },
         "config": {
-          "description": "The config change, as `config set` reports it; null when the\ncommitted config already was the change, and nothing was committed.",
+          "description": "The config change, as `config set` reports it; null when nothing was\ncommitted.",
           "anyOf": [
             {
               "$ref": "#/$defs/SetData"
@@ -85,7 +85,7 @@
       ]
     },
     "Pin": {
-      "description": "One pin, as the config holds it.",
+      "description": "One pin, as the config holds it. Legacy unscoped normal pins serialize\nbyte-identically because default `scopes` (`[\"global\"]`) and `priority`\n(`normal`) are omitted.",
       "type": "object",
       "properties": {
         "id": {
@@ -110,6 +110,17 @@
         "permanent": {
           "description": "In force until it's unpinned.",
           "type": "boolean"
+        },
+        "scopes": {
+          "description": "Visibility scopes (`global`, `orchestrator`, `repo:<name>`,\n`tag:<tag>`, `task:<id>`); omitted on disk when `[\"global\"]`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "priority": {
+          "description": "Render priority (`safety` before `normal`); omitted on disk when\n`normal`.",
+          "$ref": "#/$defs/Priority"
         }
       },
       "additionalProperties": false,
@@ -117,6 +128,14 @@
         "id",
         "by",
         "since"
+      ]
+    },
+    "Priority": {
+      "description": "Pin render priority (`safety` renders ahead of `normal`).\nAssigning `Safety` is restricted to human rulings (`by: human:<name>`\nrecorded by a coordinator outside turns with `--ruling`).",
+      "type": "string",
+      "enum": [
+        "safety",
+        "normal"
       ]
     },
     "SetData": {
@@ -318,6 +337,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -680,6 +700,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

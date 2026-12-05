@@ -138,6 +138,24 @@ pub enum GraphCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Migrate the local graph branch ref (default: `refs/heads/mdkg-sync`)
+    /// with a durable crash-replay journal. Never mutates remotes.
+    #[command(after_help = examples!(
+        "graph migrate-ref --dry-run",
+        "graph migrate-ref",
+        "graph migrate-ref --to refs/heads/mdkg-sync --json"
+    ))]
+    MigrateRef {
+        /// Target full branch ref under `refs/heads/` (default: `refs/heads/mdkg-sync`).
+        #[arg(long)]
+        to: Option<String>,
+        /// Show the migration plan without creating files or changing Git refs/config.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show the longest chain of unfinished work a goal waits on.
     #[command(after_help = examples!("graph critical-path", "graph critical-path <goal-id>"))]
     CriticalPath {
@@ -185,6 +203,7 @@ impl GraphCommand {
             GraphCommand::Resolve { .. } => "graph.resolve",
             GraphCommand::Commit { .. } => "graph.commit",
             GraphCommand::SyncCheckout { .. } => "graph.sync-checkout",
+            GraphCommand::MigrateRef { .. } => "graph.migrate-ref",
         }
     }
 
@@ -200,7 +219,8 @@ impl GraphCommand {
             | GraphCommand::Conflicts { json }
             | GraphCommand::Resolve { json, .. }
             | GraphCommand::Commit { json, .. }
-            | GraphCommand::SyncCheckout { json, .. } => *json,
+            | GraphCommand::SyncCheckout { json, .. }
+            | GraphCommand::MigrateRef { json, .. } => *json,
         }
     }
 }
@@ -266,6 +286,10 @@ pub(crate) fn run_moved(
             mdkg_api::graph_write::CheckoutSyncRequest,
             mdkg_api::graph_write::CheckoutSyncData,
         >(op, matches, global, print_checkout_sync),
+        "graph.migrate_ref" => run_as::<
+            mdkg_api::graph_migrate::MigrateRefRequest,
+            mdkg_api::graph_migrate::MigrateRefData,
+        >(op, matches, global, print_migrate_ref),
         "graph.remote_approve" => run_decoded(op, matches, global, sync::print_approve),
         "graph.sync" => run_decoded(op, matches, global, sync::print_sync),
         "graph.conflicts" => run_decoded(op, matches, global, sync::print_conflicts),
@@ -343,5 +367,48 @@ fn print_checkout_sync(d: &mdkg_api::graph_write::CheckoutSyncData) {
             short(&d.main_before),
             short(&d.graph)
         ),
+    }
+}
+
+fn print_migrate_ref(d: &mdkg_api::graph_migrate::MigrateRefData) {
+    if d.already_migrated {
+        println!("already on {} at {} ({} mode)", d.to, short(&d.oid), d.mode);
+        return;
+    }
+    let verb = if d.dry_run {
+        if d.replayed {
+            "would resume migration"
+        } else {
+            "would migrate"
+        }
+    } else if d.replayed {
+        "resumed migration"
+    } else {
+        "migrated"
+    };
+    println!(
+        "{verb} {} -> {} at {} ({} mode)",
+        d.from,
+        d.to,
+        short(&d.oid),
+        d.mode
+    );
+    if let Some(ref pin) = d.pinned_remote_ref {
+        let action = if d.dry_run { "would pin" } else { "pinned" };
+        println!("  {action} mdkg.graph.remoteRef = {pin}");
+    }
+    for change in &d.config_changes {
+        println!(
+            "  config {}: {} -> {}",
+            change.key,
+            change.old.as_deref().unwrap_or("<unset>"),
+            change.new
+        );
+    }
+    if !d.remote_steps.is_empty() {
+        println!("manual remote cutover steps (no remote was modified):");
+        for step in &d.remote_steps {
+            println!("  {step}");
+        }
     }
 }

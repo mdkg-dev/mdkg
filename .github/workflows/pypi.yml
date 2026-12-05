@@ -38,8 +38,7 @@ env:
      apt-get update && apt-get install -y software-properties-common &&
      add-apt-repository -y ppa:git-core/ppa && apt-get update && apt-get install -y git) ||
     true;
-    { git_new || { echo "git 2.41 or newer is needed for a clean --version; found: $(git --version 2>&1)" >&2; false; }; } &&
-    git config --global --add safe.directory '*'
+    git_new || { echo "git 2.41 or newer is needed for a clean --version; found: $(git --version 2>&1)" >&2; exit 1; }
 
 jobs:
   wheels:

@@ -281,7 +281,7 @@ fn an_unpin_of_a_pin_already_gone_changes_nothing() {
 #[test]
 fn a_title_can_t_close_the_block() {
     assert_eq!(
-        one_line("a\nb <!-- mdkg:context:end --> c"),
+        render::one_line("a\nb <!-- mdkg:context:end --> c"),
         "a b <\\!-- mdkg:context:end --\\> c"
     );
 }
@@ -296,6 +296,7 @@ fn a_pin_needs_exactly_one_lifetime_not_past() {
         until: until.map(str::to_owned),
         permanent,
         ruling: None,
+        ..PinRequest::default()
     };
     let code = |r: PinRequest| requested(&r, today).err().map(|e| e.code());
     assert_eq!(code(req(None, false)), Some(Code::ContextNoLifetime));
@@ -424,10 +425,376 @@ fn config_set_reaches_the_pins_only_through_their_keys() {
     }
     for key in [
         "context.session.max_bytes",
+        "context.session.agents_md_max_bytes",
+        "context.session.warn_bytes",
+        "context.session.repo",
         "context.session.command",
         "projections",
         "contexts.session.pins",
     ] {
         assert!(!reaches_pins(&parts(key)), "{key}");
     }
+}
+
+#[test]
+fn legacy_pins_and_session_serialize_byte_identically() {
+    let legacy = json!({
+        "max_bytes": 8192,
+        "command": "mdkg",
+        "pins": [
+            {"id": A, "by": "human:alice", "since": "2026-11-24", "permanent": true},
+            {"id": B, "by": "orchestrator", "since": "2026-11-24", "until": "2026-11-25"}
+        ]
+    });
+    let parsed: Session = serde_json::from_value(legacy.clone()).expect("legacy parses");
+    assert_eq!(parsed.pins[0].scopes, vec!["global"]);
+    assert_eq!(parsed.pins[0].priority, Priority::Normal);
+    assert_eq!(parsed.agents_md_max_bytes, None);
+    assert_eq!(parsed.warn_bytes, None);
+    assert_eq!(parsed.repo, None);
+    let roundtrip = serde_json::to_value(&parsed).expect("serializes");
+    assert_eq!(
+        roundtrip, legacy,
+        "legacy config must serialize identically"
+    );
+
+    // Non-default scopes and priority serialize explicitly and round-trip.
+    let mut scoped_pin = parsed.pins[0].clone();
+    scoped_pin.scopes = vec!["tag:web".into()];
+    scoped_pin.priority = Priority::Safety;
+    let encoded = serde_json::to_value(&scoped_pin).expect("scoped serializes");
+    assert_eq!(encoded["scopes"], json!(["tag:web"]));
+    assert_eq!(encoded["priority"], json!("safety"));
+    let decoded: Pin = serde_json::from_value(encoded).expect("scoped round-trips");
+    assert_eq!(decoded, scoped_pin);
+}
+
+#[test]
+fn scope_grammar_and_session_limits_validation() {
+    for good in [
+        "global",
+        "orchestrator",
+        "repo:mdkg-next",
+        "tag:web_2.0",
+        "task:task-1",
+        &format!("task:{A}"),
+    ] {
+        assert!(valid_scope(good), "expected valid scope: {good}");
+    }
+    for bad in [
+        "",
+        "unknown",
+        "repo:",
+        "tag:",
+        "repo:../escape",
+        "tag:.hidden",
+        "tag:trailing.",
+        "tag:UPPER",
+        "tag:a..b",
+        "task:nohyphen",
+        "task:ws:task-1",
+    ] {
+        assert!(!valid_scope(bad), "expected invalid scope: {bad}");
+    }
+
+    // Default warn_bytes scales with agents_md_max_bytes: min(16384, cap * 4/5).
+    let default_sess = Session::default();
+    assert_eq!(default_sess.max_bytes(), 8192);
+    assert_eq!(default_sess.agents_md_max_bytes(), 20480);
+    assert_eq!(default_sess.effective_warn_bytes(), 16384);
+
+    let tight = Session {
+        agents_md_max_bytes: Some(12_000),
+        ..Session::default()
+    };
+    assert_eq!(tight.effective_warn_bytes(), 9_600);
+
+    for bad in [
+        json!({"context": {"session": {"agents_md_max_bytes": 512}}}),
+        json!({"context": {"session": {"warn_bytes": 0}}}),
+        json!({"context": {"session": {"agents_md_max_bytes": 4096, "warn_bytes": 4097}}}),
+        json!({"context": {"session": {"repo": "../bad"}}}),
+        json!({"context": {"session": {"pins": [
+            {"id": A, "by": "orchestrator", "since": "2026-11-24", "permanent": true, "scopes": ["bad:scope"]}
+        ]}}}),
+    ] {
+        assert!(super::session(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn safety_priority_renders_first_and_command_hint_replaces_dead_link_and_imports() {
+    let g = graph();
+    let cfg = config(json!({
+        "max_bytes": 1024,
+        "pins": [
+            {"id": L, "by": "orchestrator", "since": "2026-11-24", "permanent": true, "scopes": ["global"]},
+            {"id": A, "by": "human:alice", "since": "2026-11-24", "permanent": true, "scopes": ["global"], "priority": "safety"},
+            {"id": B, "by": "orchestrator", "since": "2026-11-24", "permanent": true, "scopes": ["tag:web"]}
+        ]
+    }));
+    let parsed = super::session(&cfg).expect("valid").expect("session");
+    let r = render(&fs_index(&g.0, &cfg), &parsed, today(NOON));
+
+    // Safety pin A wins over normal long pin L under tight max_bytes.
+    assert!(r.text.contains("### Safety rulings"), "{}", r.text);
+    assert!(r.text.contains(A), "{}", r.text);
+    // Non-global pin B never appears in global AGENTS.md render (N1).
+    assert!(!r.text.contains(B), "{}", r.text);
+    // Ref-mode command hint is reserved and present; no dead index link or @import (N3).
+    assert!(
+        r.text
+            .contains("Scoped context: `mdkg context show --scope task:<id>` or `mdkg pack <id>`."),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains(".mdkg/context/index.md"), "{}", r.text);
+    assert!(!r.text.contains("@import"), "{}", r.text);
+    assert!(
+        r.text.len() as u64 <= r.max_bytes,
+        "{} > {}",
+        r.text.len(),
+        r.max_bytes
+    );
+    // `@import` in a title is neutralized.
+    assert!(!render::one_line("@import /etc/passwd").contains("@import"));
+}
+
+#[test]
+fn pin_replacement_compares_canonical_scopes_and_priority() {
+    let g = graph();
+    let base = config(json!({
+        "pins": [
+            {"id": A, "by": "orchestrator", "since": "2026-11-20", "permanent": true, "scopes": ["tag:b", "tag:a"]}
+        ]
+    }));
+    let index = fs_index(&g.0, &base);
+    let same = PinRequest {
+        id: A.into(),
+        by: "orchestrator".into(),
+        scope: vec!["tag:a".into(), "tag:b".into()],
+        permanent: true,
+        ..PinRequest::default()
+    };
+    let noop = pinned(&index, &base, &same, today(NOON), None).expect("noop");
+    assert!(noop.replaced.is_none());
+    assert_eq!(noop.pin.expect("pin").since, "2026-11-20");
+
+    let rescoped = PinRequest {
+        id: A.into(),
+        by: "orchestrator".into(),
+        scope: vec!["global".into(), "tag:a".into()],
+        permanent: true,
+        ..PinRequest::default()
+    };
+    let updated = pinned(&index, &base, &rescoped, today(NOON), None).expect("rescoped");
+    assert!(updated.changed);
+    assert!(updated.replaced.is_some());
+    assert_eq!(updated.pin.expect("pin").scopes, vec!["global", "tag:a"]);
+}
+
+#[test]
+fn safety_priority_requires_human_by_and_warn_total_emits_near_limit_and_over_limit() {
+    let req = PinRequest {
+        id: A.into(),
+        by: "orchestrator".into(),
+        priority: Priority::Safety,
+        permanent: true,
+        ..PinRequest::default()
+    };
+    let err = requested(&req, today(NOON)).expect_err("refused");
+    assert_eq!(err.code(), Code::ContextNotRuled);
+
+    // F11: session() config validation also rejects non-human priority: safety
+    // pins introduced via hand edit or merge.
+    let bad_cfg = config(json!({
+        "pins": [
+            {
+                "id": A,
+                "by": "orchestrator",
+                "since": "2026-11-23",
+                "permanent": true,
+                "priority": "safety"
+            }
+        ]
+    }));
+    let err = super::session(&bad_cfg).expect_err("non-human safety in config must refuse");
+    assert_eq!(err.code(), Code::ConfigInvalid);
+    assert!(err.diagnostic.message.contains("safety"), "{err:?}");
+
+    let ok_cfg = config(json!({
+        "pins": [
+            {
+                "id": A,
+                "by": "human:alice",
+                "since": "2026-11-23",
+                "permanent": true,
+                "priority": "safety"
+            }
+        ]
+    }));
+    assert!(super::session(&ok_cfg).is_ok());
+
+    let mut r = empty_render();
+    r.agents_md_max_bytes = 20_480;
+    r.warn_bytes = 16_384;
+    warn_total(&mut r, 16_384);
+    assert!(r.size_warning.is_none());
+    warn_total(&mut r, 16_385);
+    assert_eq!(
+        r.size_warning.as_ref().map(|d| d.code),
+        Some(Code::ContextNearLimit)
+    );
+    warn_total(&mut r, 20_481);
+    assert_eq!(
+        r.size_warning.as_ref().map(|d| d.code),
+        Some(Code::ContextOverLimit)
+    );
+}
+
+#[test]
+fn pack_scopes_derives_from_committed_identifiers_and_deduplicates() {
+    let g = graph();
+    let cfg = config(json!({
+        "repo": "alpha-repo",
+        "pins": []
+    }));
+    let index = fs_index(&g.0, &cfg);
+    let mut seed = index.nodes[0].clone();
+    seed.ws = "Backend".into();
+    seed.legacy_id = Some("dec-1".into());
+    seed.tags = vec![
+        "Web".into(),
+        "web".into(),
+        "api".into(),
+        "lane:f-status".into(),
+    ];
+    let sess = super::session(&cfg).expect("valid").expect("session");
+    let scopes = pack_scopes(Some(&seed), &sess, &cfg);
+    assert!(scopes.contains(&"global".to_owned()));
+    assert!(scopes.contains(&format!("task:{}", seed.id)));
+    assert!(scopes.contains(&"task:dec-1".to_owned()));
+    assert!(scopes.contains(&"repo:alpha-repo".to_owned()));
+    assert!(scopes.contains(&"repo:backend".to_owned()));
+    assert!(scopes.contains(&"repo:0192f3a0-0000-7000-8000-000000000000".to_owned()));
+    assert!(scopes.contains(&"tag:web".to_owned()));
+    assert!(scopes.contains(&"tag:api".to_owned()));
+    assert!(scopes.contains(&"tag:lane:f-status".to_owned()));
+    let unique: BTreeSet<_> = scopes.iter().collect();
+    assert_eq!(unique.len(), scopes.len(), "scopes must be deduplicated");
+
+    // F4: uncommitted seed (None) derives only committed repo/global scopes.
+    let draft_scopes = pack_scopes(None, &sess, &cfg);
+    assert_eq!(
+        draft_scopes,
+        vec![
+            "global".to_owned(),
+            "repo:0192f3a0-0000-7000-8000-000000000000".to_owned(),
+            "repo:alpha-repo".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn colonized_tag_scopes_validate_and_map_collision_free() {
+    assert!(valid_scope("tag:lane:f-status"));
+    assert!(valid_scope("tag:a:b:c"));
+    assert!(!valid_scope("tag::f-status"));
+    assert!(!valid_scope("tag:lane:"));
+    assert!(!valid_scope("tag:lane::f-status"));
+    assert!(!valid_scope("tag:lane.:f-status"));
+    assert!(!valid_scope("repo:a:b"));
+
+    let colonized = scoped::scope_filename("tag:lane:f-status");
+    let hyphenated = scoped::scope_filename("tag:lane-f-status");
+    assert_eq!(colonized, "tag-lane~f-status.md");
+    assert_eq!(hyphenated, "tag-lane-f-status.md");
+    assert_ne!(colonized, hyphenated);
+    assert_eq!(scoped::scope_filename("tag:web"), "tag-web.md");
+    assert_eq!(scoped::scope_filename("orchestrator"), "orchestrator.md");
+}
+
+#[test]
+fn stale_pin_dropped_by_max_bytes_becomes_left_out_and_blocks_new_non_global_pin() {
+    let g = graph();
+    // Base config has stale (missing) global pins sized >= MIN_LIMIT (512)
+    // so they fit alone, but adding the first non-global pin (which appends
+    // the scoped command hint footer) pushes the block over max_bytes and
+    // drops a stale-pin line.
+    let stale_pins: Vec<_> = (1..=6)
+        .map(|n| {
+            json!({
+                "id": format!("dec-01a20f4d-0000-7000-8000-0000000000f{n}"),
+                "by": "human:alice",
+                "since": "2026-11-23",
+                "permanent": true
+            })
+        })
+        .collect();
+    let base_cfg = config(json!({ "pins": stale_pins }));
+    let index = fs_index(&g.0, &base_cfg);
+    let sess = super::session(&base_cfg).expect("valid").expect("session");
+    let alone = render(&index, &sess, today(NOON));
+    assert!(alone.text.len() as u64 >= MIN_LIMIT, "{}", alone.text.len());
+    assert!(alone.left_out.is_empty());
+    let tight_max = alone.text.len() as u64;
+
+    let tight_cfg = config(json!({
+        "max_bytes": tight_max,
+        "pins": stale_pins
+    }));
+    let req = PinRequest {
+        id: A.into(),
+        by: "orchestrator".into(),
+        scope: vec!["tag:web".into()],
+        permanent: true,
+        ..PinRequest::default()
+    };
+    let err = pinned(&index, &tight_cfg, &req, today(NOON), None)
+        .err()
+        .expect("adding scoped hint that drops stale pin must refuse");
+    assert_eq!(err.code(), Code::ContextOverLimit);
+
+    // Also verify render_selected records dropped stale pins in left_out while
+    // warnings() emits both ContextStalePin and ContextLeftOut.
+    let mut sess_with_scoped = super::session(&tight_cfg).expect("valid").expect("session");
+    sess_with_scoped.pins.push(Pin {
+        id: A.into(),
+        by: "orchestrator".into(),
+        since: "2026-11-23".into(),
+        until: None,
+        permanent: true,
+        scopes: vec!["tag:web".into()],
+        priority: Priority::Normal,
+    });
+    let r = render(&index, &sess_with_scoped, today(NOON));
+    assert!(!r.left_out.is_empty(), "dropped stale pins must be tracked");
+    let warn_codes: Vec<_> = warnings(&r).into_iter().map(|d| d.code).collect();
+    assert!(
+        warn_codes.contains(&Code::ContextStalePin),
+        "{warn_codes:?}"
+    );
+    assert!(warn_codes.contains(&Code::ContextLeftOut), "{warn_codes:?}");
+}
+
+#[test]
+fn generated_marker_and_trusted_descriptor_walk_refuse_symlinks() {
+    use std::os::fd::AsFd as _;
+    assert!(scoped::is_generated_doc(
+        b"<!-- mdkg:generated context -->\n# Scoped\n"
+    ));
+    assert!(!scoped::is_generated_doc(b"# Hand written\n"));
+
+    let g = graph();
+    let outside =
+        std::env::temp_dir().join(format!("mdkg-ctx-outside-{}", mdkg_format::Uuid7::now()));
+    fs::create_dir_all(&outside).expect("outside");
+    fs::write(outside.join("tag-secret.md"), "secret").expect("secret");
+    std::os::unix::fs::symlink(&outside, g.0.join(".mdkg/context")).expect("symlink");
+
+    let root_fd = mdkg_git::walk::open_tree(&g.0, None).expect("open root");
+    let err = mdkg_git::walk::open_dir_at(root_fd.as_fd(), Path::new(".mdkg/context"))
+        .expect_err("symlinked context dir must be refused");
+    assert!(matches!(err, mdkg_git::Refusal::Unreadable { .. }));
+    fs::remove_dir_all(&outside).ok();
 }

@@ -193,6 +193,7 @@ fn pack(root: &Path, req: &PackRequest) -> mdkg_api::Report<PackData> {
         &Sources {
             root,
             top: root,
+            session_context: &|_| Ok(None),
             effective: &effective,
             ledger: &ledger,
             thread: &thread,

@@ -2794,3 +2794,161 @@ fn purged_bodies_leave_no_purge_time() {
     assert_eq!(timed(&raw), 0, "the next write's purge cleared them");
     assert!(s.message("t2", day).unwrap().parts.is_none());
 }
+
+/// TWOM-U2-F1 (R1, R2, N1, N2): a delivery its sender superseded, by
+/// `--supersedes` or by `--slot`, after its recipient was shown it, keeps
+/// mdkg's own ack, and the recipient's ack of it (alone, or overlapping
+/// with mail it may ack) reports it skipped as `superseded`, never in
+/// `acked`, on every retry. A delivery the recipient acked before the
+/// supersession stays acked by it, and acking it again still answers
+/// `acked`.
+#[test]
+fn an_ack_of_superseded_mail_is_skipped_never_acked() {
+    use mdkg_coord_sqlite::ledger::{ExpiryPolicy, SendFlow};
+    let dir = Scratch::new("superseded-ack");
+    let mut s = dir.store();
+    let send = |s: &mut Store, id: &str, supersedes: &[&str], slot: Option<&str>, now| {
+        let flow = SendFlow {
+            supersedes: supersedes.iter().map(|x| (*x).to_owned()).collect(),
+            slot: slot.map(str::to_owned),
+            ..SendFlow::default()
+        };
+        let out = post(id, "a", To::Mailboxes(vec!["b".into()]), id, now);
+        let policy = ExpiryPolicy::default();
+        s.send_flow(&out, &flow, &policy, &mut |_, _| Ok(()))
+            .expect(id)
+            .2
+            .superseded
+    };
+    let b = || vec!["b".to_string()];
+    let names = |ids: &[&str]| ids.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    send(&mut s, "old", &[], None, 1_000);
+    send(&mut s, "kept", &[], None, 1_000);
+    send(&mut s, "brief-1", &[], Some("brief"), 1_000);
+    show(&mut s, "b", 1_100);
+    // N2: b acks `kept` before its sender supersedes it.
+    let first = s
+        .ack(&names(&["kept"]), &b(), "b", None, None, 1_150)
+        .expect("ack kept");
+    assert_eq!(first.acked, [("kept".to_string(), "b".to_string())]);
+    assert!(first.skipped.is_empty(), "{first:?}");
+    // R1: the sender's supersession retires only what b hadn't acked.
+    let retired = send(&mut s, "new", &["old", "kept"], None, 1_200);
+    assert_eq!(retired, ["old"]);
+    assert_eq!(
+        send(&mut s, "brief-2", &[], Some("brief"), 1_200),
+        ["brief-1"]
+    );
+    let marker = |s: &mut Store, id: &str| {
+        let d = s.message(id, 1_300).expect(id).deliveries.remove(0);
+        (d.state, d.acked_by, d.acked_via, d.outcome)
+    };
+    let mdkg = |by: &str| {
+        let outcome = Some(format!("superseded by {by}"));
+        (
+            "acked".to_string(),
+            Some("mdkg".to_string()),
+            Some("supersede".to_string()),
+            outcome,
+        )
+    };
+    // R2 and N1: b's overlapping ack of all three, then its retries.
+    let asked = names(&["old", "kept", "brief-1"]);
+    for now in [1_300, 1_400] {
+        let r = s.ack(&asked, &b(), "b", None, None, now).expect("ack");
+        assert_eq!(r.acked, [("kept".to_string(), "b".to_string())], "{r:?}");
+        let why: Vec<(&str, &str, &str, &str)> = r
+            .skipped
+            .iter()
+            .map(|k| {
+                (
+                    k.message_id.as_str(),
+                    k.mailbox.as_str(),
+                    k.kind.as_str(),
+                    k.reason,
+                )
+            })
+            .collect();
+        assert_eq!(
+            why,
+            [
+                ("old", "b", "note", "superseded"),
+                ("brief-1", "b", "note", "superseded"),
+            ]
+        );
+        assert!(r.purged.is_empty(), "{r:?}");
+        // The supersession stands: the recipient's ack wrote nothing over it.
+        assert_eq!(marker(&mut s, "old"), mdkg("new"));
+        assert_eq!(marker(&mut s, "brief-1"), mdkg("brief-2"));
+    }
+    let kept = marker(&mut s, "kept");
+    assert_eq!((kept.1.as_deref(), kept.2), (Some("b"), None));
+    // A superseded delivery alone is skipped too, not refused.
+    let alone = s
+        .ack(&names(&["old"]), &b(), "b", None, None, 1_500)
+        .expect("ack old");
+    assert!(alone.acked.is_empty(), "{alone:?}");
+    assert_eq!(alone.skipped.len(), 1);
+}
+
+/// TWOM-U2-F1 review 1 F1: an ack whose every named delivery its sender
+/// superseded changes nothing, so it never purges the body: not while the
+/// grace the supersession set still runs, even from a store with no grace.
+/// The body goes when that grace is over, as any acked body's does.
+#[test]
+fn an_ack_of_only_superseded_mail_never_purges_its_body() {
+    use mdkg_coord_sqlite::ledger::{ExpiryPolicy, SendFlow};
+    let dir = Scratch::new("superseded-purge");
+    let mut s = dir.store();
+    let day = 24 * 60 * 60 * 1000;
+    let b = || vec!["b".to_string()];
+    s.set_ack_grace_days(7);
+    s.send(&post("old", "a", To::Mailboxes(b()), "old body", 1))
+        .expect("old");
+    show(&mut s, "b", 2);
+    let flow = SendFlow {
+        supersedes: vec!["old".into()],
+        ..SendFlow::default()
+    };
+    let new = post("new", "a", To::Mailboxes(b()), "new", 3);
+    s.send_flow(&new, &flow, &ExpiryPolicy::default(), &mut |_, _| Ok(()))
+        .expect("supersede");
+    // The recipient's store keeps no grace; its ack changes nothing.
+    s.set_ack_grace_days(0);
+    let r = s
+        .ack(&["old".into()], &b(), "b", None, None, day)
+        .expect("ack");
+    assert!(r.acked.is_empty() && r.purged.is_empty(), "{r:?}");
+    assert_eq!(r.skipped.len(), 1, "{r:?}");
+    let body = s.message("old", day).expect("old").parts;
+    assert!(body.is_some(), "the supersession's grace still runs");
+    // Past the grace the next write purges it, as for any acked body.
+    s.ack(&["old".into()], &b(), "b", None, None, 8 * day)
+        .expect("ack");
+    assert!(s.message("old", 8 * day).expect("old").parts.is_none());
+}
+
+/// TWOM-U2-F1 review 1 F4: an actor's ack never forges mdkg's supersession
+/// marker (`via` `supersede` as `mdkg`), so a recipient's own ack is never
+/// later taken for a supersession; nothing is acked.
+#[test]
+fn an_ack_never_forges_the_supersession_marker() {
+    let dir = Scratch::new("superseded-forge");
+    let mut s = dir.store();
+    let b = || vec!["b".to_string()];
+    s.send(&post("m", "a", To::Mailboxes(b()), "m", 1))
+        .expect("send");
+    show(&mut s, "b", 2);
+    let forged = s.ack(&["m".into()], &b(), "mdkg", Some("supersede"), None, 3);
+    assert!(matches!(forged, Err(MailError::Store(_))), "{forged:?}");
+    let through = s.ack_through(9, &[], &b(), "mdkg", Some("supersede"), None, 3);
+    assert!(matches!(through, Err(MailError::Store(_))), "{through:?}");
+    let ok = s
+        .ack(&["m".into()], &b(), "b", Some("supersede"), None, 4)
+        .expect("a recipient's own ack");
+    assert_eq!(ok.acked, [("m".to_string(), "b".to_string())]);
+    let again = s
+        .ack(&["m".into()], &b(), "b", None, None, 5)
+        .expect("again");
+    assert_eq!(again.acked, ok.acked, "N2: still acked, never skipped");
+}

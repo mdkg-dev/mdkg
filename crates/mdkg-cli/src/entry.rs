@@ -240,6 +240,10 @@ pub struct OpArgs {
     /// recorded as `repoint`, with no reopen and no new round.
     #[arg(long, value_name = "SHA")]
     pub repoint: Option<String>,
+    /// The fix scope's paths (GATEWALK-PER-FINDING-SCOPE), boxed so
+    /// the command enum stays small.
+    #[command(flatten)]
+    pub scope: Box<ScopeArgs>,
     #[arg(long)]
     pub at: Option<String>,
     #[arg(long)]
@@ -271,6 +275,27 @@ pub struct OpArgs {
     pub override_of: Option<String>,
     #[arg(long)]
     pub json: bool,
+}
+
+/// [`OpArgs`]' fix scope: `fix`'s declared paths and a verify's watch
+/// scope.
+#[derive(Debug, Default, Args)]
+pub struct ScopeArgs {
+    /// For `fix`: a path `--sha` changed that fixes the finding; once a
+    /// reviewer confirms it, only an edit to a confirmed path re-flags
+    /// the verified finding. For `residual` with `--range`: a path whose
+    /// content failure the walk didn't cause. Repeat it for more.
+    #[arg(long = "path", id = "paths", value_name = "PATH")]
+    pub paths: Vec<String>,
+    /// For `verify`: a path whose later edit re-flags the finding; give
+    /// every path its fix declared, and any more. For `complete` with a
+    /// clean verdict: `F<n>:<path>`, for a finding it verifies. Repeat it.
+    #[arg(
+        long = "confirm-fix-path",
+        id = "confirm_fix_paths",
+        value_name = "PATH"
+    )]
+    pub confirm_fix_paths: Vec<String>,
 }
 
 impl EntryCommand {
@@ -519,6 +544,8 @@ fn request_of(a: &OpArgs) -> Value {
     list("supersedes", &a.supersedes);
     list("evidence", &a.evidence);
     list("commit", &a.commits);
+    list("path", &a.scope.paths);
+    list("confirm_fix_paths", &a.scope.confirm_fix_paths);
     if a.blocking {
         m.insert("blocking".into(), true.into());
     }
@@ -1032,6 +1059,10 @@ mod tests {
             commits: vec![],
             supersede: false,
             repoint: None,
+            scope: Box::new(ScopeArgs {
+                paths: vec![],
+                confirm_fix_paths: vec!["F1:src/a.rs".into()],
+            }),
             at: None,
             of: None,
             to: None,
@@ -1048,7 +1079,8 @@ mod tests {
         let obj = mdkg_api::entries::ops::object_of("review.complete", &req);
         assert_eq!(
             Value::Object(obj.clone()),
-            json!({"op": "review.complete", "round": "V1", "range": "a1..b2", "verdict": "clean"})
+            json!({"op": "review.complete", "round": "V1", "range": "a1..b2", "verdict": "clean",
+                   "confirm_fix_paths": ["F1:src/a.rs"]})
         );
         assert!(entries::op::Op::from_object(&obj).is_ok());
     }

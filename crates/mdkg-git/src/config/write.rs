@@ -20,6 +20,11 @@ pub enum WriteError {
     MultipleValues(String),
     /// A key git refuses (git's exit 1), or a value git can't be given.
     InvalidKey(String),
+    /// A batch CAS update observed a key outside its expected `{old, new}` set.
+    Diverged {
+        key: String,
+        actual: Option<String>,
+    },
     Io(io::Error),
 }
 
@@ -35,6 +40,10 @@ impl std::fmt::Display for WriteError {
             Self::Invalid => f.write_str("the config file couldn't be parsed"),
             Self::MultipleValues(key) => write!(f, "{key} has multiple values"),
             Self::InvalidKey(why) => f.write_str(why),
+            Self::Diverged { key, actual } => write!(
+                f,
+                "{key} changed concurrently to {actual:?} outside its expected migration values"
+            ),
             Self::Io(e) => write!(f, "{e}"),
         }
     }
@@ -96,6 +105,97 @@ pub fn check_set(file: &Path, key: &str) -> Result<(), WriteError> {
         return Err(WriteError::MultipleValues(key.to_owned()));
     }
     Ok(())
+}
+
+/// One expected-value compare-and-swap config update for [`set_batch_cas`].
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigUpdate<'a> {
+    pub key: &'a str,
+    pub expected_old: Option<&'a str>,
+    pub new: &'a str,
+}
+
+/// Atomically verifies and applies a batch of config updates under a single
+/// `<file>.lock` acquisition, publishing all changes in one atomic rename +
+/// `sync_dir`. Every key must be single-valued (or absent) and currently equal
+/// either `expected_old` or `Some(new)` (idempotent replay); otherwise the
+/// lock is dropped and the file is left completely unchanged.
+pub fn set_batch_cas(file: &Path, updates: &[ConfigUpdate<'_>]) -> Result<bool, WriteError> {
+    if updates.is_empty() {
+        return Ok(false);
+    }
+    let mut parsed_keys = Vec::with_capacity(updates.len());
+    for u in updates {
+        if u.new.contains('\0') {
+            return Err(WriteError::InvalidKey(format!(
+                "the value for {} holds a NUL, which git can't be given",
+                u.key
+            )));
+        }
+        parsed_keys.push(Key::parse(u.key)?);
+    }
+    let mut lock = crate::lockfile::acquire(file, true).map_err(|e| match e {
+        crate::lockfile::Refused::Held(lock) => WriteError::Locked(lock),
+        crate::lockfile::Refused::Io(e) => WriteError::Io(e),
+    })?;
+    let target = lock.resource_path();
+    let (bytes, mode) = match std::fs::read(&target) {
+        Ok(bytes) => (bytes, Some(std::fs::metadata(&target)?.permissions())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), None),
+        Err(e) => return Err(e.into()),
+    };
+    let listed = super::listing(&bytes).map_err(|_| WriteError::Invalid)?;
+    let mut current_map: std::collections::BTreeMap<String, Vec<Option<String>>> =
+        std::collections::BTreeMap::new();
+    for entry in listed.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let (k, v) = match entry.iter().position(|b| *b == b'\n') {
+            Some(at) => (&entry[..at], Some(&entry[at + 1..])),
+            None => (entry, None),
+        };
+        let Ok(k) = std::str::from_utf8(k) else {
+            continue;
+        };
+        let v = v.map(|b| String::from_utf8_lossy(b).into_owned());
+        current_map.entry(k.to_owned()).or_default().push(v);
+    }
+    let mut buf = bytes;
+    let mut changed = false;
+    for (u, parsed) in updates.iter().zip(&parsed_keys) {
+        let canonical = format!(
+            "{}.{}",
+            parsed.base,
+            std::str::from_utf8(&parsed.name).unwrap_or_default()
+        );
+        let vals = current_map.get(&canonical);
+        if vals.is_some_and(|v| v.len() > 1) {
+            return Err(WriteError::MultipleValues(u.key.to_owned()));
+        }
+        let actual = vals.and_then(|v| v.first()).and_then(Clone::clone);
+        let matches_old = actual.as_deref() == u.expected_old;
+        let matches_new = actual.as_deref() == Some(u.new);
+        if !matches_old && !matches_new {
+            return Err(WriteError::Diverged {
+                key: u.key.to_owned(),
+                actual,
+            });
+        }
+        if !matches_new && let Some(next) = edit(&buf, parsed, Some(u.new), false)? {
+            buf = next;
+            changed = true;
+        }
+    }
+    if !changed {
+        // Still enforce parent dir sync barrier for crash-replay durability.
+        drop(lock);
+        mdkg_format::fs::sync_dir(folder_of(&target))?;
+        return Ok(false);
+    }
+    if let Some(mode) = mode {
+        lock.with_mut(|f| f.set_permissions(mode))?;
+    }
+    let path = crate::lockfile::install(lock, &buf)?;
+    mdkg_format::fs::sync_dir(folder_of(&path))?;
+    Ok(true)
 }
 
 /// `all`: every value of the key (git's `CONFIG_FLAGS_MULTI_REPLACE`),

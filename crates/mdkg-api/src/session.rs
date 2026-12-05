@@ -20,8 +20,8 @@
 //!   or none with sessions yet, lists none.
 
 use mdkg_coord_sqlite::session::{
-    Booted, Filter, Moved, OpenSpec, Owner, SessionError, SessionRow, State, TransitionSpec,
-    TurnRow,
+    BootDispositionKind, BootDispositionRow, BootDispositionSpec, Booted, Filter, Moved, OpenSpec,
+    Owner, SessionError, SessionRow, State, TransitionSpec, TurnRow,
 };
 use mdkg_coord_sqlite::{Store, StoreError};
 use mdkg_format::Code;
@@ -33,6 +33,25 @@ use serde::{Deserialize, Serialize};
 use crate::Call;
 use crate::records::{comma_list, flag, integer};
 
+/// One caller-validated boot disposition supplied to `session.boot`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BootDispositionRequest {
+    /// The managed session id (must be interrupted by this boot or already interrupted).
+    pub session: String,
+    /// The session turn observed by the caller when validating this decision;
+    /// must match the live row inside the boot transaction before settling.
+    #[serde(default, deserialize_with = "integer")]
+    pub turn: Option<i64>,
+    /// `hold` or `resume`.
+    pub disposition: String,
+    /// Optional short lowercase reason token (e.g. `unproven_process`).
+    pub reason: Option<String>,
+    /// Optional due timestamp in milliseconds since the epoch (`resume` only).
+    #[serde(default, deserialize_with = "integer")]
+    pub deadline_ms: Option<i64>,
+}
+
 /// `session boot`'s request.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +61,21 @@ pub struct BootRequest {
     /// The service's process id.
     #[serde(default, deserialize_with = "integer")]
     pub pid: Option<i64>,
+    /// Optional caller-validated boot dispositions persisted atomically inside
+    /// the `session.boot` transaction.
+    #[serde(default)]
+    pub dispositions: Vec<BootDispositionRequest>,
+}
+
+/// `session clear-boot-disposition`'s request.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClearBootDispositionRequest {
+    /// The session's id.
+    pub session: String,
+    /// The incarnation `session boot` minted.
+    #[serde(default, deserialize_with = "integer")]
+    pub incarnation: Option<i64>,
 }
 
 /// `session open`'s request.
@@ -114,6 +148,10 @@ pub struct TransitionRequest {
     pub cwd: Option<String>,
     pub branch: Option<String>,
     pub head: Option<String>,
+    /// Clear any pending durable boot disposition for this session inside the
+    /// same transaction.
+    #[serde(default, deserialize_with = "flag")]
+    pub clear_boot_disposition: bool,
 }
 
 /// `session touch`'s request.
@@ -145,6 +183,9 @@ pub struct ListRequest {
     pub task: Option<String>,
     #[serde(default, rename = "type")]
     pub kind: Option<String>,
+    /// Only sessions with a pending durable boot disposition.
+    #[serde(default, deserialize_with = "flag")]
+    pub boot_dispositions: bool,
 }
 
 /// `session show`'s request.
@@ -244,6 +285,9 @@ pub struct SessionData {
     /// The open turn of a `starting` or `running` session: its process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<TurnData>,
+    /// Pending durable boot disposition recorded by `session.boot`, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_disposition: Option<BootDispositionData>,
 }
 
 impl From<SessionRow> for SessionData {
@@ -272,8 +316,45 @@ impl From<SessionRow> for SessionData {
             updated_ms: s.updated_ms,
             closed_ms: s.closed_ms,
             process: None,
+            boot_disposition: None,
         }
     }
+}
+
+/// One durable boot disposition recorded by `session.boot`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BootDispositionData {
+    pub session: String,
+    pub incarnation: u64,
+    pub turn: u64,
+    /// `hold` or `resume`.
+    pub disposition: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+    pub recorded_ms: u64,
+}
+
+impl From<BootDispositionRow> for BootDispositionData {
+    fn from(d: BootDispositionRow) -> Self {
+        Self {
+            session: d.session_id,
+            incarnation: d.incarnation,
+            turn: d.turn,
+            disposition: d.disposition.as_str().into(),
+            reason: d.reason,
+            deadline_ms: d.deadline_ms,
+            recorded_ms: d.recorded_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ClearBootDispositionData {
+    pub session: String,
+    /// Whether a pending boot disposition existed and was cleared.
+    pub cleared: bool,
 }
 
 /// One session a boot interrupted.
@@ -319,6 +400,10 @@ pub struct BootData {
     /// claim leases had expired, open again. An external session's claim
     /// with a live lease is never re-opened by a boot.
     pub requeued: Vec<RequeuedData>,
+    /// The caller-validated boot dispositions atomically persisted by this
+    /// boot; omitted when empty for backward compatibility.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dispositions: Vec<BootDispositionData>,
     /// The `session.boot` record's seq.
     pub seq: u64,
 }
@@ -499,20 +584,66 @@ fn state(given: &str) -> Result<State, GraphError> {
     })
 }
 
-/// `session.boot`: mints the store's next incarnation, and interrupts the
-/// managed sessions older incarnations left with a process.
+fn disposition_kind(given: &str) -> Result<BootDispositionKind, GraphError> {
+    BootDispositionKind::parse(given).ok_or_else(|| {
+        usage(format!(
+            "a boot disposition is one of: {}",
+            BootDispositionKind::ALL
+                .map(BootDispositionKind::as_str)
+                .join(", ")
+        ))
+    })
+}
+
+fn boot_dispositions(
+    raw: &[BootDispositionRequest],
+) -> Result<Vec<BootDispositionSpec>, GraphError> {
+    raw.iter()
+        .map(|entry| {
+            let turn = positive("turn", entry.turn)?.ok_or_else(|| {
+                usage("`turn` is required: the session turn observed before boot")
+            })?;
+            let deadline_ms = entry
+                .deadline_ms
+                .map(|n| {
+                    u64::try_from(n)
+                        .map_err(|_| usage("`deadline_ms` is milliseconds since the epoch"))
+                })
+                .transpose()?;
+            Ok(BootDispositionSpec {
+                session_id: entry.session.clone(),
+                turn,
+                disposition: disposition_kind(&entry.disposition)?,
+                reason: entry.reason.clone(),
+                deadline_ms,
+            })
+        })
+        .collect()
+}
+
+/// `session.boot`: mints the store's next incarnation, interrupts the managed
+/// sessions older incarnations left with a process, and atomically records any
+/// caller-validated boot dispositions.
 pub(crate) fn boot(call: &Call, req: &BootRequest) -> Report<BootData> {
     let ran = (|| {
         let pid = pid(req.pid)?;
+        let dispositions = boot_dispositions(&req.dispositions)?;
         let mut store = writable_store(call)?;
         let Booted {
             incarnation,
             previous,
             settled,
             requeued,
+            dispositions,
             seq,
         } = store
-            .session_boot(actor(call), &req.boot_id, pid, call.now_ms())
+            .session_boot_with_dispositions(
+                actor(call),
+                &req.boot_id,
+                pid,
+                &dispositions,
+                call.now_ms(),
+            )
             .map_err(session_error)?;
         Ok(BootData {
             incarnation: incarnation.incarnation,
@@ -540,8 +671,29 @@ pub(crate) fn boot(call: &Call, req: &BootRequest) -> Report<BootData> {
                     seq: r.seq,
                 })
                 .collect(),
+            dispositions: dispositions.into_iter().map(Into::into).collect(),
             seq,
         })
+    })();
+    ran.map_or_else(crate::op::failed, Report::ok)
+}
+
+/// `session.clear-boot-disposition`: clears a pending durable boot disposition
+/// for a session under the current incarnation.
+pub(crate) fn clear_boot_disposition(
+    call: &Call,
+    req: &ClearBootDispositionRequest,
+) -> Report<ClearBootDispositionData> {
+    let ran = (|| {
+        let inc = positive("incarnation", req.incarnation)?.ok_or_else(|| {
+            usage("`incarnation` is required: the number `session boot` returned")
+        })?;
+        let session = req.session.clone();
+        let mut store = writable_store(call)?;
+        let cleared = store
+            .session_clear_boot_disposition(actor(call), inc, &session)
+            .map_err(session_error)?;
+        Ok(ClearBootDispositionData { session, cleared })
     })();
     ran.map_or_else(crate::op::failed, Report::ok)
 }
@@ -598,6 +750,7 @@ pub(crate) fn transition(call: &Call, req: &TransitionRequest) -> Report<MovedDa
             branch: req.branch.clone(),
             head: req.head.clone(),
             park: Vec::new(),
+            clear_boot_disposition: req.clear_boot_disposition,
         };
         let mut store = writable_store(call)?;
         let mut notices = Vec::new();
@@ -703,6 +856,7 @@ pub(crate) fn list(call: &Call, req: &ListRequest) -> Report<ListData> {
             live: req.live,
             task: req.task.as_deref().map(node).transpose()?,
             kind: req.kind.clone(),
+            has_boot_disposition: req.boot_dispositions,
         };
         let (store, _) = call.graph()?.open_store_or_read_only()?;
         let Some(store) = store else {
@@ -711,13 +865,15 @@ pub(crate) fn list(call: &Call, req: &ListRequest) -> Report<ListData> {
                 sessions: Vec::new(),
             });
         };
-        let index = store.session_index(&filter).map_err(store_error)?;
+        let mut index = store.session_index(&filter).map_err(store_error)?;
         let sessions = index
             .sessions
             .into_iter()
             .map(|(row, open)| {
+                let disposition = index.boot_dispositions.remove(&row.session_id);
                 let mut data = SessionData::from(row);
                 data.process = open.map(Into::into);
+                data.boot_disposition = disposition.map(Into::into);
                 data
             })
             .collect();
@@ -736,11 +892,13 @@ pub(crate) fn show(call: &Call, req: &ShowRequest) -> Report<ShowData> {
         let missing = || session_error(SessionError::NotFound(id.to_string()));
         let (store, _) = call.graph()?.open_store_or_read_only()?;
         let store = store.ok_or_else(missing)?;
-        let (row, turns) = store
-            .session_show(id)
+        let shown = store
+            .session_show_with_disposition(id)
             .map_err(store_error)?
             .ok_or_else(missing)?;
+        let (row, turns, disposition) = (shown.session, shown.turns, shown.boot_disposition);
         let mut session = SessionData::from(row.clone());
+        session.boot_disposition = disposition.map(Into::into);
         if row.state.has_process() {
             session.process = turns
                 .iter()
@@ -754,4 +912,232 @@ pub(crate) fn show(call: &Call, req: &ShowRequest) -> Report<ShowData> {
         })
     })();
     ran.map_or_else(crate::op::failed, Report::ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use mdkg_format::Code;
+    use serde_json::json;
+
+    use crate::{Caller, Kernel, OpenOptions, Options, Request};
+
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn fixture(tag: &str) -> (Scratch, Kernel, crate::Graph) {
+        let dir = std::env::temp_dir().join(format!(
+            "mdkg-api-session-{tag}-{}",
+            mdkg_format::Uuid7::now()
+        ));
+        std::fs::create_dir_all(dir.join(".mdkg")).unwrap();
+        std::fs::write(
+            dir.join(".mdkg/config.json"),
+            r#"{"schema_version":3,"format_version":"0.7","graph_id":"0192f3a0-0000-7000-8000-000000000001","workspaces":{"root":{"path":".","enabled":true,"mdkg_dir":".mdkg"}}}"#,
+        )
+        .unwrap();
+        crate::test_git::init(&dir, "main");
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let kernel = Kernel::new(Options::default());
+        let graph = kernel.open(&dir, OpenOptions::default()).unwrap();
+        (Scratch(dir), kernel, graph)
+    }
+
+    fn call(graph: &crate::Graph) -> crate::Call {
+        graph
+            .call(Caller {
+                actor: Some("svc".into()),
+                ..Caller::this_process()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn api_boot_dispositions_roundtrip_crash_recovery_and_atomicity() {
+        let (_s, _k, graph) = fixture("dispositions");
+        let run =
+            |op: &'static str, body: serde_json::Value| call(&graph).run(op, &Request { op, body });
+
+        // Legacy boot omits empty `dispositions` for exact response compatibility (N1).
+        let b1 = run("session.boot", json!({"boot_id": "b1", "pid": 100}));
+        assert!(b1.failure.is_none(), "{b1:?}");
+        let b1_data = b1.data.unwrap();
+        assert!(b1_data.get("dispositions").is_none(), "{b1_data}");
+        assert_eq!(b1_data["incarnation"], 1);
+
+        let open = |key: &str| {
+            let r = run(
+                "session.open",
+                json!({"incarnation": 1, "key": key, "type": "worker"}),
+            );
+            assert!(r.failure.is_none(), "{r:?}");
+            r.data.unwrap()["session"]["session"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let s1 = open("k1");
+        let s2 = open("k2");
+        for (s, key, pid) in [(&s1, "l1", 111), (&s2, "l2", 222)] {
+            assert!(
+                run(
+                    "session.transition",
+                    json!({"session": s, "to": "starting", "key": key, "incarnation": 1})
+                )
+                .failure
+                .is_none()
+            );
+            assert!(
+                run(
+                    "session.transition",
+                    json!({"session": s, "to": "running", "turn": 1, "pid": pid, "pid_start": "st", "boot_id": "b1", "incarnation": 1})
+                )
+                .failure
+                .is_none()
+            );
+        }
+
+        // Malformed disposition, padded ID/token (F7), missing/wrong turn (F1),
+        // or unknown session aborts the entire boot atomically (N1).
+        let bad_kind = run(
+            "session.boot",
+            json!({
+                "boot_id": "b1",
+                "pid": 101,
+                "dispositions": [{"session": s1, "turn": 1, "disposition": "explode"}]
+            }),
+        );
+        assert!(bad_kind.failure.is_some());
+        assert_eq!(bad_kind.diagnostics[0].code, Code::UsageInvalidArguments);
+
+        let padded_kind = run(
+            "session.boot",
+            json!({
+                "boot_id": "b1",
+                "pid": 101,
+                "dispositions": [{"session": s1, "turn": 1, "disposition": " resume "}]
+            }),
+        );
+        assert!(padded_kind.failure.is_some());
+        assert_eq!(padded_kind.diagnostics[0].code, Code::UsageInvalidArguments);
+
+        let padded_session = run(
+            "session.boot",
+            json!({
+                "boot_id": "b1",
+                "pid": 101,
+                "dispositions": [{"session": format!("{s1}\n"), "turn": 1, "disposition": "resume"}]
+            }),
+        );
+        assert!(padded_session.failure.is_some());
+        assert_eq!(
+            padded_session.diagnostics[0].code,
+            Code::UsageInvalidArguments
+        );
+
+        let missing_turn = run(
+            "session.boot",
+            json!({
+                "boot_id": "b1",
+                "pid": 101,
+                "dispositions": [{"session": s1, "disposition": "resume"}]
+            }),
+        );
+        assert!(missing_turn.failure.is_some());
+        assert_eq!(
+            missing_turn.diagnostics[0].code,
+            Code::UsageInvalidArguments
+        );
+
+        let wrong_turn = run(
+            "session.boot",
+            json!({
+                "boot_id": "b1",
+                "pid": 101,
+                "dispositions": [{"session": s1, "turn": 2, "disposition": "resume"}]
+            }),
+        );
+        assert!(wrong_turn.failure.is_some());
+        assert_eq!(wrong_turn.diagnostics[0].code, Code::SessionTurnMismatch);
+
+        let bad_missing = run(
+            "session.boot",
+            json!({
+                "boot_id": "b1",
+                "pid": 101,
+                "dispositions": [
+                    {"session": s1, "turn": 1, "disposition": "resume", "deadline_ms": 5000},
+                    {"session": "missing-session", "turn": 1, "disposition": "hold"}
+                ]
+            }),
+        );
+        assert!(bad_missing.failure.is_some());
+        assert_eq!(bad_missing.diagnostics[0].code, Code::SessionNotFound);
+
+        // Verify incarnation stayed at 1 and s1 stayed `running`.
+        let show1 = run("session.show", json!({"session": s1})).data.unwrap();
+        assert_eq!(show1["session"]["state"], "running");
+        assert!(show1["session"].get("boot_disposition").is_none());
+
+        // Valid atomic boot with hold + resume dispositions (R1).
+        let b2 = run(
+            "session.boot",
+            json!({
+                "boot_id": "b1",
+                "pid": 102,
+                "dispositions": [
+                    {"session": s1, "turn": 1, "disposition": "hold", "reason": "unproven_process"},
+                    {"session": s2, "turn": 1, "disposition": "resume", "deadline_ms": 9000}
+                ]
+            }),
+        );
+        assert!(b2.failure.is_none(), "{b2:?}");
+        let b2_data = b2.data.unwrap();
+        assert_eq!(b2_data["incarnation"], 2);
+        assert_eq!(b2_data["dispositions"].as_array().unwrap().len(), 2);
+
+        // Simulated crash & reboot preserves unconsumed dispositions.
+        let b3 = run("session.boot", json!({"boot_id": "b1", "pid": 103}));
+        assert!(b3.failure.is_none(), "{b3:?}");
+        assert!(b3.data.unwrap().get("dispositions").is_none());
+
+        let pending = run("session.list", json!({"boot_dispositions": true}))
+            .data
+            .unwrap();
+        assert_eq!(pending["sessions"].as_array().unwrap().len(), 2);
+
+        // Clear s2 explicitly via `session.clear_boot_disposition` (idempotent).
+        let cleared = run(
+            "session.clear_boot_disposition",
+            json!({"session": s2, "incarnation": 3}),
+        );
+        assert!(cleared.failure.is_none(), "{cleared:?}");
+        assert_eq!(cleared.data.unwrap()["cleared"], true);
+        let cleared2 = run(
+            "session.clear_boot_disposition",
+            json!({"session": s2, "incarnation": 3}),
+        );
+        assert_eq!(cleared2.data.unwrap()["cleared"], false);
+
+        // Clear s1 atomically via `session.transition`.
+        let held = run(
+            "session.transition",
+            json!({
+                "session": s1,
+                "to": "held",
+                "reason": "unproven_process",
+                "incarnation": 3,
+                "clear_boot_disposition": true
+            }),
+        );
+        assert!(held.failure.is_none(), "{held:?}");
+        let after = run("session.list", json!({"boot_dispositions": true}))
+            .data
+            .unwrap();
+        assert_eq!(after["sessions"].as_array().unwrap().len(), 0);
+    }
 }

@@ -221,6 +221,16 @@ pub struct OpRequest {
     pub supersede: bool,
     #[serde(default)]
     pub repoint: Option<String>,
+    /// For `fix`: a path `sha` changed that fixes the finding, its
+    /// narrowed scope once a reviewer confirms it. For `residual` with
+    /// `range`: a path whose content failure the walk didn't cause.
+    #[serde(default, rename = "path", deserialize_with = "crate::op::one_or_many")]
+    pub paths: Vec<String>,
+    /// For `verify`: the paths whose later edit re-flags the finding,
+    /// every one its fix declared and any more; for `complete` with a
+    /// clean verdict, `F<n>:<path>` each, for the findings it verifies.
+    #[serde(default, deserialize_with = "crate::op::one_or_many")]
+    pub confirm_fix_paths: Vec<String>,
     #[serde(default)]
     pub at: Option<String>,
     #[serde(default)]
@@ -795,6 +805,7 @@ pub(crate) fn mcp_request(name: &str, mut schema: Value) -> Value {
             "entry" => entry_key(op),
             "ref" => "refs",
             "commit" => "commits",
+            "path" => "paths",
             key => key,
         };
         if required.contains(&field) {
@@ -868,6 +879,8 @@ pub fn object_of(op: &str, a: &OpRequest) -> Map<String, Value> {
     list("supersedes", &a.supersedes);
     list("evidence", &a.evidence);
     list("commits", &a.commits);
+    list("paths", &a.paths);
+    list("confirm_fix_paths", &a.confirm_fix_paths);
     if a.blocking {
         m.insert("blocking".into(), true.into());
     }
@@ -976,6 +989,21 @@ op_commands! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GATEWALK-PER-FINDING-SCOPE R1 (review 1's F9): `entry fix --path`
+    /// reaches the op as `paths`, each Git name literal: a comma, a glob
+    /// or a tab is part of it, never a separator.
+    #[test]
+    fn a_fix_s_paths_reach_the_op_literally() {
+        let paths = ["a,b.rs", "src/*.rs", "t\tab.rs"];
+        let a: OpRequest = serde_json::from_value(json!({
+            "node": "n", "entry": "F1", "sha": "c1", "path": paths,
+        }))
+        .expect("request");
+        let obj = object_of("fix", &a);
+        assert_eq!(obj["paths"], json!(paths));
+        assert!(Op::from_object(&obj).is_ok());
+    }
 
     #[test]
     fn an_op_request_builds_only_the_fields_it_was_given() {

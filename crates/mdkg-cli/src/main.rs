@@ -1612,16 +1612,14 @@ fn main() -> ExitCode {
     // through, and waits for it a bounded time once its config is read (a
     // reload re-exec meets one; coordination.agents.sync_lock_wait_s).
     // Every other freeze refuses here, before any config parse.
-    let up = matches!(&cli.command, Command::Agents(agents::AgentsCommand::Up(_)));
+    use mdkg_api::graph_repair::{WriteGate as G, lock_writer_gate, require_writable_gate};
+    let gate = match &cli.command {
+        Command::Agents(agents::AgentsCommand::Up(_)) => G::MidCommit,
+        Command::Context(context::ContextCommand::Render { check: false, .. }) => G::ContextRender,
+        _ => G::Standard,
+    };
     if dispatch::writes_graph(&cli.command)
-        && let Err(e) = if up {
-            mdkg_api::graph_repair::require_writable_or_mid_commit(
-                &root,
-                coord::git_config_files().as_deref(),
-            )
-        } else {
-            mdkg_api::graph_repair::require_writable(&root, coord::git_config_files().as_deref())
-        }
+        && let Err(e) = require_writable_gate(&root, coord::git_config_files().as_deref(), gate)
     {
         // A hand-made graph checkout: init also names `init --setup`.
         let e = match &cli.command {
@@ -1639,7 +1637,7 @@ fn main() -> ExitCode {
             &cli.command,
             Command::Install { .. } | Command::Agents(agents::AgentsCommand::Up(_))
         ) {
-        match mdkg_api::graph_repair::lock_writer(&root, coord::git_config_files().as_deref()) {
+        match lock_writer_gate(&root, coord::git_config_files().as_deref(), gate) {
             Ok(guard) => guard,
             Err(e) => {
                 let exit = e.exit_code();
@@ -1656,26 +1654,7 @@ fn main() -> ExitCode {
     // So is `install` in ref mode, or moving to or from it: the graph is
     // the graph ref, or about to be, so the checkout's config gate doesn't
     // apply.
-    if (matches!(
-        &cli.command,
-        Command::Config(_)
-            | Command::Context(
-                context::ContextCommand::Pin { .. }
-                    | context::ContextCommand::Unpin { .. }
-                    | context::ContextCommand::Render { .. }
-            )
-            | Command::Agents(agents::AgentsCommand::List { .. })
-            | Command::Doctor(_)
-            | Command::Guard(_)
-            | Command::Init(_)
-            | Command::Store(
-                backup::StoreCommand::Snapshot { .. } | backup::StoreCommand::Verify { .. }
-            )
-            | Command::Verify {
-                bundle: Some(_),
-                ..
-            }
-    ) || matches!(&cli.command, Command::Install(a) if a.installs_ref_mode(&root)))
+    if dispatch::is_early_folder_op(&cli.command, &root)
         && let Some(op) = dispatch::moved(cli.command.name(), &matches)
     {
         let doctor_root;
@@ -1702,6 +1681,7 @@ fn main() -> ExitCode {
             Command::Config(_) => config_cmd::run_moved(op, &matches, global),
             Command::Context(c) => context::run_moved(op, &matches, global, c),
             Command::Agents(_) => agents::run_moved(op, &matches, global),
+            Command::Graph(_) => graph::run_moved(op, &matches, global),
             Command::Verify { .. } => verify::run_moved(op, &matches, global),
             Command::Guard(_) => guard::run_moved(op, &matches, global),
             Command::Store(_) => backup::run_moved(op, &matches, global),
@@ -1717,7 +1697,7 @@ fn main() -> ExitCode {
     // prospective config, as before.
     let stdio =
         matches!(&cli.command, Command::Serve(serve_cli::ServeCommand::Serve(a)) if a.stdio);
-    let ref_top = if matches!(&cli.command, Command::Install { .. } | Command::Migrate(_)) {
+    let ref_top = if dispatch::skips_ref_probe(&cli.command) {
         None
     } else {
         match ref_mode_probe(&root, coord::git_config_files().as_deref()) {

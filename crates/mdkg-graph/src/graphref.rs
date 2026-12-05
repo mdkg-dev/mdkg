@@ -16,9 +16,10 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::{GraphError, committed, refwrite};
+use crate::{committed, refwrite};
 
 mod lookup;
+pub mod migrate;
 use lookup::lookup_with;
 pub use lookup::{CommittedGraphConfig, lookup_config_file_in};
 
@@ -44,22 +45,6 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
-
-impl From<std::io::Error> for Error {
-    fn from(e: std::io::Error) -> Self {
-        Self::new("graph.io", e.to_string())
-    }
-}
-impl From<refwrite::Error> for Error {
-    fn from(e: refwrite::Error) -> Self {
-        Self::new(e.code(), e.to_string())
-    }
-}
-impl From<GraphError> for Error {
-    fn from(e: GraphError) -> Self {
-        Self::new("graph.authority_invalid", e.to_string())
-    }
-}
 
 /// `graph.remote`'s settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -777,6 +762,7 @@ pub(crate) fn read_creation(common: &Path) -> Result<Option<(String, String, Str
 pub fn resolve(repo: &Path) -> Result<Option<GraphRef>, Error> {
     let common = mdkg_git::common_dir(repo)?;
     let keys = common_config(repo, &common)?;
+    migrate::ensure_not_migrating_for(&common, keys.contains_key("mdkg.graph.ref"))?;
     resolve_from(repo, common, &keys)
 }
 

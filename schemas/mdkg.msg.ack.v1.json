@@ -52,7 +52,7 @@
           }
         },
         "skipped": {
-          "description": "What `--through` left unacked; empty for an ack by id.",
+          "description": "What the ack left as it was, and why: with `--through`, mail it\ndidn't ack; with ids, and with `disposition: failed`, deliveries\ntheir sender superseded first (`superseded`), which are never in\n`acked` or `failed`.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/SkippedRecord"
@@ -105,7 +105,7 @@
           "type": "string"
         },
         "reason": {
-          "description": "`findings`: findings are acked only when `--kind` names them.\n`fault`: so are faults, which a bulk ack never clears (A26).\n`not_shown`: never listed to that mailbox; read your inbox first.",
+          "description": "`findings`: findings are acked only when `--kind` names them.\n`fault`: so are faults, which a bulk ack never clears (A26).\n`not_shown`: never listed to that mailbox; read your inbox first.\n`superseded`: its sender replaced it (`--supersedes` or `--slot`)\nbefore this ack, and mdkg acked it then; nothing was acked or\ncounted now.",
           "type": "string"
         }
       },
@@ -252,6 +252,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -614,6 +615,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

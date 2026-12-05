@@ -3,7 +3,7 @@
 
 use clap::Subcommand;
 
-pub use mdkg_api::queue::{ClaimData, ListData, MovedData, ShowData, SummaryData};
+pub use mdkg_api::queue::{ClaimData, DueData, ListData, MovedData, ShowData, SummaryData};
 
 use crate::output;
 
@@ -57,6 +57,29 @@ pub enum QueueCommand {
         /// Only this agent.
         #[arg(long)]
         agent: Option<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Earliest-due claimable item matching optional handlers and deadline window.
+    #[command(after_help = examples!(
+        "queue due --json",
+        "queue due --handler turn-resume --due future --json"
+    ))]
+    Due {
+        /// Only items handled by these handlers (comma-separated).
+        #[arg(long, value_delimiter = ',', value_name = "HANDLER")]
+        handler: Vec<String>,
+        /// Deadline window relative to now: any (default), ready (<= now), or
+        /// future (> now).
+        #[arg(long, value_name = "STATE")]
+        due: Option<String>,
+        /// Only items with deadline_ms > MS.
+        #[arg(long, value_name = "MS")]
+        after_ms: Option<String>,
+        /// Only items with deadline_ms <= MS.
+        #[arg(long, value_name = "MS")]
+        until_ms: Option<String>,
         /// Print JSON.
         #[arg(long)]
         json: bool,
@@ -197,6 +220,7 @@ impl QueueCommand {
             Self::List { .. } => "queue.list",
             Self::Show { .. } => "queue.show",
             Self::Summary { .. } => "queue.summary",
+            Self::Due { .. } => "queue.due",
             Self::Enqueue { .. } => "queue.enqueue",
             Self::Claim { .. } => "queue.claim",
             Self::Complete { .. } => "queue.complete",
@@ -209,6 +233,7 @@ impl QueueCommand {
             Self::List { json, .. }
             | Self::Show { json, .. }
             | Self::Summary { json, .. }
+            | Self::Due { json, .. }
             | Self::Enqueue { json, .. }
             | Self::Claim { json, .. }
             | Self::Complete { json, .. }
@@ -267,6 +292,16 @@ fn print_summary(d: &SummaryData) {
     }
 }
 
+fn print_due(d: &DueData) {
+    match (&d.deadline_ms, &d.item) {
+        (Some(ms), Some(item)) => {
+            let state = if d.due_now { "ready" } else { "future" };
+            println!("due {ms} ({state}) {}", line(item));
+        }
+        _ => println!("no due items"),
+    }
+}
+
 fn print_moved(d: &MovedData) {
     let replay = if d.replayed { " (replayed)" } else { "" };
     println!("{}{replay}", line(&d.item));
@@ -302,6 +337,11 @@ pub(crate) fn run_moved(
             mdkg_api::queue::SummaryRequest,
             mdkg_api::queue::SummaryData,
         >(op, matches, global, print_summary),
+        QueueCommand::Due { .. } => {
+            run_as::<mdkg_api::queue::DueRequest, mdkg_api::queue::DueData>(
+                op, matches, global, print_due,
+            )
+        }
         QueueCommand::Enqueue { .. } => run_as::<
             mdkg_api::queue::EnqueueRequest,
             mdkg_api::queue::MovedData,

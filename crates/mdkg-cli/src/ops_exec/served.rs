@@ -135,7 +135,9 @@ fn derive_request_args(
         let flag = leak(format!("--{long}"));
         if let Some(stem) = long.strip_suffix("-file") {
             match stem {
-                "data" | "op" => args.push((id, Arg::Data(leak(stem.to_string()), flag))),
+                "data" | "op" | "dispositions" => {
+                    args.push((id, Arg::Data(leak(stem.to_string()), flag)))
+                }
                 // A text file: the request carries its text as `body`
                 // ([`is_text_file`]).
                 "body" => args.push((id, Arg::Text(leak(stem.to_string()), flag))),

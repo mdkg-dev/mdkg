@@ -3,7 +3,9 @@
 
 use clap::Subcommand;
 
-pub use mdkg_api::session::{BootData, ListData, MovedData, ShowData, TouchData};
+pub use mdkg_api::session::{
+    BootData, ClearBootDispositionData, ListData, MovedData, ShowData, TouchData,
+};
 
 use crate::output;
 
@@ -28,6 +30,9 @@ pub enum SessionCommand {
         /// Only sessions of this type.
         #[arg(long = "type", value_name = "TYPE")]
         kind: Option<String>,
+        /// Only sessions with a pending durable boot disposition.
+        #[arg(long)]
+        boot_dispositions: bool,
         /// Print JSON.
         #[arg(long)]
         json: bool,
@@ -52,6 +57,25 @@ pub enum SessionCommand {
         /// The service's process id.
         #[arg(long, value_name = "PID")]
         pid: Option<String>,
+        /// Path to a JSON array of boot dispositions (`-` for stdin), persisted
+        /// atomically in this boot transaction.
+        #[arg(long, value_name = "PATH")]
+        dispositions_file: Option<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Clear a session's pending durable boot disposition under the current
+    /// incarnation.
+    #[command(after_help = examples!(
+        "session clear-boot-disposition <session-id> --incarnation 3 --json"
+    ))]
+    ClearBootDisposition {
+        /// The session's id.
+        session: String,
+        /// The incarnation `session boot` returned.
+        #[arg(long, value_name = "N")]
+        incarnation: Option<String>,
         /// Print JSON.
         #[arg(long)]
         json: bool,
@@ -151,6 +175,9 @@ pub enum SessionCommand {
         branch: Option<String>,
         #[arg(long, value_name = "SHA")]
         head: Option<String>,
+        /// Clear any pending durable boot disposition in the same transaction.
+        #[arg(long)]
+        clear_boot_disposition: bool,
         /// Print JSON.
         #[arg(long)]
         json: bool,
@@ -181,6 +208,7 @@ impl SessionCommand {
             Self::List { .. } => "session.list",
             Self::Show { .. } => "session.show",
             Self::Boot { .. } => "session.boot",
+            Self::ClearBootDisposition { .. } => "session.clear-boot-disposition",
             Self::Open { .. } => "session.open",
             Self::Transition { .. } => "session.transition",
             Self::Touch { .. } => "session.touch",
@@ -192,6 +220,7 @@ impl SessionCommand {
             Self::List { json, .. }
             | Self::Show { json, .. }
             | Self::Boot { json, .. }
+            | Self::ClearBootDisposition { json, .. }
             | Self::Open { json, .. }
             | Self::Transition { json, .. }
             | Self::Touch { json, .. } => *json,
@@ -238,6 +267,17 @@ fn print_boot(d: &BootData) {
     for s in &d.settled {
         println!("interrupted {} ({}, was {})", s.session, s.reason, s.from);
     }
+    for disp in &d.dispositions {
+        println!("disposition {} {}", disp.session, disp.disposition);
+    }
+}
+
+fn print_clear_boot_disposition(d: &ClearBootDispositionData) {
+    println!(
+        "{} {}",
+        d.session,
+        if d.cleared { "cleared" } else { "unchanged" }
+    );
 }
 
 fn print_moved(d: &MovedData) {
@@ -273,6 +313,12 @@ pub(crate) fn run_moved(
             mdkg_api::session::BootRequest,
             mdkg_api::session::BootData,
         >(op, matches, global, print_boot),
+        SessionCommand::ClearBootDisposition { .. } => {
+            run_as::<
+                mdkg_api::session::ClearBootDispositionRequest,
+                mdkg_api::session::ClearBootDispositionData,
+            >(op, matches, global, print_clear_boot_disposition)
+        }
         SessionCommand::Open { .. } => run_as::<
             mdkg_api::session::OpenRequest,
             mdkg_api::session::MovedData,

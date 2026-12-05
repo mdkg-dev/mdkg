@@ -75,6 +75,43 @@ pub(super) fn graph_ref_checks(
         checks.push(main_check(root, env));
         return Mode::Checkout;
     }
+    if let Ok(common) = mdkg_git::common_dir(root) {
+        match mdkg_graph::graphref::migrate::read_journal(&common) {
+            Ok(Some(j)) => {
+                checks.push(
+                    check(
+                        "graph.migrating_ref",
+                        Status::Error,
+                        format!(
+                            "an interrupted graph ref migration ({} -> {} at {}) is in progress",
+                            j.from,
+                            j.to,
+                            short(&j.oid)
+                        ),
+                    )
+                    .hint(format!(
+                        "run `{BIN} graph migrate-ref` to finish the interrupted ref migration; \
+                         if a ref diverged from {}, inspect both refs with `git rev-parse`/`git \
+                         log`, reconcile to the intended graph tip, and remove \
+                         `<common>/mdkg/graph/{}` only after refs and `mdkg.graph.*` config agree",
+                        short(&j.oid),
+                        mdkg_graph::graphref::migrate::MIGRATING_FILE
+                    )),
+                );
+                return Mode::Ref(None);
+            }
+            Err(e) => {
+                checks.push(
+                    check("graph.migrating_ref", Status::Error, e.to_string()).hint(format!(
+                        "inspect <common>/mdkg/graph/{} before rerunning `{BIN} graph migrate-ref`",
+                        mdkg_graph::graphref::migrate::MIGRATING_FILE
+                    )),
+                );
+                return Mode::Ref(None);
+            }
+            Ok(None) => {}
+        }
+    }
     let graph = match mdkg_graph::graphref::resolve(root) {
         Ok(Some(graph)) => graph,
         Ok(None) => {

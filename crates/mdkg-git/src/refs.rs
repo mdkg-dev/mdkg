@@ -605,6 +605,274 @@ pub(crate) fn main_ref_name(
     Ok(local)
 }
 
+/// Reads `full_name` in `common` without dereferencing symbolic refs:
+/// `Ok(None)` if absent, `Ok(Some(oid))` if direct, `Err` if symbolic or
+/// unreadable.
+pub fn ref_direct_oid(common: &Path, full_name: &str) -> io::Result<Option<String>> {
+    if !literal_full(full_name) {
+        return Err(failure(format!(
+            "{full_name:?} isn't a valid full ref name"
+        )));
+    }
+    if let Some(repo) = objects::repo_at_common(common)? {
+        ref_files_in(common, common, full_name)?;
+        return match crate::plumbing::ref_is(&repo, full_name)? {
+            crate::plumbing::RefIs::Missing => Ok(None),
+            crate::plumbing::RefIs::Object(id) => Ok(Some(id.to_string())),
+            crate::plumbing::RefIs::Symbolic => Err(failure(format!(
+                "{full_name} is a symbolic ref, not a direct ref"
+            ))),
+        };
+    }
+    let sym = crate::common_command(common)
+        .args(["symbolic-ref", "-q", full_name])
+        .run(None)?;
+    if sym.status.success() {
+        return Err(failure(format!(
+            "{full_name} is a symbolic ref, not a direct ref"
+        )));
+    }
+    let out = crate::common_command(common)
+        .args(["rev-parse", "--verify", "--quiet", full_name])
+        .run(None)?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let oid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    Ok((!oid.is_empty()).then_some(oid))
+}
+
+/// Lists `(full_ref_name, object_id)` entries whose name begins with `prefix`
+/// (e.g. `"refs/mdkg/pending/"`), in-process via gix when supported.
+pub fn list_refs_with_prefix(common: &Path, prefix: &str) -> io::Result<Vec<(String, String)>> {
+    let args = [
+        "for-each-ref",
+        "--format=%(refname)%00%(objectname)",
+        prefix,
+    ];
+    let stdout = match crate::plumbing::answer(common, &args, None)? {
+        Some(out) if out.code == 0 => out.stdout,
+        _ => {
+            let out = crate::common_command(common)
+                .env("GIT_REF_PARANOIA", "1")
+                .args(args)
+                .run(None)?;
+            if !out.status.success() {
+                return Err(failure(format!(
+                    "git for-each-ref {prefix} failed (exit {:?})",
+                    out.status.code()
+                )));
+            }
+            out.stdout
+        }
+    };
+    let mut found = Vec::new();
+    for line in stdout.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let mut parts = line.splitn(2, |b| *b == 0);
+        let name = parts
+            .next()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .ok_or_else(|| failure("non-UTF-8 ref name in for-each-ref"))?;
+        let oid = parts
+            .next()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .unwrap_or_default();
+        found.push((name.to_owned(), oid.to_owned()));
+    }
+    Ok(found)
+}
+
+/// Syncs the parent directory chain of `full_name` under `common` (from the
+/// nearest existing parent directory up to `<common>/refs`, plus `<common>`
+/// when `packed-refs` exists, or `<common>/reftable` on reftable repos).
+/// Never discards `sync_dir` errors (F4).
+pub fn sync_ref_parent_dir(common: &Path, full_name: &str) -> io::Result<()> {
+    let reftable = common.join("reftable");
+    if reftable.is_dir() {
+        return mdkg_format::fs::sync_dir(&reftable);
+    }
+    let refs_root = common.join("refs");
+    let mut cur = common.join(full_name).parent().map(Path::to_path_buf);
+    while let Some(dir) = cur {
+        if dir.is_dir() {
+            mdkg_format::fs::sync_dir(&dir)?;
+        }
+        if dir == refs_root || dir == common {
+            break;
+        }
+        cur = dir.parent().map(Path::to_path_buf);
+    }
+    if common.join("packed-refs").exists() {
+        mdkg_format::fs::sync_dir(common)?;
+    }
+    Ok(())
+}
+
+/// Checks whether creating `full_name` under `common` would hit a loose,
+/// packed, or reftable directory/file (D/F) ref namespace conflict (either an
+/// ancestor ref like `refs/heads/a` blocking `refs/heads/a/b`, or a
+/// descendant ref like `refs/heads/a/b` blocking `refs/heads/a`).
+pub fn ref_name_conflicts(common: &Path, full_name: &str) -> io::Result<bool> {
+    if !literal_full(full_name) {
+        return Err(failure(format!(
+            "{full_name:?} isn't a valid full ref name"
+        )));
+    }
+    if let Some(repo) = objects::repo_at_common(common)?
+        && crate::plumbing::name_conflicts(&repo, full_name)?
+    {
+        return Ok(true);
+    }
+    // Descendant refs (covers loose, packed, and reftable).
+    if !list_refs_with_prefix(common, &format!("{full_name}/"))?.is_empty() {
+        return Ok(true);
+    }
+    // Ancestor refs (skipping `refs`).
+    for (i, _) in full_name.match_indices('/').skip(1) {
+        let ancestor = &full_name[..i];
+        match ref_direct_oid(common, ancestor) {
+            Ok(Some(_)) => return Ok(true),
+            Ok(None) => {}
+            // A symbolic ref at an ancestor is also a namespace conflict.
+            Err(_) => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
+/// Atomically creates, updates, or deletes a direct ref `name` under `common`
+/// with CAS (`old` = `None` for must-not-exist, or `Some(expected_oid)`) and
+/// `--no-deref` semantics (never dereferencing a symbolic ref).
+pub fn update_ref_no_deref(
+    common: &Path,
+    name: &str,
+    new: Option<&str>,
+    old: Option<&str>,
+    message: Option<&str>,
+) -> io::Result<()> {
+    // Reject symbolic refs before updating or deleting so we never deref.
+    let _ = ref_direct_oid(common, name)?;
+    let zero_oid;
+    let old_str = match old {
+        Some(o) => o,
+        None => {
+            let hex_len = new.map_or(40, str::len);
+            zero_oid = "0".repeat(if hex_len == 64 { 64 } else { 40 });
+            &zero_oid
+        }
+    };
+    match crate::plumbing::update_ref(common, name, new, old_str, message, None)? {
+        crate::plumbing::Updated::Done => {
+            sync_ref_parent_dir(common, name)?;
+            Ok(())
+        }
+        crate::plumbing::Updated::Git => {
+            let mut args: Vec<&str> = vec![
+                "-c",
+                "core.fsync=objects,reference",
+                "-c",
+                "core.fsyncMethod=fsync",
+                "update-ref",
+                "--no-deref",
+            ];
+            if let Some(msg) = message {
+                args.push("-m");
+                args.push(msg);
+            }
+            match new {
+                Some(new_oid) => {
+                    args.push(name);
+                    args.push(new_oid);
+                    args.push(old_str);
+                }
+                None => {
+                    args.push("-d");
+                    args.push(name);
+                    args.push(old_str);
+                }
+            }
+            let out = crate::common_command(common).args(args).run(None)?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                return Err(failure(format!("git update-ref {name} failed: {err}")));
+            }
+            sync_ref_parent_dir(common, name)?;
+            Ok(())
+        }
+    }
+}
+
+/// Updates symbolic ref `name` (typically `"HEAD"`) in `git_dir` (a linked
+/// worktree's admin dir or `.git`) from `expected_old` to `new_target` with
+/// strict expected-target CAS under `<name>.lock` + fsync + dir sync.
+/// Idempotent when `name` already points to `new_target` (still enforces
+/// parent dir sync barrier on replay). Refuses reftable repositories
+/// explicitly with `ErrorKind::Unsupported` (F11).
+pub fn set_symbolic_ref_cas(
+    git_dir: &Path,
+    name: &str,
+    expected_old: &str,
+    new_target: &str,
+) -> io::Result<()> {
+    if name != "HEAD" && !literal_full(name) {
+        return Err(failure(format!("{name:?} isn't a valid symbolic ref name")));
+    }
+    if !literal_full(expected_old) || !literal_full(new_target) {
+        return Err(failure(format!(
+            "symbolic ref target must be a full ref name ({expected_old:?} -> {new_target:?})"
+        )));
+    }
+    if is_reftable_git_dir(git_dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "atomic symbolic-ref CAS is not supported on reftable repositories",
+        ));
+    }
+    let path = git_dir.join(name);
+    objects::special(std::slice::from_ref(&path))?;
+    let lock = crate::lockfile::acquire(&path, false).map_err(|e| match e {
+        crate::lockfile::Refused::Held(p) => failure(format!("{} is locked", p.display())),
+        crate::lockfile::Refused::Io(io) => io,
+    })?;
+    let raw = std::fs::read_to_string(&path)?;
+    let current = raw.trim_end_matches(['\r', '\n']);
+    let want_old = format!("ref: {expected_old}");
+    let want_new = format!("ref: {new_target}");
+    let parent = path
+        .parent()
+        .ok_or_else(|| failure(format!("{} has no parent directory", path.display())))?;
+    if current == want_new {
+        drop(lock);
+        mdkg_format::fs::sync_dir(parent)?;
+        return Ok(());
+    }
+    if current != want_old {
+        return Err(failure(format!(
+            "{} points to {current:?}, expected {want_old:?}",
+            path.display()
+        )));
+    }
+    let body = format!("{want_new}\n");
+    crate::lockfile::install(lock, body.as_bytes())?;
+    mdkg_format::fs::sync_dir(parent)?;
+    Ok(())
+}
+
+/// True when `git_dir` (or its linked worktree's common directory) uses
+/// Git's reftable backend.
+pub fn is_reftable_git_dir(git_dir: &Path) -> bool {
+    if git_dir.join("reftable").exists() {
+        return true;
+    }
+    if let Ok(commondir) = std::fs::read_to_string(git_dir.join("commondir")) {
+        let rel = commondir.trim();
+        if !rel.is_empty() && git_dir.join(rel).join("reftable").exists() {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -931,6 +1199,185 @@ mod tests {
             refused(reader.info("HEAD:a.md").unwrap_err());
             refused(reader.info("HEAD^{tree}").unwrap_err());
         });
+    }
+
+    #[test]
+    fn migrate_ref_helpers_cas_no_deref_and_symbolic_head() {
+        let s = fixture("sha1");
+        let dir = s.0.as_path();
+        let common = std::fs::canonicalize(dir.join(".git")).unwrap();
+        let main_oid = rev_verify(dir, "refs/heads/main").unwrap().unwrap();
+
+        // ref_direct_oid reads direct refs, returns None for missing, refuses symbolic refs.
+        assert_eq!(
+            ref_direct_oid(&common, "refs/heads/main")
+                .unwrap()
+                .as_deref(),
+            Some(main_oid.as_str())
+        );
+        assert_eq!(ref_direct_oid(&common, "refs/heads/missing").unwrap(), None);
+        std::fs::write(common.join("refs/heads/sym"), "ref: refs/heads/main\n").unwrap();
+        assert!(ref_direct_oid(&common, "refs/heads/sym").is_err());
+
+        // update_ref_no_deref refuses symbolic refs, creates with None CAS, deletes with Some CAS.
+        assert!(
+            update_ref_no_deref(&common, "refs/heads/sym", None, Some(&main_oid), None).is_err()
+        );
+        update_ref_no_deref(
+            &common,
+            "refs/heads/mdkg-sync",
+            Some(&main_oid),
+            None,
+            Some("create"),
+        )
+        .unwrap();
+        assert_eq!(
+            ref_direct_oid(&common, "refs/heads/mdkg-sync")
+                .unwrap()
+                .as_deref(),
+            Some(main_oid.as_str())
+        );
+        // Creating again with None CAS fails.
+        assert!(
+            update_ref_no_deref(&common, "refs/heads/mdkg-sync", Some(&main_oid), None, None)
+                .is_err()
+        );
+
+        // list_refs_with_prefix lists matching refs.
+        update_ref_no_deref(&common, "refs/mdkg/pending/p1", Some(&main_oid), None, None).unwrap();
+        let listed = list_refs_with_prefix(&common, "refs/mdkg/pending/").unwrap();
+        assert_eq!(
+            listed,
+            vec![("refs/mdkg/pending/p1".to_owned(), main_oid.clone())]
+        );
+
+        // Delete with wrong CAS fails; right CAS succeeds.
+        assert!(
+            update_ref_no_deref(
+                &common,
+                "refs/heads/mdkg-sync",
+                None,
+                Some(&"1".repeat(40)),
+                None
+            )
+            .is_err()
+        );
+        update_ref_no_deref(
+            &common,
+            "refs/heads/mdkg-sync",
+            None,
+            Some(&main_oid),
+            Some("delete"),
+        )
+        .unwrap();
+        assert_eq!(
+            ref_direct_oid(&common, "refs/heads/mdkg-sync").unwrap(),
+            None
+        );
+
+        // set_symbolic_ref_cas enforces expected old target and is idempotent on replay.
+        assert!(
+            set_symbolic_ref_cas(&common, "HEAD", "refs/heads/other", "refs/heads/mdkg-sync")
+                .is_err()
+        );
+        set_symbolic_ref_cas(&common, "HEAD", "refs/heads/main", "refs/heads/mdkg-sync").unwrap();
+        // Idempotent replay succeeds.
+        set_symbolic_ref_cas(&common, "HEAD", "refs/heads/main", "refs/heads/mdkg-sync").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(common.join("HEAD")).unwrap().trim(),
+            "ref: refs/heads/mdkg-sync"
+        );
+
+        // F9: ref_name_conflicts detects loose & packed ancestor/descendant D/F conflicts.
+        assert!(!ref_name_conflicts(&common, "refs/heads/free-branch").unwrap());
+        assert!(ref_name_conflicts(&common, "refs/heads/main/sub").unwrap());
+        update_ref_no_deref(&common, "refs/heads/ns/topic", Some(&main_oid), None, None).unwrap();
+        assert!(ref_name_conflicts(&common, "refs/heads/ns").unwrap());
+        assert!(
+            Command::new("git")
+                .current_dir(dir)
+                .args(["pack-refs", "--all"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(ref_name_conflicts(&common, "refs/heads/ns").unwrap());
+        assert!(ref_name_conflicts(&common, "refs/heads/ns/topic/child").unwrap());
+
+        // F11: set_symbolic_ref_cas refuses reftable directories cleanly.
+        let rt_dir = dir.join(".git/fake-reftable-wt");
+        std::fs::create_dir_all(rt_dir.join("reftable")).unwrap();
+        std::fs::write(rt_dir.join("HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        let err = set_symbolic_ref_cas(
+            &rt_dir,
+            "HEAD",
+            "refs/heads/mdkg-graph",
+            "refs/heads/mdkg-sync",
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+
+        // F7: set_batch_cas atomically verifies & updates all keys under one lock,
+        // and leaves the file untouched if any key diverged.
+        let cfg = common.join("config");
+        crate::config::set(&cfg, "mdkg.graph.ref", "refs/heads/old").unwrap();
+        crate::config::set(&cfg, "mdkg.graph.id1.ref", "refs/heads/old").unwrap();
+        let before = std::fs::read(&cfg).unwrap();
+        let diverged = crate::config::set_batch_cas(
+            &cfg,
+            &[
+                crate::config::ConfigUpdate {
+                    key: "mdkg.graph.ref",
+                    expected_old: Some("refs/heads/old"),
+                    new: "refs/heads/new",
+                },
+                crate::config::ConfigUpdate {
+                    key: "mdkg.graph.id1.ref",
+                    expected_old: Some("refs/heads/WRONG"),
+                    new: "refs/heads/new",
+                },
+            ],
+        );
+        assert!(matches!(
+            diverged,
+            Err(crate::config::WriteError::Diverged { .. })
+        ));
+        assert_eq!(std::fs::read(&cfg).unwrap(), before);
+        let ok = crate::config::set_batch_cas(
+            &cfg,
+            &[
+                crate::config::ConfigUpdate {
+                    key: "mdkg.graph.ref",
+                    expected_old: Some("refs/heads/old"),
+                    new: "refs/heads/new",
+                },
+                crate::config::ConfigUpdate {
+                    key: "mdkg.graph.id1.ref",
+                    expected_old: Some("refs/heads/old"),
+                    new: "refs/heads/new",
+                },
+            ],
+        )
+        .unwrap();
+        assert!(ok);
+        // Replay is idempotent and returns false (already at target).
+        let replay = crate::config::set_batch_cas(
+            &cfg,
+            &[
+                crate::config::ConfigUpdate {
+                    key: "mdkg.graph.ref",
+                    expected_old: Some("refs/heads/old"),
+                    new: "refs/heads/new",
+                },
+                crate::config::ConfigUpdate {
+                    key: "mdkg.graph.id1.ref",
+                    expected_old: Some("refs/heads/old"),
+                    new: "refs/heads/new",
+                },
+            ],
+        )
+        .unwrap();
+        assert!(!replay);
     }
 
     fn head_of(dir: &Path) -> (String, String) {

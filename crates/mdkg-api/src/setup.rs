@@ -43,20 +43,19 @@ pub(crate) fn adoption<'a>(
     top: &Path,
     remote: Option<&'a str>,
 ) -> Result<(&'static str, Option<&'a str>), GraphError> {
-    let commit_exists = |name: &str| read_commit(top, name).map(|tip| tip.is_some());
+    let has = |name: &str| read_commit(top, name).map(|tip| tip.is_some());
     let tracked = |name: &str| -> Result<Option<&str>, GraphError> {
         let Some(remote) = remote else {
             return Ok(None);
         };
         let short = name.strip_prefix("refs/heads/").unwrap_or(name);
-        let reference = format!("refs/remotes/{remote}/{short}");
-        Ok(commit_exists(&reference)?.then_some(remote))
+        Ok(has(&format!("refs/remotes/{remote}/{short}"))?.then_some(remote))
     };
-    let sync = tracked(GRAPH)?;
-    let legacy = tracked(LEGACY_GRAPH)?;
-    let has_sync = commit_exists(GRAPH)? || sync.is_some();
-    let has_legacy = commit_exists(LEGACY_GRAPH)? || legacy.is_some();
-    if has_sync && has_legacy {
+    let (local_sync, local_legacy) = (has(GRAPH)?, has(LEGACY_GRAPH)?);
+    let (sync, legacy) = (tracked(GRAPH)?, tracked(LEGACY_GRAPH)?);
+    let ambiguous = (local_legacy && (local_sync || sync.is_some()))
+        || (!local_sync && !local_legacy && sync.is_some() && legacy.is_some());
+    if ambiguous {
         return Err(refused(
             "graph.ref_invalid",
             format!("both {GRAPH} and {LEGACY_GRAPH} exist locally or as remote-tracking refs"),
@@ -67,10 +66,10 @@ pub(crate) fn adoption<'a>(
              `{BIN} install --setup <personal|professional|local>`"
         )));
     }
-    Ok(if has_legacy {
-        (LEGACY_GRAPH, legacy)
-    } else {
-        (GRAPH, sync)
+    Ok(match (local_sync, local_legacy, legacy.is_some()) {
+        (true, _, _) => (GRAPH, sync),
+        (false, true, _) | (false, false, true) => (LEGACY_GRAPH, legacy),
+        (false, false, false) => (GRAPH, sync),
     })
 }
 /// The common `info/exclude` line that keeps `node edit`'s copies out of

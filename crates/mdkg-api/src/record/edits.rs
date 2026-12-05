@@ -1009,7 +1009,15 @@ pub fn record_changesets(
             _ => Ok(Vec::new()),
         };
     }
-    let mut rest = commands.clone().into_iter().skip(1);
+    record_commit_chain(store, &commands)
+}
+
+/// Record all named file leases together after a native checkout commit.
+pub(crate) fn record_commit_chain(
+    store: &mut Store,
+    commands: &[Command],
+) -> Result<Vec<String>, GraphError> {
+    let mut rest = commands.iter().skip(1).cloned();
     let Some(first) = commands.first() else {
         return Ok(Vec::new());
     };
@@ -1020,7 +1028,10 @@ pub fn record_changesets(
     for outcome in &chain.outcomes {
         match outcome {
             Outcome::Committed { changeset } => ids.push(changeset.to_string()),
-            Outcome::Refused { error } => return Err(refused(error)),
+            Outcome::Refused { error } => {
+                return Err(refusal(error)
+                    .with_hint("the graph changed under your lease: re-read the node and retry"));
+            }
             _ => {}
         }
     }

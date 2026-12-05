@@ -228,6 +228,8 @@ pub fn bad_op_flag(field: &str) -> Option<Given> {
     Some(match field {
         "refs" => Given::Flag("ref"),
         "commits" => Given::Flag("commit"),
+        "paths" => Given::Flag("path"),
+        "confirm_fix_paths" => Given::Flag("confirm-fix-path"),
         "asked_of" => Given::Flag("asked-of"),
         "kind" => Given::Flag("kind"),
         "title" => Given::Flag("title"),

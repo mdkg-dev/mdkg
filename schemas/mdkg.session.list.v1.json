@@ -192,6 +192,17 @@
               "type": "null"
             }
           ]
+        },
+        "boot_disposition": {
+          "description": "Pending durable boot disposition recorded by `session.boot`, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BootDispositionData"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -284,6 +295,55 @@
         "launch_key",
         "incarnation",
         "started_ms"
+      ]
+    },
+    "BootDispositionData": {
+      "description": "One durable boot disposition recorded by `session.boot`.",
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "incarnation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "turn": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "disposition": {
+          "description": "`hold` or `resume`.",
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deadline_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "recorded_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "session",
+        "incarnation",
+        "turn",
+        "disposition",
+        "recorded_ms"
       ]
     },
     "DiagnosticOut": {
@@ -386,6 +446,7 @@
         "context.no_lifetime",
         "context.past_until",
         "context.over_limit",
+        "context.near_limit",
         "context.foreign_pin",
         "context.stale_pin",
         "context.not_pinned",
@@ -748,6 +809,7 @@
         "graph.write_noop",
         "graph.unmerged",
         "graph.needs_repair",
+        "graph.migrating_ref",
         "refs.foreign_missing",
         "refs.foreign_stale_type",
         "refs.map_mismatch",

@@ -533,6 +533,7 @@ Commands:
   resolve        Settle sync conflicts: publish the local or the remote version of each path on the graph ref, in one commit, and clear their entries
   commit         Commit exactly the named graph files of the graph checkout, under the graph writer's lock (checkout mode). The checkout may hold tracked changes only to those files; untracked files are left alone. A file that's gone is committed as deleted
   sync-checkout  Keep main and the graph checkout's branch on one line of history (checkout mode): fast-forward whichever is behind. When they've diverged and no file changed on both sides, merge main into the graph branch and fast-forward main to the merge. Never forces; a file changed on both sides refuses and changes nothing
+  migrate-ref    Migrate the local graph branch ref (default: `refs/heads/mdkg-sync`) with a durable crash-replay journal. Never mutates remotes
   critical-path  Show the longest chain of unfinished work a goal waits on
   changed-paths  List the paths a commit range changes, as `git diff --name-only --no-renames <base> <head>` does, sorted, read with no git process. Each commit is a full id or a full ref name (refs/...); anything else is refused. A repository with replace refs or grafts, or a shallow clone, is refused too
   help           Print this message or the help of the given subcommand(s)
@@ -1145,6 +1146,65 @@ Examples:
   mdkg graph sync-checkout --only-mdkg --json
 ```
 
+#### `mdkg graph migrate-ref`
+
+```text
+Migrate the local graph branch ref (default: `refs/heads/mdkg-sync`) with a durable crash-replay journal. Never mutates remotes
+
+Usage: mdkg graph migrate-ref [OPTIONS]
+
+Options:
+      --to <TO>
+          Target full branch ref under `refs/heads/` (default: `refs/heads/mdkg-sync`)
+
+      --dry-run
+          Show the migration plan without creating files or changing Git refs/config
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg graph migrate-ref --dry-run
+  mdkg graph migrate-ref
+  mdkg graph migrate-ref --to refs/heads/mdkg-sync --json
+```
+
 #### `mdkg graph critical-path`
 
 ```text
@@ -1670,13 +1730,14 @@ The graph's agent sessions and their turns
 Usage: mdkg session [OPTIONS] <COMMAND>
 
 Commands:
-  list        List the graph's agent sessions
-  show        Show one session and every turn it ran
-  boot        Start a new service incarnation: the agent service's first write. Managed sessions older incarnations left with a process are interrupted; external ones are left alone
-  open        Open a session in `planned` (the same key opens the same session)
-  transition  Move a session, as the transition table allows
-  touch       Note that a running turn gave output (written at most once a minute), and renew the leases of the queue claims its session holds. An external session that isn't running only renews, with no --turn
-  help        Print this message or the help of the given subcommand(s)
+  list                    List the graph's agent sessions
+  show                    Show one session and every turn it ran
+  boot                    Start a new service incarnation: the agent service's first write. Managed sessions older incarnations left with a process are interrupted; external ones are left alone
+  clear-boot-disposition  Clear a session's pending durable boot disposition under the current incarnation
+  open                    Open a session in `planned` (the same key opens the same session)
+  transition              Move a session, as the transition table allows
+  touch                   Note that a running turn gave output (written at most once a minute), and renew the leases of the queue claims its session holds. An external session that isn't running only renews, with no --turn
+  help                    Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -1739,6 +1800,9 @@ Options:
 
       --type <TYPE>
           Only sessions of this type
+
+      --boot-dispositions
+          Only sessions with a pending durable boot disposition
 
       --json
           Print JSON
@@ -1854,6 +1918,9 @@ Options:
       --pid <PID>
           The service's process id
 
+      --dispositions-file <PATH>
+          Path to a JSON array of boot dispositions (`-` for stdin), persisted atomically in this boot transaction
+
       --json
           Print JSON
 
@@ -1895,6 +1962,64 @@ Global options:
 
 Examples:
   mdkg session boot --boot-id <id> --pid 4242 --json
+```
+
+#### `mdkg session clear-boot-disposition`
+
+```text
+Clear a session's pending durable boot disposition under the current incarnation
+
+Usage: mdkg session clear-boot-disposition [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>
+          The session's id
+
+Options:
+      --incarnation <N>
+          The incarnation `session boot` returned
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg session clear-boot-disposition <session-id> --incarnation 3 --json
 ```
 
 #### `mdkg session open`
@@ -2051,6 +2176,9 @@ Options:
       --head <SHA>
 
 
+      --clear-boot-disposition
+          Clear any pending durable boot disposition in the same transaction
+
       --json
           Print JSON
 
@@ -2169,6 +2297,7 @@ Commands:
   list      List the graph's queue items
   show      Show one queue item
   summary   Each agent's claimable and in-flight work
+  due       Earliest-due claimable item matching optional handlers and deadline window
   enqueue   Enqueue an item (the same key names the same item)
   claim     Claim open items, highest first
   complete  Complete a claimed item: only its holder may
@@ -2402,6 +2531,70 @@ Global options:
 Examples:
   mdkg queue summary
   mdkg queue summary --agent <agent> --json
+```
+
+#### `mdkg queue due`
+
+```text
+Earliest-due claimable item matching optional handlers and deadline window
+
+Usage: mdkg queue due [OPTIONS]
+
+Options:
+      --handler <HANDLER>
+          Only items handled by these handlers (comma-separated)
+
+      --due <STATE>
+          Deadline window relative to now: any (default), ready (<= now), or future (> now)
+
+      --after-ms <MS>
+          Only items with deadline_ms > MS
+
+      --until-ms <MS>
+          Only items with deadline_ms <= MS
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg queue due --json
+  mdkg queue due --handler turn-resume --due future --json
 ```
 
 #### `mdkg queue enqueue`
@@ -3406,7 +3599,8 @@ Commands:
   show    Show the session context: the rulings and working practices in force, as AGENTS.md's session-context block holds them
   pin     Pin a committed node of this graph into the session context, with exactly one lifetime
   unpin   Remove a pin from the session context, and rewrite AGENTS.md's block
-  render  Write AGENTS.md's session-context block from the committed pins
+  prune   Remove expired, accepted-superseded, and missing pins and refresh context files
+  render  Render global pins in AGENTS.md and commit scoped files in .mdkg/context
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -3461,6 +3655,9 @@ The pins are the project config's `context.session`, in order; a config without 
 Usage: mdkg context show [OPTIONS]
 
 Options:
+      --scope <SCOPE>
+          Include global pins and pins matching these scopes (repeatable or comma-separated)
+
       --json
           Print JSON
 
@@ -3519,6 +3716,14 @@ Arguments:
           The node's id (or a unique id prefix)
 
 Options:
+      --scope <SCOPE>
+          Visibility: global (default), orchestrator, repo:<name>, tag:<tag>, or task:<id>
+
+      --priority <PRIORITY>
+          Render safety pins before normal pins (safety requires human ruling authority)
+
+          [possible values: safety, normal]
+
       --by <BY>
           Who pins it: a person (`human:<name>`) or an agent
 
@@ -3636,18 +3841,75 @@ Examples:
   mdkg context unpin <id> --ruling "<their words>"
 ```
 
+#### `mdkg context prune`
+
+```text
+Remove expired, accepted-superseded, and missing pins and refresh context files.
+
+Honors ruling authority on `human:*` pins: without `--ruling` from a coordinator outside turns, prunable `human:*` pins are skipped with a `context.not_ruled` warning.
+
+Usage: mdkg context prune [OPTIONS]
+
+Options:
+      --ruling <RULING>
+          For pruning `human:*` ruling pins: their words, recorded by a coordinator outside turns
+
+      --json
+          Print JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Global options:
+  -r, --root <ROOT>
+          Run against this repository root (default: the current directory)
+
+      --as <ACTOR>
+          Act as this actor in coordination commands.
+
+          The CLI defaults to $MDKG_ACTOR, then the worktree's folder name. Without `--as`, `mdkg mcp` takes $MDKG_ACTOR, then the defined agent whose saved location or committed definition is its folder, then the worktree pattern's name, else none: it has no folder-name fallback. In an ordinary checkout, pass `--as` or set $MDKG_ACTOR for MCP tools that need an actor.
+
+      --allow-store-upgrade
+          Let this command upgrade a managed coordinator store.
+
+          The store is copied first. Any build upgrades an unmanaged store unasked; one whose machine-local config (<git common dir>/mdkg/ config.local.json) sets coordination.store.managed is upgraded only by its host's activation or with this. Under a host's MDKG_REFUSE_STORE_UPGRADE, no build may, with this or without it.
+
+      --read-only
+          Never write the coordinator store.
+
+          The store is never created, upgraded, recovered or checkpointed. Eligible commands are `status`, `agents status`, `holds --actor`, `show`, `list`, `search`, `goal next`, `context show`, `entry standing`, `orient`, `handover --dry-run`, `store verify`, `main contains`, `main receipt`, `main wave --dry-run`, `msg inbox`, `msg pending`, `msg answered`, `msg digest`, `msg wait`, `msg thread` and `events wait`. Other commands are refused with `store.read_only` (exit 1).
+
+          Status observations, graph index updates and mail read marks are skipped.
+
+          A strict read of an idle WAL coordinator with neither `-wal` nor `-shm` returns no snapshot with `store.read_idle_wal`. A wait returns an empty observation. Commands that require a snapshot exit 1. In that case `show`, `list` and `search` skip the coordinator with a `store.read_only` warning and omit leases and states.
+
+      --traceparent <TRACEPARENT>
+          Carry this W3C traceparent in every coordination record the command writes (default: $TRACEPARENT).
+
+          Leases, changesets, status marks and sent mail note it in their log records, never in a node. An invalid value is refused here and ignored in $TRACEPARENT. A long-running `serve`, `agents up` or `msg watch` reads only the flag; `mcp` passes its trace to its tool calls, and `serve` never passes its own to a request.
+
+      --as-caller-pid <PID>
+          Judge this command by the process with this pid, not by itself.
+
+          For a local service that runs commands for its clients: the pid is the proof. The live turn that process runs in is found from the repository's live-turn records by its ancestry; that turn's agent is the actor and its worktree the folder, and the turn checks walk that process's ancestry instead of this one's, by the same rules. A process in no turn is a session with none, in its own working folder (read from the process). Nothing is read from the environment. Only `status`, `holds`, `msg send`, `msg inbox`, `msg thread`, `msg ack` and `msg forward` take it, and only when this command's parent is a program `coordination.trusted_callers` in the user config names, or one directly in a folder it names (`run.caller_untrusted`); a process that has exited, or whose turn (or, in no turn, folder) can't be read, is refused (`run.caller_unreadable`).
+
+Examples:
+  mdkg context prune
+  mdkg context prune --ruling "<their words>"
+```
+
 #### `mdkg context render`
 
 ```text
-Write AGENTS.md's session-context block from the committed pins.
+Render global pins in AGENTS.md and commit scoped files in .mdkg/context.
 
-Writes only between the `mdkg:context` markers AGENTS.md already has: one dated line per pin in force, Rulings then Working practices, in the pinned order. An expired pin is left out and reported. A pin whose id no longer resolves, a file with no markers or a broken block, or a rewrite that would change text outside the markers is refused, and nothing is written.
+Writes only between the `mdkg:context` markers AGENTS.md already has. Safety pins come first. Each scoped file is stamped with the generated header and listed in index.md.
 
 Usage: mdkg context render [OPTIONS]
 
 Options:
       --check
-          Write nothing; exit non-zero when the block isn't the render
+          Write nothing; exit non-zero if any generated file or AGENTS.md differs
 
       --json
           Print JSON
@@ -6299,6 +6561,9 @@ Arguments:
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
+      --confirm-fix-path <PATH>
+          For `verify`: a path whose later edit re-flags the finding; give every path its fix declared, and any more. For `complete` with a clean verdict: `F<n>:<path>`, for a finding it verifies. Repeat it
+
       --range <RANGE>
           For `complete`: `<base>..<sha>`
 
@@ -6438,6 +6703,9 @@ Options:
       --repoint <SHA>
           For `fix` on a fixed or verified finding, by one of its fixers or a coordinator: the fix commit `--sha` replaces, which has the same tree (an amend that changed only the commit's identity). It's recorded as `repoint`, with no reopen and no new round
 
+      --path <PATH>
+          For `fix`: a path `--sha` changed that fixes the finding; once a reviewer confirms it, only an edit to a confirmed path re-flags the verified finding. For `residual` with `--range`: a path whose content failure the walk didn't cause. Repeat it for more
+
       --json
 
 
@@ -6493,6 +6761,9 @@ Arguments:
           The entry the op acts on (`F3`; `R2` for `req`; `V1` for `complete`)
 
 Options:
+      --confirm-fix-path <PATH>
+          For `verify`: a path whose later edit re-flags the finding; give every path its fix declared, and any more. For `complete` with a clean verdict: `F<n>:<path>`, for a finding it verifies. Repeat it
+
       --at <AT>
 
 
@@ -6807,6 +7078,9 @@ Arguments:
 Options:
       --text <TEXT>
           The text: a reason, an answer, a note
+
+      --path <PATH>
+          For `fix`: a path `--sha` changed that fixes the finding; once a reviewer confirms it, only an edit to a confirmed path re-flags the verified finding. For `residual` with `--range`: a path whose content failure the walk didn't cause. Repeat it for more
 
       --at <AT>
 

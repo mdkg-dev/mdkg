@@ -24,7 +24,9 @@ use gix::objs::tree::EntryKind;
 use crate::{failure, objects, refs};
 
 mod strict;
-pub use strict::{TreeEntry, VerificationHistory, bounded_blob, first_parent_ranges, tree_entries};
+pub use strict::{
+    TreeEntry, VerificationHistory, blob_prefix, bounded_blob, first_parent_ranges, tree_entries,
+};
 
 /// What a git command printed on its standard output, and its exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]

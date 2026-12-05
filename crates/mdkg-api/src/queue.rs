@@ -23,8 +23,8 @@
 //!   without reading the items.
 
 use mdkg_coord_sqlite::queue::{
-    AgentWork, ClaimSpec, EnqueueSpec, Filter, ItemRow, ItemState, LOWEST_PRIORITY, MAX_CLAIM,
-    MAX_LIST, Moved, QueueError, Writer,
+    AgentWork, ClaimSpec, DueFilter, DueState, EnqueueSpec, Filter, ItemRow, ItemState,
+    LOWEST_PRIORITY, MAX_CLAIM, MAX_LIST, Moved, QueueError, Writer,
 };
 use mdkg_coord_sqlite::{Store, StoreError};
 use mdkg_format::Code;
@@ -154,6 +154,24 @@ pub struct ShowRequest {
 pub struct SummaryRequest {
     /// Only this agent's row.
     pub agent: Option<String>,
+}
+
+/// `queue due`'s request: earliest-due pending item query.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DueRequest {
+    /// Only items handled by these handlers (comma-separated or repeated).
+    #[serde(default, deserialize_with = "comma_list")]
+    pub handler: Vec<String>,
+    /// Deadline filter relative to now: `any` (default), `ready` (`<= now`),
+    /// or `future` (`> now`).
+    pub due: Option<String>,
+    /// Only items with `deadline_ms > after_ms`.
+    #[serde(default, deserialize_with = "integer")]
+    pub after_ms: Option<i64>,
+    /// Only items with `deadline_ms <= until_ms`.
+    #[serde(default, deserialize_with = "integer")]
+    pub until_ms: Option<i64>,
 }
 
 /// An item as its row holds it.
@@ -318,6 +336,18 @@ pub struct SummaryData {
     /// The highest revision among them: it moves whenever any agent's
     /// pending work changes. 0 for an empty queue.
     pub revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DueData {
+    /// Earliest matching pending due timestamp in milliseconds since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+    /// Whether the earliest item is already due (`deadline_ms <= now_ms`).
+    pub due_now: bool,
+    /// Matching item metadata; absent when no matching due item exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<ItemData>,
 }
 
 fn actor(call: &Call) -> &str {
@@ -626,4 +656,274 @@ pub(crate) fn summary(call: &Call, req: &SummaryRequest) -> Report<SummaryData> 
         })
     })();
     ran.map_or_else(crate::op::failed, Report::ok)
+}
+
+fn due_state(given: Option<&str>) -> Result<DueState, GraphError> {
+    given.map_or(Ok(DueState::Any), |text| {
+        DueState::parse(text).ok_or_else(|| {
+            usage(format!(
+                "`due` is one of: {}",
+                DueState::ALL.map(DueState::as_str).join(", ")
+            ))
+        })
+    })
+}
+
+/// `queue.due`: earliest-due pending item matching optional handler(s) and
+/// deadline window, backed by the partial due indexes in one read-only
+/// snapshot transaction (never acquires a writer lock or creates a store).
+pub(crate) fn due(call: &Call, req: &DueRequest) -> Report<DueData> {
+    let ran = (|| {
+        let after_ms = req
+            .after_ms
+            .map(|n| {
+                u64::try_from(n).map_err(|_| usage("`after_ms` is milliseconds since the epoch"))
+            })
+            .transpose()?;
+        let until_ms = req
+            .until_ms
+            .map(|n| {
+                u64::try_from(n).map_err(|_| usage("`until_ms` is milliseconds since the epoch"))
+            })
+            .transpose()?;
+        let filter = DueFilter {
+            handlers: req.handler.clone(),
+            due: due_state(req.due.as_deref())?,
+            after_ms,
+            until_ms,
+        };
+        let graph = call.graph()?;
+        let path = graph.store()?;
+        crate::store::unreachable_store(path)?;
+        let store = match call.take_snapshot(path) {
+            Some(store) => store,
+            None => Store::open_read_only(path)
+                .map_err(|e| crate::kernel::store_error(e, call.root()))?,
+        };
+        let Some(store) = store else {
+            return Ok(DueData {
+                deadline_ms: None,
+                due_now: false,
+                item: None,
+            });
+        };
+        let found = store
+            .queue_earliest_due(&filter, call.now_ms())
+            .map_err(queue_error)?;
+        Ok(match found {
+            Some(earliest) => DueData {
+                deadline_ms: Some(earliest.deadline_ms),
+                due_now: earliest.due_now,
+                item: Some(earliest.item.into()),
+            },
+            None => DueData {
+                deadline_ms: None,
+                due_now: false,
+                item: None,
+            },
+        })
+    })();
+    ran.map_or_else(crate::op::failed, Report::ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use mdkg_format::Code;
+    use serde_json::json;
+
+    use crate::{Caller, Kernel, OpenOptions, Options, Request};
+
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    fn fixture(tag: &str) -> (Scratch, Kernel, crate::Graph) {
+        let dir = std::env::temp_dir().join(format!(
+            "mdkg-api-queue-{tag}-{}",
+            mdkg_format::Uuid7::now()
+        ));
+        std::fs::create_dir_all(dir.join(".mdkg")).unwrap();
+        std::fs::write(
+            dir.join(".mdkg/config.json"),
+            r#"{"schema_version":3,"format_version":"0.7","graph_id":"0192f3a0-0000-7000-8000-000000000002","workspaces":{"root":{"path":".","enabled":true,"mdkg_dir":".mdkg"}}}"#,
+        )
+        .unwrap();
+        crate::test_git::init(&dir, "main");
+        let dir = std::fs::canonicalize(dir).unwrap();
+        let kernel = Kernel::new(Options::default());
+        let graph = kernel.open(&dir, OpenOptions::default()).unwrap();
+        (Scratch(dir), kernel, graph)
+    }
+
+    fn call(graph: &crate::Graph) -> crate::Call {
+        graph
+            .call(Caller {
+                actor: Some("svc".into()),
+                ..Caller::this_process()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn api_queue_due_filters_handlers_and_ready_future_states() {
+        let (scratch, kernel, graph) = fixture("due");
+        let run =
+            |op: &'static str, body: serde_json::Value| call(&graph).run(op, &Request { op, body });
+
+        // Empty/absent store returns no due item cleanly and NEVER creates the
+        // coordinator store file (F4).
+        let store_path = scratch.0.join(".git/mdkg/coord.sqlite");
+        assert!(!store_path.exists());
+        let due_op = crate::registry::find("queue.due").unwrap();
+        let read_graph = kernel
+            .open_for(
+                &scratch.0,
+                OpenOptions::default(),
+                due_op,
+                &crate::CallInputs::default(),
+            )
+            .unwrap();
+        let empty = call(&read_graph)
+            .run(
+                "queue.due",
+                &Request {
+                    op: "queue.due",
+                    body: json!({}),
+                },
+            )
+            .data
+            .unwrap();
+        assert!(empty.get("deadline_ms").is_none(), "{empty}");
+        assert!(empty.get("item").is_none(), "{empty}");
+        assert_eq!(empty["due_now"], false);
+        assert!(
+            !store_path.exists(),
+            "queue.due must not create an absent coordinator store"
+        );
+
+        assert!(
+            run("session.boot", json!({"boot_id": "b1", "pid": 1}))
+                .failure
+                .is_none()
+        );
+        let enq = |key: &str, handler: &str, deadline_ms: u64| {
+            let r = run(
+                "queue.enqueue",
+                json!({
+                    "incarnation": 1,
+                    "key": key,
+                    "kind": "interrupted",
+                    "class": "resume",
+                    "subject": format!("ses-{key}"),
+                    "handler": handler,
+                    "deadline_ms": deadline_ms
+                }),
+            );
+            assert!(r.failure.is_none(), "{r:?}");
+            r.data.unwrap()["item"]["item"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+
+        let imm = enq("imm", "turn-resume", 500);
+        let claimed = enq("claimed", "turn-resume", 400);
+        let fut = enq("fut", "turn-resume", 9_999_999_999_999);
+        let _other = enq("other", "escalate", 300);
+
+        assert!(
+            run(
+                "queue.claim",
+                json!({"incarnation": 1, "by": "svc", "item": claimed})
+            )
+            .failure
+            .is_none()
+        );
+
+        let any = run("queue.due", json!({"handler": ["turn-resume"]}))
+            .data
+            .unwrap();
+        assert_eq!(any["deadline_ms"], 500);
+        assert_eq!(any["due_now"], true);
+        assert_eq!(any["item"]["item"], imm);
+
+        let future = run(
+            "queue.due",
+            json!({"handler": "turn-resume", "due": "future"}),
+        )
+        .data
+        .unwrap();
+        assert_eq!(future["deadline_ms"], 9_999_999_999_999_u64);
+        assert_eq!(future["due_now"], false);
+        assert_eq!(future["item"]["item"], fut);
+
+        let none_future = run(
+            "queue.due",
+            json!({"handler": "turn-resume", "due": "future", "after_ms": 9_999_999_999_999_u64}),
+        )
+        .data
+        .unwrap();
+        assert!(none_future.get("deadline_ms").is_none());
+        assert!(none_future.get("item").is_none());
+
+        // Bad `due` filter and blank/padded handler entries are rejected (F9),
+        // never silently broadened to all handlers.
+        let bad = run("queue.due", json!({"due": "bogus"}));
+        assert!(bad.failure.is_some());
+        assert_eq!(bad.diagnostics[0].code, Code::UsageInvalidArguments);
+
+        for bad_handler in [json!([" "]), json!([""]), json!(["turn-resume", " "])] {
+            let refused = run("queue.due", json!({"handler": bad_handler}));
+            assert!(
+                refused.failure.is_some(),
+                "expected refusal for {bad_handler}"
+            );
+            assert_eq!(
+                refused.diagnostics[0].code,
+                Code::UsageInvalidArguments,
+                "{refused:?}"
+            );
+        }
+
+        // Explicitly empty handler list stays unfiltered (returns `other` at 300).
+        let unfiltered = run("queue.due", json!({"handler": []})).data.unwrap();
+        assert_eq!(unfiltered["deadline_ms"], 300);
+
+        // Distinct handler cap (F11): 64 distinct handlers succeeds, 65 fails
+        // with `usage.invalid_arguments` (never a raw SQLite compound error).
+        let sixty_four: Vec<String> = (0..64).map(|n| format!("h-{n}")).collect();
+        let ok_64 = run("queue.due", json!({"handler": sixty_four}));
+        assert!(ok_64.failure.is_none(), "{ok_64:?}");
+        let sixty_five: Vec<String> = (0..65).map(|n| format!("h-{n}")).collect();
+        let bad_65 = run("queue.due", json!({"handler": sixty_five}));
+        assert!(bad_65.failure.is_some());
+        assert_eq!(bad_65.diagnostics[0].code, Code::UsageInvalidArguments);
+
+        // Concurrent writer holding an IMMEDIATE write transaction must not
+        // block or fail a read-only snapshot `queue.due` call (F4).
+        let writer = rusqlite::Connection::open(&store_path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let snap_graph = kernel
+            .open_for(
+                &scratch.0,
+                OpenOptions::default(),
+                due_op,
+                &crate::CallInputs::default(),
+            )
+            .unwrap();
+        let while_locked = call(&snap_graph).run(
+            "queue.due",
+            &Request {
+                op: "queue.due",
+                body: json!({"handler": ["turn-resume"]}),
+            },
+        );
+        assert!(while_locked.failure.is_none(), "{while_locked:?}");
+        assert_eq!(while_locked.data.unwrap()["deadline_ms"], 500);
+        writer.execute_batch("ROLLBACK").unwrap();
+    }
 }

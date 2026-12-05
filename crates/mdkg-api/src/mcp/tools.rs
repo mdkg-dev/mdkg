@@ -70,7 +70,10 @@ pub(super) fn one_op_request(
     check_keys(tool.name, tool.args, tool.required, given)?;
     let (fixed, keys): (&[(&str, &str)], &[&str]) = match tool.name {
         "req_verdict" => (&[("op", "review.verdict")], &["req", "state", "at", "text"]),
-        "review_complete" => (&[("op", "review.complete")], &["round", "range", "verdict"]),
+        "review_complete" => (
+            &[("op", "review.complete")],
+            &["round", "range", "verdict", "confirm_fix_paths"],
+        ),
         name => return Err(format!("{name} builds no ledger op")),
     };
     let mut op = Map::new();
@@ -82,6 +85,16 @@ pub(super) fn one_op_request(
             None | Some(Value::Null) => {}
             Some(Value::String(s)) => {
                 op.insert(key.into(), json!(s));
+            }
+            // A list only where the tool's argument repeats.
+            Some(Value::Array(items))
+                if tool
+                    .args
+                    .iter()
+                    .any(|a| matches!(a, Arg::Repeated(k, _) if *k == key))
+                    && items.iter().all(Value::is_string) =>
+            {
+                op.insert(key.into(), Value::Array(items.clone()));
             }
             Some(_) => return Err(format!("`{key}` must be a string")),
         }
@@ -591,7 +604,17 @@ mod tests {
             call["op"],
             json!({"op": "review.complete", "round": "V2", "range": "b1..f1", "verdict": "clean"})
         );
+        // Its one list, the watch scopes it confirms (Q5A).
+        let call = one_op_request(
+            &t,
+            &given(json!({ "node": "task-a", "round": "V2", "range": "b1..f1",
+                           "verdict": "clean", "confirm_fix_paths": ["F1:src/a.rs"] })),
+        )
+        .expect("request");
+        assert_eq!(call["op"]["confirm_fix_paths"], json!(["F1:src/a.rs"]));
         for bad in [
+            json!({ "node": "task-a", "round": "V1", "range": "a..b", "verdict": "clean",
+                    "confirm_fix_paths": [1] }),
             json!({ "node": "task-a", "round": "V1", "range": "a..b", "verdict": "clean",
                     "op": "fix" }),
             json!({ "node": "task-a", "round": "V1", "range": "a..b", "verdict": "clean",

@@ -1098,3 +1098,1220 @@ fn a_nested_graph_renders_only_its_own_agents_md() {
     let (code, out) = r.run_in(&sub, &["context", "render", "--check", "--json"], &[]);
     assert_eq!(code, 0, "{out}");
 }
+
+/// POLISH-077-DESIGN-1203 (Q4A): scoped pins commit atomically with
+/// `.mdkg/config.json`, stamp generated `.mdkg/context/*.md` files, emit a
+/// command hint (never a dead index link or `@import`), restrict `safety`
+/// priority to human rulings, and honor canonical scope/priority replacement.
+#[test]
+fn scoped_pins_atomic_commit_command_hint_and_safety_authority() {
+    let r = Repo::new();
+
+    // Non-human actor cannot assign --priority safety; nothing written, no store.
+    let clone = r.clone();
+    let before = r.state_in(&clone);
+    for args in [
+        vec![
+            "context",
+            "pin",
+            A,
+            "--by",
+            "orchestrator",
+            "--priority",
+            "safety",
+            "--permanent",
+            "--json",
+        ],
+        vec![
+            "context",
+            "pin",
+            A,
+            "--by",
+            "human:alice",
+            "--priority",
+            "safety",
+            "--permanent",
+            "--as",
+            "worker",
+            "--ruling",
+            "Try it.",
+            "--json",
+        ],
+        vec![
+            "context",
+            "pin",
+            A,
+            "--by",
+            "human:alice",
+            "--priority",
+            "safety",
+            "--permanent",
+            "--as",
+            LEAD,
+            "--json",
+        ],
+    ] {
+        let (code, out) = r.run_in(&clone, &args, &[]);
+        let out: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+        assert_ne!(code, 0, "{args:?}: {out}");
+        assert_eq!(out["diagnostics"][0]["code"], "context.not_ruled", "{out}");
+        assert_eq!(r.state_in(&clone), before, "{args:?} mutated state");
+    }
+
+    // Pin a normal global pin first, then a safety ruling, then a tag:web-only pin.
+    assert_eq!(r.pin(B, "orchestrator", &["--permanent"]).0, 0);
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        A,
+        "--by",
+        "human:alice",
+        "--priority",
+        "safety",
+        "--permanent",
+        "--as",
+        LEAD,
+        "--ruling",
+        "Safety boundary.",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        C,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "tag:web",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let commit = out["data"]["config"]["commit"].as_str().expect("commit");
+    // Config + generated scoped docs landed in ONE atomic Git commit.
+    let touched = r.git(&["show", "--name-only", "--format=", commit]);
+    assert!(touched.contains(".mdkg/config.json"), "{touched}");
+    assert!(touched.contains(".mdkg/context/index.md"), "{touched}");
+    assert!(touched.contains(".mdkg/context/tag-web.md"), "{touched}");
+
+    // Generated docs carry the first-line generated marker.
+    let tag_doc = fs::read_to_string(r.repo().join(".mdkg/context/tag-web.md")).expect("tag doc");
+    assert!(
+        tag_doc.starts_with("<!-- mdkg:generated context -->\n"),
+        "{tag_doc}"
+    );
+    assert!(tag_doc.contains(C), "{tag_doc}");
+
+    // Global AGENTS.md has Safety rulings before Working practices, excludes tag:web-only C,
+    // emits the command hint, and never emits `.mdkg/context/index.md` or `@import`.
+    let block = Repo::block(&r.repo());
+    let safety_pos = block.find("### Safety rulings").expect("safety heading");
+    let normal_pos = block.find("### Working practices").expect("normal heading");
+    assert!(safety_pos < normal_pos, "{block}");
+    assert!(
+        !block.contains(C),
+        "tag:web pin leaked into AGENTS.md: {block}"
+    );
+    assert!(
+        block
+            .contains("Scoped context: `mdkg context show --scope task:<id>` or `mdkg pack <id>`."),
+        "{block}"
+    );
+    assert!(!block.contains(".mdkg/context/index.md"), "{block}");
+    assert!(!block.contains("@import"), "{block}");
+
+    // `context show --scope tag:web` returns global + tag:web pins.
+    let (code, scoped_show) = r.run_in(&r.repo(), &["context", "show", "--scope", "tag:web"], &[]);
+    assert_eq!(code, 0);
+    assert!(
+        scoped_show.contains(A) && scoped_show.contains(B) && scoped_show.contains(C),
+        "{scoped_show}"
+    );
+
+    // Scope-only replacement updates the pin and cleans up obsolete generated scope doc.
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        C,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "orchestrator",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out["data"]["config"]["commit"].is_string(),
+        "scope-only update must commit: {out}"
+    );
+    assert!(!r.repo().join(".mdkg/context/tag-web.md").exists());
+    assert!(r.repo().join(".mdkg/context/orchestrator.md").exists());
+}
+
+/// POLISH-077-DESIGN-1203 (Q4A): `agents_md_max_bytes` budgets final encoded
+/// bytes including CRLF and outside user prose; `warn_bytes` emits
+/// `context.near_limit`; ONLY `pin` refuses oversize (when projection active),
+/// while `unpin`, `prune`, and `render` warn without refusing or underflowing.
+#[test]
+fn agents_md_max_bytes_and_warn_bytes_only_pin_refuses() {
+    let r = Repo::new();
+    let (code, out) = r.mdkg(&[
+        "config",
+        "set",
+        "context.session.agents_md_max_bytes",
+        "2048",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = r.mdkg(&[
+        "config",
+        "set",
+        "context.session.warn_bytes",
+        "1200",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+
+    // CRLF AGENTS.md whose outside prose puts it between warn_bytes (1200) and agents_md_max_bytes (2048).
+    let agents_path = r.repo().join("AGENTS.md");
+    let prose = format!(
+        "# Guide\r\n\r\n{}\r\n",
+        "User prose line for budget check.\r\n".repeat(30)
+    );
+    fs::write(&agents_path, &prose).expect("write crlf agents");
+
+    let (code, out) = r.pin(A, "orchestrator", &["--until", "2026-11-25"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        codes(&out).contains(&"context.near_limit".to_owned()),
+        "expected context.near_limit warning: {out}"
+    );
+
+    // Grow outside prose so adding another pin pushes encoded CRLF AGENTS.md over 2048.
+    let current = fs::read_to_string(&agents_path).expect("agents");
+    let bloated = format!("{}{}", "Extra user prose.\r\n".repeat(45), current);
+    fs::write(&agents_path, &bloated).expect("bloat");
+    let cfg_before = fs::read(r.repo().join(".mdkg/config.json")).expect("cfg");
+    let head_before = r.git(&["rev-parse", "HEAD"]);
+
+    // `pin` refuses with context.over_limit and writes nothing.
+    let (code, out) = r.pin(B, "orchestrator", &["--permanent"]);
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(out["diagnostics"][0]["code"], "context.over_limit", "{out}");
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), head_before);
+    assert_eq!(
+        fs::read(r.repo().join(".mdkg/config.json")).expect("cfg"),
+        cfg_before
+    );
+    assert_eq!(fs::read_to_string(&agents_path).expect("agents"), bloated);
+
+    // `render`, `prune`, and `unpin` DO NOT refuse when AGENTS.md is already oversize; they warn.
+    let (code, out) = r.mdkg(&["context", "render", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        codes(&out).contains(&"context.over_limit".to_owned()),
+        "{out}"
+    );
+
+    let (code, out) = r.run_in(
+        &r.repo(),
+        &["context", "prune", "--as", "orchestrator", "--json"],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    let out: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        codes(&out).contains(&"context.over_limit".to_owned()),
+        "{out}"
+    );
+    let after_prune = fs::read_to_string(&agents_path).expect("agents");
+    assert!(after_prune.contains("\r\n"), "CRLF preserved");
+    assert!(
+        !after_prune.contains(A),
+        "expired pin pruned from CRLF AGENTS.md"
+    );
+
+    // When projections.agents_md is OFF, pin does NOT refuse on AGENTS.md size.
+    let (code, out) = r.mdkg(&["config", "set", "projections", "[]", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = r.pin(B, "orchestrator", &["--permanent"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["data"]["agents_md"], Value::Null, "{out}");
+}
+
+/// POLISH-077-DESIGN-1203 (Q4A): `context prune` removes expired,
+/// accepted-superseded, and missing pins while honoring `ruled()` on
+/// `human:*` pins (skipping unruled human pins with `context.not_ruled`).
+#[test]
+fn prune_cleans_expired_superseded_and_missing_honoring_ruled_q4a() {
+    let r = Repo::new();
+    let d_sup = "dec-01a20f4d-0000-7000-8000-0000000000a4";
+    let d_miss_agent = "dec-01a20f4d-0000-7000-8000-0000000000a5";
+    let d_miss_human = "dec-01a20f4d-0000-7000-8000-0000000000a6";
+    let d_new = "dec-01a20f4d-0000-7000-8000-0000000000a7";
+    for (id, title) in [
+        (d_sup, "Will be superseded"),
+        (d_miss_agent, "Will go missing (agent)"),
+        (d_miss_human, "Will go missing (human)"),
+    ] {
+        fs::write(
+            r.repo().join(format!(".mdkg/design/{id}.md")),
+            dec(id, title, "accepted", None),
+        )
+        .expect("dec");
+    }
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "extra decs"]);
+
+    // Pin: A (human, expires 2026-11-25), B (agent, expires 2026-11-25, tag:temp),
+    // C (agent, permanent, kept), d_sup (agent, permanent), d_miss_agent (agent, permanent),
+    // d_miss_human (human, permanent).
+    assert_eq!(r.pin(A, "human:alice", &["--until", "2026-11-25"]).0, 0);
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        B,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "tag:temp",
+        "--until",
+        "2026-11-25",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(r.pin(C, "orchestrator", &["--permanent"]).0, 0);
+    assert_eq!(r.pin(d_sup, "orchestrator", &["--permanent"]).0, 0);
+    assert_eq!(r.pin(d_miss_agent, "orchestrator", &["--permanent"]).0, 0);
+    assert_eq!(r.pin(d_miss_human, "human:alice", &["--permanent"]).0, 0);
+    assert!(r.repo().join(".mdkg/context/tag-temp.md").exists());
+
+    // Supersede d_sup with accepted d_new, and delete d_miss_agent + d_miss_human.
+    fs::write(
+        r.repo().join(format!(".mdkg/design/{d_new}.md")),
+        dec(d_new, "Replacement", "accepted", Some(d_sup)),
+    )
+    .expect("d_new");
+    r.git(&["rm", "-q", &format!(".mdkg/design/{d_miss_agent}.md")]);
+    r.git(&["rm", "-q", &format!(".mdkg/design/{d_miss_human}.md")]);
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "supersede and drop"]);
+
+    // Prune as orchestrator without --ruling at TWO_DAYS_ON:
+    // removes B (expired), d_sup (superseded), d_miss_agent (missing), cleans up tag-temp.md + index.md,
+    // SKIPS A (human expired) and d_miss_human (human missing) with context.not_ruled!
+    let (code, out) = r.run_in(
+        &r.repo(),
+        &["context", "prune", "--as", "orchestrator", "--json"],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    let out: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(code, 0, "{out}");
+    let not_ruled: Vec<_> = out["diagnostics"]
+        .as_array()
+        .expect("diags")
+        .iter()
+        .filter(|d| d["code"] == "context.not_ruled")
+        .collect();
+    assert_eq!(not_ruled.len(), 2, "expected 2 skipped human pins: {out}");
+    assert!(!r.repo().join(".mdkg/context/tag-temp.md").exists());
+    assert!(!r.repo().join(".mdkg/context/index.md").exists());
+
+    let (_, show) = r.run_in(
+        &r.repo(),
+        &["context", "show", "--json"],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    let show: Value = serde_json::from_str(&show).expect("show");
+    let remaining: Vec<&str> = show["data"]["pins"]
+        .as_array()
+        .expect("pins")
+        .iter()
+        .map(|j| j["pin"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(remaining, vec![A, C, d_miss_human]);
+
+    // Now prune as coordinator outside turns WITH --ruling: removes both human pins!
+    let (code, out) = r.run_in(
+        &r.repo(),
+        &[
+            "context",
+            "prune",
+            "--as",
+            LEAD,
+            "--ruling",
+            "Drop expired and missing rulings.",
+            "--json",
+        ],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    let out: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        !codes(&out).contains(&"context.not_ruled".to_owned()),
+        "{out}"
+    );
+    let msg = r.git(&["log", "-1", "--format=%B"]);
+    assert!(
+        msg.contains("Ruling: Drop expired and missing rulings."),
+        "{msg}"
+    );
+    let (_, show) = r.run_in(
+        &r.repo(),
+        &["context", "show", "--json"],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    let show: Value = serde_json::from_str(&show).expect("show");
+    let remaining: Vec<&str> = show["data"]["pins"]
+        .as_array()
+        .expect("pins")
+        .iter()
+        .map(|j| j["pin"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(remaining, vec![C]);
+}
+
+/// POLISH-077-DESIGN-1203 (Q4A): generated marker protects hand-written
+/// `.mdkg/context/tag-*.md` files from deletion and clobbering.
+#[test]
+fn hand_written_context_docs_are_never_deleted_or_clobbered() {
+    let r = Repo::new();
+    let ctx_dir = r.repo().join(".mdkg/context");
+    fs::create_dir_all(&ctx_dir).expect("ctx dir");
+    let manual = ctx_dir.join("tag-manual.md");
+    let clash = ctx_dir.join("tag-clash.md");
+    fs::write(&manual, "# Hand-written manual notes\n").expect("manual");
+    fs::write(&clash, "# Hand-written clash notes\n").expect("clash");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "hand-written context docs"]);
+
+    // Pinning tag:web creates tag-web.md + index.md and leaves hand-written files intact.
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        A,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "tag:web",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert!(ctx_dir.join("tag-web.md").exists());
+    assert_eq!(
+        fs::read_to_string(&manual).expect("manual"),
+        "# Hand-written manual notes\n"
+    );
+
+    // Unpinning deletes generated tag-web.md + index.md, NEVER touching hand-written tag-manual.md.
+    let (code, out) = r.mdkg(&["context", "unpin", A, "--as", "orchestrator", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!ctx_dir.join("tag-web.md").exists());
+    assert!(!ctx_dir.join("index.md").exists());
+    assert_eq!(
+        fs::read_to_string(&manual).expect("manual"),
+        "# Hand-written manual notes\n"
+    );
+
+    // Pinning tag:clash refuses rather than overwriting hand-written tag-clash.md.
+    let head = r.git(&["rev-parse", "HEAD"]);
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        B,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "tag:clash",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_ne!(code, 0, "{out}");
+    assert_eq!(out["diagnostics"][0]["code"], "config.invalid", "{out}");
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        fs::read_to_string(&clash).expect("clash"),
+        "# Hand-written clash notes\n"
+    );
+}
+
+/// POLISH-077-DESIGN-1203 (Q4A): in ref mode, scoped docs commit strictly on
+/// the graph ref (zero worker mirror files), `render --check` stays strictly
+/// `in_process()` (zero spawns/stores), and in checkout mode `render` inside
+/// a graph worktree repairs `.mdkg/context/*.md` returning `agents_md: skipped`
+/// while preserving a pre-held caller lease on `.mdkg/config.json`.
+#[test]
+fn ref_mode_purity_no_worker_mirror_and_graph_checkout_render() {
+    let r = ref_mode_repo();
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        A,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "tag:web",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let commit = out["data"]["config"]["commit"].as_str().expect("commit");
+    let touched = r.git(&["show", "--name-only", "--format=", commit]);
+    assert!(touched.contains(".mdkg/config.json"), "{touched}");
+    assert!(touched.contains(".mdkg/context/tag-web.md"), "{touched}");
+    // No worker mirror files created in code checkout.
+    assert!(
+        !r.repo().join(".mdkg/context").exists(),
+        "ref mode must not pollute code checkout with .mdkg/context"
+    );
+
+    // `render --check` on a clean fresh clone runs strictly in-process with zero spawns and zero store.
+    let clone = r.clone();
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&clone)
+        .args(["fetch", "-q", "origin", &format!("{GRAPH}:{GRAPH}")])
+        .status()
+        .expect("fetch");
+    assert!(status.success());
+    let graph_id_val = r.git(&["show", &format!("{GRAPH}:.mdkg/config.json")]);
+    let graph_id_json: Value = serde_json::from_str(&graph_id_val).expect("config json");
+    let graph_id = graph_id_json["graph_id"].as_str().expect("graph_id");
+    for args in [
+        vec!["config", "mdkg.graph.ref", GRAPH],
+        vec!["config", &format!("mdkg.graph.{graph_id}.ref"), GRAPH],
+    ] {
+        let st = Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(&args)
+            .status()
+            .expect("config");
+        assert!(st.success(), "{args:?}");
+    }
+
+    let tally = r.dir.join("ref-check.tally");
+    fs::write(&tally, b"").expect("tally");
+    let tally_var = tally.to_str().expect("utf-8");
+    let (code, out) = r.run_in(
+        &clone,
+        &["context", "render", "--check", "--json"],
+        &[("MDKG_SPAWN_TALLY", tally_var)],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        fs::read(&tally).expect("tally"),
+        b"",
+        "render --check spawned git"
+    );
+    assert_eq!(
+        stores(&clone),
+        Vec::<PathBuf>::new(),
+        "render --check opened a store"
+    );
+
+    // Checkout mode: pre-held caller lease on .mdkg/config.json survives document-only `context render`,
+    // and `context render` inside a registered graph checkout repairs `.mdkg/context/*.md` returning `agents_md: skipped`.
+    let c = Repo::new();
+    let (code, out) = c.mdkg(&[
+        "context",
+        "pin",
+        A,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "tag:web",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    // Delete generated tag-web.md on disk and commit to simulate drifted committed scope doc.
+    c.git(&["rm", "-q", ".mdkg/context/tag-web.md"]);
+    c.git(&["commit", "-q", "-m", "drop generated scope doc"]);
+    // Take a caller lease on .mdkg/config.json before document-only render.
+    let (code, claim_out) = c.mdkg(&[
+        "claim",
+        ".mdkg/config.json",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{claim_out}");
+    let (code, render_out) = c.mdkg(&["context", "render", "--as", "orchestrator", "--json"]);
+    assert_eq!(code, 0, "{render_out}");
+    assert!(c.repo().join(".mdkg/context/tag-web.md").exists());
+    // Caller's pre-held config.json lease is still active!
+    let (code, st) = c.mdkg(&["status", "--json"]);
+    assert_eq!(code, 0, "{st}");
+    assert!(
+        st["data"]["leases"]
+            .as_array()
+            .expect("leases")
+            .iter()
+            .any(|l| l["scope"] == ".mdkg/config.json" && l["owner"] == "orchestrator"),
+        "pre-held config lease was dropped by document-only render: {st}"
+    );
+    let (code, rel) = c.mdkg(&[
+        "release",
+        ".mdkg/config.json",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{rel}");
+
+    // Inside a registered graph checkout, `context render` repairs `.mdkg/context/*.md` and skips AGENTS.md.
+    let gwt = c.repo().join(".worktrees/graph");
+    c.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "mdkg-graph",
+        gwt.to_str().expect("utf-8"),
+    ]);
+    let c_cfg: Value =
+        serde_json::from_slice(&fs::read(c.repo().join(".mdkg/config.json")).expect("cfg"))
+            .expect("json");
+    let c_gid = c_cfg["graph_id"].as_str().expect("gid");
+    c.git(&["config", &format!("mdkg.graph.{c_gid}.worktree"), "graph"]);
+    c.git(&[
+        "-C",
+        gwt.to_str().expect("utf-8"),
+        "rm",
+        "-q",
+        ".mdkg/context/tag-web.md",
+    ]);
+    c.git(&[
+        "-C",
+        gwt.to_str().expect("utf-8"),
+        "commit",
+        "-q",
+        "-m",
+        "drop in graph wt",
+    ]);
+    let (code, gwt_out) = c.run_in(
+        &gwt,
+        &["context", "render", "--as", "orchestrator", "--json"],
+        &[],
+    );
+    let gwt_json: Value = serde_json::from_str(&gwt_out).expect("gwt json");
+    assert_eq!(code, 0, "{gwt_out}");
+    assert_eq!(
+        gwt_json["data"]["agents_md"]["action"], "skipped",
+        "{gwt_out}"
+    );
+    assert!(gwt.join(".mdkg/context/tag-web.md").exists());
+}
+
+/// POLISH-077-DESIGN-1203 (Q4A): `mdkg pack <id>` derives `repo:<name>` from
+/// committed graph/workspace identifiers (identical across clones with
+/// different folder names), deduplicates matching pins before `--budget`, and
+/// excludes expired pins.
+#[test]
+fn pack_includes_deduplicated_scoped_pins_from_committed_repo_id_across_renamed_clones() {
+    let r = Repo::new();
+    let task_id = "task-01a20f4d-0000-7000-8000-0000000000f1";
+    fs::create_dir_all(r.repo().join(".mdkg/work")).expect("work");
+    fs::write(
+        r.repo().join(format!(".mdkg/work/{task_id}.md")),
+        format!(
+            "---\nid: {task_id}\ntype: task\ntitle: Web task\nstatus: todo\npriority: 1\n\
+             tags: [web, web]\ncreated: 2026-11-20\nupdated: 2026-11-20\n---\n# Overview\n\nBody.\n"
+        ),
+    )
+    .expect("task");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "add task"]);
+
+    let (code, out) = r.mdkg(&[
+        "config",
+        "set",
+        "context.session.repo",
+        "\"alpha-repo\"",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    // A matches global AND tag:web (must appear ONCE in pack!); B matches repo:alpha-repo;
+    // C matches task:<task_id> and expires 2026-11-25.
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        A,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "global,tag:web",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        B,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "repo:alpha-repo",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        C,
+        "--by",
+        "orchestrator",
+        "--scope",
+        &format!("task:{task_id}"),
+        "--until",
+        "2026-11-25",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+
+    // Clone into two directories with completely different folder basenames.
+    r.git(&["add", "AGENTS.md"]);
+    r.git(&["commit", "-q", "-m", "agents", "--allow-empty"]);
+    let clone_a = r.dir.join("folder-one");
+    let clone_b = r.dir.join("completely-different-name");
+    r.git(&["clone", "-q", ".", clone_a.to_str().expect("utf-8")]);
+    r.git(&["clone", "-q", ".", clone_b.to_str().expect("utf-8")]);
+
+    let (c1, out1) = r.run_in(&clone_a, &["pack", task_id, "--json"], &[]);
+    let (c2, out2) = r.run_in(&clone_b, &["pack", task_id, "--json"], &[]);
+    assert_eq!(c1, 0, "{out1}");
+    assert_eq!(c2, 0, "{out2}");
+    let j1: Value = serde_json::from_str(&out1).expect("json1");
+    let j2: Value = serde_json::from_str(&out2).expect("json2");
+    let md1 = j1["data"]["markdown"].as_str().expect("md1");
+    let md2 = j2["data"]["markdown"].as_str().expect("md2");
+    assert_eq!(
+        md1, md2,
+        "pack output must not depend on clone folder basename"
+    );
+    assert_eq!(
+        md1.matches(A).count(),
+        1,
+        "global+tag pin must be deduplicated: {md1}"
+    );
+    assert!(md1.contains(B), "committed repo:<name> pin missing: {md1}");
+    assert!(md1.contains(C), "task:<id> pin missing: {md1}");
+
+    // After C expires, pack omits C.
+    let (c3, out3) = r.run_in(
+        &clone_a,
+        &["pack", task_id, "--json"],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    assert_eq!(c3, 0, "{out3}");
+    let j3: Value = serde_json::from_str(&out3).expect("json3");
+    let md3 = j3["data"]["markdown"].as_str().expect("md3");
+    assert!(!md3.contains(C), "expired pin must be omitted: {md3}");
+    assert!(md3.contains(A) && md3.contains(B), "{md3}");
+
+    // Tight --budget refuses when matching session pins cannot fit.
+    let (c4, out4) = r.run_in(
+        &clone_a,
+        &["pack", task_id, "--budget", "64", "--json"],
+        &[],
+    );
+    assert_ne!(c4, 0, "{out4}");
+    assert!(out4.contains("usage.bad_limit"), "{out4}");
+}
+
+/// Regression tests for R1 findings F1, F3(a), F6, and F7:
+/// - F1: working-copy-only `context render` repair respects leases and index checks.
+/// - F3(a): pre-held caller lease on a scope doc is NOT settled by `context render`.
+/// - F6: unstaged deletion of tracked generated `.mdkg/context/*.md` in a
+///   registered graph checkout is repaired by `context render` (skipping AGENTS.md)
+///   without freezing, while non-context drift still freezes.
+/// - F7: unstaged working-tree deletion of a committed scope doc is caught by
+///   `context pin`'s dirty check.
+#[test]
+fn render_working_copy_repair_respects_leases_graph_checkout_unstaged_deletion_and_dirty_check() {
+    let r = Repo::new();
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        A,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "tag:web",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let doc_path = r.repo().join(".mdkg/context/tag-web.md");
+    let expected = fs::read_to_string(&doc_path).expect("tag-web");
+
+    // F7: unstaged deletion in working tree must be refused by `context pin`.
+    fs::remove_file(&doc_path).expect("delete unstaged");
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        B,
+        "--by",
+        "orchestrator",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_ne!(code, 0, "F7: pin must refuse unstaged deletion: {out}");
+    assert!(codes(&out).contains(&"config.invalid".to_owned()), "{out}");
+
+    // F1: unstaged edit while another actor holds the lease on `.mdkg/context/tag-web.md`
+    // must fail closed with `coord.lease_held` instead of bypassing leases.
+    fs::write(&doc_path, "<!-- mdkg:generated context -->\n# drifted\n").expect("dirty edit");
+    let (code, cl) = r.mdkg(&[
+        "claim",
+        ".mdkg/context/tag-web.md",
+        "--as",
+        "reviewer",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{cl}");
+    let (code, out) = r.mdkg(&["context", "render", "--as", "orchestrator", "--json"]);
+    assert_ne!(
+        code, 0,
+        "F1: render must refuse while another actor holds lease: {out}"
+    );
+    assert!(
+        codes(&out).contains(&"coord.lease_held".to_owned()),
+        "{out}"
+    );
+    assert!(
+        fs::read_to_string(&doc_path)
+            .expect("still drifted")
+            .contains("# drifted")
+    );
+    let (code, rel) = r.mdkg(&[
+        "release",
+        ".mdkg/context/tag-web.md",
+        "--as",
+        "reviewer",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{rel}");
+
+    // Once unleased, working-copy-only `context render` restores without an empty commit.
+    let head_before = r.git(&["rev-parse", "HEAD"]);
+    let (code, out) = r.mdkg(&["context", "render", "--as", "orchestrator", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(fs::read_to_string(&doc_path).expect("restored"), expected);
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), head_before);
+
+    // F3(a): pre-held caller lease on `.mdkg/context/tag-web.md` must NOT be
+    // settled when `context render` commits a repair to it.
+    let (code, cl) = r.mdkg(&[
+        "claim",
+        ".mdkg/context/tag-web.md",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{cl}");
+    r.git(&["rm", "-q", ".mdkg/context/tag-web.md"]);
+    r.git(&["commit", "-q", "-m", "drop committed tag-web"]);
+    let (code, out) = r.mdkg(&["context", "render", "--as", "orchestrator", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(doc_path.exists());
+    let (code, st) = r.mdkg(&["status", "--json"]);
+    assert_eq!(code, 0, "{st}");
+    assert!(
+        st["data"]["leases"]
+            .as_array()
+            .expect("leases")
+            .iter()
+            .any(|l| l["scope"] == ".mdkg/context/tag-web.md" && l["owner"] == "orchestrator"),
+        "F3(a): pre-held doc lease was settled by context render: {st}"
+    );
+    let (code, rel) = r.mdkg(&[
+        "release",
+        ".mdkg/context/tag-web.md",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{rel}");
+
+    // F3(b): when `pin` has `config_changed == false` (same pin re-pinned) and
+    // only commits a missing scope doc, a pre-held lease on `.mdkg/config.json`
+    // must NOT be settled/dropped.
+    let (code, cl) = r.mdkg(&[
+        "claim",
+        ".mdkg/config.json",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{cl}");
+    r.git(&["rm", "-q", ".mdkg/context/tag-web.md"]);
+    r.git(&["commit", "-q", "-m", "drop tag-web for F3b"]);
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        A,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "tag:web",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert!(doc_path.exists());
+    let (code, st) = r.mdkg(&["status", "--json"]);
+    assert_eq!(code, 0, "{st}");
+    assert!(
+        st["data"]["leases"]
+            .as_array()
+            .expect("leases")
+            .iter()
+            .any(|l| l["scope"] == ".mdkg/config.json" && l["owner"] == "orchestrator"),
+        "F3(b): pre-held config lease was dropped when only scope docs committed: {st}"
+    );
+    let (code, rel) = r.mdkg(&[
+        "release",
+        ".mdkg/config.json",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{rel}");
+
+    // F6: unstaged deletion (NOT committed!) of tracked generated `.mdkg/context/tag-web.md`
+    // inside a registered graph checkout must be repaired cleanly by `context render`.
+    let gwt = r.repo().join(".worktrees/graph");
+    r.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "mdkg-graph",
+        gwt.to_str().expect("utf-8"),
+    ]);
+    let cfg: Value =
+        serde_json::from_slice(&fs::read(r.repo().join(".mdkg/config.json")).expect("cfg"))
+            .expect("json");
+    let gid = cfg["graph_id"].as_str().expect("gid");
+    r.git(&["config", &format!("mdkg.graph.{gid}.worktree"), "graph"]);
+    fs::remove_file(gwt.join(".mdkg/context/tag-web.md")).expect("unstaged delete in graph wt");
+    let (code, gwt_out) = r.run_in(
+        &gwt,
+        &["context", "render", "--as", "orchestrator", "--json"],
+        &[],
+    );
+    let gwt_json: Value = serde_json::from_str(&gwt_out).expect("gwt json");
+    assert_eq!(
+        code, 0,
+        "F6: unstaged deletion must repair cleanly: {gwt_out}"
+    );
+    assert_eq!(
+        gwt_json["data"]["agents_md"]["action"], "skipped",
+        "{gwt_out}"
+    );
+    assert!(gwt.join(".mdkg/context/tag-web.md").exists());
+
+    // Non-context unstaged drift in the graph checkout still freezes `context render`.
+    fs::write(gwt.join(".mdkg/config.json"), "{}\n").expect("dirty config");
+    let (code, frozen_out) = r.run_in(
+        &gwt,
+        &["context", "render", "--as", "orchestrator", "--json"],
+        &[],
+    );
+    assert_ne!(
+        code, 0,
+        "non-context drift in graph checkout must still freeze: {frozen_out}"
+    );
+    assert!(frozen_out.contains("needs repair"), "{frozen_out}");
+}
+
+/// Regression tests for R1 findings F2 and F5:
+/// - F2: `context prune` validates AGENTS.md markers BEFORE committing.
+/// - F5: unauthorized `context prune` on an expired `human:*` pin refuses
+///   without committing or deleting its scope docs; in a mixed prune, agent
+///   pins are pruned while skipped `human:*` pins keep their scope docs.
+#[test]
+fn prune_validates_markers_before_commit_and_protects_unruled_human_scope_docs() {
+    let r = Repo::new();
+    // F5 (sole prunable pin is expired human:* scoped to tag:web):
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        A,
+        "--by",
+        "human:alice",
+        "--scope",
+        "tag:web",
+        "--until",
+        "2026-11-25",
+        "--ruling",
+        "Alice's scoped web rule",
+        "--as",
+        LEAD,
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert!(r.repo().join(".mdkg/context/tag-web.md").exists());
+    assert!(r.repo().join(".mdkg/context/index.md").exists());
+    let head_before = r.git(&["rev-parse", "HEAD"]);
+
+    let (code, out) = r.run_in(
+        &r.repo(),
+        &["context", "prune", "--as", "orchestrator", "--json"],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    assert_ne!(
+        code, 0,
+        "F5/N3: sole unruled human prune must refuse: {out}"
+    );
+    assert!(out.contains("context.not_ruled"), "{out}");
+    assert_eq!(r.git(&["rev-parse", "HEAD"]), head_before);
+    assert!(r.repo().join(".mdkg/context/tag-web.md").exists());
+    assert!(r.repo().join(".mdkg/context/index.md").exists());
+
+    // F2: malformed AGENTS.md markers must refuse BEFORE any commit lands.
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        B,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "tag:temp",
+        "--until",
+        "2026-11-25",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let agents_path = r.repo().join("AGENTS.md");
+    let orig_agents = fs::read_to_string(&agents_path).expect("agents");
+    fs::write(
+        &agents_path,
+        format!("{orig_agents}\n<!-- mdkg:context:start -->\n"),
+    )
+    .expect("corrupt agents");
+    let head_before_bad = r.git(&["rev-parse", "HEAD"]);
+    let (code, out) = r.run_in(
+        &r.repo(),
+        &["context", "prune", "--as", "orchestrator", "--json"],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    assert_ne!(code, 0, "F2: malformed AGENTS.md must refuse prune: {out}");
+    assert!(out.contains("context.bad_block"), "{out}");
+    assert_eq!(
+        r.git(&["rev-parse", "HEAD"]),
+        head_before_bad,
+        "F2: prune must NOT commit before checking AGENTS.md markers"
+    );
+
+    // Restore AGENTS.md, pin an active scoped pin C (tag:keep), and test mixed
+    // prune (F12): agent pin B (tag:temp) is pruned, unruled expired human pin A
+    // (tag:web) is kept in config with `context.not_ruled` warning, index.md is
+    // rebuilt cleanly without dangling links to tag-temp.md, and `context render --check`
+    // passes immediately afterwards.
+    fs::write(&agents_path, &orig_agents).expect("restore agents");
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        C,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "tag:keep",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = r.run_in(
+        &r.repo(),
+        &["context", "prune", "--as", "orchestrator", "--json"],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("context.not_ruled"), "{out}");
+    assert!(!r.repo().join(".mdkg/context/tag-temp.md").exists());
+    assert!(!r.repo().join(".mdkg/context/tag-web.md").exists());
+    assert!(r.repo().join(".mdkg/context/tag-keep.md").exists());
+    let index_md = fs::read_to_string(r.repo().join(".mdkg/context/index.md")).expect("index.md");
+    assert!(
+        index_md.contains("tag-keep.md")
+            && !index_md.contains("tag-temp.md")
+            && !index_md.contains("tag-web.md"),
+        "F12: index.md must have no dangling links after mixed prune: {index_md}"
+    );
+    let (code, chk) = r.run_in(
+        &r.repo(),
+        &["context", "render", "--check", "--json"],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    assert_eq!(
+        code, 0,
+        "F12: context render --check must pass immediately after mixed prune: {chk}"
+    );
+    // Human pin A was NOT removed from config.json.
+    let (_, show) = r.run_in(
+        &r.repo(),
+        &["context", "show", "--json"],
+        &[("MDKG_NOW_MS", TWO_DAYS_ON)],
+    );
+    assert!(
+        show.contains(A),
+        "skipped human pin must remain in config: {show}"
+    );
+}
+
+/// Regression tests for R1 findings F4 and F8:
+/// - F4: `pack` derives `repo:<seed.ws>` and `tag:<tag>` strictly from the
+///   committed seed node, never uncommitted working-tree edits.
+/// - F8: colonized tags (`tag:lane:f-status`) work end-to-end across `pin`,
+///   `show`, `.mdkg/context/tag-lane~f-status.md` (collision-free with
+///   `tag:lane-f-status`), and `pack`.
+#[test]
+fn pack_uses_committed_seed_metadata_and_supports_colonized_tags_without_collision() {
+    let r = Repo::new();
+    let task_id = "task-01a20f4d-0000-7000-8000-0000000000b2";
+    let task_path = r.repo().join(format!(".mdkg/work/{task_id}.md"));
+    fs::create_dir_all(r.repo().join(".mdkg/work")).expect("work");
+    fs::write(
+        &task_path,
+        format!(
+            "---\nid: {task_id}\ntype: task\ntitle: Colonized tag task\nstatus: todo\npriority: 1\ntags: [committed-tag, lane:f-status]\ncreated: 2026-11-23\nupdated: 2026-11-23\n---\n\n# Body\n"
+        ),
+    )
+    .expect("task");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "add colonized tag task"]);
+
+    // Pin A on uncommitted-tag, B on tag:lane:f-status, C on tag:lane-f-status.
+    for (id, scope) in [
+        (A, "tag:uncommitted-tag"),
+        (B, "tag:lane:f-status"),
+        (C, "tag:lane-f-status"),
+    ] {
+        let (code, out) = r.mdkg(&[
+            "context",
+            "pin",
+            id,
+            "--by",
+            "orchestrator",
+            "--scope",
+            scope,
+            "--permanent",
+            "--as",
+            "orchestrator",
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{scope}: {out}");
+    }
+    assert!(
+        r.repo().join(".mdkg/context/tag-lane~f-status.md").exists(),
+        "F8: colonized tag doc missing"
+    );
+    assert!(
+        r.repo().join(".mdkg/context/tag-lane-f-status.md").exists(),
+        "F8: hyphenated tag doc collided"
+    );
+
+    // Show --scope tag:lane:f-status returns B and NOT C.
+    let (code, show) = r.mdkg(&["context", "show", "--scope", "tag:lane:f-status", "--json"]);
+    assert_eq!(code, 0, "{show}");
+    let text = show["data"]["text"].as_str().expect("text");
+    assert!(text.contains(B) && !text.contains(C), "{text}");
+
+    // F4: edit task in working tree (uncommitted!) to add `uncommitted-tag`.
+    fs::write(
+        &task_path,
+        format!(
+            "---\nid: {task_id}\ntype: task\ntitle: Colonized tag task\nstatus: todo\npriority: 1\ntags: [committed-tag, uncommitted-tag, lane:f-status]\ncreated: 2026-11-23\nupdated: 2026-11-23\n---\n\n# Body\n"
+        ),
+    )
+    .expect("dirty task edit");
+    let (code, pack_out) = r.run_in(&r.repo(), &["pack", task_id, "--json"], &[]);
+    assert_eq!(code, 0, "{pack_out}");
+    let pack_json: Value = serde_json::from_str(&pack_out).expect("pack json");
+    let md = pack_json["data"]["markdown"].as_str().expect("md");
+    assert!(
+        md.contains(B),
+        "F8: committed colonized tag pin missing: {md}"
+    );
+    assert!(
+        !md.contains(A),
+        "F4: uncommitted working-tree tag must NOT match scoped pin: {md}"
+    );
+}
+
+/// Regression test for R1 finding F10: a committed generated scope doc larger
+/// than 1 MiB (`MAX_LIMIT`) is still recognized via prefix read as generated
+/// and cleaned up/refreshed rather than misclassified as hand-written.
+#[test]
+fn oversized_generated_scope_doc_over_1mib_is_recognized_and_cleaned() {
+    let r = Repo::new();
+    let dir = r.repo().join(".mdkg/context");
+    fs::create_dir_all(&dir).expect("ctx dir");
+    let mut big = String::from("<!-- mdkg:generated context -->\n# Oversized\n");
+    big.push_str(&"x".repeat(1_100_000));
+    fs::write(dir.join("tag-huge.md"), big).expect("big doc");
+    r.git(&["add", ".mdkg/context/tag-huge.md"]);
+    r.git(&["commit", "-q", "-m", "commit >1 MiB generated scope doc"]);
+
+    // Pinning tag:huge must refresh (overwrite) it cleanly without misclassifying
+    // it as hand-written; unpinning must delete it cleanly.
+    let (code, out) = r.mdkg(&[
+        "context",
+        "pin",
+        A,
+        "--by",
+        "orchestrator",
+        "--scope",
+        "tag:huge",
+        "--permanent",
+        "--as",
+        "orchestrator",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "F10: pin over >1 MiB generated doc failed: {out}");
+    let refreshed = fs::read_to_string(dir.join("tag-huge.md")).expect("refreshed");
+    assert!(refreshed.len() < 10_000 && refreshed.contains(A));
+
+    let (code, out) = r.mdkg(&["context", "unpin", A, "--as", "orchestrator", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!dir.join("tag-huge.md").exists());
+}

@@ -156,6 +156,60 @@ pub(crate) fn blob_starts_with<const N: usize>(
     Ok(&bytes == prefix)
 }
 
+/// Read up to `max_bytes` from the start of a blob without inflating the rest
+/// of a loose object. Packed objects and alternates use the object database.
+pub(crate) fn blob_prefix(
+    repo: &gix::Repository,
+    id: gix::ObjectId,
+    max_bytes: usize,
+) -> io::Result<Vec<u8>> {
+    if id == gix::ObjectId::empty_blob(repo.object_hash()) || max_bytes == 0 {
+        return Ok(Vec::new());
+    }
+    let objects = repo.objects.store_ref().path();
+    let hex = id.to_string();
+    let (fanout, name) = hex.split_at(2);
+    let folder = objects.join(fanout);
+    for path in [objects, folder.as_path()] {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(failure("the loose object folder isn't a plain directory")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error),
+        }
+    }
+    let Some(fd) = crate::status::admin_file(&folder.join(name))? else {
+        let blob = repo.find_blob(id).map_err(read_error)?;
+        let take = blob.data.len().min(max_bytes);
+        return Ok(blob.data[..take].to_vec());
+    };
+    let mut reader = BufReader::new(File::from(fd));
+    let mut inflate = gix::zlib::Decompress::default();
+    let mut read = |bytes: &mut [u8]| -> io::Result<()> {
+        if gix::zlib::stream::inflate::read(&mut reader, &mut inflate, bytes)? == bytes.len() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::UnexpectedEof.into())
+        }
+    };
+    // "blob " plus up to 20 decimal digits of size and the NUL separator.
+    let mut header = [0; 26];
+    for byte in &mut header {
+        read(std::slice::from_mut(byte))?;
+        if *byte == 0 {
+            break;
+        }
+    }
+    let (kind, size, _) = gix::objs::decode::loose_header(&header).map_err(read_error)?;
+    if kind != gix::object::Kind::Blob {
+        return Err(failure("the object id doesn't name a blob"));
+    }
+    let take = usize::try_from(size.min(max_bytes as u64)).unwrap_or(max_bytes);
+    let mut bytes = vec![0; take];
+    read(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Resolves a full object id, a ref or a revision expression in-process.
 /// Checks the starting ref and its targets for special files first.
 pub(crate) fn resolve(repo: &gix::Repository, name: &str) -> io::Result<Option<gix::ObjectId>> {

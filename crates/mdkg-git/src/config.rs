@@ -193,7 +193,7 @@ impl ReplayConfig {
 }
 
 mod write;
-pub use write::{WriteError, check_set, set, unset, unset_all};
+pub use write::{ConfigUpdate, WriteError, check_set, set, set_batch_cas, unset, unset_all};
 
 /// Every entry the common config file alone sets, in the file's order, as
 /// `git config --file <common>/config --no-includes --null --list` lists

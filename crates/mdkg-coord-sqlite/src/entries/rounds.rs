@@ -5,7 +5,7 @@ use super::apply::anchored_in;
 use super::fixes::{fix_record, record_trailer_fixes, verify_at};
 use super::op::{Action, Op};
 use super::opening::open_review_from_mail_in;
-use super::rows::{Step, load_all, plain, transition, update};
+use super::rows::{Step, bad_transition, load_all, plain, transition, update};
 use super::rules::full_oid;
 use super::withdraw::RoundOpened;
 use super::{
@@ -15,7 +15,7 @@ use crate::ledger::NodeLink;
 use mdkg_format::actor::is_person;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Records `reviewer`'s completion `record` on round `e` at its head `at`
 /// (`review.complete`): `closed` once every named reviewer has completed,
@@ -24,7 +24,9 @@ use std::collections::BTreeSet;
 /// ([`Store::entry_attest_review_import`](crate::store::Store::entry_attest_review_import)). A round that closes with every
 /// verdict clean verifies the fixes its range holds
 /// ([`verify_round_fixes`]), listed in this completion's record with the
-/// fixed findings it didn't verify, which it also returns.
+/// fixed findings it didn't verify, which it also returns. `confirm` is
+/// this completion's own watch scopes by finding (`confirm_fix_paths`,
+/// Q5A), empty but for a reviewer's `review.complete` that closes it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn complete_round(
     tx: &Connection,
@@ -32,6 +34,7 @@ pub(super) fn complete_round(
     reviewer: &str,
     record: Value,
     at: &str,
+    confirm: &BTreeMap<String, BTreeSet<String>>,
     c: &Change<'_>,
     env: &dyn Env,
 ) -> Result<Completed, EntryError> {
@@ -61,7 +64,7 @@ pub(super) fn complete_round(
         unverified: Vec::new(),
     };
     if all && clean {
-        let (verified, unverified) = verify_round_fixes(tx, e, reviewer, c, env)?;
+        let (verified, unverified) = verify_round_fixes(tx, e, reviewer, confirm, c, env)?;
         if !verified.is_empty() || !unverified.is_empty() {
             let ids: Vec<&str> = verified.iter().map(|v| v.id.as_str()).collect();
             if let Some(last) = e
@@ -102,11 +105,14 @@ pub(super) struct Completed {
 /// with the refusal's code and reason, so a clean verdict never fails
 /// over a fix it can't verify; a store failure still fails. A fixed
 /// finding with no fix commit in the range is returned too, as
-/// `entry.not_covered`: nothing about it is silent.
+/// `entry.not_covered`: nothing about it is silent. A finding `confirm`
+/// scopes is the exception: its refusal fails the completion, as does a
+/// scoped finding that isn't fixed (Q5A, review 1's F6).
 pub(super) fn verify_round_fixes(
     tx: &Connection,
     round: &Entry,
     reviewer: &str,
+    confirm: &BTreeMap<String, BTreeSet<String>>,
     c: &Change<'_>,
     env: &dyn Env,
 ) -> Result<(Vec<Changed>, Vec<Unverified>), EntryError> {
@@ -114,10 +120,18 @@ pub(super) fn verify_round_fixes(
     let Some((base, head)) = round.reviewed_range() else {
         return Ok((verified, refused));
     };
-    let fixed = load_all(tx, &round.node.uuid)?
+    let all = load_all(tx, &round.node.uuid)?;
+    if let Some(f) = all
+        .iter()
+        .find(|f| confirm.contains_key(&f.id) && (f.kind != Kind::Finding || f.state != "fixed"))
+    {
+        return Err(bad_transition(f, "confirm_fix_paths"));
+    }
+    let fixed = all
         .into_iter()
         .filter(|f| f.kind == Kind::Finding && f.state == "fixed");
     for mut f in fixed {
+        let scope = confirm.get(&f.id).cloned().unwrap_or_default();
         let Some(last) = f.fix_sha().map(str::to_string) else {
             continue;
         };
@@ -141,7 +155,7 @@ pub(super) fn verify_round_fixes(
                     at: format!("{base}..{head}"),
                 });
             };
-            verify_at(tx, &mut f, &fix, &head, "verify", reviewer, c, env)
+            verify_at(tx, &mut f, &fix, &head, "verify", reviewer, &scope, c, env)
         })();
         match outcome {
             Ok(one) => {
@@ -153,6 +167,9 @@ pub(super) fn verify_round_fixes(
                 let Some(code) = e.code() else {
                     return Err(e);
                 };
+                if !scope.is_empty() {
+                    return Err(e);
+                }
                 refused.push(Unverified {
                     entry: f.id.clone(),
                     code: code.to_string(),

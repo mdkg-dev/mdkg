@@ -1,6 +1,6 @@
 //! Applying one op: the dispatch from an [`Op`](super::op::Op) to the change it makes.
 
-use super::fixes::{fix_record, fix_with, fixed_at, repoint, verify_at};
+use super::fixes::{declare_paths, fix_record, fix_with, fixed_at, repoint, verify_at};
 use super::gate::unconfirmed;
 use super::op::{Action, Fields};
 use super::opening::{
@@ -20,10 +20,10 @@ use super::rules::{
     Rule, check_allowed, check_text, class_on, find, node_of, reviewed_here, target,
 };
 use super::withdraw::{repair_withdraw, withdrawn_error};
-use super::{Applied, Change, Class, EntryError, Env, Kind, New, Override, ReqState};
+use super::{Applied, Change, Class, EntryError, Env, Kind, New, Override, ReqState, Verdict};
 use crate::ledger::NodeLink;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 
 /// Whether a round with `base` opened now on `node` is anchored, and how
 /// (A27 rule 8), the one function anchoring goes through:
@@ -208,10 +208,11 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             commits,
             supersede,
             repoint: Some(from),
+            paths,
         } => {
             // A re-point names the one commit it replaces and the one
             // that replaces it, nothing else (ENTRYREPOINT).
-            if *supersede || !commits.is_empty() {
+            if *supersede || !commits.is_empty() || !paths.is_empty() {
                 return Err(EntryError::BadOp("repoint".into()));
             }
             let mut e = find(tx, entry, c, env)?;
@@ -227,6 +228,7 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             commits,
             supersede,
             repoint: None,
+            paths,
         } => {
             let mut e = find(tx, entry, c, env)?;
             if e.kind != Kind::Finding {
@@ -237,6 +239,12 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                 return Err(bad_transition(&e, name));
             }
             let sha = env.commit(sha)?;
+            // A supersede replaces every declaration with only those it
+            // gives for its own commit (review 1's F8).
+            if *supersede {
+                e.data.remove("fix_declared_paths");
+            }
+            declare_paths(tx, &mut e, &sha, paths, env)?;
             let mut named = vec![sha.clone()];
             for commit in commits {
                 let full = env.commit(commit)?;
@@ -289,7 +297,11 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
                 changed.push(fix_with(tx, &mut e, sha, named, None, c)?);
             }
         }
-        Action::Verify { entry, at } => {
+        Action::Verify {
+            entry,
+            at,
+            confirm_fix_paths,
+        } => {
             let mut e = find(tx, entry, c, env)?;
             if e.kind != Kind::Finding {
                 return Err(bad_transition(&e, name));
@@ -305,7 +317,17 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             let at = env.commit(at)?;
             reviewed_here(c, env, || e.path(), &at)?;
             let fix = e.fix_sha().unwrap_or_default().to_string();
-            changed.push(verify_at(tx, &mut e, &fix, &at, op_name, c.actor, c, env)?);
+            changed.push(verify_at(
+                tx,
+                &mut e,
+                &fix,
+                &at,
+                op_name,
+                c.actor,
+                confirm_fix_paths,
+                c,
+                env,
+            )?);
         }
         Action::Attest { entry, at, commits } => {
             let mut e = find(tx, entry, c, env)?;
@@ -805,7 +827,11 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             base,
             sha,
             verdict,
+            confirm_fix_paths,
         } => {
+            if !confirm_fix_paths.is_empty() && *verdict != Verdict::Clean {
+                return Err(EntryError::BadOp("confirm_fix_paths".into()));
+            }
             let mut e = find(tx, round, c, env)?;
             if e.kind != Kind::Review {
                 return Err(bad_transition(&e, name));
@@ -851,15 +877,61 @@ fn apply_classed_in(tx: &Connection, c: &Change<'_>, env: &dyn Env) -> Result<Ap
             if verdict.as_str() == "findings" && !findings_since(tx, &e, c.actor)? {
                 return Err(EntryError::VerdictUnbacked { entry: e.path() });
             }
+            // Watch scopes (Q5A) go with the clean completion that closes
+            // the round, whose verifies they scope, each for a finding on
+            // the node that this reviewer never fixed (review 1's F6, F7):
+            // never one a later completion would be credited with.
+            if !confirm_fix_paths.is_empty() {
+                let closes = names.iter().all(|r| *r == reviewer || done.contains(r))
+                    && e.data
+                        .get("completed")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .all(|r| {
+                            r.get("verdict").and_then(Value::as_str)
+                                == Some(Verdict::Clean.as_str())
+                        });
+                if !closes {
+                    return Err(EntryError::BadOp("confirm_fix_paths".into()));
+                }
+                for id in confirm_fix_paths.keys() {
+                    let Some(f) = load(tx, &e.node.uuid, id)? else {
+                        return Err(EntryError::BadOp("confirm_fix_paths".into()));
+                    };
+                    if f.kind != Kind::Finding {
+                        return Err(EntryError::BadOp("confirm_fix_paths".into()));
+                    }
+                    let fixers = fix_record(tx, &f)?.1;
+                    if fixers.iter().any(|x| *x == reviewer || x == c.actor) {
+                        return Err(EntryError::NotAllowed {
+                            class: c.class,
+                            op: "confirm_fix_paths (a finding you fixed)".into(),
+                        });
+                    }
+                }
+            }
             let at = env.commit(sha)?;
             reviewed_here(c, env, || e.path(), &at)?;
-            let record = json!({
+            let mut record = json!({
                 "reviewer": reviewer,
                 "by": c.actor,
                 "verdict": verdict.as_str(),
                 "at": c.now_ms,
             });
-            let done = complete_round(tx, &mut e, &reviewer, record, &at, c, env)?;
+            if !confirm_fix_paths.is_empty() {
+                record["confirm_fix_paths"] = json!(confirm_fix_paths);
+            }
+            let done = complete_round(
+                tx,
+                &mut e,
+                &reviewer,
+                record,
+                &at,
+                confirm_fix_paths,
+                c,
+                env,
+            )?;
             changed.extend(done.changed);
             unverified = done.unverified;
         }

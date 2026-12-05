@@ -322,6 +322,16 @@ fn record_findings(
         "at": proof.now_ms,
         "message": proof.message,
     });
-    complete_round(tx, e, proof.reviewer, record, head, c, env).map_err(|err| (None, err))?;
+    complete_round(
+        tx,
+        e,
+        proof.reviewer,
+        record,
+        head,
+        &Default::default(),
+        c,
+        env,
+    )
+    .map_err(|err| (None, err))?;
     Ok(())
 }

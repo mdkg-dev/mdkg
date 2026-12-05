@@ -94,6 +94,15 @@ pub(super) const OPS: &[OpSpec] = &[
             &[tools::CONTEXT_UNPIN],
         )
     },
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::context::prune_op)),
+        ..config_write(
+            "context.prune",
+            &["context", "prune"],
+            "mdkg.context.prune.v1",
+            &[tools::CONTEXT_PRUNE],
+        )
+    },
     // The render writes only AGENTS.md's block in the caller's checkout,
     // from the committed pins, in process: a host operation in a folder,
     // as pin is, that serve never routes.

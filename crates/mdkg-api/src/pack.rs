@@ -226,6 +226,8 @@ pub struct Sources<'a> {
     /// The checkout: where a node's `.` source is read, and whose git
     /// common dir holds the source cache. In ref mode, not `root`.
     pub top: &'a Path,
+    /// Matching pins from the committed session, for a node-scoped pack.
+    pub session_context: &'a dyn Fn(&IndexNode) -> Result<Option<String>, GraphError>,
     /// Sets each node's effective status; the warnings it gives.
     pub effective: &'a dyn Fn(&mut [IndexNode]) -> Vec<Diagnostic>,
     /// The requirement ledger, opened only when a packed node has
@@ -266,6 +268,7 @@ pub(crate) fn pack(call: &crate::Call, req: &PackRequest) -> crate::Report<PackD
             &Sources {
                 root,
                 top: call.top(),
+                session_context: &|seed| crate::context::for_pack(call, seed),
                 effective: &effective,
                 ledger: &ledger,
                 thread: &thread,
@@ -522,11 +525,29 @@ pub fn build(src: &Sources<'_>, req: &PackRequest) -> Result<crate::Report<PackD
             cut: thread.cut,
         });
         Some(thread_context(&thread.context_id, &thread.messages))
+    } else if let Some(seed) = req
+        .node
+        .as_ref()
+        .and(seeds.first())
+        .and_then(|(qid, _)| graph.get(qid))
+    {
+        (src.session_context)(seed)?
     } else {
         None
     };
+    // Deduplicate canonical qids before ranking and budgeting so combining
+    // a seed node with query hits never counts a node twice.
+    let mut deduped: Vec<(String, f64)> = Vec::with_capacity(seeds.len());
+    for (qid, weight) in seeds {
+        if let Some(existing) = deduped.iter_mut().find(|(id, _)| *id == qid) {
+            existing.1 += weight;
+        } else {
+            deduped.push((qid, weight));
+        }
+    }
+    let seeds = deduped;
     let mut ranked = pack::rank(&graph, &seeds);
-    if context.is_some() {
+    if message_meta.is_some() {
         // One event's explicit scope, ranked by the existing graph packer.
         ranked.retain(|(qid, _)| seeds.iter().any(|(seed, _)| seed == qid));
     }
@@ -541,6 +562,12 @@ pub fn build(src: &Sources<'_>, req: &PackRequest) -> Result<crate::Report<PackD
         pack::build_with_sources(&graph, &ranked, options, context.as_deref(), &excerpt);
     if let Some(meta) = &mut message_meta {
         meta.cut |= cut;
+    } else if cut {
+        return Err(GraphError::usage(
+            Code::UsageBadLimit,
+            "--budget is too small for the matching session pins",
+        )
+        .with_hint("raise --budget"));
     }
     if let Some((seed, _)) = req.node.as_ref().and(seeds.first())
         && !built.nodes.iter().any(|n| n.qid == *seed)

@@ -1756,4 +1756,36 @@ mod tests {
             ]
         );
     }
+
+    /// Review F8: MCP `session_list` exposes `boot_dispositions` and
+    /// `session_transition` exposes `clear_boot_disposition` and both dispatch
+    /// cleanly to their kernel operations.
+    #[test]
+    fn session_mcp_tools_expose_and_dispatch_boot_disposition_flags() {
+        let host = Arc::new(Fake::default());
+        let ctx = context(config(crate::registry::OPS, Some("svc")), &host);
+
+        let list_args = json!({"boot_dispositions": true});
+        let list_reply = envelope(&call(&ctx, "session_list", list_args.clone()));
+        assert_eq!(list_reply["ok"], true, "{list_reply}");
+        assert_eq!(list_reply["schema"], "mdkg.session.list.v1");
+
+        let trans_args = json!({
+            "session": "01a23f46-0000-7000-8000-000000000001",
+            "to": "held",
+            "incarnation": "2",
+            "clear_boot_disposition": true
+        });
+        let trans_reply = envelope(&call(&ctx, "session_transition", trans_args.clone()));
+        assert_eq!(trans_reply["ok"], true, "{trans_reply}");
+        assert_eq!(trans_reply["schema"], "mdkg.session.transition.v1");
+
+        assert_eq!(
+            host.calls(),
+            [
+                ("session.list", list_args),
+                ("session.transition", trans_args),
+            ]
+        );
+    }
 }

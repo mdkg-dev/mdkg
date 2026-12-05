@@ -18,12 +18,25 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 
+mod schema_v9;
 mod strict_read;
 use strict_read::{hold_wal, side_identity, strict_read_sides};
 
 use crate::git;
 use crate::managed::{LOCAL_CONFIG, MANAGED_KEY};
 
+/// "9" since `session.boot` can atomically persist caller-validated boot
+/// dispositions in `session_boot_dispositions`, `queue` adds partial
+/// earliest-due indexes (`queue_items_due`, `queue_items_due_all`) for
+/// indexed due-time wakeups, and narrowed per-finding fix scopes
+/// (`fix_declared_paths`, `verified.watch_paths`, `narrowed_fix_scope`)
+/// require scope-aware `repoint`. A binary that predates it would ignore
+/// durable boot dispositions, run legacy `repoint` on narrowed findings,
+/// and lack the Schema "9" fence, so it must refuse the store. Opening an
+/// "8" store upgrades it in place, copying it first and adding
+/// `session_boot_dispositions` (plus the partial due indexes when
+/// `queue_items` exists); nothing it held changes, and its chain goes on.
+///
 /// "8" since a named mail watch holds a lease (TWOM-U1K): one waiter per
 /// mailbox and watch, its deliveries recorded as attempts, and failed
 /// attempts counted toward parking a delivery outside every wait. A
@@ -80,14 +93,14 @@ use crate::managed::{LOCAL_CONFIG, MANAGED_KEY};
 /// behind the journal's back. A lease or claim without a mode reads as
 /// exclusive. There is no way back: an older binary refuses an upgraded
 /// store.
-pub const SCHEMA_VERSION: &str = "8";
+pub const SCHEMA_VERSION: &str = "9";
 
 /// How long a lease lasts when the store is created with no other TTL: 2
 /// hours.
 pub const DEFAULT_TTL_MS: u64 = 2 * 60 * 60 * 1000;
 
 /// Versions this binary upgrades in place on open.
-const UPGRADES_FROM: &[&str] = &["1", "2", "3", "4", "5", "6", "7"];
+const UPGRADES_FROM: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8"];
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -759,7 +772,7 @@ type TableColumns = std::collections::BTreeMap<String, (String, bool, i64)>;
 /// One column as the structure check compares it: its name, its type in
 /// upper case, whether it's NOT NULL, and its place in the primary key (0
 /// when it's in none), as `pragma_table_info` gives them.
-type Column = (&'static str, &'static str, bool, i64);
+pub(crate) type Column = (&'static str, &'static str, bool, i64);
 
 /// Each table the structure check knows, with its columns (by name) as this
 /// build creates them: the definitions in `SCHEMA`, the mail schema and the
@@ -946,6 +959,7 @@ fn reference_columns(table: &str) -> Option<&'static [Column]> {
         .iter()
         .find(|(name, _)| *name == table)
         .map(|(_, columns)| *columns)
+        .or_else(|| schema_v9::reference_columns(table))
 }
 
 /// Each table's columns, from the creation definitions run in memory:
@@ -957,6 +971,7 @@ fn build_reference_columns() -> Result<std::collections::BTreeMap<String, TableC
     reference.execute_batch(SCHEMA)?;
     reference.execute_batch(crate::mail::MAIL_SCHEMA)?;
     reference.execute_batch(crate::ledger::LEDGER_SCHEMA)?;
+    crate::session::create_schema_9(&reference)?;
     let tables: Vec<String> = reference
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?
         .query_map([], |row| row.get(0))?
@@ -995,35 +1010,7 @@ pub(crate) fn check_coordinator_structure(
             ));
         }
     };
-    let mut tables = vec![
-        ("meta", true),
-        ("journal", true),
-        ("state", true),
-        ("events", true),
-    ];
-    tables.push(("log", matches!(schema, "3" | "4" | "5" | "6" | "7" | "8")));
-    tables.extend(
-        [
-            "msg_links",
-            "msg_meta",
-            "msg_deferred",
-            "entries",
-            "entry_events",
-        ]
-        .map(|table| (table, matches!(schema, "4" | "5" | "6" | "7" | "8"))),
-    );
-    tables.extend(
-        [
-            "msg_rooms",
-            "msg_members",
-            "msg_messages",
-            "msg_bodies",
-            "msg_deliveries",
-        ]
-        .map(|table| (table, mail > 0)),
-    );
-    tables.push(("msg_decisions", mail >= 5));
-    for (table, required_table) in tables {
+    for (table, required_table) in schema_v9::coordinator_tables(schema, mail) {
         let kind: Option<String> = conn
             .query_row(
                 "SELECT type FROM sqlite_master WHERE name=?1",
@@ -2978,14 +2965,10 @@ impl Store {
             params![crate::mail::MAIL_SCHEMA_VERSION],
         )?;
         crate::mail::upgrade(&tx)?;
-        // Schema 4's flow tables, for a new store and for one this open
-        // upgrades (after its copy).
-        // And schema 8's watch lease, attempt and park tables (TWOM-U1K).
-        crate::ledger::create(&tx).and_then(|()| crate::watch_cursor::create(&tx))?;
-        let mail: String =
-            tx.query_row("SELECT value FROM meta WHERE key = 'msg_schema'", [], |r| {
-                r.get(0)
-            })?;
+        // Schema 4's flow tables, Schema 8's watch tables (TWOM-U1K), and
+        // Schema 9's boot-disposition table and queue earliest-due indexes.
+        schema_v9::create(&tx)?;
+        let mail = meta(&tx, "msg_schema")?.unwrap_or_default();
         if mail != crate::mail::MAIL_SCHEMA_VERSION {
             return Err(schema_error(
                 "msg_schema",
@@ -3810,7 +3793,10 @@ mod tests {
     #[test]
     fn the_reference_columns_are_the_schema_s() {
         let built = build_reference_columns().expect("reference");
-        for (table, columns) in REFERENCE_COLUMNS {
+        for (table, columns) in REFERENCE_COLUMNS
+            .iter()
+            .chain(schema_v9::REFERENCE_COLUMNS.iter())
+        {
             let made: Vec<String> = built
                 .get(*table)
                 .unwrap_or_else(|| panic!("the schema makes no table {table}"))
@@ -5840,7 +5826,7 @@ mod tests {
         let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
             .expect("dir")
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.to_string_lossy().contains(".pre-3+msg5-to-8+msg5"))
+            .filter(|p| p.to_string_lossy().contains(".pre-3+msg5-to-9+msg5"))
             .filter(|p| !p.to_string_lossy().ends_with(".synced"))
             .collect();
         out.sort();

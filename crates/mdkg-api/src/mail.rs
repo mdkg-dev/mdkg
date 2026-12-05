@@ -503,7 +503,10 @@ pub struct AckData {
     pub acked: Vec<AckRecord>,
     /// Messages whose bodies the ack purged.
     pub purged: Vec<String>,
-    /// What `--through` left unacked; empty for an ack by id.
+    /// What the ack left as it was, and why: with `--through`, mail it
+    /// didn't ack; with ids, and with `disposition: failed`, deliveries
+    /// their sender superseded first (`superseded`), which are never in
+    /// `acked` or `failed`.
     pub skipped: Vec<SkippedRecord>,
     /// With `disposition: failed`: the failure counted for each delivery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -531,6 +534,9 @@ pub struct SkippedRecord {
     /// `findings`: findings are acked only when `--kind` names them.
     /// `fault`: so are faults, which a bulk ack never clears (A26).
     /// `not_shown`: never listed to that mailbox; read your inbox first.
+    /// `superseded`: its sender replaced it (`--supersedes` or `--slot`)
+    /// before this ack, and mdkg acked it then; nothing was acked or
+    /// counted now.
     pub reason: String,
 }
 
@@ -1726,8 +1732,8 @@ pub(crate) fn ack_data(acked: mail::Acked, skipped: Vec<mail::Skipped>) -> AckDa
             })
             .collect(),
         purged: acked.purged,
-        skipped: skipped
-            .into_iter()
+        // `--through`'s, then the deliveries their sender superseded.
+        skipped: (skipped.into_iter().chain(acked.skipped))
             .map(|s| SkippedRecord {
                 message_id: s.message_id,
                 seq: s.seq,

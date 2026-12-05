@@ -242,6 +242,18 @@ const CORE: &[OpSpec] = &[
         .tools(&[tools::GRAPH_CHECKOUT_SYNC])
         .class(Class::Host)
     },
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::graph_migrate::migrate_ref)),
+        ..write(
+            "graph.migrate_ref",
+            &["graph", "migrate-ref"],
+            None,
+            "mdkg.graph.migrate-ref.v1",
+        )
+        .class(Class::Host)
+        .folder()
+        .no_actor()
+    },
     // graph.remote sync (edd-01a18867, section 4): a person's, outside any
     // agent turn, run on the clone's graph ref in the folder it's started
     // in, with no graph or store opened first. Host operations: network
@@ -1021,6 +1033,17 @@ const CORE: &[OpSpec] = &[
         )
     },
     OpSpec {
+        handler: Some(crate::op::kernel_op!(
+            crate::session::clear_boot_disposition
+        )),
+        ..write(
+            "session.clear_boot_disposition",
+            &["session", "clear-boot-disposition"],
+            post("/v1/sessions/{session}:clear_boot_disposition"),
+            "mdkg.session.clear-boot-disposition.v1",
+        )
+    },
+    OpSpec {
         handler: Some(crate::op::kernel_op!(crate::session::open)),
         ..write(
             "session.open",
@@ -1086,6 +1109,17 @@ const CORE: &[OpSpec] = &[
             "mdkg.queue.summary.v1",
         )
         .tools(&[tools::QUEUE_SUMMARY])
+        .no_actor()
+    },
+    OpSpec {
+        handler: Some(crate::op::kernel_op!(crate::queue::due)),
+        ..read(
+            "queue.due",
+            &["queue", "due"],
+            get("/v1/queue:due"),
+            "mdkg.queue.due.v1",
+        )
+        .store_opening(mdkg_ops::registry::StoreOpening::Snapshot)
         .no_actor()
     },
     mcp_op!(

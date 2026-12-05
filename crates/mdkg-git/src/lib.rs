@@ -36,7 +36,7 @@ pub mod merge;
 mod objects;
 pub mod plumbing;
 pub mod probe;
-mod refs;
+pub mod refs;
 pub mod source;
 mod status;
 mod tracking;

@@ -188,7 +188,16 @@ impl Store {
                         "at": proof.now_ms,
                         "message": proof.message,
                     });
-                    complete_round(&tx, &mut e, proof.reviewer, record, &head, &c, env)?;
+                    complete_round(
+                        &tx,
+                        &mut e,
+                        proof.reviewer,
+                        record,
+                        &head,
+                        &Default::default(),
+                        &c,
+                        env,
+                    )?;
                 }
                 Some(stated) => import_findings(&tx, &mut e, proof, stated, &text, &head, &c, env)?,
                 None => {}

@@ -2935,7 +2935,7 @@ pub fn repair_status(root: &Path) -> Result<Option<RepairStatus>, RunError> {
 
 /// [`repair_status`], with its restore guidance only when `guidance` is
 /// set ([`observe_checkout`]).
-fn repair_status_with(root: &Path, guidance: bool) -> Result<Option<RepairStatus>, RunError> {
+pub fn repair_status_with(root: &Path, guidance: bool) -> Result<Option<RepairStatus>, RunError> {
     // Validate the caller under its existing pins before deriving a sibling
     // checkout. Only that checked common directory may be inspected below.
     let common =
